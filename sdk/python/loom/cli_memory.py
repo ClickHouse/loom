@@ -9,10 +9,10 @@ memory rests on.
 
 `loom memory set`, `get` and `search` are `loom call memory.set`, `memory.get` and
 `memory.search`: the same `name=value` fields and options, the namespace `--namespace`
-names or else the token's first, and the operation's answer as JSON
-(`loom memory search --help` prints the operation's reference). A first word with no
-`=` is the key (`set`: the key, then the value) or the query; a value or query that holds
-`=` is sent as `value=...` or `query=...`.
+names or else the token's default as the server names it, and the operation's answer as
+JSON (`loom memory search --help` prints the operation's reference). A first word with
+no `=` is the key (`set`: the key, then the value) or the query; a value or query that
+holds `=` is sent as `value=...` or `query=...`.
 
 `loom memory apply` previews one change over a set of memories, saves the rows that
 would change as a plan file, and applies exactly that file
@@ -730,7 +730,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 # --- `loom memory copy` ---
 
 COPY_OP = "memory.copy_to"
-COPY_DOC = """`loom memory copy`: copy one memory into another namespace.
+COPY_DOC = """`loom memory copy`: write a live copy of one memory into another namespace now,
+with no review. A copy rule (`loom copy-rule`) proposes memories for review instead.
 
   loom memory copy deploy/runbook --namespace team --to ops
   loom memory copy deploy/runbook --namespace team --to ops --as ops/runbook \\
@@ -753,7 +754,7 @@ Exit codes: 0 when the copy was written, 1 when the server refused the call (404
 def _copy_parser(commands: Any) -> None:
     p = commands.add_parser(
         "copy",
-        help="copy a memory into another namespace",
+        help="write a live copy of a memory into another namespace now, with no review",
         description=COPY_DOC,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

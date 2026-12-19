@@ -1721,7 +1721,39 @@ def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> N
         "off_record": True,
         "off_record_spans": 1,
         "recalled_keys": ["auth.login.timeout"],
+        "closes": 2,
     }
+
+
+def test_a_later_close_counts_the_clients_closes(env) -> None:
+    """Fails when a close after the client's own leaves no count of the client's closes,
+    which the run's page reads to say the status is the first close's and the response
+    the newest; when a first close, or a client's close of a run the server closed,
+    stores one; or when a client's own `closes` is stored, on a begin or on a close."""
+    closed = {"status": "completed", "completed_at": T0}
+    # A first close stores none, and drops the one the client sent.
+    assert "closes" not in _closed_with(env, _run_row(), metadata={"closes": 9})
+    # The second client close stores 2, the third 3, whatever the client sent.
+    second = _closed_with(env, _run_row(**closed), metadata={"closes": 9, "note": "x"})
+    assert (second["closes"], second["note"]) == (2, "x")
+    third = _run_row(**closed, metadata=json.dumps({"retain": "keep", "closes": 2}))
+    assert _closed_with(env, third)["closes"] == 3
+    # A client's close of a run the server closed is its first.
+    idle = _run_row(**closed, metadata='{"retain":"keep","closed_by":"idle"}')
+    assert "closes" not in _closed_with(env, idle)
+    # A begin drops the key a client sent.
+    fake, _, h = env
+    _begin(h, metadata={"closes": 2, "pr": 7})
+    assert _stored_metadata(fake) == {"pr": 7}
+
+
+def test_a_cut_metadata_keeps_the_count_of_closes(env) -> None:
+    """Fails when metadata past the limit drops `closes`: the run's page would then show
+    a later close's response as the only close's."""
+    closed = _run_row(status="completed", completed_at=T0, metadata='{"retain":"keep"}')
+    cut = _closed_with(env, closed, metadata={"notes": "x" * env[2]._METADATA_LIMIT})
+    assert cut.pop("_truncated") is True and cut.pop("_bytes") > env[2]._METADATA_LIMIT
+    assert cut == {"retain": "keep", "closes": 2}
 
 
 def test_a_close_sent_again_credits_nothing(env) -> None:

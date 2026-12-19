@@ -831,10 +831,8 @@ def test_loom_search_labels_the_read_and_emits_the_run() -> None:
     # The search input itself never carries the session run (it would filter).
     from server.memory.app.loom_search import fanout
 
-    fan = inspect.getsource(fanout.search_sections)
-    mem_input = fan[fan.index("mem_input = MemorySearchInput(") : fan.index("know_input = ")]
-    assert "run_id" not in mem_input
-    assert "run_id" not in fan[: fan.index("mem_input = ")].split(")", 1)[0]
+    assert "run_id" not in inspect.getsource(fanout._memory_input)
+    assert "run_id" not in inspect.getsource(fanout.search_sections)
 
 
 def test_working_memory_is_labelled_but_never_stamped() -> None:
@@ -1202,7 +1200,7 @@ class _Session:
         self.receipts: list[dict[str, Any]] = []
         monkeypatch.setattr(read_receipts.RECEIPTS, "enqueue", self.receipts.extend)
         monkeypatch.setattr(settings, "read_receipts_enabled", True)
-        live = [{"schema_version": receipts_store.MIGRATION}]
+        live = [{"schema_version": receipts_store.MIGRATION_V2}]
         monkeypatch.setattr(instances, "live_rows", lambda: live)
         # The op ledger row of each call, as the transport's emitter builds it.
         self.events: list[Any] = []
@@ -1351,7 +1349,7 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
     a user field, and the call has no caller there. Where the token's scope is not
     `own_session`, the gate serves the call on an op that takes the session's run, has
     no such field and may be called by a token narrowed below the namespace: on each of
-    these four the caller is the pin. `knowledge.search` is one: every listing that
+    these five the caller is the pin. `knowledge.search` is one: every listing that
     carries `loom_op` calls it by name, and the assistant toolset's sessions have no run."""
     from server.identity.domain.read_scope import honours_read_scope
 
@@ -1362,7 +1360,13 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
         and "user_id" not in op.input_model.model_fields
         and honours_read_scope(name)
     }
-    assert reached == {"knowledge.get", "knowledge.search", "memory.get_by_id", "search.query"}
+    assert reached == {
+        "knowledge.get",
+        "knowledge.list",
+        "knowledge.search",
+        "memory.get_by_id",
+        "search.query",
+    }
     pinned = _token(read_scope="own_user", read_user_id="erin")
     for name in sorted(reached):
         caller = mcp_runs.Caller.of_call(pinned, OPERATIONS_BY_NAME[name], {"user_id": "dana"})

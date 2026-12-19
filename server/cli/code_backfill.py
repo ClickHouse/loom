@@ -597,8 +597,11 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
 
         # A full run publishes the stage before the watermark: that is the evidence a
         # `queued` entry's watermark is not a sample's, and a run that ends in between
-        # leaves `embedding`, which the worker finishes.
-        embedding = not sample and await enter_embedding(repo, org, ns)
+        # leaves `embedding`, which the worker finishes for a registry entry and a rerun
+        # of the full backfill settles for a configured one.
+        embedding = not sample and await enter_embedding(
+            repo, org, ns, configured=cfg.source == "config"
+        )
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
         await record_backfill_stamps(repo, org, ns)
         if embedding:

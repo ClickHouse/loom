@@ -276,7 +276,11 @@ async def _close_cell_stores(
             f"ALTER TABLE {instances.TABLE} DELETE WHERE has({{ids:Array(String)}}, instance_id)",
             {"ids": ids},
         ),
-        _delete_mirror_rows(ch, tag),
+        # The memory rows and the rows its views copied them into.
+        *(
+            ch.execute(f"DELETE FROM {table} WHERE startsWith(org, {{p:String}})", {"p": tag})
+            for table in ("loom.memory", "loom.memory_versions", "loom.memory_code_link_queue")
+        ),
         ch.disconnect(),
         pg.close_pool(),
         directory.close(),
@@ -297,18 +301,10 @@ async def _close_cell_stores(
 
 async def _insert_mirror_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
     """Registry rows in ClickHouse alone, as rows written before a copy to the Postgres
-    head: the attach scans ClickHouse's orgs, and a row of an org Postgres cannot name
-    exists nowhere else. Under the Postgres authority only the sender writes the mirror
-    otherwise."""
+    head. The attach does not scan a mirror: its orgs are its Postgres head's. Under the
+    Postgres authority only the sender writes the mirror otherwise."""
     with pg_mirrors.publishing():
         await ch.insert("loom.namespaces", rows)
-
-
-async def _delete_mirror_rows(ch: Any, tag: str) -> None:
-    with pg_mirrors.publishing():
-        await ch.execute(
-            "DELETE FROM loom.namespaces WHERE startsWith(org, {p:String})", {"p": tag}
-        )
 
 
 def _value(**keys: Any) -> str:
@@ -411,15 +407,14 @@ async def test_a_recording_first_cell_attaches_to_serving(cell_stores, capsys) -
     await _prepare(stores, network)
     capsys.readouterr()
     # Orgs a recording cell holds: a tenancy row alone, a Postgres data row, a ClickHouse
-    # row, and one name no request can carry (skipped and named).
+    # row, and one name no request can carry (skipped and named). The ClickHouse rows are
+    # in a table the scan reads, not a security mirror, whose orgs are its head's.
     await pg.execute("INSERT INTO loom.tenancy (org) VALUES ($1)", tag + "signed-in")
     await pg.execute("INSERT INTO loom.scope_generations (org, scope) VALUES ($1, '*')", tag + "pg")
-    await _insert_mirror_rows(
-        stores["ch"],
-        [
-            {"org": tag + "ch", "namespace": "n", "owner_email": ""},
-            {"org": tag + "bad\x00org", "namespace": "n", "owner_email": ""},
-        ],
+    await stores["ch"].execute(
+        "INSERT INTO loom.memory (org, namespace, memory_key) SETTINGS async_insert = 0 "
+        "VALUES ({ch:String}, 'n', 'k'), ({bad:String}, 'n', 'k')",
+        {"ch": tag + "ch", "bad": tag + "bad\x00org"},
     )
     assert await _attach(stores, network) == 0
     report = json.loads(capsys.readouterr().out)
@@ -430,7 +425,7 @@ async def test_a_recording_first_cell_attaches_to_serving(cell_stores, capsys) -
     assert {o for o in placed if o.startswith(tag)} == mine
     held = {r["org"] for r in await pg.fetch("SELECT org FROM loom.tenancy")}
     assert held == placed
-    assert any("clickhouse loom.namespaces" in k for k in report["skipped"]["malformed"])
+    assert repr(tag + "bad\x00org") in report["skipped"]["malformed"]["clickhouse loom.memory"]
     row = await _row()
     assert (row.state, row.mode, row.placed) == ("serving", "enforced", len(placed))
     async with pg.dedicated() as conn:

@@ -44,8 +44,9 @@ from server.core.errors import ProviderUnavailableError
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
 from server.embedding import get_embedder
+from server.embedding.documents import fit_inputs
 from server.embedding.outage import Outage
-from server.llm import customer, identity
+from server.llm import customer, endpoint_posture, identity
 from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_searchable_type
@@ -271,7 +272,9 @@ async def _embed_group(
     key_texts = sorted({f.key_text for f in fills if f and f.key_text})
     embedded: list[_Embedded] = []
     try:
-        await _embed_batch(embedder, texts + key_texts, embedded, outage)
+        # Cut once, before a failed batch is halved.
+        sent = await fit_inputs(embedder, texts + key_texts, path="memory")
+        await _embed_batch(embedder, sent, embedded, outage)
     except (asyncio.CancelledError, ProviderUnavailableError):
         _settle(rows, fills, key_texts, embedded, got)
         raise
@@ -338,7 +341,9 @@ async def _embed_rows(
     fills = fills or [None] * len(rows)
     if writers is None:
         writers = await memory_writers(rows) if identity.reads_writer() else {}
-    groups = await customer.groups(attribution_for(r, writers) for r in rows)
+    # Read once a pass, so a hold's key has the shape of the group it holds.
+    apart = endpoint_posture.keeps_namespaces_apart()
+    groups = await customer.groups((attribution_for(r, writers) for r in rows), apart=apart)
     width = int(settings.embedding_worker_concurrency)
     share = -(-len(rows) // width)
     parts = [
@@ -358,7 +363,9 @@ async def _embed_rows(
         for (who, positions), slots in untaken:
             if down or time.monotonic() >= stop_at:
                 return
-            if await _embed_part(embedder, rows, positions, who, writers, fills, slots, outage):
+            if await _embed_part(
+                embedder, rows, positions, who, writers, fills, slots, outage, apart=apart
+            ):
                 down = True  # every other call would wait out the same retries
 
     try:
@@ -395,13 +402,18 @@ async def _embed_part(
     fills: list[_Fill | None],
     got: list[_Embedded],
     outage: Outage,
+    *,
+    apart: bool,
 ) -> bool:
     """Sets `got[j]` to the `(vector, error)` of the row at `positions[j]`, all of writer
-    `who`; a held row keeps its HELD. True when the call found the provider down."""
+    `who`; a held row keeps its HELD. True when the call found the provider down. `apart`
+    is whether the pass keeps namespaces apart (`customer.groups`)."""
     group = [rows[i] for i in positions]
-    remaining = max(_HELD_WHO.left(identity.split_by(attribution_for(r, writers))) for r in group)
+    remaining = max(
+        _HELD_WHO.left(identity.split_by(attribution_for(r, writers), apart=apart)) for r in group
+    )
     if remaining > 0:
-        _hold(group, writers, remaining)
+        _hold(group, writers, remaining, apart=apart)
         return False
     try:
         with customer.attributed(who):
@@ -412,20 +424,20 @@ async def _embed_part(
     except customer.ModelCallsDisabled:
         return False  # the next selection passes over a switched-off org
     except customer.GROUP_HOLDS as e:
-        _hold(group, writers, hold_seconds(e))
+        _hold(group, writers, hold_seconds(e), apart=apart)
     except CredentialsRefused as e:
         # The key, not a row: an attempt spent per row would poison every one of
         # them before an operator fixes it.
         log.warning("embedding worker: the provider refused org %s's key (%s)", who.org, e.args[0])
         pass_context.note_failure(e, f"embed:{who.org}")
-        _hold(group, writers, settings.inference_refusal_cooldown_seconds)
+        _hold(group, writers, settings.inference_refusal_cooldown_seconds, apart=apart)
     except ProviderUnavailableError as e:
         # The provider, not a row: it answered neither a call nor the probe after it
         # (`Outage.probe`). An attempt spent per row would poison every row an outage
         # of a few passes reached; the rows not answered wait, no attempt spent.
         log.warning("embedding worker: the provider did not answer for org %s (%s)", who.org, e)
         pass_context.note_failure(e, f"embed:{who.org}")
-        _hold(group, writers, UNREAD_HOLD_S)
+        _hold(group, writers, UNREAD_HOLD_S, apart=apart)
         return True
     return False
 
@@ -436,10 +448,18 @@ HELD = "model call held"
 _HELD_WHO: Held[Any] = Held()
 
 
-def _hold(rows: list[dict[str, Any]], writers: dict[tuple[str, ...], str], seconds: float) -> None:
+def _hold(
+    rows: list[dict[str, Any]],
+    writers: dict[tuple[str, ...], str],
+    seconds: float,
+    *,
+    apart: bool,
+) -> None:
     """Persist a retry time without spending an embedding attempt, and leave the writers'
     other rows until then."""
-    _HELD_WHO.hold((identity.split_by(attribution_for(r, writers)) for r in rows), seconds)
+    _HELD_WHO.hold(
+        (identity.split_by(attribution_for(r, writers), apart=apart) for r in rows), seconds
+    )
     _retry_at(rows, seconds)
 
 

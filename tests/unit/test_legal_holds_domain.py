@@ -4,28 +4,36 @@ the confirm hash and the SQL fragments' shape."""
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
+from server.code.domain.index.repo_documents import address, repo_id
 from server.core.errors import ValidationError
 from server.knowledge.domain import legal_holds as d
 from server.knowledge.domain.legal_holds import (
+    EMPTY,
     HeldSet,
     Hold,
     HoldsUnreadable,
     Target,
+    held_set_in,
     held_set_of,
     hold_from_row,
     hold_label,
     normalized_targets,
     parse_hold_label,
     placer_name,
+    repository_record_name,
     source_names_of,
     unreadable_message,
     would_run_sha256,
 )
 
 T = datetime(2026, 12, 3, 9, 30)
+REMOTE = "https://git.example/acme/handbook.git"
+RID = repo_id(REMOTE, "acme/handbook")
+MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 
 def _row(**kw: object) -> dict[str, object]:
@@ -96,6 +104,53 @@ def test_the_held_set_covers_by_any_source_tag_or_address() -> None:
     assert HeldSet({}, {}).empty()
 
 
+def test_a_repository_target_covers_its_document_set_by_address() -> None:
+    held = held_set_of([_hold(4, ("repository", RID)), _hold(6, ("document", "u"))])
+    assert held.covers(None, address(RID, "docs/a.md")) == (4,)
+    # a source's document linking the repository carries its tag, never its address
+    assert held.covers({"repo:" + RID}, f"https://git.example/acme/{RID}") == ()
+    assert held.covers(None, address("0123456789", "docs/a.md")) == ()
+    assert held.covers(None, address(RID, "docs/a:b.md")) == (4,)
+    assert held.covers(None, "docs://x") == () and held.covers(None, "repo-doc") == ()
+    assert not held.empty() and not HeldSet({}, {}, {RID: (4,)}).empty()
+    assert held.repo_prefixes() == [f"repo-doc:{RID}:"] and EMPTY.repo_prefixes() == []
+    assert repository_record_name(RID) == f"repo:{RID}"
+
+
+def test_a_mirrors_held_set_keeps_the_source_targets_alone() -> None:
+    holds = [_hold(4, ("source", "a"), ("document", "u"), ("repository", RID))]
+    mirror = held_set_in("acl-" + "a1" * 12, holds)
+    assert mirror.sources == {"a": (4,)} and not mirror.docs and not mirror.repos
+    assert held_set_in("team", holds) == held_set_of(holds)
+    assert held_set_of(holds).repos == {RID: (4,)}
+
+
+def test_a_repository_is_named_by_its_tag_its_id_or_its_remote() -> None:
+    got = normalized_targets(
+        [("repository", f"repo:{RID}"), ("repository", RID), ("repository", f" {REMOTE} ")]
+    )
+    assert [t.key() for t in got] == [f"repository:{RID}"]
+    for bad in ("repo:xyz", "not a repository", "  "):
+        with pytest.raises(ValidationError):
+            normalized_targets([("repository", bad)])
+
+
+def test_the_targets_gate_names_its_migration_file() -> None:
+    (path,) = MIGRATIONS.glob(f"{d.HOLD_TARGETS_MIGRATION:03d}_*.sql")
+    assert path.name == f"{d.HOLD_TARGETS_MIGRATION:03d}_legal_hold_targets.sql"
+    body = [ln for ln in path.read_text().splitlines() if ln.strip() and not ln.startswith("--")]
+    assert body == []  # a gate: it changes no table
+
+
+def test_a_build_that_knows_two_kinds_reads_a_repository_hold_as_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The previous build's reader: a hold it cannot read keeps everything."""
+    monkeypatch.setattr(d, "TARGET_KINDS", ("source", "document"))
+    with pytest.raises(HoldsUnreadable):
+        hold_from_row(_row(targets=[("repository", RID, "")]))
+
+
 def test_a_released_hold_holds_nothing() -> None:
     with pytest.raises(ValueError):
         held_set_of([_hold(7, ("source", "a"), state="released")])
@@ -137,7 +192,11 @@ def test_unreadable_messages_name_what_did_not_happen() -> None:
 
 def test_the_sql_reads_the_head_and_fails_on_an_unknown_kind() -> None:
     assert "loom.documents FINAL" in d.HELD_DOCUMENTS_SQL
-    assert "throwIf(t.kind NOT IN ('source', 'document')" in d.HELD_TARGETS_SQL
+    # Both the namespace's own targets and those projected onto its mirror fail on a
+    # kind this build does not know: an unread hold never reads as none in the mirror.
+    assert (
+        d.HELD_TARGETS_SQL.count("throwIf(t.kind NOT IN ('source', 'document', 'repository')") == 2
+    )
     assert "{held_ns:Array(String)}" in d.HELD_DOCUMENTS_SQL
     for fragment in (d.HELD_DOCUMENTS_SQL, d.released_sql(), d.covered_sql()):
         assert "ALTER" not in fragment and "DELETE" not in fragment

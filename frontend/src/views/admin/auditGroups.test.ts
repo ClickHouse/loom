@@ -9,6 +9,7 @@ import {
   eventLabel,
   exclusionLabel,
   groupLabel,
+  groupLine,
   groupRows,
   isPreview,
   isZoomLink,
@@ -173,6 +174,28 @@ describe("groupRows", () => {
       "Purged 2 documents",
       "1 decision retired after their document was removed",
     ]);
+  });
+
+  // Fails when a retention pass's rewrites read as a speaker erasure, or a line drops the
+  // count of messages removed.
+  it("labels a retention pass's rewritten threads", () => {
+    const rewritten = [4, 1].map((turns) =>
+      row("knowledge.document.rewritten", {
+        address_sha256: "h",
+        cause: "retention",
+        pass_id: "p_7",
+        turns,
+        participants: 0,
+        retitled: false,
+      }),
+    );
+    const [item] = groupRows(rewritten, false);
+    expect(labelText(item)).toBe("Older messages removed from 2 threads for retention");
+    expect(rewritten.map((r) => groupLine(r, rewritten, {}))).toEqual([
+      "4 older messages removed",
+      "1 older message removed",
+    ]);
+    expect(eventLabel("knowledge.document.rewritten")).toBe("Document rewritten");
   });
 
   it("leaves a row of no pass as it is", () => {

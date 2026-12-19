@@ -14,6 +14,7 @@ import logging
 from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -66,6 +67,30 @@ def run_id_of(raw_args: dict[str, Any] | None, declared: Container[str]) -> str:
     if raw is None or isinstance(raw, bool) or not isinstance(raw, (str, int)):
         return current_ledger_run()
     return clean_run_id(str(raw)) or current_ledger_run()
+
+
+@dataclass(frozen=True, slots=True)
+class TurnIdentity:
+    """The turn a call served: the ledger's turn columns."""
+
+    prompt_id: str = ""
+    tool_call_id: str = ""
+    # The bot the call ran as and the principal its answer reached; '' until a writer
+    # records them.
+    bot: str = ""
+    audience: str = ""
+
+
+def turn_identity() -> TurnIdentity:
+    """The turn the call in flight serves, as its caller declared it: the ids
+    `invocation` kept after checking each against `naming.DECLARED_ID`, so a malformed
+    id reads '' and never fails the call. '' outside a call."""
+    from server.observability import invocation
+
+    return TurnIdentity(
+        prompt_id=invocation.declared("prompt_id"),
+        tool_call_id=invocation.declared("tool_call_id"),
+    )
 
 
 def current_trace_id() -> str:
@@ -243,12 +268,8 @@ def emit_agent_event(
     if startup_recall():
         return
     from server.observability import cost_accumulator, sli
-    from server.observability.event_args import (
-        bounded_error,
-        project_args,
-        project_result,
-        response_tokens_of,
-    )
+    from server.observability.event_args import bounded_error, project_args, project_result
+    from server.observability.token_estimate import estimate_value
     from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
     # A payload-free op's row keeps only its closed outcome status; the error still sets
@@ -260,6 +281,8 @@ def emit_agent_event(
         raw_args = result = None
         memory_key = ""
     acc = cost_accumulator.current()
+    # A client's ids, as `run_id` is: a payload-free op's row keeps them.
+    turn = turn_identity()
     # A name no op has declares no `run_id`: its row takes the run bound to the request.
     op = OPERATIONS_BY_NAME.get(op_name)
     run_id = run_id_of(raw_args, op.input_model.model_fields if op is not None else ())
@@ -288,6 +311,7 @@ def emit_agent_event(
 
             record_response_counts(projected_result)
     _add_request_work(args)
+    _add_source(args)
     # The mentor hint this response carried, so "was the
     # hinted op called later in the session" is one query per code.
     _hint = current_hint_code()
@@ -318,6 +342,10 @@ def emit_agent_event(
         user_id=identity["user_id"],
         session_id=identity["session_id"],
         run_id=run_id,
+        prompt_id=turn.prompt_id,
+        tool_call_id=turn.tool_call_id,
+        bot=turn.bot,
+        audience=turn.audience,
         operation=op_name,
         request_id=request_id,
         latency_ms=latency_ms,
@@ -332,12 +360,15 @@ def emit_agent_event(
         embedding_tokens=(acc.embed_tokens if acc else 0),
         input_tokens=(acc.llm_input_tokens if acc else 0),
         output_tokens=(acc.llm_output_tokens if acc else 0),
+        # The model existing readers group by; `cost_by_model` books each one's share.
         model=(acc.dominant_model() if acc else ""),
         llm_calls=(acc.llm_calls if acc else 0),
+        unpriced_calls=(acc.unpriced_calls if acc else 0),
+        cost_by_model=(acc.breakdown() if acc else []),
         consumer=attribution["consumer"],
         # What the agent has to read, from the result both
         # transports already hand this function; 0 on failure.
-        response_tokens=(response_tokens_of(result) if success else 0),
+        response_tokens=(estimate_value(result) if success else 0),
         traffic_class=attribution["traffic_class"],
         transport=transport,
         slo_class=slo_class,
@@ -387,6 +418,15 @@ def _add_request_work(args: dict[str, str]) -> None:
                 args.update(request_work_stage_columns(_bag))
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         pass
+
+
+def _add_source(args: dict[str, str]) -> None:
+    """The source the request proved (`source_context.note`), unless its arguments
+    already name one."""
+    from server.core import source_context
+
+    if "source_id" not in args:
+        args.update(source_context.ledger_args())
 
 
 def _record_cost_metrics(op_name: str, acc: Any, success: bool) -> None:

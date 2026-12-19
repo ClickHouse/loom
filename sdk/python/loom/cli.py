@@ -2,14 +2,12 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
 rename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |
-runs | guardrails | why | pr | catch-up | questions`:
+runs | guardrails | why | pr | catch-up | questions | parity`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
 `loom call` reaches the whole API with the stored session (or LOOM_API_KEY):
 
-  loom call grants.pending_for_me
-  loom call grants.approve namespace=support subject=bob@example.com decision=approve
   loom call memory.search query="deploy window" top_k=5 --namespace support
   loom call /v1/me/service_accounts
   loom call /v1/me/service_accounts.create --data '{"name": "ci", "namespaces": ["support"]}'
@@ -58,7 +56,8 @@ references to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,
 `loom report`, without the `s`, prints a bug report about Loom itself.
 
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, and
-with `--kind` one kind's rows (`loom worklist --help`).
+with `--kind` one kind's rows, then how many join requests wait for you
+(`loom worklist --help`).
 
 `loom erasure speaker preview` lists where one person's words are in a namespace's
 meetings and chats and what an erasure would change, and changes nothing; `loom erasure
@@ -72,7 +71,8 @@ merges of one agent's near-duplicate memories to a file with `--out`, and merges
 clusters named with `--apply <file> --only <hash>` (`loom memory --help`).
 
 `loom namespace list` prints the namespaces you reach and whether each is in your
-sessions (`loom namespace --help`).
+sessions, `loom namespace requests` the join requests that wait for you, and
+`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).
 
 `loom instructions sync` renders one instruction file into the files other coding agents
 read, and with `--check` names each copy that drifted (`loom instructions --help`).
@@ -160,6 +160,10 @@ read behind each; at your terminal it remembers where you got to (`loom catch-up
 and `loom questions dismiss` answer or close one by its id or the first characters of it
 (`loom questions --help`).
 
+`loom parity run` replays a baseline search system's recorded queries against the server
+under read-only tokens and writes a report of coverage, recall and identifier parity, with
+an exit code from its thresholds (`loom parity --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -206,6 +210,7 @@ import difflib
 import json
 import math
 import sys
+import typing
 from collections.abc import Sequence
 from typing import Any, NamedTuple, NoReturn, Protocol
 from urllib.parse import parse_qsl, urlsplit
@@ -232,6 +237,7 @@ from loom import (
     cli_memory,
     cli_namespace,
     cli_output,
+    cli_parity,
     cli_pr_decisions,
     cli_proposals,
     cli_questions,
@@ -248,8 +254,10 @@ from loom import (
     cli_why,
     cli_worklist,
     credentials,
+    ops,
 )
 from loom.cli_declaration import agent_options, answer_hint, scope
+from loom.cli_default_namespace import take_identity
 from loom.cli_docs import _escaped
 from loom.errors import BackendUnavailable
 from loom.ops import OPS
@@ -262,7 +270,7 @@ class _Family(Protocol):
     def add_parser(self, sub: Any, /) -> None: ...
 
     def run(self, args: argparse.Namespace, base_url: str | None, /) -> int:
-        """Run the parsed command against `base_url`; the exit code."""
+        """Run the parsed command against `base_url` (None for `OWN_SERVER`); the exit code."""
         ...
 
 
@@ -302,7 +310,11 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("pr", cli_pr_decisions),
     ("catch-up", cli_catch_up),
     ("questions", cli_questions),
+    ("parity", cli_parity),
 )
+# Families that read their server from their own flags and are handed none: a parity
+# replay goes only to a server it was named, so no stored session is read for it.
+OWN_SERVER = frozenset({"parity"})
 
 COMMANDS = (
     "login",
@@ -402,6 +414,22 @@ def _server(args: argparse.Namespace) -> str | None:
     return str(args.server or credentials.call_server()).rstrip("/")
 
 
+def _takes_default_namespace(op: str) -> bool:
+    """Whether the token's default namespace fills `op`'s, as MCP fills it: an op that
+    takes a namespace, but no code op, whose namespace comes from the code plane, and no
+    tracker op, which names a tracker index."""
+    if op.startswith(("code.", "tracker.")):
+        return False
+    return "namespace" in typing.get_type_hints(getattr(ops, OPS[op].input))
+
+
+def _in_plane_org(op: str) -> bool:
+    """Whether `op` acts in its plane's org when the call names none: a code op, which MCP
+    leaves unfilled too (`mcp_identity.fills_caller_org`). A tracker op acts in the
+    caller's org, as other ops do."""
+    return op.startswith("code.")
+
+
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
     """The answer to print and the call's request id, '' when none is known: asked for
     only with --show-request-id for an op, the response's `X-Request-Id` for a /path."""
@@ -418,15 +446,21 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
     )
     try:
         if not args.target.startswith("/"):
-            # The identity an op needs, from the token unless given.
-            claims = agent.transport.token_claims()
-            agent.org = args.org or (claims.org if claims else None) or "dev"
-            agent.namespace = args.namespace or (
-                claims.namespaces[0] if claims and claims.namespaces else "local"
+            # The identity an op needs, from the token unless given; the body's merges
+            # over it.
+            named = body or {}
+            await take_identity(
+                agent,
+                "loom call",
+                org=args.org or str(named.get("org") or ""),
+                namespace=args.namespace or "",
+                defaults="namespace" not in named and _takes_default_namespace(args.target),
+                plane=_in_plane_org(args.target),
             )
             # A person's act only from a person's terminal: an agent's shell may hold
             # this session.
-            body = await _person_only.checked(agent, args.target, body, tokenless=claims is None)
+            tokenless = agent.transport.token_claims() is None
+            body = await _person_only.checked(agent, args.target, body, tokenless=tokenless)
             label = run_header(args.run_id)
             if label:
                 # The transport's hook is what labels a call the SDK makes inside a run.
@@ -539,28 +573,16 @@ shapes replaced by [redacted]; the server keeps that text in its search trace.
 
 
 async def _pointers(args: argparse.Namespace) -> str:
-    """`loom pointers`: the block for the prompt on standard input, or ""."""
-    from loom.agent import Agent
+    """`loom pointers`: the block for the prompt on standard input, or "", in the code
+    plane's org (`cli_default_namespace.code_agent`)."""
+    from loom.cli_default_namespace import code_agent
 
     prompt = sys.stdin.read()
-    agent = Agent(
-        args.org or "",
-        args.namespace,
-        "loom-cli",
-        base_url=_server(args),
-        profile=args.profile,
-        **agent_options(),
-    )
-    try:
-        if not args.org:
-            # The org, from the token unless given, as `loom call` reads it.
-            claims = agent.transport.token_claims()
-            agent.org = (claims.org if claims else None) or "dev"
-        return await agent.code.pointer_block(
+    async with code_agent(args, _server(args)) as agent:
+        block: str = await agent.code.pointer_block(
             prompt, namespace=args.namespace, top_k=args.top_k, checkout_prefix=args.checkout_prefix
         )
-    finally:
-        await agent.close()
+        return block
 
 
 def _pointers_parser(sub: Any) -> None:
@@ -571,7 +593,11 @@ def _pointers_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("--namespace", required=True, help="the code namespace to search")
-    p.add_argument("--org", help="its org (default: the token's)")
+    p.add_argument(
+        "--org",
+        help="its org (default: the token's; for a * token, the server's code org; "
+        "with no token, dev)",
+    )
     p.add_argument("--top-k", type=int, default=3, choices=range(1, 6), help="most pointers listed")
     p.add_argument(
         "--checkout-prefix",
@@ -743,7 +769,9 @@ def _call_parser(sub: Any) -> None:
     )
     p.add_argument("--data", help="a JSON body, @file, or - for stdin")
     p.add_argument("--org", help="org for an op (default: the token's)")
-    p.add_argument("--namespace", help="namespace for an op (default: the token's first)")
+    p.add_argument(
+        "--namespace", help="namespace for an op (default: your token's default namespace)"
+    )
     p.add_argument("--method", choices=("GET", "POST"), help="for a /path")
     p.add_argument(
         "--run-id",
@@ -856,14 +884,22 @@ async def _read_reference(args: argparse.Namespace, op: str) -> _Reference:
         await agent.close()
 
 
+def contract_words(contract: int, maturity: str) -> str:
+    """'contract 2 (stable)' once a number is set; the maturity alone ('experimental') while
+    it is 0, which pins no schema. The op reference's line ends with the same words
+    (`scripts/codegen/docs_reference.py`)."""
+    return f"contract {contract} ({maturity})" if contract >= 1 else maturity
+
+
 def _offline_help(op: str) -> str:
     """What the installed op table says of `op`: its name, its route with the role it
-    needs and its kind, then one line per field: the name, how its value is written, its
-    type, `required`, and the values it takes."""
+    needs, its kind and its contract, then one line per field: the name, how its value is
+    written, its type, `required`, and the values it takes."""
     spec = OPS[op]
     kind = "read" if spec.read_only else "idempotent" if spec.idempotent else "write"
     audited = ", audited" if spec.audit else ""
-    out = [op, f"POST /v1/{op} (role {spec.role}, {kind}{audited})"]
+    words = contract_words(spec.contract, spec.maturity)
+    out = [op, f"POST /v1/{op} (role {spec.role}, {kind}{audited}, {words})"]
     rows = [
         (
             form.field,
@@ -1037,7 +1073,7 @@ def run(args: argparse.Namespace) -> int:
 def _run(args: argparse.Namespace) -> int:
     try:
         if family := dict(FAMILIES).get(args.cmd):
-            return family.run(args, _server(args))
+            return family.run(args, None if args.cmd in OWN_SERVER else _server(args))
         if args.cmd == "login":
             credentials.login(
                 args.server,

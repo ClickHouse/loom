@@ -88,16 +88,17 @@ _SHOW_UNREADABLE: Final = (
 _RETENTION_HELP: Final = """\
 Change one source's retention: how many days after its own time (a meeting's start, a
 document's last change) each document is deleted for good, and what that reaches
-(knowledge.source.set_retention). Only what is given changes. A change that deletes stored
-documents is previewed first: at a terminal without --preview-sha256 the command previews,
-prints the counts and asks for the source's name; elsewhere --dry-run prints the counts and
-the exact command that applies them, with the full hash. A confirmed deletion waits one hour;
-stop it with --cancel-pending and the id it printed. --follow-store deletes the transcripts
-Zoom has deleted, once a Zoom check (--check-store) has finished. Needs a namespace admin.
-Exit 0 when the change was applied, made pending, cancelled or previewed, or the check
-started; 1 when the server refused it (the counts changed since the preview, a change
-already waits, a missing confirm, no finished check), does not support it yet, or did not
-answer; 2 for flags that do not go together.
+(knowledge.source.set_retention; knowledge.source.inspect reads the source's kind for the
+summary). Only what is given changes. A change that deletes stored documents is previewed
+first: at a terminal without --preview-sha256 the command previews, prints the counts and
+asks for the source's name; elsewhere --dry-run prints the counts and the exact command that
+applies them, with the full hash. A confirmed deletion waits one hour; stop it with
+--cancel-pending and the id it printed. --follow-store deletes the transcripts Zoom has
+deleted, once a Zoom check (--check-store) has finished. Needs a namespace admin. Exit 0
+when the change was applied, made pending, cancelled or previewed, or the check started; 1
+when the server refused it (the counts changed since the preview, a change already waits, a
+missing confirm, no finished check), does not support it yet, or did not answer; 2 for flags
+that do not go together.
 
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
   loom sources retention --namespace legal --name board-calls --retention-days 30 \\
@@ -149,10 +150,6 @@ _OPTOUT_CLEARED: Final = (
     "when the hold ends; removed threads come back at their channel's next read."
 )
 _NOTICE_CHANGED: Final = "The notice changed. Post the new text in each channel:"
-_OPTOUT_NOT_APPLIED: Final = (
-    "The server that answered did not apply optout_reaction: a Loom process runs an older "
-    "build; retry once the rollout is done."
-)
 _CONFIRM_WITH_CLEAR: Final = (
     "loom sources optout-reaction: --confirm goes with --reaction: clearing needs no confirm"
 )
@@ -310,6 +307,14 @@ def typed_counts(by_type: object) -> str:
     return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
+def _change_counts(change: Mapping[str, Any], kind: str) -> str:
+    """What a pending change deletes: its documents by type, or, for a chat source's
+    retention change that deletes none, the older messages of the threads it cuts."""
+    if kind == "slack" and change.get("cause") == "retention" and not change.get("documents"):
+        return "older messages of chat threads past retention"
+    return typed_counts(change.get("by_type"))
+
+
 def retention_clause(days: object, scope: object, kind: str) -> str:
     """`30 days after the meeting`, or `none`: counted from the kind's item time, a
     meeting's start on a recording source and a file's or page's last change elsewhere
@@ -411,21 +416,58 @@ def _stop_line(
 
 
 def would_delete_lines(would: Mapping[str, Any]) -> list[str]:
-    """What a change deletes, then what it keeps."""
-    deleted = int(would.get("decisions_deleted") or 0)
-    decisions = f"{'at least ' if would.get('decisions_exact') is False else ''}{deleted}"
-    lines = [
-        f"  Would delete {typed_counts(would.get('by_type'))} and {decisions} decisions mined "
-        "only from them, for good, 1 hour after you confirm."
-    ]
-    if kept := int(would.get("decisions_kept") or 0):
-        lines.append(f"  {_plural(kept, 'decision')} a person kept stay, marked 'Source gone'.")
-    if held := int(would.get("documents_on_hold") or 0):
+    """What a change deletes and the threads it cuts, then what it keeps."""
+    lines: list[str] = []
+    found = _found(would)
+    if found:
+        deleted = int(would.get("decisions_deleted") or 0)
+        decisions = f"{'at least ' if would.get('decisions_exact') is False else ''}{deleted}"
         lines.append(
-            f"  {_plural(held, 'document')} on legal hold are deleted when the hold is released."
+            f"  Would delete {typed_counts(would.get('by_type'))} and {decisions} decisions "
+            "mined only from them, for good, 1 hour after you confirm."
         )
+        if kept := int(would.get("decisions_kept") or 0):
+            lines.append(f"  {_plural(kept, 'decision')} a person kept stay, marked 'Source gone'.")
+        if held := int(would.get("documents_on_hold") or 0):
+            lines.append(
+                f"  {_plural(held, 'document')} on legal hold are deleted when the hold is "
+                "released."
+            )
+    held_threads = int(would.get("shortened_on_hold") or 0)
+    lines += shortened_lines(_shortened(would), timed=not found, held=held_threads)
     if unknown := int(would.get("unknown_time") or 0):
         lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
+    return lines
+
+
+def _found(would: Mapping[str, Any]) -> int:
+    """The documents a preview deletes, the held ones included."""
+    return int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
+
+
+def _shortened(would: Mapping[str, Any]) -> int:
+    return int(would.get("shortened") or 0)
+
+
+def _cuts(would: Mapping[str, Any]) -> int:
+    """The threads a preview cuts older messages from, the held ones included."""
+    return _shortened(would) + int(would.get("shortened_on_hold") or 0)
+
+
+def shortened_lines(n: int, *, timed: bool = False, held: int = 0) -> list[str]:
+    """The `n` chat threads a change keeps that lose their messages past retention, then
+    the `held` ones that lose them once the hold is released; `timed` says when, where no
+    line of deleted documents says it."""
+    lines: list[str] = []
+    if n:
+        what = "1 thread loses" if n == 1 else f"{n:,} threads lose"
+        when = ", 1 hour after you confirm" if timed else ""
+        lines.append(f"  {what} older messages, from every earlier version too{when}.")
+    if held:
+        what = (
+            "1 thread on legal hold loses" if held == 1 else f"{held:,} threads on legal hold lose"
+        )
+        lines.append(f"  {what} older messages when the hold is released.")
     return lines
 
 
@@ -525,9 +567,8 @@ def follow_preview_lines(
         f"Delete the transcripts Zoom has deleted, for {_line(name)}: Zoom no longer has "
         f"{missing} of {total} transcripts."
     ]
-    found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
     flags = ["--follow-store"]
-    if found:
+    if _found(would):
         lines += would_delete_lines(would)
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
@@ -571,15 +612,11 @@ def preview_lines(
     now = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
     lines = [f"Retention of {_line(name)}: {asked} (now: {now})."]
     would = answer.get("would_delete") or {}
-    found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
-    if found:
-        lines += would_delete_lines(would)
-    elif unknown := int(would.get("unknown_time") or 0):
-        lines.append(f"  {_plural(unknown, 'document')} have no date and are kept.")
+    lines += would_delete_lines(would)
     if answer.get("retention_unreadable"):
         lines.append(UNREADABLE)
     flags = _value_flags(args)
-    if found:
+    if _found(would) or _cuts(would):
         digest = str(would.get("preview_sha256") or "")
         flags += ["--confirm", name, "--preview-sha256", digest]
         expires = f" This preview expires at {_when(would.get('expires_at'))}."
@@ -591,9 +628,15 @@ def preview_lines(
 
 
 def answer_lines(
-    answer: Mapping[str, Any], namespace: str, args: argparse.Namespace, kind: str
+    answer: Mapping[str, Any],
+    namespace: str,
+    args: argparse.Namespace,
+    kind: str,
+    *,
+    shortened: int = 0,
 ) -> list[str]:
-    """What an applied call did."""
+    """What an applied call did; `shortened`, the threads its confirmed preview counted
+    as losing older messages."""
     name = str(answer.get("name") or args.name)
     lines: list[str] = []
     change = answer.get("pending_change") if args.cancel_pending == "" else None
@@ -617,10 +660,9 @@ def answer_lines(
             if change.get("cause") == "store_check"
             else f"Retention change {change_id}"
         )
-        lines.append(
-            f"{lead}: {typed_counts(change.get('by_type'))} "
-            f"will be deleted at {_when(change.get('deletes_at'))}."
-        )
+        when = _when(change.get("deletes_at"))
+        lines.append(f"{lead}: {_change_counts(change, kind)} will be deleted at {when}.")
+        lines += shortened_lines(shortened)
         lines += _stop_line(namespace, name, args, change)
     elif answer.get("changed"):
         clause = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
@@ -639,6 +681,7 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
         namespace = str(agent.namespace)
         body = _body(args)
         kind = ""
+        shortened = 0
         at_terminal = (
             not (args.dry_run or args.preview_sha256 or args.cancel_pending or args.check_store)
             and args.follow_store is not False
@@ -647,10 +690,13 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
         try:
             if at_terminal:
                 preview = await agent.call(SET_RETENTION, {**body, "dry_run": True})
+                if missed := _missed(preview, body):
+                    return _not_applied(missed)
                 kind = await _kind(agent, args.name)
                 would = preview.get("would_delete") or {}
-                found = int(would.get("documents") or 0) + int(would.get("documents_on_hold") or 0)
-                if found:
+                shortened = _shortened(would)
+                # Cutting older messages from threads takes the confirm, as deleting does.
+                if _found(would) or _cuts(would):
                     _say(out, preview_lines(preview, namespace, args, kind)[:-2])
                     with contextlib.redirect_stdout(out):  # input() prompts there
                         prompt = "Type the source's name to confirm: "
@@ -660,9 +706,6 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
                         return EXIT_REFUSED
                     body |= {"confirm": typed, "preview_sha256": would.get("preview_sha256")}
             answer = await agent.call(SET_RETENTION, body)
-        except NotAppliedError as e:
-            print(_not_supported(", ".join(e.fields)), file=sys.stderr)
-            return EXIT_REFUSED
         except NotFound as e:
             if not e.detail.get("code"):  # a server a release behind: no route for the op
                 print(_not_supported(SET_RETENTION), file=sys.stderr)
@@ -672,13 +715,15 @@ async def _retention(args: argparse.Namespace, base_url: str | None) -> int:
         except LoomError as e:
             print("\n".join(refusal_lines(e, namespace, args.name, args)), file=sys.stderr)
             return EXIT_REFUSED
+        if missed := _missed(answer, body):
+            return _not_applied(missed)
         if args.json:
             print(json.dumps(answer, indent=2, default=str))
         kind = kind or await _kind(agent, args.name)
         if args.dry_run:
             _say(out, preview_lines(answer, namespace, args, kind))
         else:
-            _say(out, answer_lines(answer, namespace, args, kind))
+            _say(out, answer_lines(answer, namespace, args, kind, shortened=shortened))
     cli_output.print_notes(answer)
     return EXIT_OK
 
@@ -694,6 +739,29 @@ async def _kind(agent: Any, name: str) -> str:
 
 def _not_supported(what: str) -> str:
     return CLI_TEXT["cli.not_supported"].format(field=what, what="changed")
+
+
+def _not_applied(fields: Sequence[str]) -> int:
+    """Fields of the change that the server answered without: the line both CLIs print for
+    them, and exit 1. The same change sent after the upgrade applies the field and leaves
+    what the server applied as it is, so the line asks for that, whatever the server
+    stored. It names the setting, not the `confirm` that only guards it, as the dashboard
+    does."""
+    named = [f for f in fields if f != "confirm"] or fields
+    print(f"loom sources: {cli_output.not_applied_line(named)}", file=sys.stderr)
+    return EXIT_REFUSED
+
+
+# What a retention body carries beside the settings it changes: the source it names and the
+# guard of a confirmed change.
+_NOT_SETTINGS: Final = frozenset({"name", "confirm", "preview_sha256"})
+
+
+def _missed(answer: Mapping[str, Any], body: Mapping[str, Any]) -> list[str]:
+    """The settings of `body` the answer names in `ignored_args`. The op has no entry in
+    `APPLIED_FIELDS`, so the transport raises `NotAppliedError` for none of them: the
+    command reads the answer itself before it words the change as made."""
+    return cli_output.unapplied(answer, (k for k in body if k not in _NOT_SETTINGS))
 
 
 # ---------------------------------------------------------------- show
@@ -730,7 +798,7 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         cause = str(change.get("cause") or "")
         lines.append(
             f"Pending {_line(change.get('id'))} ({_line(cause)}): "
-            f"{typed_counts(change.get('by_type'))} will be deleted at "
+            f"{_change_counts(change, kind)} will be deleted at "
             f"{_when(change.get('deletes_at'))}."
         )
         if change.get("confirmed_by") is not None:  # an admin's view
@@ -871,9 +939,8 @@ async def _links(args: argparse.Namespace, base_url: str | None) -> int:
                     ),
                     apply=links_command(args.name, args),
                 )
-        except NotAppliedError:
-            print(_LINKS_UNSUPPORTED, file=sys.stderr)
-            return EXIT_USAGE
+        except NotAppliedError as e:
+            return _not_applied(e.fields)
         except LoomError as e:
             if e.code == "BAD_KIND":  # a replica a release behind refuses the update
                 print(_LINKS_UNSUPPORTED, file=sys.stderr)
@@ -922,9 +989,8 @@ async def _optout(args: argparse.Namespace, base_url: str | None) -> int:
             answer: Mapping[str, Any] | int = (
                 await send("") if args.clear else await _optout_confirmed(send, args)
             )
-        except NotAppliedError:
-            print(_OPTOUT_NOT_APPLIED, file=sys.stderr)
-            return EXIT_REFUSED
+        except NotAppliedError as e:
+            return _not_applied(e.fields)
         except LoomError as e:
             message = e.detail.get("message") if isinstance(e.detail, Mapping) else None
             print(f"loom sources: {e.code}: {_line(message or e)}", file=sys.stderr)

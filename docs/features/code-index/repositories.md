@@ -176,7 +176,10 @@ Rules:
   namespace and erases what Loom stores in it, the `code_*` rows and any memories and
   documents, through a resumable erasure saga. Copies an external trace backend holds
   are not erased; an `erasure.request` with scope `namespace` erases them. The mirror is
-  deleted when no other branch uses it.
+  deleted when no other branch uses it. When the namespace delete or the erasure cannot
+  write its governance record once the repository is retired, the call answers 503
+  `BACKEND_UNAVAILABLE` naming the namespace as retired and not erased: a retry finds no
+  repository, and `erasure.request` erases it.
 - An admin of an operator-configured entry (`LOOM_CODE_REPOS_JSON` or `LOOM_CODE_REPO`)
   retires it the same way. The retirement is a removed page row for the namespace in
   `loom.code_repos`, so every replica stops listing, indexing and serving the entry
@@ -294,7 +297,11 @@ What the pass does with the option:
   twice.
 - A file that left the tree, or that the globs no longer select, has its document
   retired, with a `knowledge.delete` audit row. A document another writer holds at such
-  an address is never overwritten or retired.
+  an address is never overwritten or retired. A document under
+  [legal hold](../memory/retention-and-erasure.md#legal-holds) is kept, and its
+  retirement waits on the hold, counted on it; the first pass after the hold is released
+  retires it, at the same commit too. A hold can name the repository's whole document
+  set (`loom holds place --repository <remote>`).
 - The documents follow the repository's id. When an entry's remote changes so that the
   id changes (the repository was renamed, or moved to another owner or host), the next
   pass moves one file at a time: it writes the file at its address under the new id,
@@ -303,7 +310,7 @@ What the pass does with the option:
   holds under any other id. Each retirement leaves a `knowledge.delete` audit row.
   Turning the option off retires them under every id. A document another writer holds
   at a `repo-doc:` address is kept whatever its id, and a document under legal hold is
-  kept until the first pass that compares again after the hold is released. An entry
+  kept until the first pass after the hold is released. An entry
   whose remote names no host, owner and name has no id: the pass writes no document and
   retires every one it wrote, until the remote names an id again.
 - The document under the new id is a new document: at an address that held none it
@@ -343,10 +350,16 @@ What the pass does with the option:
   whose former document is under legal hold counts as a new document, since the held
   one is kept; so does a file whose former document an erasure still waits on, which
   is retired once every file is written, and a file with no former document.
-- At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents. The selected paths
-  past it, in path order, are left out and counted in `documents.left_out`. A file
-  larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, or an empty one, is not a
-  document.
+- At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents, and never more than
+  200,000: the comparison reads the stored documents in pages that each run to the end
+  of the repository's addresses, so its cost grows with the square of their number.
+  While a live server runs a release that reads no bound above 200,000, a setting above
+  it counts as that release's default, 50,000, so both releases select the same files
+  and neither retires what the other wrote. When the servers' versions cannot be read,
+  the pass leaves the documents as they are and the next pass compares again. The
+  selected paths past the bound, in path order, are left out and counted in
+  `documents.left_out`. A file larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`,
+  or an empty one, is not a document.
 - `code.repo.remove` erases the repository's namespace, these documents and the option
   included. An operator-configured entry taken out of the configuration without it gets
   no pass: its namespace keeps the documents with the rest of its index until the

@@ -55,6 +55,8 @@ from server.erasure.store.predicates import (
     PARENT_KEYS_IN,
     PROMOTED_FROM_USER,
     SHARED_VERSION_BEFORE,
+    SPEAKER_EVENT_SQL,
+    SPEAKER_NAMES,
     SUGGESTION_ERASED,
     SUGGESTION_FPS,
     SUGGESTION_PERSON,
@@ -205,16 +207,30 @@ ARGS_SCRUB_KEYS: tuple[str, ...] = (
     "subject",
 )
 _ARGS_SCRUB_IN = ", ".join(f"'{k}'" for k in ARGS_SCRUB_KEYS)
-# One UPDATE: the identity column, the memory_key column (kept '' when it was
-# '' so "no key" stays distinguishable from "a scrubbed key"), and the
-# identifier entries of the args map rewritten in place — the map keeps its
-# keys so `args['_sha256']` and the op-mix classifier (`kind`, `scope`, …)
-# still read; only the values that named the subject's rows are gone.
-EVENTS_SCRUB_MUTATION = (
-    f"UPDATE user_id = '{ERASED}', "
+# What a row pointed at: the memory_key column (kept '' when it was '' so "no key"
+# stays distinguishable from "a scrubbed key"), and the identifier entries of the
+# args map rewritten in place — the map keeps its keys so `args['_sha256']` and the
+# op-mix classifier (`kind`, `scope`, …) still read; only the values that named the
+# subject's rows are gone.
+_EVENT_REFS_SCRUB = (
     f"memory_key = if(memory_key = '', '', '{ERASED}'), "
     f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}), '{ERASED}', v)), args)"
 )
+# One UPDATE: the identity column and what the row pointed at.
+EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
+# The user erasure's: a call answered to the user keeps its caller's `user_id` and
+# `subject`, so erasing one user never rewrites another's identity.
+_USER_EVENTS_SCRUB = (
+    f"UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, "
+    f"'{ERASED}', user_id), {_EVENT_REFS_SCRUB}, "
+    f"subject = if(subject = {{p:String}}, '{ERASED}', subject), "
+    f"audience = if(audience = {{p:String}}, '{ERASED}', audience)"
+)
+
+
+# Both physical streams of the ledger: a request that touched a mirror writes its row to
+# the private one only.
+EVENT_TABLES = ("loom.agent_events", "loom.agent_events_private")
 
 
 async def scrub_events_by_user(
@@ -226,24 +242,80 @@ async def scrub_events_by_user(
     """Replace user_id with '<erased>' on both physical event streams, and the
     `memory_key` column and the identifier entries of `args` that named the
     subject's rows; on an end user's own calls, the `subject` that
-    names them (`user:<user_id>`) too. Preserves aggregate cost rollups;
-    removes the identity and what it pointed at. Then the user's rows of the hourly
-    spend rollup (`_delete_user_spend`), which hold the user_id in their sort key."""
+    names them (`user:<user_id>`) too. A call another caller made and answered to them
+    loses the `audience` that names them and what it pointed at, since what it read was
+    read for them, and keeps its caller's `user_id` and `subject`. Preserves aggregate
+    cost rollups; removes the identity and what it pointed at. Then the user's rows of
+    the hourly spend rollup (`_delete_spend`), which hold the user_id in their sort
+    key."""
     ch = ch or _default_client()
-    where = "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String})"
+    where = (
+        "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
+        "OR audience = {p:String})"
+    )
     total = 0
-    for table in ("loom.agent_events", "loom.agent_events_private"):
+    for table in EVENT_TABLES:
         total += await count_then_mutate(
             table,
             count_where=where,
-            mutation=EVENTS_SCRUB_MUTATION
-            + f", subject = if(subject = {{p:String}}, '{ERASED}', subject)",
+            mutation=_USER_EVENTS_SCRUB,
             mutation_where=where,
             params={"org": org, "uid": user_id, "p": "user:" + user_id},
             final=False,
             ch=ch,
         )
-    return total + await _delete_user_spend(org, user_id, ch)
+    return total + await _delete_spend(ch, _USER_SPEND, {"org": org, "uid": user_id})
+
+
+# A person erasure's ledger rows (`speaker.receipts`): those that name the person by an
+# identifier that is no Loom user id, under `sp` (lower-cased), as the end user, the
+# person a trusted caller acted for or the audience, in the scope's namespaces and their
+# mirrors, and name no other Loom user (`SPEAKER_EVENT_SQL`). The rows stay for cost, as
+# a user's do.
+SPEAKER_EVENTS = f"org = {{org:String}} AND {NS_IN} AND {SPEAKER_EVENT_SQL}"
+# The person's rows of the hourly spend rollup in those namespaces.
+SPEAKER_SPEND = (
+    f"org = {{org:String}} AND {NS_IN} AND scope = 'u'"
+    " AND lowerUTF8(user_id) IN {sp:Array(String)}"
+)
+# Each identity column that names the person, and what the row pointed at. A column that
+# names someone else keeps its value: a matched row names no Loom user, but it may name a
+# bot or the trusted caller.
+_SPEAKER_EVENTS_SCRUB = (
+    f"UPDATE user_id = if(lowerUTF8(user_id) IN {{sp:Array(String)}}, '{ERASED}', user_id), "
+    f"{_EVENT_REFS_SCRUB}, "
+    f"subject = if(lowerUTF8(subject) IN {{sp:Array(String)}}, '{ERASED}', subject), "
+    f"audience = if(has({SPEAKER_NAMES}, lowerUTF8(audience)), '{ERASED}', audience)"
+)
+
+
+async def scrub_speaker_events(
+    org: str,
+    namespaces: Sequence[str],
+    spellings: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """`scrub_events_by_user`'s scrub over the rows `SPEAKER_EVENTS` takes: the `user_id`,
+    `subject` and `audience` that name the person and what each row pointed at, then the
+    person's rows of the hourly spend rollup in `namespaces`. No spelling or no namespace:
+    no statement."""
+    if not spellings or not namespaces:
+        return 0
+    ch = ch or _default_client()
+    params = {"org": org, "ns": list(namespaces), "sp": list(spellings)}
+    total = 0
+    for table in EVENT_TABLES:
+        total += await count_then_mutate(
+            table,
+            count_where=SPEAKER_EVENTS,
+            mutation=_SPEAKER_EVENTS_SCRUB,
+            mutation_where=SPEAKER_EVENTS,
+            params=params,
+            final=False,
+            ch=ch,
+        )
+    return total + await _delete_spend(ch, SPEAKER_SPEND, params)
 
 
 # A named user's rows of the hourly spend rollup.
@@ -271,8 +343,8 @@ async def _wait_refresh(ch: _CHClient, view: str) -> None:
             raise
 
 
-async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
-    """Delete the user's spend rollup rows once every refresh that read the user's events
+async def _delete_spend(ch: _CHClient, where: str, params: dict[str, Any]) -> int:
+    """Delete the spend rollup rows `where` takes once every refresh that read their events
     before the scrub has finished (docs/architecture/cost-budgets.md, "Erasure")."""
     await _wait_refresh(ch, "loom.agent_spend_hourly_refresh")
     # The refresh may have committed on another replica: count with sequential
@@ -280,10 +352,10 @@ async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
     with sequential_reads():
         return await count_then_mutate(
             "loom.agent_spend_hourly",
-            count_where=_USER_SPEND,
+            count_where=where,
             mutation="DELETE",
-            mutation_where=_USER_SPEND,
-            params={"org": org, "uid": user_id},
+            mutation_where=where,
+            params=params,
             final=False,
             ch=ch,
         )

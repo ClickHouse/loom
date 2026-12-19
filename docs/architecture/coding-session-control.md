@@ -651,14 +651,17 @@ deadline:
 - **New.** `session.brief_save` with `if_revision: 0`, empty sections and trigger
   `manual` creates revision 1; the server checks the revision under the brief's claim, so
   two sessions racing one name get one create and one 409. A 409 reads the brief and
-  answers who saved it last and from which repository, or that it is closed. The binding
-  is written only after the create.
+  answers who saved it last and, for a brief saved from one repository, which one (its
+  project when it stores none), or that it is closed. The binding is written only after
+  the create.
 - **Continue.** `session.brief_get` with its sections. A missing name lists `work/` briefs
   once (`session.brief_list`, which an older server answers unfiltered; the plugin filters
   the keys itself) and answers with up to three names within two edits or sharing the
   first four characters. The bound workstream, open, changes nothing. A closed one is
   reopened with `session.brief_close` (`state: "open"`) before the binding. The answer and
-  the brief notice are built before any write.
+  the brief notice are built before any write. The answer for an open workstream names
+  the repository only for a brief saved from one, and the project for one that stores
+  none.
 - **List.** `session.brief_list` with `key_prefixes: ["work/"]`, `state: "open"` and a
   limit of 11, most recently saved first; the answer shows 10, one line each, and says
   more exist when the eleventh came back. A line names the workstream, marked when it is
@@ -1116,8 +1119,10 @@ For a Claude Code or Codex session, `_ingest_off_record.off_view` reads the sess
 offhold file, then the run ledgers through `run.list`: the import's target namespace, and
 the namespace the plugin records to when it differs (`ledger_scope`, resolved once per
 command: `LOOM_NAMESPACE`, `~/.loom/config.json`, the token's `saves_to`, its first
-concrete namespace, else `coding`; under `LOOM_PROJECT_SCOPE=namespace`, `LOOM_PROJECT_NAME`, else each
-session's project namespace). It fails closed: an unreadable record, an offhold file, a
+concrete namespace, else `coding`; under `LOOM_PROJECT_SCOPE=namespace`, `LOOM_PROJECT_NAME`
+as given, else each session's project folder as a namespace name takes it
+(`_ingest_off_record.project_namespace`) and the folder's name as given when it differs,
+where an older plugin recorded). It fails closed: an unreadable record, an offhold file, a
 ledger that cannot be read (an HTTP error, a full page of 200 runs, a value of the wrong
 type), or a ledger off mark with more spans than the record holds skips the session
 whole. Otherwise `kept_turns` keeps what the plugin's `keptTurns` sends: it drops

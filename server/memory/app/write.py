@@ -21,6 +21,7 @@ from server.core.hashing import sha256_value as _content_sha256
 from server.core.nesting import MAX_NESTING, nests_past
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
+from server.identity.app.namespace_autoregister import ownerless_advisory
 from server.identity.app.request_scope import request_scope
 from server.llm import customer
 from server.memory.api.models_common import proposal_next_hint
@@ -205,6 +206,9 @@ async def handle_memory_set(
         # `error`, then re-raised untouched — this is an accounting hook, not error handling.
         count_write(_WRITE_OUTCOME_UNMAPPED)
         raise
+    # A first write that registered the name with no owner says who completes it.
+    if ownerless := ownerless_advisory(input.org, input.namespace):
+        out.advisories = [*out.advisories, ownerless]
     if not out.noop:  # a merge or a dry run stores nothing
         scan_ceiling.flag_write(input.org, input.namespace)
     return out

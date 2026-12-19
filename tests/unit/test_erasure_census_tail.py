@@ -2116,9 +2116,10 @@ async def test_erasure_export_cuts_an_erasure_failure_written_before_the_upgrade
         ]
 
     monkeypatch.setattr(erasure_exports, "export_audit_namespaces", _rows)
-    rows, _n, _more = await handlers._export_audit_log(
+    read, _n, _more = await handlers._export_audit_log(
         "o", "namespace", "ns", limit=10, shown=erasure_exports._EVERY
     )
+    _events, rows = await handlers._as_the_caller_reads("o", [], read)
     assert json.loads(str(rows[0]["subject"]))["error"] == "memory.tombstone: ValueError"
     assert rows[1]["subject"] == json.dumps(other)  # another event as stored
 
@@ -2286,7 +2287,7 @@ def _purge_world(monkeypatch, *, stamped: dict[str, int]) -> tuple[list[Any], li
         return sum(stamped.values())
 
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
-    monkeypatch.setattr("server.erasure.app.saga_steps._mirrors_of", no_mirrors)
+    monkeypatch.setattr("server.erasure.app.saga_steps.mirrors_of", no_mirrors)
     monkeypatch.setattr(stamped_rows, "count_stamped", count)
     monkeypatch.setattr(stamped_rows, "delete_stamped", delete)
     monkeypatch.setattr(erasure_health, "integrity_counts", _zero_gauges)

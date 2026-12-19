@@ -20,16 +20,17 @@ import uuid
 from contextvars import ContextVar
 from typing import Any
 
-from server.auth import tenancy
 from server.auth.authz import acts_in_other_orgs
 from server.auth.context import caller_org
-from server.code.app.common import plane_org_for
 from server.core.listed_names import shown_name
 from server.core.naming import present, slugify
 from server.core.ttl_cache import TtlCache
-from server.identity.app.caller_home import default_and_readable, home_subject
+from server.identity.app.caller_home import (
+    answers_here,
+    default_and_readable,
+    home_subject,
+)
 from server.operations.base import Operation, Role
-from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import row_takes
 from server.transport.arg_check import names_an_org
@@ -157,32 +158,25 @@ def _resolve_client_name(payload: Any, session: CallerSession) -> str | None:
 _DEFAULT_NOTE: ContextVar[str] = ContextVar("loom_default_namespace_note", default="")
 
 
-def fills_caller_org(op: Operation, auth: Any) -> bool:
+def fills_caller_org(op: Operation) -> bool:
     """Whether a call of `op` naming no org has one filled in (`filled_org`): every op that
-    takes an org but code.* and a tracker op whose org is optional, which act in their
-    plane's org, as over HTTP. A tracker op is filled where its org is required and on a
-    token's call where no tracker or code org is set (`plane_org_for`), as an org-wide
-    token has no org of its own for the gate. Unlike HTTP, a `*` token's call is filled
-    too: the sign-up org is the one whose namespace and agent the connection already
-    fills and its instructions name, and a refusal would answer VALIDATION_FAILED for a
-    field the tool listing hides."""
-    org = op.input_model.model_fields.get("org")
-    if org is None or op.name.startswith("code."):
-        return False
-    if not ar.is_plane_op(op.name):
-        return True
-    return org.is_required() or (auth is not None and not plane_org_for(op.name))
+    takes an org but code.*, which acts in the code plane's org (`plane_org_for`), as over
+    HTTP. A tracker op is filled as any other is: a tracker namespace belongs to one org,
+    the caller's. Unlike HTTP, a `*` token's call is filled too: the sign-up org is the
+    one whose namespace and agent the connection already fills and its instructions
+    name, and a refusal would answer VALIDATION_FAILED for a field the tool listing
+    hides."""
+    return "org" in op.input_model.model_fields and not op.name.startswith("code.")
 
 
 def filled_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
     """The org the defaults fill into a call of `op` naming none, where `fills_caller_org`
     and no other key of `arguments` names an org (`arg_check.names_an_org`): the caller's,
-    or with no token the plane's where one is set (tracker sources live in the tracker
-    org). None leaves the org to the op gate, or, where it is required, to validation, as
-    over HTTP."""
-    if not fills_caller_org(op, auth) or names_an_org(op.input_model, arguments):
+    with no token the install's (`caller_org`). None leaves the org to the op gate, or,
+    where it is required, to validation, as over HTTP."""
+    if not fills_caller_org(op) or names_an_org(op.input_model, arguments):
         return None
-    return (auth is None and plane_org_for(op.name)) or caller_org(auth) or None
+    return caller_org(auth) or None
 
 
 def acting_org(op: Operation, arguments: dict[str, Any], auth: Any) -> str | None:
@@ -231,18 +225,9 @@ async def _caller_defaults(
     org = caller_org(auth)
     if org is None:
         return None
-    # A platform admin or org-wide token places no org: where the cell does not hold its
-    # own org, the cell check refuses it there (WRONG_CELL, or a 503), so it has no default
-    # here and the gate authorizes the org each call acts in. A cell that records new orgs
-    # (`tenancy.records_new_orgs`) records the org instead, at its defaults read as at its
-    # first call; one that cannot read the org's row answers 503.
-    here = (
-        auth is None
-        or tenancy.scoped_to(auth, org)
-        or await tenancy.records_new_orgs()
-        or await tenancy.is_held(org, unread_raises=True)
-    )
     on_assistant = assistant_call() if assistant is None else assistant
+    # The cell check MCP and `GET /v1/me/default-namespace` share.
+    here = await answers_here(auth, org)
     namespace, readable = (
         await default_and_readable(auth, org, assistant=on_assistant) if here else ("", [])
     )

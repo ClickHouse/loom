@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_var
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_suggestions import MemorySuggestionsInput, MemorySuggestionsOutput
@@ -236,6 +237,27 @@ async def test_changed_end_counts_hidden(world: World) -> None:
     # A deleted end reads as absent and is hidden the same way.
     world.rows = [stored(a, b, 0)]
     del world.heads["m-2"]
+    out = await page()
+    assert (out.suggestions, out.hidden) == ([], 1)
+
+
+async def test_a_decision_retired_behind_its_successor_stays_listed(world: World) -> None:
+    # A `supersedes` accept that failed after the older decision left behind the new one:
+    # the suggestion stays listed, so the same accept can be sent again. Behind any other
+    # decision the older end changed, and the suggestion is hidden.
+    new = head("m-1", "decision:1111111111111111", memory_type="decision")
+    old = head(
+        "m-2",
+        "decision:2222222222222222",
+        memory_type="decision",
+        status="superseded",
+        superseded_by="m-1",
+    )
+    world.add(new, old)
+    world.rows = [stored(new, old, 0, relation="supersedes")]
+    out = await page()
+    assert [(s.relation, s.target_key) for s in out.suggestions] == [("supersedes", old.memory_key)]
+    world.add(old.model_copy(update={"superseded_by": "m-9"}))
     out = await page()
     assert (out.suggestions, out.hidden) == ([], 1)
 
@@ -533,6 +555,35 @@ async def test_count_only_excludes_held_for_a_member(
     assert world.reads[0][1]["include_held"] is True
 
 
+@pytest.mark.parametrize("ask", [{}, {"count_only": True}])
+async def test_a_fresh_read_is_sequential(
+    world: World, monkeypatch: pytest.MonkeyPatch, ask: dict[str, Any]
+) -> None:
+    """Fails when `fresh` leaves the page or the count read plain, or a plain call reads
+    sequentially: the dashboard's read after its own decision could come from a replica
+    that has not seen it, and every other read would pay the Keeper round-trip."""
+    seen: list[bool] = []
+
+    def watched(name: str) -> None:
+        read = getattr(store, name)
+
+        async def run(*args: Any, **kw: Any) -> Any:
+            seen.append(sequential_reads_var.get())
+            return await read(*args, **kw)
+
+        monkeypatch.setattr(store, name, run)
+
+    for name in ("pending_page", "pending_count"):
+        watched(name)
+    a, b = head("m-1", "auth/login"), head("m-2", "auth/tokens")
+    world.add(a, b)
+    world.rows = [stored(a, b, 0)]
+    for fresh in (False, True):
+        seen.clear()
+        await page(**ask, fresh=fresh)
+        assert seen and set(seen) == {fresh}
+
+
 async def test_mine_without_sign_in_reads_all(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -557,3 +608,17 @@ async def test_pending_for_keys_drops_what_the_caller_may_not_see(
     narrowed(monkeypatch, "ana")
     shown = await link_suggestions.pending_for_keys(ORG, NS, ["auth/login"])
     assert [s.target_key for s in shown] == ["auth/session"]
+
+
+@pytest.mark.parametrize("ask", [{}, {"count_only": True}, {"memory_keys": ["nowhere"]}])
+async def test_every_answer_says_why_suggestions_are_paused(
+    world: World, monkeypatch: pytest.MonkeyPatch, ask: dict[str, Any]
+) -> None:
+    """Fails when an answer, the count alone or a key nobody reads included, leaves out why
+    the pass makes no suggestions."""
+
+    async def paused(org: str, namespace: str) -> str | None:
+        return "cost_cap"
+
+    monkeypatch.setattr(link_suggestions, "paused_reason", paused)
+    assert (await page(**ask)).paused_reason == "cost_cap"

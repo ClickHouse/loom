@@ -405,13 +405,16 @@ def _same_text(row: Mapping[str, Any]) -> list[str]:
 def _copied(row: Mapping[str, Any]) -> list[str]:
     """The line for where a copy rule's run copied the proposal's text from: the
     namespace, then the rule and its revision, which the server answers as
-    `<rule_id>@<revision>`. No line unless the answer names both."""
+    `<rule_id>@<revision>`. The server names the rule without the namespace to a caller
+    who does not read it, and no line for an answer that names no rule."""
     rule = str(row.get("copy_rule") or "")
     at = rule.rfind("@")
-    if not row.get("copied_from") or at < 1:
+    if at < 1:
         return []
-    source = f"{_line(row['copied_from'])} by copy rule {_line(rule[:at])}"
-    return [f"  copied from     {source}, revision {_line(rule[at + 1 :])}"]
+    by = f"copy rule {_line(rule[:at])}, revision {_line(rule[at + 1 :])}"
+    if not row.get("copied_from"):
+        return [f"  copied by       {by}; source withheld"]
+    return [f"  copied from     {_line(row['copied_from'])} by {by}"]
 
 
 def _said(row: Mapping[str, Any]) -> list[str]:

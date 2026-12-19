@@ -86,9 +86,9 @@ Test the step's statement shape with a stub client, as `tests/unit/test_erasure_
 
 ## 4. Classify any mutation
 
-An `ALTER TABLE loom.<t> UPDATE|DELETE` is a ClickHouse mutation: it rewrites parts asynchronously and is not transactional. `tests/unit/test_clickhouse_mutation_inventory.py` counts every visible one under `server/` against `_EXPECTED_MUTATIONS`. A new one fails until you add it there with a comment saying why.
+An `ALTER TABLE loom.<t> UPDATE|DELETE` is a ClickHouse mutation: it rewrites parts asynchronously and is not transactional. `tests/unit/test_clickhouse_mutation_inventory.py` counts every visible one under `server/` against `_EXPECTED_MUTATIONS`. A new one fails until you add it there with a comment saying why. A ClickHouse lightweight `UPDATE … SET` is counted the same way against `_EXPECTED_LIGHTWEIGHT_UPDATES`; none goes on a governance or sync path.
 
-Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lightweight `DELETE FROM`. A table that carries a projection takes no lightweight delete: the same test fails on a `DELETE FROM` that names one, in the statement or through a constant of its module, because ClickHouse 26.4 keeps the masked rows in the projection ([rows that hold facts](../architecture/memory-architecture.md#rows-that-hold-facts)); delete from it with `ALTER TABLE … DELETE`. Never use a mutation as a claim or lock a request waits on; the task inbox claims through a `KeeperMap` lease table instead.
+Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lightweight `DELETE FROM`. A table that carries a projection takes no lightweight delete: the same test fails on a `DELETE FROM` that names one, in the statement or through a constant of its module, because a lightweight delete only masks rows, and a part masked before an upgrade can keep them in its projection ([rows that hold facts](../architecture/memory-architecture.md#rows-that-hold-facts)); delete from it with `ALTER TABLE … DELETE`. Never use a mutation as a claim or lock a request waits on; the task inbox claims through a `KeeperMap` lease table instead.
 
 ## Checklist
 

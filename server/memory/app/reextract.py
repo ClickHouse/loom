@@ -20,8 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-import httpx
-
+from server.clients._http import new_client
 from server.core.http_redirects import REDIRECTS, drop_location
 
 # What the report says of a call answered with a redirect, after its status.
@@ -215,7 +214,7 @@ async def replay(
     if client is not None:
         await asyncio.gather(*(one(client, s) for s in sessions))
     else:
-        async with httpx.AsyncClient(event_hooks={"response": [drop_location]}) as cl:
+        async with new_client(event_hooks={"response": [drop_location]}) as cl:
             await asyncio.gather(*(one(cl, s) for s in sessions))
     return rep
 

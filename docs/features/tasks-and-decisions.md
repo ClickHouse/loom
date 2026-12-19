@@ -433,7 +433,9 @@ superseded in the record plane and does not keep the record.
 rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
 (what the decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind
 and status, and answers a decision's record as `seed_decision`. A question's panel and **Edit and confirm** on the
-dashboard, `loom review correct` and `loom memory chain` read it.
+dashboard, `loom review correct` and `loom memory chain` read it. Read a decision's chain before changing or reviving
+it: `loom memory chain <key> --impact` prints what rests on it, and without the flag why it holds, one sentence per
+link ([a worked example](../use-cases/development-knowledge.md#5-read-why)).
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).
@@ -525,6 +527,41 @@ In the dashboard, a decision's memory drawer reads `memory.backlinks` when it op
 it under **Documents resting on this (n)**, each opening on the Documents page, with `and n more` past the 20 it lists and a
 `+` on the count at 1,000. **Copy key** copies `<namespace>/decision:<hex>`, the form a document's `decisions:`
 frontmatter takes for a decision in any namespace ([naming the decisions](living-documents.md#naming-the-decisions)).
+
+### Setting a decision aside
+
+A decision the team stops pursuing while it may still be right is set aside: superseding names the decision that
+replaces it, and setting aside names a reason and no successor. An approach is recorded as a decision, `proposed`
+while it is tried and `decided` once it is adopted, and an option never tried stays in its `alternatives`. When the
+team drops an approach that still worked, `memory.set_aside` keeps why:
+
+```python
+dropped = await agent.decision.record(
+    category="ingestion",
+    scenario="Event ingestion",
+    outcome="ingest events through a streaming queue",
+    reasoning="it keeps up with peak load",
+    stage="proposed",
+)
+await agent.call(
+    "memory.set_aside",
+    memory_key=dropped["memory_key"],
+    reason="constraint",
+    note="infra budget cut",
+)
+```
+
+The decision is served as `(set aside: a constraint, "infra budget cut", 15 Dec)`, never as refuted, and reads carry
+the set-aside in `kind_state` beside its `stage`. When the budget returns, `memory.set_aside` with `restore: true`
+brings it back. A decision dropped because something it rested on changed is set aside with the reason `premise`
+and that row's key as its note, which is what the dashboard's **Set this aside too** writes under an upstream note
+([a worked example](../use-cases/development-knowledge.md#4-settle-the-note)).
+
+A set-aside decision stays findable and ranks below current rows of equal relevance. `memory.for_file` prints it on
+one capped line and never marks it `binding`, and the session primer leaves it out
+([labels](../concepts/memory.md#labels)). Every row resting on it through `depends_on` or `derived_from` gets a
+`set_aside` upstream note. The reasons, who may set a row aside and what its note may hold are in
+[set aside, not refuted](../concepts/memory.md#set-aside-not-refuted).
 
 ### How a decision was answered
 
@@ -951,26 +988,27 @@ An experiment's `tests` names each hypothesis once with its outcome: `supports` 
 `refutes` write that link, and `inconclusive` writes a `tests` link, which assesses
 nothing. Each tested key the caller cannot read, or with no live row, is listed in
 `tests_missing` with no link; the record keeps the whole list as sent. A changed outcome
-removes the experiment's other evidence link to that hypothesis in the same insert, and a
-hypothesis the call leaves out keeps its links. An outcome recorded again with the same
-result writes nothing; a `done` experiment recorded again with a new `result` or
-`evidence_refs` ran again, so each outcome it names is a new assessment, dated now. Each
-link the record writes names in its `evidence`, beside `experiment.record`, the record's
-`assessment_id` after `assessed:`. The server sets that opaque id and keeps it while the
-writer's `result` and `evidence_refs` stay the same, so a link holds no text of the result.
-While they stay the same, whether an outcome is new is read from the record holding the id
-its link names, whichever writer or key wrote it: another writer's record of the same
-result, or one at the key `memory.move` gave the experiment, writes nothing, and the same
-call sent again after its links failed to land still writes them. A link whose record was
-erased or lies outside the caller's read scope is written again, so the answer tells
-nothing of a record the caller cannot read.
-`memory.record.write` under the `experiment` schema refuses `assessment_id`. A
-`planned` experiment takes only `inconclusive`, and is refused over a live `supports`,
-`validates` or `refutes` link of its own (422 `planned_has_outcome`): remove that link
-first with `memory.link(tombstone=true)`, or record the experiment `done`. `memory.link`
-refuses the same outcome links from an experiment whose rows the caller can read are all
-`planned`; a link from one it cannot read is written and assesses nothing until the
-experiment is done.
+removes the experiment's other evidence link to that hypothesis in the same insert, every
+author's row of it, and a hypothesis the call leaves out keeps its links. An outcome
+recorded again with the same result writes nothing; a `done` experiment recorded again
+with a new `result` or `evidence_refs` ran again, so each outcome it names is a new
+assessment, dated now. Each link the record writes names in its `evidence`, beside
+`experiment.record`, the record's `assessment_id` after `assessed:`. The server sets that
+opaque id and keeps it while the writer's `result` and `evidence_refs` stay the same, so
+a link holds no text of the result. While they stay the same, whether an outcome is new
+is read from the record holding the id its link names, whichever writer or key wrote it:
+another writer's record of the same result, or one at the key `memory.move` gave the
+experiment, writes nothing, and the same call sent again after its links failed to land
+still writes them. A link whose record was erased or lies outside the caller's read scope
+is written again, so the answer tells nothing of a record the caller cannot read.
+`memory.record.write` under the `experiment` schema refuses `assessment_id`. A `planned`
+experiment takes only `inconclusive`, and is refused over a live `supports`, `validates`
+or `refutes` link of its own (422 `planned_has_outcome`): remove that link first with
+`memory.link(tombstone=true)`, which removes the caller's row of it while `other_authors`
+counts the authors whose rows still hold it, or record the experiment `done`.
+`memory.link` refuses the same outcome links from an experiment whose rows the caller can
+read are all `planned`; a link from one it cannot read is written and assesses nothing
+until the experiment is done.
 
 A row that rests on a hypothesis through `depends_on` or `derived_from` hears when the
 hypothesis is refuted: `upstream_changes` lists a `refuted` change whose `cause` names the
@@ -978,8 +1016,12 @@ experiment's key, or `writer` for a status its writer stated. A row resting on a
 requirement, hypothesis, experiment or decision that was set aside lists a `set_aside`
 change with the reason and note. Setting the resting row aside settles its notes, unless it
 is already set aside or refuted, and its own dependents then hear of it, one link at a time.
-A resting hypothesis's own refutation settles its notes too
+A resting hypothesis's own refutation settles its notes too. A row set aside with reason
+`premise` and the upstream's key as its note lists a `reinstated` change once that upstream
+is no longer refuted or set aside
 ([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
+[Development knowledge](../use-cases/development-knowledge.md) follows a refuted hypothesis from its record to the
+settled note on a decision that rested on it.
 
 ### Extract decisions from a document
 
@@ -1046,7 +1088,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   cases) is read with it. The default keeps a dense design document's reply, about as many tokens as the window, inside
   the read's output cap (`decision_extract` in `LOOM_LLM_MAX_TOKENS_OVERRIDES`); a reply cut at the cap loses its
   window, and the dropped line says to lower `--window-chars` (the sync reads the setting) or raise the cap. A document
-  chunked under another embedding model has no chunks: the command says to run `loom rechunk` first and writes nothing.
+  chunked under another embedding model has no chunks: the command says to run `loom rechunk` first, or to ingest an
+  uploaded file's original again, since `loom rechunk` skips it, and writes nothing.
   A `--source-uri` with no live document exits 1 and writes nothing. The prompt lists the category and scenario of up to
   `LOOM_MEMORY_DECISION_EXTRACT_KNOWN_MAX` (default 30) decisions the extractor already holds for the document and asks
   the model to reuse them for a decision the text still records, so a re-run reads the same keys; the old outcome is not

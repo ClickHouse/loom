@@ -23,6 +23,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
 )
 from server.knowledge.app import connected_accounts as accounts
+from server.knowledge.app import source_draw, source_gates
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.connected_accounts import KINDS
@@ -108,6 +109,8 @@ async def _add(
             "not every process enforces connected-source ownership yet; retry after the rollout",
             retry_after_s=30,
         )
+    if not input.dry_run:
+        await source_gates.require_fleet(source_gates.gate_of(kind, items, {}, config))
     org, owner = await accounts.own_subject(current_auth())
     if org != input.org:
         raise accounts.unavailable()
@@ -134,9 +137,11 @@ async def _add(
         )
     deadline = time.monotonic() + settings.knowledge_source_probe_timeout_s
     access = await accounts.checked_for(source, deadline=deadline, pending=True)
-    items = domain.unique_items(await source_ops._resolved(kind, items, access))
-    source_ops._require_count(kind, items, sent)
-    probe, items = await source_ops._probe_items(kind, items, config, access)
+    # The probes draw from the connection's budget, which the source's turns share.
+    with source_draw.live_scope(source):
+        items = domain.unique_items(await source_ops._resolved(kind, items, access))
+        source_ops._require_count(kind, items, sent)
+        probe, items = await source_ops._probe_items(kind, items, config, access)
     source = dataclasses.replace(source, items=items)
     await access.check()
     out = KnowledgeSourceAddOutput(

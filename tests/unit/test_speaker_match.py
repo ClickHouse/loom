@@ -70,6 +70,11 @@ def test_a_slack_member_id_matches_in_a_chat_and_not_in_a_meeting() -> None:
     assert _match(person, chat, text).basis == "slack_id"
     meeting, text = _map([("ana", "", "U0123ABC")], [("ana", 0, "hi")])
     assert _match(person, meeting, text).basis == ""
+    # An issue thread is a chat whose store ids are its tracker's: an id equal to the
+    # person's Slack id is not theirs.
+    issue = dataclasses.replace(chat, item_type="issue_thread")
+    found = _match(person, issue, text)
+    assert (found.basis, found.turn_ids, found.participants) == ("", (), ())
 
 
 def test_a_name_another_persons_email_holds_is_not_matched() -> None:
@@ -393,3 +398,30 @@ def test_an_entry_reaches_the_namespaces_of_its_decision_reach() -> None:
     with pytest.raises(ValueError):
         dataclasses.replace(_entry({}), decision_reach=None).reaches("eng")
     assert dataclasses.replace(_entry({}), decision_reach=("*",)).reaches("sales")
+
+
+def test_receipt_spellings_are_the_persons_values_lower_cased() -> None:
+    """Of the values receipts and ledger rows name people by, the person's: an unmapped
+    id by its chat member id or address, any other value by its address, a `user:`
+    audience entry's included. Each as the erasure predicates bind it."""
+    person = sm.HashedPerson(
+        "acme",
+        frozenset({ph.person_hash("acme", "email", "ana@acme.com")}),
+        frozenset({ph.person_hash("acme", "slack_id", "U0ACME42")}),
+        frozenset(),
+    )
+    values = [
+        "unmapped:U0ACME42",
+        "user:unmapped:u0acme42",
+        "unmapped:ana@acme.com",
+        "Ana@Acme.com",
+        "user:ANA@acme.com",
+        "unmapped:U0OTHER",
+        "ben@acme.com",
+        "U0ACME42",  # no prefix and no address: never a receipt's spelling of the person
+        "user:",
+        "unmapped:",
+    ]
+    unmapped, addresses = sm.receipt_spellings(person, values)
+    assert unmapped == {"unmapped:u0acme42", "unmapped:ana@acme.com"}
+    assert addresses == {"ana@acme.com"}

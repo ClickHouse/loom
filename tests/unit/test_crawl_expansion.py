@@ -19,7 +19,7 @@ from server.settings import settings
 from tests.unit.test_google_workspace import _http
 from tests.unit.test_google_workspace import account as account
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("draw_scope")]
 _NATIVE_SCIM_READ = scim.any_deactivated
 
 

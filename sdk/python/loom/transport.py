@@ -268,18 +268,25 @@ _CONNECTION_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeou
 # The server answered but the response broke off: it may have acted.
 _CUT_OFF_ERRORS = (httpx.ReadError, httpx.RemoteProtocolError, httpx.DecodingError)
 # Sent, or partly sent, and maybe run (timed out, cut off, broken off): resent only when
-# the timeout policy says so (by default, only for an op whose Idempotency-Key the server
-# dedups on: idempotent and not read-only, so a timed-out `memory.ask` is not run twice).
+# the timeout policy says so (by default, only for an idempotent op that is not read-only,
+# so a timed-out `memory.ask` is not run twice).
 _MAY_HAVE_RUN = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.WriteError, *_CUT_OFF_ERRORS)
-# A retried status re-runs the op: only an idempotent op's Idempotency-Key is
-# deduplicated, so any other op is retried only on an answer that proves the
-# handler never ran — a 408 (the request never fully arrived) or a refusal
-# the server makes before dispatch.
+# A retried status may re-run the op, so an op that is not idempotent is retried only on
+# an answer that proves the handler never ran: a 408 (the request never fully arrived), a
+# refusal the server makes before dispatch, or the refusal of a keyed call whose
+# idempotency store did not answer, resent with the same key.
 _NEVER_RAN_CODES = frozenset({"AUTH_UNAVAILABLE"})
 
 
-def _never_ran(status: int, code: str) -> bool:
-    return status == 408 or code in _NEVER_RAN_CODES
+def _never_ran(err: LoomError) -> bool:
+    return (
+        err.status == 408
+        or err.code in _NEVER_RAN_CODES
+        or (
+            err.code == "BACKEND_UNAVAILABLE"
+            and err.detail.get("reason") == "idempotency_unavailable"
+        )
+    )
 
 
 # The statuses an HTTP library answers with a second request, to the address the first
@@ -318,7 +325,7 @@ def _mark_maybe_applied(err: LoomError, *, idempotent: bool) -> None:
     a write the call made (as the server's own rule says), unless its code proves the
     handler never ran: not retryable, whatever its status alone would say."""
     named = isinstance(err.detail.get("retryable"), bool)
-    if idempotent or named or err.status < 500 or _never_ran(err.status, err.code):
+    if idempotent or named or err.status < 500 or _never_ran(err):
         return
     _set_sdk_class(err, err.category, False)
 
@@ -987,9 +994,9 @@ class Transport:
                 server, starting with one `/`.
             payload: JSON request body.
             idempotency_key: Sent as the Idempotency-Key header; when omitted,
-                a UUID is generated for an op the server replays (any but a
-                read-only one). Printable ASCII text with no space at either
-                end.
+                a UUID is generated for any op but a read-only one (the server
+                ignores it on an op of kind `no replay`). Printable ASCII text
+                with no space at either end.
             timeout_s: Per-call override of the Transport's timeout. With
                 neither set, an op that declares a longer timeout
                 (`OpSpec.client_timeout_s`) waits that long for its answer;
@@ -1147,7 +1154,9 @@ class Transport:
         request_kwargs = self._timeout_kwargs(op_path, timeout_s)
         request_id = headers.get("X-Request-Id", "")
         idempotent = _op_is_idempotent(op_path)
-        deduplicated = idempotent and _replayed(op_path)
+        # Keyed and idempotent: the server answers a resend with its first answer, or runs an
+        # op of kind `idempotent, no replay` again.
+        resendable = idempotent and _replayed(op_path)
         slept_s = 0.0
         attempt = 0
         while True:
@@ -1196,7 +1205,7 @@ class Transport:
                     policy,
                     attempt,
                     slept_s,
-                    allowed=policy.retries_timeout(idempotent=deduplicated),
+                    allowed=policy.retries_timeout(idempotent=resendable),
                     why=f"no complete response ({type(e).__name__})",
                     request_id=request_id,
                     error=lost,
@@ -1216,7 +1225,7 @@ class Transport:
                     # Only the server's `configuration` class stops a resend; `retryable: false`
                     # alone does not (an INTERNAL_ERROR on an idempotent op is worth one).
                     and err.detail.get("category") != "configuration"
-                    and (idempotent or _never_ran(resp.status_code, err.code))
+                    and (idempotent or _never_ran(err))
                 )
                 delay = self._retry_delay(
                     op_path,
@@ -1404,18 +1413,22 @@ def _require_coverage(
     op_path: str, payload: Mapping[str, Any], body: Mapping[str, Any], request_id: str
 ) -> None:
     """Raise `PastTimeNotAnswered` when the request asked the op for another time and
-    the answer has no coverage block: a server that did not read the time field served
-    today's state. An op whose answer never carries the block is not checked."""
+    the answer has no past-time coverage block, one whose `clock` is set: a server that
+    did not read the time field served today's state. Some ops answer a present-time
+    block on every request, so the block alone proves nothing. An op whose answer never
+    carries the block is not checked."""
     from loom.ops import PAST_TIME_OPS  # generated; imported lazily to keep import time low
 
     fields, block = PAST_TIME_OPS.get(op_path.rsplit("/", 1)[-1], ((), ""))
     sent = tuple(f for f in fields if payload.get(f) is not None)
-    if not sent or body.get(block) is not None:
+    answered = body.get(block)
+    if not sent or (isinstance(answered, Mapping) and answered.get("clock") is not None):
         return
     err = PastTimeNotAnswered(
-        f"{op_path} was sent {', '.join(sent)} and its answer carries no {block}: the "
-        "server that answered did not read the time field and served today's state. "
-        "Send the request again; during a rolling upgrade an older build answers this way.",
+        f"{op_path} was sent {', '.join(sent)} and its answer carries no {block} for that "
+        "time: the server that answered did not read the time field and served today's "
+        "state. Send the request again; during a rolling upgrade an older build answers "
+        "this way.",
         sent,
     )
     err.request_id = request_id
@@ -1423,8 +1436,9 @@ def _require_coverage(
 
 
 def _replayed(op_path: str) -> bool:
-    """Whether the server keeps a replay of the op behind `/v1/<op>`: any but
-    a read-only one (an op this SDK does not know included)."""
+    """Whether this SDK keys a call of the op behind `/v1/<op>`: any but a read-only one
+    (an op this SDK does not know included). The server keeps no answer of an op of kind
+    `no replay` and ignores its key."""
     from loom.ops import spec  # generated; imported lazily to keep import time low
 
     s = spec(op_path.rsplit("/", 1)[-1])

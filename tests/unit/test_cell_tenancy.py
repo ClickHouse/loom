@@ -750,7 +750,7 @@ def test_an_sso_adopt_naming_no_org_checks_each_org_of_its_plan(
     for row in rows:
         row["created_at"] = "2026-01-01 00:00:00"
     monkeypatch.setattr(sso_links, "unlinked_in_domain", AsyncMock(return_value=rows))
-    monkeypatch.setattr(sso_links, "reached_by_sso", AsyncMock(return_value=set()))
+    monkeypatch.setattr(sso_links, "reached_by_sso", AsyncMock(return_value={}))
     adopted = AsyncMock(return_value=2)
     monkeypatch.setattr(account_admin, "adopt", adopted)
     admin = _auth("ops", Role.PLATFORM_ADMIN)
@@ -924,12 +924,13 @@ _EVERY_ORG_READS: dict[str, tuple[str, Any]] = {
 }
 # The reads above that read the orgs of their window before their own statements.
 _ORGS_READ_FIRST = sorted(set(_EVERY_ORG_READS) - {"admin_audit_summary"})
-# The listings that read every org and take no input model: the case of
-# `test_admin_listings_keep_to_admitted_orgs.py` that lists each with an org refusing the
-# admin.
+# The listings outside `_EVERY_ORG_READS` that read every org, or each org their body
+# names: the case of `test_admin_listings_keep_to_admitted_orgs.py` that lists each with
+# an org refusing the admin.
 _EVERY_ORG_LISTINGS = {
     "bots_list": "test_the_bot_listing_keeps_to_the_orgs_that_admit_the_caller",
     "revocations": "test_the_revocations_leave_out_the_rows_that_name_a_refusing_org",
+    "admin_tenant_quota_list": "test_the_quota_listing_leaves_out_an_org_that_refuses_the_caller",
 }
 
 
@@ -1414,6 +1415,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/settings.history POST": "the cell's settings",
     "/v1/admin/settings.list POST": "the cell's settings",
     "/v1/admin/settings.set POST": "the cell's settings",
+    "/v1/admin/tenant_quota.list POST": "every org",
     "/v1/admin/tenant_quota.set POST": "named",
     "/v1/admin/tenant_inflight.set POST": "named",
     "/v1/admin/sso.adopt POST": "named",
@@ -1444,6 +1446,9 @@ ROUTES: dict[str, str] = {
     "/v1/me/personal_tokens.create POST": "token",
     "/v1/me/service_accounts.revoke POST": "token",
     "/v1/me/set-default-namespace POST": "token",
+    # For a `*` or org-less token it reads the caller's org only where this cell holds it
+    # (`caller_home.answers_here`), as MCP's defaults do.
+    "/v1/me/default-namespace GET": "token",
     "/v1/me/sharing-summary GET": "token",
     "/v1/operations GET": "the op catalogue",
     "/v1/task/watch GET": "named",
@@ -1771,6 +1776,7 @@ def test_a_request_event_for_an_org_the_cell_does_not_hold_names_no_tenant(
     from datetime import UTC, datetime
 
     from server.observability import events
+    from server.observability.cost_accumulator import ModelCost
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", {"held"})
@@ -1791,6 +1797,13 @@ def test_a_request_event_for_an_org_the_cell_does_not_hold_names_no_tenant(
             memory_key="k",
             args={"memory_key": "k"},
             kind=kind,
+            prompt_id="p-1",
+            tool_call_id="t-1",
+            bot="bot-a",
+            audience="user:u",
+            upstream_cost_usd=0.5,
+            unpriced_calls=1,
+            cost_by_model=[ModelCost("gpt-4o-mini", "llm", 1, 10, 0, 0, 5, 0.5, 1)],
         )
 
     other = events.for_this_cell(_event("beta"))
@@ -1803,6 +1816,10 @@ def test_a_request_event_for_an_org_the_cell_does_not_hold_names_no_tenant(
     )
     assert other.memory_key == "" and other.args == {}
     assert other.subject == "" and other.consumer == ""
+    # The turn names the tenant's conversation and principals; the spend is the op's.
+    assert (other.prompt_id, other.tool_call_id, other.bot, other.audience) == ("", "", "", "")
+    assert [e.model for e in other.cost_by_model] == ["gpt-4o-mini"]
+    assert (other.upstream_cost_usd, other.unpriced_calls) == (0.5, 1)
     assert (other.operation, other.error_code, other.latency_ms) == ("memory.set", "WRONG_CELL", 3)
     assert events.for_this_cell(_event("held")).org == "held"
     # A worker's pass runs on the cell's own stores: its rows keep their org.
@@ -2425,32 +2442,26 @@ def test_the_mcp_pre_check_of_a_sign_up_org_configured_here_is_a_503(
     assert rows == [(raised.value.code, "sign-up", True)]
 
 
-@pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])
-def test_the_mcp_pre_check_checks_the_org_a_tracker_call_acts_in(
-    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, token_org: str
+def test_the_mcp_pre_check_checks_the_caller_org_a_tracker_call_acts_in(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A tracker call naming no org acts in the tracker org, as over HTTP
-    (`gates.org_for_op`): no default fills in the caller's, so the caller's org, placed in
-    another cell, is not checked for it. A call naming the caller's org is."""
-    monkeypatch.setattr(settings, "tracker_org", "held")
+    """A tracker call naming no org acts in the caller's org, as any other op does
+    (`mcp_identity.filled_org`), so that org, placed in another cell, is checked for it."""
     rows = _pre_check_rows(monkeypatch)
     args = {"namespace": "tracker-held", "numbers": [1]}
-    assert _pre_check(_auth(token_org), args, "tracker.item") is None
-    assert rows == []
-    answer = _pre_check(_auth(token_org), {**args, "org": "placed-elsewhere"}, "tracker.item")
+    answer = _pre_check(_auth("placed-elsewhere"), args, "tracker.item")
     assert answer is not None
     assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
     assert "us-1" in str(answer)
     assert rows == [("WRONG_CELL", "placed-elsewhere", False)]
 
 
-@pytest.mark.parametrize("args", [{}, {"org": "o"}])
+@pytest.mark.parametrize("args", [{}, {"org": "acme"}])
 def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
 ) -> None:
     """Over `_call_tool`, the org the pre-check resolves (and checks when it is the
-    caller's own) is the one the handler runs in: the tracker org for a call naming
-    none."""
+    caller's own) is the one the handler runs in: the caller's for a call naming none."""
     import dataclasses
 
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -2458,7 +2469,6 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     from tests.unit.ch_fake import RecordingCH
 
     monkeypatch.setattr(settings, "cell", "eu-1")
-    monkeypatch.setattr(settings, "tracker_org", "acme")
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(tenancy, "_held", {"o", "acme"})
@@ -2486,7 +2496,7 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     params = {"name": op.mcp_tool_name, "arguments": arguments}
     result = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "tracker"))["result"]
     assert result["isError"] is False, result
-    assert ran == checked == [args.get("org", "acme")]
+    assert ran == checked == [args.get("org", "o")]
 
 
 @pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])

@@ -6,8 +6,8 @@
  * idempotent op or a code the server answers before running it; a 429 is
  * retried after the server's `Retry-After` for at most `ratelimitMaxWaitS` per
  * call before `RateLimited` surfaces; a timeout, a cut-off response or a socket
- * dropped after sending is retried only for an op the server dedups (the server
- * may still be processing). The per-call timeout and the caller's `signal`
+ * dropped after sending is retried only for an idempotent op that is not read-only
+ * (the server may still be processing). The per-call timeout and the caller's `signal`
  * cover the whole exchange, body included, and every sleep between attempts:
  * an aborted signal sends nothing more. Idempotent ops that are not read-only
  * get an `Idempotency-Key` unless the caller supplied one (the server keeps no
@@ -273,8 +273,10 @@ export interface RateState {
 
 /**
  * Throw `PastTimeNotAnswered` when the request asked the op for another time and the
- * answer has no coverage block: a server that did not read the time field served
- * today's state. An op whose answer never carries the block is not checked.
+ * answer has no past-time coverage block, one whose `clock` is set: a server that did not
+ * read the time field served today's state. Some ops answer a present-time block on every
+ * request, so the block alone proves nothing. An op whose answer never carries the block
+ * is not checked.
  */
 function requireCoverage(op: string, body: unknown, result: CallResult<unknown>): void {
   const spec = OP_BY_NAME[op as OpName];
@@ -282,13 +284,14 @@ function requireCoverage(op: string, body: unknown, result: CallResult<unknown>)
   const asked = (body ?? {}) as Record<string, unknown>;
   const sent = spec.timeFields.filter((f) => asked[f] !== undefined && asked[f] !== null);
   const answer = (result.data ?? {}) as Record<string, unknown>;
-  const block = answer[spec.coverageField];
-  if (sent.length === 0 || (block !== undefined && block !== null)) return;
+  const block = answer[spec.coverageField] as Record<string, unknown> | null | undefined;
+  const clock = typeof block === "object" && block !== null ? block.clock : undefined;
+  if (sent.length === 0 || (clock !== undefined && clock !== null)) return;
   throw classed(
     new PastTimeNotAnswered(
-      `${op} was sent ${sent.join(", ")} and its answer carries no ${spec.coverageField}: the server that ` +
-        "answered did not read the time field and served today's state. Send the request again; " +
-        "during a rolling upgrade an older build answers this way.",
+      `${op} was sent ${sent.join(", ")} and its answer carries no ${spec.coverageField} for that time: the ` +
+        "server that answered did not read the time field and served today's state. Send the request " +
+        "again; during a rolling upgrade an older build answers this way.",
       sent,
       { op, status: result.status, requestId: result.requestId },
     ),
@@ -651,7 +654,7 @@ export class Transport {
       roots: responseRoots(this.sessionProtection, opts.capture, opts.observe),
       automatic: opts.capture !== undefined,
       idempotent: isGet || spec?.idempotent === true,
-      deduplicated: spec?.idempotent === true && !spec.readOnly,
+      resendable: spec?.idempotent === true && !spec.readOnly,
       timeoutMs: opts.timeoutMs ?? (this.timeoutUnset ? spec?.clientTimeoutMs : undefined) ?? this.timeoutMs,
       startedAt: this.now(),
       sent: 0,
@@ -892,9 +895,8 @@ export class Transport {
       if ("failed" in ex) {
         const e = ex.error;
         // A call that may have run (timed out, cut off, dropped after sending) is resent
-        // only where the server dedups it, unless the policy says always.
-        const mayRerun =
-          policy.retryTimeouts === "always" || (policy.retryTimeouts === "idempotent" && ctx.deduplicated);
+        // only for an idempotent op that is not read-only, unless the policy says always.
+        const mayRerun = policy.retryTimeouts === "always" || (policy.retryTimeouts === "idempotent" && ctx.resendable);
         if (isAbort(e)) {
           throwIfAborted(ctx, e);
           // Retryable on any idempotent op; resent only by the timeout rule.
@@ -1023,10 +1025,10 @@ export class Transport {
 }
 
 /**
- * A retried status re-runs the op: only an idempotent op's Idempotency-Key is
- * deduplicated, so any other op is retried only on an answer that proves the
- * handler never ran — a 408 (the request never fully arrived) or a refusal
- * the server makes before dispatch.
+ * A retried status re-runs the op, which only an idempotent op allows, so any
+ * other op is retried only on an answer that proves the handler never ran — a
+ * 408 (the request never fully arrived) or a refusal the server makes before
+ * dispatch.
  */
 const NEVER_RAN_CODES: ReadonlySet<string> = new Set(["AUTH_UNAVAILABLE"]);
 
@@ -1057,8 +1059,8 @@ interface AttemptContext {
   opts: CallOptions;
   policy: RetryPolicy;
   idempotent: boolean;
-  /** The server dedups its Idempotency-Key (idempotent, not read-only): a timeout may be retried. */
-  deduplicated: boolean;
+  /** Idempotent and not read-only, so a timeout may be retried: the server dedups its Idempotency-Key, or runs an op that keeps no replay (`replays: false`) again. */
+  resendable: boolean;
   /** Per attempt: the call's own, the op's while the client set none (`clientTimeoutMs`), or the client's. */
   timeoutMs: number;
   startedAt: number;

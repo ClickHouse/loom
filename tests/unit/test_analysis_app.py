@@ -538,6 +538,22 @@ def test_ch_setups_analyst_line_advises_guarded_apply_only_where_no_fix_fits(
     assert ("DROP USER IF EXISTS loom_analyst" in line) is own_fix
 
 
+def test_ch_setups_analyst_step_survives_a_connect_that_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli import _ch, ch_setup
+
+    def unreachable(fn: Any, **_declared: Any) -> None:
+        raise _ch.ClickHouseUnreachable("  ✗ could not connect to ClickHouse at ch:8123 (refused)")
+
+    monkeypatch.setattr(ch_setup, "run_connected", unreachable)
+    ch_setup._write_analyst()
+    assert capsys.readouterr().out.strip() == (
+        "· loom_analyst (insights.query): not written "
+        "(could not connect to ClickHouse at ch:8123 (refused))"
+    )
+
+
 def test_a_replica_whose_first_setup_could_not_run_answers_overloaded(
     monkeypatch: pytest.MonkeyPatch, ready: None
 ) -> None:

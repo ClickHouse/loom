@@ -428,12 +428,13 @@ async def test_the_auto_registered_owner_cannot_complete_a_name_another_holds(
     install, _grants = wire
     row = _deleted_row(active=True, owner_email="alice@x", tags=[AUTO_REGISTER_TAG])
     ch = install(row, "alice@x", Role.VIEWER)
-    row_read = ch.query_one
 
+    # Who else holds a live grant: someone does, on the name asked about.
     async def _another_holds(sql: str, params: Any = None, **_k: Any) -> Any:
-        return {"held": 1} if "AS held" in sql else await row_read(sql, params)
+        held = "FROM loom.namespace_grants" in sql and "NOT IN" in sql
+        return [{"namespace": ns} for ns in params["ns"]] if held else []
 
-    ch.query_one = _another_holds  # type: ignore[method-assign]
+    ch.query_all = _another_holds  # type: ignore[method-assign]
     with pytest.raises(AuthInsufficientError):
         await _register("alice@x")
     assert ch.rows_for("loom.namespaces") == []
@@ -667,6 +668,7 @@ async def test_a_restore_a_required_suite_holds_changes_no_namespace_row_and_no_
             "passed": 0,
             "failed": 0,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": sha256_value(_HELD_TEXT),
         }
     ]

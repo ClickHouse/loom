@@ -139,8 +139,8 @@ class _World:
                 if e.endswith("@" + domain) and org in ("", o)
             ]
 
-        async def reached_by_sso(emails: list[str]) -> set[str]:
-            return self.on_sso & set(emails)
+        async def reached_by_sso(emails: list[str]) -> dict[str, bool]:
+            return dict.fromkeys(self.on_sso & set(emails), True)
 
         async def unlink(email: str, accounts: list[tuple[str, str]], by: str) -> None:
             if accounts:  # an email with no account unlinks nothing

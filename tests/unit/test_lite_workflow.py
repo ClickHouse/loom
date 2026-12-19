@@ -68,6 +68,24 @@ def test_a_final_release_publishes_both_wheels_after_the_release_is_out() -> Non
     )
 
 
+def test_npm_publishes_the_smoked_launcher_after_its_python_package() -> None:
+    lite = _jobs()
+    publish = _jobs("release.yml")["npm-lite"]
+    assert publish["environment"]["name"] == "npm"
+    assert "pypi-lite" in publish["needs"]
+    assert "needs.pypi-lite.result == 'success'" in publish["if"]
+    for job, action in [
+        (lite["build"], "upload"),
+        (lite["smoke"], "download"),
+        (publish, "download"),
+    ]:
+        assert any(
+            step.get("uses", "").startswith(f"actions/{action}-artifact@")
+            and step["with"]["name"] == "lite-npm"
+            for step in job["steps"]
+        )
+
+
 def test_the_integration_suite_on_lite_runs_on_a_manual_dispatch_alone() -> None:
     integration = _jobs()["integration"]
     # Not when release.yml calls it from a dispatched dry run.

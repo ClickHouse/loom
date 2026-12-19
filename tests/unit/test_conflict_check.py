@@ -516,6 +516,12 @@ async def test_the_check_with_prefetched_config_issues_only_the_peer_statement(m
     ch = _RowsCH([_row(_P1, "old_key", "PR 1 has a bug in the hash join", dist=0.08)])
     monkeypatch.setattr(cf, "get_client", lambda: ch)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+    async def cached_method(org: str, namespace: str) -> str:
+        return "codes_first"
+
+    # The vector method comes from the org's state, which is cached across writes.
+    monkeypatch.setattr(cf, "_serving_method", cached_method)
     cfg = conflict_rules.WriteConfig(0.85, 0.97, "auto_reinforce", {}, None, "semantic")
     res = await _check("PR 1 is about the merge join", **cfg.check_kwargs())
     assert res.verdict == "conflict"

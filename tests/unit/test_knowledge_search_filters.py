@@ -178,7 +178,12 @@ class _Recorder:
     def __init__(self) -> None:
         self.statements: list[tuple[str, dict[str, Any]]] = []
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None,
+    ) -> list[Any]:
         self.statements.append((sql, params or {}))
         return []
 
@@ -188,8 +193,13 @@ class _TiedLexicalLeg(_Recorder):
     leg sends its three statements: the ranking, the one that orders the tie group and
     the row read."""
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-        await super().query_all(sql, params)
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None,
+    ) -> list[Any]:
+        await super().query_all(sql, params, settings)
         key = {"namespace": "ns", "source_uri": "kb://a", "doc_version": 1}
         if "lexical_bits" in sql:
             return [

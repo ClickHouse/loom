@@ -11,6 +11,7 @@ import argparse
 import ast
 import asyncio
 import importlib
+import re
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -399,21 +400,29 @@ def test_the_lifespan_runs_the_steps_before_it_serves_or_starts_workers() -> Non
 
 
 def _steps_open(
-    monkeypatch: pytest.MonkeyPatch, pending: list[str], *, threads_copied: bool = True
+    monkeypatch: pytest.MonkeyPatch,
+    pending: list[str],
+    *,
+    threads_copied: bool = True,
+    saved_copied: bool = True,
 ) -> None:
-    from server.knowledge.store import pg_threads
+    from server.knowledge.store import pg_conversation_states, pg_threads
 
     async def open_steps(steps: list[str]) -> list[str]:
         assert steps == list(boot.MODE_STEPS)
         return list(pending)
 
-    async def copy_ended() -> bool:
+    async def threads_ended() -> bool:
         return threads_copied
+
+    async def saved_ended() -> bool:
+        return saved_copied
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(boot, "MODE_STEPS", {STEP: lambda _ch, _left_out: _Source([]).step()})
     monkeypatch.setattr(mode_steps, "open_steps", open_steps)
-    monkeypatch.setattr(pg_threads, "copy_ended", copy_ended)
+    monkeypatch.setattr(pg_threads, "copy_ended", threads_ended)
+    monkeypatch.setattr(pg_conversation_states, "copy_ended", saved_ended)
 
 
 @pytest.mark.asyncio
@@ -439,6 +448,22 @@ async def test_a_cli_saga_waits_for_the_thread_copy(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(boot, "MODE_STEPS", {})
     with pytest.raises(_ch.ModeStepsOpen, match=threads_boot.STEP):
         await _ch.check_mode_steps()
+
+
+@pytest.mark.asyncio
+async def test_a_cli_saga_waits_for_the_saved_message_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page of the copy committed after a saga's Postgres step would bring back the saved
+    state of messages its ClickHouse step then deletes."""
+    from server.knowledge.app import saved_boot
+
+    _steps_open(monkeypatch, [], saved_copied=False)
+    with pytest.raises(_ch.ModeStepsOpen, match=saved_boot.STEP) as refused:
+        await _ch.check_mode_steps()
+    assert "`loom migrate`" in str(refused.value)
+    _steps_open(monkeypatch, [])
+    await _ch.check_mode_steps()
 
 
 @pytest.mark.asyncio
@@ -471,7 +496,7 @@ async def test_a_step_record_read_with_no_answer_refuses_within_the_bound(
 async def test_the_clickhouse_authority_reads_no_step_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _steps_open(monkeypatch, [STEP], threads_copied=False)
+    _steps_open(monkeypatch, [STEP], threads_copied=False, saved_copied=False)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     await _ch.check_mode_steps()
 
@@ -668,3 +693,13 @@ def test_every_cli_command_that_runs_a_saga_waits_for_the_steps() -> None:
     assert {"hygiene.py:_cmd_namespaces_gc", "hygiene.py:_cmd_erasure_re_verify"} <= gated
     # Each exemption names a command that still reaches a saga.
     assert ungated == UNGATED.keys()
+
+
+def test_the_rolling_upgrade_rule_names_every_step() -> None:
+    page = (ROOT / "docs/architecture/rolling-upgrades.md").read_text()
+    rule = page[page.index("**The one-time steps of the first Postgres-mode boot**") :]
+    rule = rule[: rule.index("\n\n")]
+    # By a step name's shape, not by `MODE_STEPS`, so a name it no longer holds fails too.
+    step = re.compile(r"\w+_(copied|carried|copy|unpartition)(:\w+)?")
+    named = [n for n in re.findall(r"`([^`]+)`", rule) if step.fullmatch(n)]
+    assert named == list(boot.MODE_STEPS)

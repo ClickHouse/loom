@@ -117,6 +117,7 @@ async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
         )
         if namespace is None:
             return None
+        id_namespace.refuse_wildcard_row(namespace)
         return await id_namespace.live_head_by_id(input.org, namespace, input.memory_id)
     if not (input.namespace and input.memory_key):
         raise HTTPException(

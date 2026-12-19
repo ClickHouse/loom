@@ -47,7 +47,6 @@ from server.memory.store.pg_memory import (
 )
 from server.memory.store.records import tombstone_kind_records
 from server.memory.store.rows import identity_key, next_version
-from server.memory.store.sql import _SEQUENTIAL
 from server.observability import pg_pipeline
 from server.settings import settings
 
@@ -421,22 +420,25 @@ async def insert_audit_rows(
     if start_by is not None and time.monotonic() > start_by:
         raise ClaimExpired
     if retried and rows:
+        from server.core.ch import sequential_reads
+
         # Bounded by the rows' own namespaces and times, so the read stays a few granules;
         # what another publisher landed, read from a replica that has it.
-        have = await ch.query_all(
-            "SELECT row_hash FROM loom.audit_log "
-            "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
-            "AND event_type = 'memory.revision' "
-            "AND ts BETWEEN {first:DateTime64(3)} AND {last:DateTime64(3)} "
-            "AND row_hash IN {hashes:Array(String)} " + _SEQUENTIAL,
-            params={
-                "orgs": sorted({str(r["org"]) for r in rows}),
-                "nss": sorted({str(r["namespace"]) for r in rows}),
-                "first": min(r["ts"] for r in rows),
-                "last": max(r["ts"] for r in rows),
-                "hashes": [r["row_hash"] for r in rows],
-            },
-        )
+        with sequential_reads():
+            have = await ch.query_all(
+                "SELECT row_hash FROM loom.audit_log "
+                "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
+                "AND event_type = 'memory.revision' "
+                "AND ts BETWEEN {first:DateTime64(3)} AND {last:DateTime64(3)} "
+                "AND row_hash IN {hashes:Array(String)}",
+                params={
+                    "orgs": sorted({str(r["org"]) for r in rows}),
+                    "nss": sorted({str(r["namespace"]) for r in rows}),
+                    "first": min(r["ts"] for r in rows),
+                    "last": max(r["ts"] for r in rows),
+                    "hashes": [r["row_hash"] for r in rows],
+                },
+            )
         stored = {hash_text(h["row_hash"]) for h in have}
         rows = [r for r in rows if r["row_hash"] not in stored]
     if not rows:
@@ -505,21 +507,23 @@ async def held_document_keys(
     slice of keys at a time, from a replica that has them."""
     if not keys:
         return {}
-    rows = await query_all_sliced(
-        ch,
-        "SELECT org, namespace, agent, user_id, session_id, memory_key, version, "
-        "embedding_model FROM loom.memory_embeddings "
-        "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
-        "AND (org, namespace, agent, user_id, session_id, memory_key, version) IN "
-        "{keys:Array(Tuple(String, String, String, String, String, String, UInt64))} "
-        + _SEQUENTIAL,
-        {
-            "orgs": sorted({str(k[0]) for k in keys}),
-            "nss": sorted({str(k[1]) for k in keys}),
-            "keys": list(keys),
-        },
-        "keys",
-    )
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        rows = await query_all_sliced(
+            ch,
+            "SELECT org, namespace, agent, user_id, session_id, memory_key, version, "
+            "embedding_model FROM loom.memory_embeddings "
+            "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
+            "AND (org, namespace, agent, user_id, session_id, memory_key, version) IN "
+            "{keys:Array(Tuple(String, String, String, String, String, String, UInt64))}",
+            {
+                "orgs": sorted({str(k[0]) for k in keys}),
+                "nss": sorted({str(k[1]) for k in keys}),
+                "keys": list(keys),
+            },
+            "keys",
+        )
     return {document_key(r): str(r["embedding_model"]) for r in rows}
 
 

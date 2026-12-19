@@ -260,9 +260,10 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     page = await read_page(before=before)
     # The page's last write is read again under the same cursor.
     page, has_more = await _finish_the_write(page, input.limit, partial(read_page, before=before))
-    # A copy rule run's source counts go only to a caller who reads that source, and a
-    # repository group's members only to one `code.repos` lists them to. Decided before
-    # the field projection, so a call that asks for `subject` alone gets the same.
+    # A copy's source name, and a copy rule run's source counts, go only to a caller who
+    # reads that source, and a repository group's members only to one `code.repos` lists
+    # them to. Decided before the field projection, so a call that asks for `subject`
+    # alone gets the same.
     events = [(r.event_type, r.subject) for r in page]
     readable = await readable_sources(input.org, events, op="audit.list")
     listed = await listed_members(input.org, events)

@@ -50,7 +50,8 @@ from typing import Any
 from loom import _checkout, cli_output
 from loom._address import server_shown
 from loom.cli_curator import _line, _plural, _session_options
-from loom.cli_repo_groups import _agent, _mappings
+from loom.cli_default_namespace import code_agent
+from loom.cli_repo_groups import _mappings
 from loom.errors import AuthInvalid, ValidationError
 
 OP = "code.rename_plan"
@@ -139,7 +140,7 @@ async def _run(args: argparse.Namespace, base_url: str | None, top: str | None) 
     }
     async with contextlib.AsyncExitStack() as stack:
         try:
-            agent = await stack.enter_async_context(_agent(args, base_url))
+            agent = await stack.enter_async_context(code_agent(args, base_url))
         except ValueError as e:
             # Options that contradict each other, such as --profile and another --server.
             cli_output.report("rename-plan", e)

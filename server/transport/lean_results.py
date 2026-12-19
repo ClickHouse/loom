@@ -16,6 +16,7 @@ undecided one. `explain=true` on the call keeps everything.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -24,7 +25,7 @@ from typing import Any, get_args
 
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.knowledge.domain import mark_notes
 from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
@@ -151,9 +152,11 @@ def lean(payload: Any, *, top: bool = False) -> Any:
 
 @lru_cache(maxsize=1024)
 def coverage_field(output_model: Any) -> str | None:
-    """The output field typed as the shared coverage block of an answer about another
-    time, or None. Found by type: other outputs have a `coverage` field of their own
-    (an extraction report, a level, a ratio), and those are not this block."""
+    """The output field typed as the shared coverage block (`read_envelope.Coverage`), or
+    None. Found by type: other outputs have a `coverage` field of their own (an
+    extraction report, a level, a ratio), and those are not this block. The block answers
+    for another time exactly when its `clock` is set: `search.query` answers a block on
+    every request."""
     fields = getattr(output_model, "model_fields", None) or {}
     for name, info in fields.items():
         if info.annotation is Coverage or Coverage in get_args(info.annotation):
@@ -259,11 +262,17 @@ MEMBERSHIP_DESCRIPTION_CHARS = 80
 _CODE_DESC_RE = re.compile(r"^Code index of (.+?)\s*\(read-only reference data\)\s*$")
 
 
-def lean_memberships(payload: Any) -> Any:
+def lean_memberships(
+    payload: Any, asked: Callable[[dict[str, Any]], bool] = lambda _row: False
+) -> Any:
     """namespace.list_mine rows without default-valued fields, descriptions
-    clipped; the namespace and role always stay."""
+    clipped; the namespace and role always stay. Where the answer read the token's roles
+    (`token_roles_read`), a row whose `token_role` was `asked` (`token_role_asked`) and is
+    null says `none`: the token holds no role there, which a dropped null would leave a
+    model to read as a row nobody asked about."""
     if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
         return payload
+    read = payload.get("token_roles_read") is True
     rows = []
     for r in payload["rows"]:
         if not isinstance(r, dict):
@@ -274,6 +283,8 @@ def lean_memberships(payload: Any) -> Any:
             for k, v in r.items()
             if k not in _MEMBERSHIP_DEFAULTS or v != _MEMBERSHIP_DEFAULTS[k]
         }
+        if read and r.get("token_role") is None and asked(r):
+            row["token_role"] = "none"
         desc = row.get("description")
         if isinstance(desc, str):
             # the generated code-namespace text ("Code index of R @ B (read-only
@@ -287,6 +298,18 @@ def lean_memberships(payload: Any) -> Any:
             row["joined_at"] = row["joined_at"][:10]  # the day is what "new here" needs
         rows.append(row)
     return {**payload, "rows": rows}
+
+
+def token_role_asked(row: dict[str, Any]) -> bool:
+    """Whether this request's namespace.list_mine asks the token's own role on `row`
+    (`asks_token_role`)."""
+    from server.auth import context as auth_context
+    from server.identity.app.namespace_membership import asks_token_role
+
+    auth = auth_context.current_auth()
+    if auth is None:
+        return False
+    return asks_token_role(auth, str(row.get("role", "")), str(row.get("status", "active")))
 
 
 def _with_ignored_args(op_name: str, out: Any, arguments: dict[str, Any] | None) -> Any:
@@ -347,7 +370,7 @@ def mcp_op_result(
     if op_name == "memory.for_file" and isinstance(out, dict):
         out = {k: v for k, v in out.items() if k not in _FOR_FILE_NOT_IN_MCP}
     if op_name == "namespace.list_mine":
-        out = lean_memberships(out)
+        out = lean_memberships(out, token_role_asked)
     if op_name == "tracker.duplicate_check" and not _explained(arguments):
         out = lean_dupcheck(out)
     if op_name.startswith("code.") and not _explained(arguments):
@@ -369,6 +392,36 @@ def mcp_op_result(
             # A key, never a prose prefix: content[0].text stays parseable JSON.
             out = {**out, "hint": hint[1], "hint_code": hint[0]}
     return out
+
+
+def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
+    """A worklist answer an assistant connection returns, cut toward `bound` characters as
+    `Tools._request` measures a result: its listed rows dropped from the end until it fits
+    or none is left, and the kind of a dropped row marked truncated, so every kind's total
+    still says how many wait. `limit` bounds the rows, not a row's own fields: an upstream
+    change, or the open drafts of a stale section's document."""
+    rows_key = "entries" if answer.get("entries") else "items"
+    rows = list(answer.get(rows_key) or [])
+    out = {**answer, rows_key: rows}
+    cut: set[str] = set()
+    while rows and len(json.dumps(out, ensure_ascii=False)) > bound:
+        cut.add(str(rows.pop().get("kind")))
+        out["kinds"] = [
+            {**k, "truncated": True} if k.get("kind") in cut else k
+            for k in answer.get("kinds") or []
+        ]
+    return out
+
+
+def fit_for_assistant(op_name: str, answer: Any) -> Any:
+    """`answer` as the connection returns it: on an assistant connection a
+    `namespace.worklist` answer cut to `assistant_max_tool_result_chars` (`fit_worklist`),
+    any other as given. A served answer and its idempotent replay both pass through it."""
+    if op_name != "namespace.worklist" or not assistant_call() or not isinstance(answer, dict):
+        return answer
+    from server.settings import settings
+
+    return fit_worklist(answer, settings.assistant_max_tool_result_chars)
 
 
 # What a duplicate check tells the model. About half of an untrimmed
@@ -526,8 +579,8 @@ def lean_search_result(
     it is the placeholder of a row no user wrote, and
     `namespace` when it is the caller's home namespace; the memory section
     drops its zero counters. `explain=true` adds a `why` per hit to that shape
-    when `why` is given. An answer that has `coverage` keeps the block whole and
-    `PAST_TIME_HIT_KEEP` on each memory hit."""
+    when `why` is given. The coverage block stays whole, and an answer for another time
+    (a block with `clock`) keeps `PAST_TIME_HIT_KEEP` on each memory hit."""
     explain = bool(arguments and arguments.get("explain"))
     if explain and why is not None and isinstance(payload, dict):
         out: Any = _explained_search(payload, why)
@@ -538,14 +591,15 @@ def lean_search_result(
     bodies = (arguments or {}).get("bodies")
     lean_knowledge_hits(out.get("knowledge"), bodies, home_ns)
     lean_conversation_hits(out.get("conversations"), bodies, home_ns)
-    # An answer for another time carries its coverage block whole.
+    # The answer carries its coverage block whole.
     coverage = payload.get("coverage") if isinstance(payload, dict) else None
     if coverage is not None:
         out["coverage"] = coverage
     mem = out.get("memory")
     if not isinstance(mem, dict):
         return out
-    full_hits = (payload.get("memory") or {}).get("results") or [] if coverage is not None else []
+    past = isinstance(coverage, dict) and coverage.get("clock") is not None
+    full_hits = (payload.get("memory") or {}).get("results") or [] if past else []
     for i, h in enumerate(mem.get("results") or []):
         if not isinstance(h, dict):
             continue

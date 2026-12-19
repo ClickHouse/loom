@@ -417,7 +417,7 @@ export function restrictedSections(sections: TrackerSection[]): string[] {
 
 // ---- The tracker graph.
 
-type TrackerRel = "caused_by" | "fixed_by" | "duplicate_of" | "related_to" | "fixes" | "caused";
+type TrackerRel = "caused_by" | "fixed_by" | "duplicate_of" | "references" | "fixes" | "caused";
 
 export interface TrackerNode {
   id: string;
@@ -501,9 +501,9 @@ function nodeOf(
  * fetched their titles); a neighbour without a record is still a node,
  * marked unknown. Roles: `caused_by` PRs are causes (the named culprits), `fixed_by` PRs
  * are fixes, duplicates come from the `duplicates` template — its `duplicate_of` rows as
- * duplicates and its `related_to` rows as linked issues, both below the seed and each
- * labelled for what the graph says (live, 119601 → 116490 is `related_to`, not a
- * duplicate, and the picture must not promote it). A PR seed reads its `fixes` and
+ * duplicates and its `references` rows as linked issues, both below the seed and each
+ * labelled for what the graph says (a `references` row is not a duplicate, and the
+ * picture must not promote it). A PR seed reads its `fixes` and
  * `caused` the other way round.
  */
 export function trackerGraphFrom(
@@ -552,9 +552,9 @@ export function trackerGraphFrom(
       // direction out: the seed is a duplicate of the other; in: the other duplicates the seed
       if (d.direction === "out") add(d.number, "duplicate", "issue", "duplicate_of", "seed", "duplicate of");
       else add(d.number, "duplicate", "issue", "duplicate_of", "n", "duplicate of");
-    } else if (d.rel_type === "related_to") {
-      if (d.direction === "out") add(d.number, "linked", "issue", "related_to", "seed", "related to");
-      else add(d.number, "linked", "issue", "related_to", "n", "related to");
+    } else if (d.rel_type === "references") {
+      if (d.direction === "out") add(d.number, "linked", "issue", "references", "seed", "references");
+      else add(d.number, "linked", "issue", "references", "n", "references");
     }
   }
   return { seed, nodes, edges };

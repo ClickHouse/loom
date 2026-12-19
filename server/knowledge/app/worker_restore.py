@@ -23,7 +23,7 @@ from uuid import UUID
 
 from server.auth import aliases, scim
 from server.core import ch as ch_module
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.ch import set_query_tag
 from server.erasure.app.connected_accounts import require_worker_accounts_erased
 from server.knowledge.app import connected_accounts as accounts
@@ -129,7 +129,10 @@ async def _remove(
             async with source_ops.sources_lease(org, namespace):
                 for source in sources:
                     await source_ops._queue_retirement(source)
-                await source_store.erase_worker_accounts(org, namespace, connections, ch=ch)
+                # An offline restore's narrowing of the rows it restored: unjournalled, as
+                # its withdrawal of restored crawl approvals.
+                with governance_journal.ungoverned("an offline restore removes restored sources"):
+                    await source_store.erase_worker_accounts(org, namespace, connections, ch=ch)
             say(f"worker sources removed: {len(sources)} in org {org}, namespace {namespace}")
         await require_worker_accounts_erased(org, connections, ch=ch)
     return sum(len(sources) for sources in by_namespace.values()), len(by_namespace)

@@ -355,6 +355,9 @@ describe("CopyRulePreviewDialog", () => {
       "2 proposed. 1 could not be written. 4 were held back. 1 waits for room among undecided proposals.",
     );
     expect(said.closest('[role="status"]')).not.toBeNull();
+    // The run is the rule's last run: the rule is read again and handed to the page.
+    await waitFor(() => expect(onRule).toHaveBeenCalledWith(RUNBOOKS));
+    expect(vi.mocked(listCopyRules).mock.calls[0][1]).toEqual({ ruleId: "runbooks" });
     const table = within(box).getByRole("table");
     const outcome = (key: string) => cellsOf(table, key).at(-1);
     expect(outcome("runbooks/deploy")).toBe("Proposed");

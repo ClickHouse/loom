@@ -149,9 +149,10 @@ describe("ReplacesDialog", () => {
     const onSaved = vi.fn();
     open([target()], { onSaved });
     await save();
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This server does not support replaces; nothing was changed.",
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Not applied by this server: Documents this one replaces. Try again after the upgrade.",
     );
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(onSaved).not.toHaveBeenCalled();
   });
 

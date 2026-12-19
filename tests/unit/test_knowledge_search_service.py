@@ -28,7 +28,7 @@ class StubCH:
         self.query_all_calls: list[tuple[str, dict[str, Any]]] = []
         self.query_all_returns: list[list[dict[str, Any]]] = []
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, settings=None):
         self.query_all_calls.append((sql, params or {}))
         return self.query_all_returns.pop(0) if self.query_all_returns else []
 
@@ -274,7 +274,9 @@ class _LexicalStores:
     async def postings_namespaces(self, ch: Any, **asked: Any) -> frozenset[str]:
         return self.posted & frozenset(asked["namespaces"])
 
-    async def text_ranked(self, ch: Any, where: Any, params: dict[str, Any], *, window: int) -> Any:
+    async def text_ranked(
+        self, ch: Any, where: Any, params: dict[str, Any], *, window: int, **kw: Any
+    ) -> Any:
         found = sorted(self._of(params["nss"]), key=lambda at: (-self.chunks[at][2], self._key(at)))
         return [self._row(at) | self._scored(at) for at in found[:window]]
 

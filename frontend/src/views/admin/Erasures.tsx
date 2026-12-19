@@ -48,6 +48,7 @@ import {
   fieldError,
 } from "../../components/ui";
 import { saveJson } from "../../lib/download";
+import { isRecord } from "../../lib/guards";
 import { holdBadge, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
 import { holdLink } from "../../lib/legalHolds";
 import { FindByEmail } from "./FindByEmail";
@@ -292,20 +293,57 @@ export function ErasuresPanel() {
   );
 }
 
-/** A scope as the table and the details name it: a speaker scope by how many identifiers
- *  name the person (the record holds only their hashes), any other by its value. */
-function ScopeCell({ scopeType, scopeValue }: { scopeType: string; scopeValue: string }) {
-  if (scopeType === "speaker") return <span className="text-sm">Speaker · {speakerScopeText(scopeValue)}</span>;
-  return (
-    <span className="font-mono text-xs">
-      <span className="text-text-muted">{scopeType}=</span>
-      {scopeValue}
-    </span>
-  );
+/** The JSON object a scope value holds, or null. */
+function scopeObject(scopeValue: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(scopeValue);
+    return isRecord(parsed) ? parsed : Array.isArray(parsed) ? { namespaces: parsed } : null;
+  } catch {
+    return null;
+  }
 }
 
-function scopeWords(scopeType: string, scopeValue: string): string {
-  return scopeType === "speaker" ? `a speaker, ${speakerScopeText(scopeValue)}` : `${scopeType}=${scopeValue}`;
+/** A `namespace_list` scope's names and whether it erases from external systems too: a JSON
+ *  array of names, or `{"namespaces": [...], "external": bool}`, external unless false. */
+function namespaceList(scopeValue: string): { names: string[]; external: boolean } {
+  const scope = scopeObject(scopeValue);
+  const names = Array.isArray(scope?.namespaces) ? scope.namespaces : [];
+  return { names: names.filter((n): n is string => typeof n === "string"), external: scope?.external !== false };
+}
+
+/** An erasure's scope in words: "namespace team-x", "user id dana", "3 namespaces: a, b, c",
+ *  "session s-1 in team-x". A list names its first three namespaces unless `all`. */
+function scopeWords(scopeType: string, scopeValue: string, all = false): string {
+  if (scopeType === "speaker") return `a speaker, ${speakerScopeText(scopeValue)}`;
+  if (scopeType === "user_id") return `user id ${scopeValue}`;
+  if (scopeType === "namespace") return `namespace ${scopeValue}`;
+  if (scopeType === "namespace_list") {
+    const { names } = namespaceList(scopeValue);
+    const shown = all ? names : names.slice(0, 3);
+    const more = names.length - shown.length;
+    return `${names.length === 1 ? "1 namespace" : `${names.length} namespaces`}: ${shown.join(", ")}${more ? ` and ${more} more` : ""}`;
+  }
+  const session = scopeType === "session" ? scopeObject(scopeValue) : null;
+  if (typeof session?.session_id === "string" && typeof session.namespace === "string")
+    return `session ${session.session_id} in ${session.namespace}`;
+  return `${scopeType} ${scopeValue}`;
+}
+
+/** A scope as the table and the details name it: a speaker scope by how many identifiers
+ *  name the person (the record holds only their hashes), any other in words (`scopeWords`). */
+function ScopeCell({ scopeType, scopeValue, all = false }: { scopeType: string; scopeValue: string; all?: boolean }) {
+  if (scopeType === "speaker") return <span className="text-sm">Speaker · {speakerScopeText(scopeValue)}</span>;
+  const words = scopeWords(scopeType, scopeValue, all);
+  return (
+    <span className="flex flex-col text-sm wrap-anywhere">
+      <span>{words.charAt(0).toUpperCase() + words.slice(1)}</span>
+      {scopeType === "namespace_list" && (
+        <span className="text-xs text-text-muted">
+          {namespaceList(scopeValue).external ? "External systems erased too" : "External systems left out"}
+        </span>
+      )}
+    </span>
+  );
 }
 
 function ErasuresTable({ rows, onDetails }: { rows: ErasureListRow[] | null; onDetails: (id: string) => void }) {
@@ -335,12 +373,14 @@ function ErasuresTable({ rows, onDetails }: { rows: ErasureListRow[] | null; onD
                 {r.scope_type === "speaker" && <span className="text-xs text-text-muted">{speakerCountsText(r)}</span>}
               </span>
             ),
+            overflowMode: "wrap",
           },
           { label: r.reference ? <span className="text-sm">{r.reference}</span> : "—" },
           { label: <NameBadge name={actorText(r.requester)} /> },
           {
             label: (
-              <span className="inline-flex items-center gap-2">
+              // The badges wrap in a narrow column, so none is cut off.
+              <span className="inline-flex flex-wrap items-center gap-2">
                 <Badge text={r.status} state={ERASURE_STATE[r.status] ?? "neutral"} size="sm" />
                 <HoldBadge waiting={r.waiting_on_holds} />
                 {r.reversals_count > 0 && (
@@ -352,6 +392,7 @@ function ErasuresTable({ rows, onDetails }: { rows: ErasureListRow[] | null; onD
                 )}
               </span>
             ),
+            overflowMode: "wrap",
           },
           { label: <span className="tabular">{r.steps_completed_count}</span> },
           { label: <ListTime time={r.requested_at} quiet /> },
@@ -637,7 +678,7 @@ function ErasureDetails({
       {status?.found && (
         <MetaList>
           <MetaRow label="Scope">
-            <ScopeCell scopeType={status.scope_type ?? ""} scopeValue={status.scope_value ?? ""} />
+            <ScopeCell scopeType={status.scope_type ?? ""} scopeValue={status.scope_value ?? ""} all />
           </MetaRow>
           {status.reference && <MetaRow label="Reference">{status.reference}</MetaRow>}
           <MetaRow label="Status">

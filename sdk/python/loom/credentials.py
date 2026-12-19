@@ -1151,7 +1151,10 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
     credential (`profile` for a session, else `credential`) and the address asked,
     without any `user:password@`, query or fragment. A refused session names the
     sign-in to run; a refused key, bot or token file names that credential, whether the
-    server refuses it or answers that it verifies no one (`authenticated: false`)."""
+    server refuses it or answers that it verifies no one (`authenticated: false`).
+    `effective_subject` is the subject a call runs as and `impersonated_by` the trusted
+    caller acting for it, or for an end-user token the service that signed it (`""` when
+    none); a server that predates them sends neither."""
     # The transport imports this module.
     from loom.transport import checked_base_url, resolve_credential
 

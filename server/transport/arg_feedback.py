@@ -420,7 +420,7 @@ def _one_line(text: str) -> str:
 def _error_line(e: dict[str, Any]) -> str:
     loc = e.get("loc") or ()
     path = ".".join(_one_line(p) if isinstance(p, str) else str(p) for p in loc) or "arguments"
-    msg = _one_line(str(e.get("msg") or "").removeprefix("Value error, "))
+    msg = _one_line(str(e.get("msg") or ""))
     return f"{path}: {msg} [{e.get('type') or 'invalid'}]"
 
 

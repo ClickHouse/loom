@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import leases
+from server.core.ch import query_settings
 from server.knowledge.api.models_sources import (
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
@@ -482,6 +483,27 @@ def test_a_prompt_turn_is_recorded_under_the_request_worker(
     assert asyncio.run(_failing()) == [("knowledge_source_requests", "sync", "SourcesFailed")]
     asyncio.run(source_sync.run_sync())
     assert named[-1] == "knowledge_source_sync"
+
+
+def test_a_prompt_turns_start_is_tagged_with_the_request_worker_alone(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The marker names no source id, so the start's reads name none, not an empty one.
+    tags: list[str] = []
+    get_source = source_sync.store.get_source
+
+    async def _get_source(*a: Any, **kw: Any) -> Any:
+        tags.append(query_settings()["log_comment"])
+        return await get_source(*a, **kw)
+
+    monkeypatch.setattr(source_sync.store, "get_source", _get_source)
+    setup.ask()
+    _pass()
+    assert setup.turns.ran == ["decks"]
+    start, *during = tags
+    assert start == f"worker.{requests.WORKER}"
+    # The state write reads the registration again inside the turn's ledger row.
+    assert during and all(t.startswith(f"worker.{requests.WORKER}.turn st_") for t in during)
 
 
 def test_a_prompt_turn_writes_one_state_row_and_at_most_two_marker_rows(

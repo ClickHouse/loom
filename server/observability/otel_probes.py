@@ -390,8 +390,11 @@ def _storage_series_from_rows(
 # How far behind Slack's deletions and edits the active Slack sources are: each one's
 # oldest finished walk and its recent reply round's served time, from its sync state. A
 # removed source keeps its state until `knowledge_sources.retire`, so only active rows
-# count; a Slack row's `kind` is empty, its `source_kind` names it.
-_SLACK_FOLLOW_SQL = """
+# count; a Slack row's `kind` is empty, its `source_kind` names it. ClickHouse-only: under
+# the Postgres authority both tables' rows are the first boot's frozen copy.
+# not a setting: a bound on one gauge's read, far above any deployment's Slack sources.
+SLACK_FOLLOW_LIMIT = 100_000
+_SLACK_FOLLOW_SQL = f"""
         SELECT JSONExtractString(detail, 'slack_changes_reflected_at') AS walked,
                JSONExtractString(detail, 'slack_reply_edits_reflected_at') AS replies
         FROM loom.code_index_state FINAL
@@ -400,7 +403,7 @@ _SLACK_FOLLOW_SQL = """
               SELECT org, namespace, concat('knowledge_source:', name)
               FROM loom.knowledge_sources FINAL
               WHERE active AND source_kind = 'slack')
-        LIMIT 100000
+        LIMIT {SLACK_FOLLOW_LIMIT}
 """
 
 
@@ -423,11 +426,56 @@ def _slack_follow_series(
     return [(max(found), {"check": check}) for check, found in lags.items() if found]
 
 
-def _probe_slack_follow(client: Any, now: Any) -> list[tuple[float, dict[str, str]]]:
-    """`loom.knowledge.slack_follow_lag_seconds`; nothing while source sync is off."""
+# Under the Postgres authority, the follow times the source sync worker read after its
+# last pass (`hold_slack_follow`), with when it read them.
+_slack_follow: tuple[list[tuple[str, str]], float] | None = None
+
+
+def hold_slack_follow(rows: list[tuple[str, str]]) -> None:
+    """Under the Postgres authority, the active Slack sources' follow times, each (walk,
+    recent replies), as the source sync worker read them from Postgres after a pass."""
+    global _slack_follow
+    _slack_follow = (rows, time.monotonic())
+
+
+def _slack_follow_fresh() -> bool:
+    """Whether this process holds a reading of the source sync worker's no older than
+    twice the longest gap between the ends of two passes: the longer of the sync interval
+    and the idle interval, plus a whole pass. Only the process that runs the worker does
+    (the workers child by default)."""
+    held = _slack_follow
+    gap = max(
+        settings.knowledge_source_sync_interval_seconds,
+        settings.knowledge_source_sync_idle_interval_seconds,
+    )
+    gap += settings.knowledge_source_sync_max_pass_seconds
+    return held is not None and time.monotonic() - held[1] <= 2 * gap
+
+
+def _slack_follow_reading(now: Any = None) -> _Series | None:
+    """Under the Postgres authority, `loom.knowledge.slack_follow_lag_seconds` from the
+    worker's reading while it is fresh, each lag against `now`; None (no observation)
+    otherwise."""
+    import datetime as _dt
+
+    held = _slack_follow
+    if not settings.knowledge_source_sync_enabled or held is None or not _slack_follow_fresh():
+        return None
+    return {"slack_follow_lag_s": _slack_follow_series(held[0], now or _dt.datetime.now(_dt.UTC))}
+
+
+setattr(_slack_follow_reading, "reads_here", _slack_follow_fresh)  # noqa: B010 — a function declares no field
+
+
+def _probe_slack_follow(now: Any = None) -> _Series:
+    """Under ClickHouse alone, `loom.knowledge.slack_follow_lag_seconds` from the sources'
+    rows and sync state, each lag against `now`; nothing while source sync is off."""
+    import datetime as _dt
+
     if not settings.knowledge_source_sync_enabled:
-        return []
-    return _slack_follow_series(list(client.query(_SLACK_FOLLOW_SQL).result_rows), now)
+        return {"slack_follow_lag_s": []}
+    rows = list(_probe_client().query(_SLACK_FOLLOW_SQL).result_rows)
+    return {"slack_follow_lag_s": _slack_follow_series(rows, now or _dt.datetime.now(_dt.UTC))}
 
 
 def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
@@ -446,13 +494,6 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
         log.debug("view_refreshes probe failed: %s", e)
         refreshes = []
     series = _storage_series_from_rows(parts, refreshes, now=_dt.datetime.now(_dt.UTC))
-    try:
-        follow = _probe_slack_follow(client, _dt.datetime.now(_dt.UTC))
-    except Exception as e:  # noqa: BLE001 — one reading must not cost the others
-        log.debug("slack follow probe failed: %s", e)
-        follow = []
-    if follow:
-        series["slack_follow_lag_s"] = follow
     try:
         lag = list(client.query(_SLI_LAG_SQL).result_rows)
     except Exception as e:  # noqa: BLE001 — a login without SELECT on loom_telemetry
@@ -672,6 +713,11 @@ def _state_gauge_probes() -> dict[str, Any]:
             _agent_trusts_read if pg.enabled() else _census_only(_probe_agent_trusts)
         ),
         "index_cache_probe": _census_only(_probe_index_cache),
+        # Under the Postgres authority the source sync worker's reading, exported where that
+        # worker runs.
+        "slack_follow_probe": (
+            _slack_follow_reading if pg.enabled() else _census_only(_probe_slack_follow)
+        ),
     }
 
 

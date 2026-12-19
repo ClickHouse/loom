@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from pydantic.config import JsonDict
 
 from server.core.admission import Criticality
+from server.operations.wildcard_namespace import ADMITTED
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 
 
@@ -98,6 +99,7 @@ class Operation:
             Declared per op; the reach census (scripts/codegen/op_reach_census.py,
             tests/unit/test_op_reach_census.py) fails an op that has no
             reach path and is not experimental.
+        contract: the op's contract number, 0 until its schema is pinned.
     """
 
     name: str
@@ -147,6 +149,8 @@ class Operation:
     destructive: bool = False
     session_content: bool = False
     maturity: Maturity = "stable"
+    # The op reference and `loom call <op> --help` print it beside the maturity.
+    contract: int = 0
     # The MCP tool name when it is not derived from `name`: a name clients already
     # hold (`search.query` is the `loom_search` tool), or a rename, whose former name
     # `RENAMED_TOOLS` in `server/transport/mcp_op.py` still answers.
@@ -179,10 +183,13 @@ class Operation:
     # frame, so MCP also refuses it inside a multi-entry batch and drops it unrun as a
     # notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
-    # False: the replay cache keeps no answer of this idempotent op for a retry, which runs
-    # it again (`gates.idempotency_check`). For an answer that must not outlive what it
-    # names in `loom.idempotency`, which is filed under the org the call acted in: a
-    # bundle's part, a transfer of another org's rows.
+    # False: the replay cache keeps no answer of this op for a retry sent with its
+    # idempotency key, which runs it again (`gates.idempotency_check`). For an answer that
+    # must not outlive what it names in `loom.idempotency`, which is filed under the org the
+    # call acted in (a bundle's part, a transfer of another org's rows), and for one that
+    # carries a credential, a challenge, a live claim, a read under the caller's access
+    # now or a status that asks for a retry (`overloaded`). A read-only op stores no answer
+    # whatever it declares.
     replays: bool = True
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the
@@ -211,6 +218,21 @@ class Operation:
         )
 
     @property
+    def writes_in_namespace(self) -> bool:
+        """Whether the op is write-shaped: the writer role or above, below an org admin's,
+        whose ops set org-wide controls whatever namespace they name. First-write
+        registration (`namespace_autoregister.should_autoregister`) and the refusal of the
+        namespace `*` read it."""
+        return Role.WRITER <= self.required_role < Role.ORG_ADMIN
+
+    @property
+    def refuses_wildcard_namespace(self) -> bool:
+        """Whether a call of the op whose namespace is `*` is refused: every write-shaped
+        op that `server.operations.wildcard_namespace.ADMITTED` does not admit, so a new
+        one is refused on `*` by default."""
+        return self.writes_in_namespace and self.name not in ADMITTED
+
+    @property
     def reach(self) -> frozenset[str]:
         """How a caller reaches this op, derived: MCP tier
         membership from ``server.operations.toolsets`` plus the committed
@@ -225,8 +247,9 @@ class Operation:
     def budget_p99_ms(self) -> int:
         """The design-target p99 latency in Loom time, from the budgets table in
         `server/settings/catalog.py`. A successful request whose Loom time (its time less
-        its waits on model providers) runs longer emits a `budget.violated` event;
-        `effective_budget_ms` applies the deployment's overrides and multiplier."""
+        its waits on model providers and live sources) runs longer emits a
+        `budget.violated` event; `effective_budget_ms` applies the deployment's overrides
+        and multiplier."""
         return OP_BUDGETS_P99_MS[self.name]
 
     @property

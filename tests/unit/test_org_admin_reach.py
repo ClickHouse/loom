@@ -96,6 +96,40 @@ async def test_an_op_naming_no_namespace_admits_no_org_admin_of_every_org(org):
         await authz.check_authorized(wide, Role.ADMIN, ORG)
 
 
+async def test_the_refusal_of_a_token_of_every_org_says_it_administers_none(org):
+    """The refusal names the token's org as the reason, not the role it holds, and says
+    which org's token would pass."""
+    wide = _org_admin(org="*", namespaces=("*",))
+    with pytest.raises(PermissionError) as named:
+        await authz.check_authorized(wide, Role.ORG_ADMIN, ORG)
+    assert str(named.value).startswith(
+        "an org admin of org 'example' required; a token of org '*' administers no org: "
+        "use a token of org 'example'"
+    )
+    with pytest.raises(PermissionError) as unnamed:
+        await authz.check_authorized(wide, Role.ORG_ADMIN, None)
+    assert str(unnamed.value).startswith(
+        "a token of org '*' administers no org: use a token of the org you administer"
+    )
+    assert "holds the role" not in str(named.value) + str(unnamed.value)
+
+
+async def test_a_refused_org_admin_op_says_how_an_org_admin_is_made(org):
+    """An org's own op refused to a token without org_admin names the ways to one: the
+    Users page or org.admin.add, then a sign-in or a token minted with the role. An admin
+    of every namespace of the org is not its org admin."""
+    for auth in (
+        principal(Role.ADMIN, org=ORG, namespaces=("*",), service_account=False),
+        principal(Role.WRITER, org=ORG, namespaces=("team",), service_account=False),
+    ):
+        with pytest.raises(PermissionError) as refused:
+            await authz.check_authorized(auth, Role.ORG_ADMIN, ORG)
+        said = str(refused.value)
+        assert said.startswith("role ORG_ADMIN required; principal has")
+        for how in ("Users → Make org admin", "org.admin.add", "--roles org_admin"):
+            assert how in said
+
+
 async def test_a_platform_admin_of_every_org_passes_no_org_op_on_an_org_host(org):
     """On an org host a platform admin's token counts as org admin of the host's org at
     most (`AuthInfo.wielded_roles`): one of `*` is the org admin of no org, so the host

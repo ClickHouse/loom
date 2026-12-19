@@ -8,11 +8,11 @@ the restore, and nothing erased or redacted after the copy is back.
 The Postgres authority job runs this file with no background workers, so the reconcile is
 the only publisher; it runs in this process. After a Postgres restore it runs with
 `--allow-live` (the server under test is up), which leaves out and fails the steps that need
-every server stopped: the conversation thread projection's rebuild and, once the shared
-copies are in Postgres, the `shared_heads` step (`reconciled_live`). After a ClickHouse
-restore, which refuses it, it runs as with every worker stopped, then one embedding pass
-gives the search documents it sent their vectors, as the embedding worker does once the
-deployment starts.
+every server stopped: the context offload step, the conversation thread projection's rebuild
+and, once the shared copies are in Postgres, the `shared_heads` step (`reconciled_live`).
+After a ClickHouse restore, which refuses it, it runs as with every worker stopped, then one
+embedding pass gives the search documents it sent their vectors, as the embedding worker
+does once the deployment starts.
 """
 
 from __future__ import annotations
@@ -129,11 +129,15 @@ class _Org:
 
 
 async def _settled(org: str) -> None:
-    """Every delivery of the org published."""
+    """Every memory row and search document of the org published. A delivery a lane
+    claimed again stays, settled, until the retention worker sweeps it, and its audit row
+    may wait in the outbox; this job runs no background workers."""
     from server.core import pg
 
     async def none_owed() -> bool:
-        n = await pg.fetchval("SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org)
+        n = await pg.fetchval(
+            "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND NOT settled", org
+        )
         return int(n) == 0
 
     await eventually(none_owed, description="the org's deliveries published")
@@ -233,7 +237,11 @@ async def reconciled_live(restored: str, point: datetime, *, apply: bool, ch: An
         rc = await cli_restore.reconcile(restored, point, apply=apply, live=True, ch=ch, steps=[])
     sys.stderr.write(err.getvalue())
     failures = [line for line in err.getvalue().splitlines() if line.startswith("loom reconcile:")]
-    left_out = {cli_restore.THREADS_NOT_REBUILT_LIVE, cli_restore.SHARED_NOT_FOLLOWED_LIVE}
+    left_out = {
+        cli_restore.THREADS_NOT_REBUILT_LIVE,
+        cli_restore.SHARED_NOT_FOLLOWED_LIVE,
+        cli_restore.OFFLOADS_NOT_RECONCILED_LIVE,
+    }
     if failures and set(failures) <= left_out:
         assert rc == 1
         return 0
@@ -626,7 +634,12 @@ async def test_every_head_copies_the_document_of_its_content_and_leaves_a_parked
         "fenced_until, attempts, last_error, committed_at) "
         "SELECT org, namespace, seq, $4, 'infinity', now(), 9, 'ClickHouse refused', "
         "committed_at FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND seq = $3 "
-        "ORDER BY committed_at DESC LIMIT 1",
+        "ORDER BY committed_at DESC LIMIT 1 "
+        # Over its own delivery, which stays settled when a lane claimed it again.
+        "ON CONFLICT (org, namespace, seq) DO UPDATE SET targets = EXCLUDED.targets, "
+        "lease_token = EXCLUDED.lease_token, lease_until = EXCLUDED.lease_until, "
+        "fenced_until = EXCLUDED.fenced_until, attempts = EXCLUDED.attempts, "
+        "last_error = EXCLUDED.last_error, held = false",
         o.org,
         o.ns,
         seq,
@@ -1234,6 +1247,12 @@ async def test_held_knowledge_deliveries_count_their_attempts_from_none(
             got = await read()
             assert got["attempts"] == 0
             assert got["last_error"] == pg_lease.HELD_BY_RECONCILE and got["parked"]
+            # A text document: re-chunked, not ingested again.
+            assert [
+                (h["source_uri"], h["uploaded"], h["original_filename"])
+                for h in await pg_documents.held_sources()
+                if (h["org"], h["namespace"]) == (o.org, o.ns)
+            ] == [("kb://parked", False, "")]
     finally:
         await pg_documents.release_held()
 

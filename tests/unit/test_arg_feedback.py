@@ -761,7 +761,7 @@ _WIDE_KEY = "\U0001f600" * 63 + "\n"
         (("tags", 0), "Input should be a valid string", "tags.0: Input should be a valid string"),
         (("filter", "a b-c"), "Field required", "filter.a b-c: Field required"),
         (("filter", "a\nb"), "Field required", "filter.'a\\nb': Field required"),
-        (("rules",), "Value error, no rule a\r\nb", "rules: 'no rule a\\r\\nb'"),
+        (("rules",), "no rule a\r\nb", "rules: 'no rule a\\r\\nb'"),
         (("filter", _WIDE_KEY), "Field required", f"filter.{_WIDE_KEY!r}: Field required"),
         (("rules",), "é" * 499 + "\n", "rules: (name not shown)"),
     ],

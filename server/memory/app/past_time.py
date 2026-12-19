@@ -59,7 +59,6 @@ from server.core.errors import (
 from server.core.naming import named
 from server.core.past_time import (
     KIND_LEVELS,
-    Coverage,
     Gap,
     GapReason,
     Instants,
@@ -71,6 +70,7 @@ from server.core.past_time import (
     kind_coverage,
     resolve_instants,
 )
+from server.core.read_envelope import Coverage
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON

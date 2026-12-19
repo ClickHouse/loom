@@ -409,6 +409,21 @@ def test_the_landing_checks_the_claim_and_writes_nothing(
     assert client.get("/org/claim").status_code == 200
 
 
+# Fails when a server-rendered sign-in page loses the dashboard's mark or dark theme, or when
+# styling it loosens the policy that lets it load nothing but its own inline style.
+def test_a_sign_in_page_wears_the_dashboard_mark_and_theme_inline() -> None:
+    page = _client().get("/org/claim")
+    assert page.status_code == 200
+    head, body = page.text.split("<body>", 1)
+    assert '<svg aria-hidden="true"' in body and "Loom</header>" in body
+    for token in ("background:#151515", "background:#faff69", "font:14px/1.5 Inter"):
+        assert token in head
+    assert page.headers["content-security-policy"] == (
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+    )
+    assert "<link" not in page.text and "<img" not in page.text and "<script" not in page.text
+
+
 def test_a_self_service_claim_admits_only_the_email_it_was_made_for(
     directory: _Directory, no_failed_counts: None
 ) -> None:
@@ -539,6 +554,18 @@ def test_a_password_redeem_spends_the_claim_first_and_makes_an_org_admin(
     again = _client().post("/org/claim/redeem", data=_password_form(claim, "bob"))
     assert again.status_code == 404
     assert len(cell_writes.accounts) == 1 and ("acme", "bob") not in cell_writes.admins
+
+
+def test_the_claimed_page_links_the_sign_in_with_its_org(
+    directory: _Directory, cell_writes: _Cell, no_failed_counts: None, password_redeem: None
+) -> None:
+    """The owner signs in to the org claimed, not the default org: the page's link fills the
+    sign-in's Org field, and the page says so."""
+    claim = asyncio.run(_made(directory))
+    page = _client().post("/org/claim/redeem", data=_password_form(claim))
+    assert page.status_code == 200, page.text
+    assert '<a href="/?org=acme">Sign in to acme</a>' in page.text
+    assert "The link fills in the Org field of the sign-in." in page.text
 
 
 async def test_two_concurrent_redeems_of_one_claim_make_one_org_admin(

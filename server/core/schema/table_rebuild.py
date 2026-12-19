@@ -11,6 +11,14 @@ boot is not acceptable, so a migration only declares the target:
 That `CREATE TABLE` is the one place the target DDL lives. The runner and the
 operator tool (`scripts/ops/table_rebuild.py`) both read it from the file.
 
+A statement before the target is a step on the table's old layout, for rows the
+new key would read differently (`steps_before`). It runs where the rows are
+copied: the tool runs it on the live table before its copy and before its swap,
+then reading the old table into the new one after it; the runner runs it only
+where it copies the rows itself (chDB). A step must change no read under the old
+key, and a rerun must write nothing there, or after the swap only rows the new
+key collapses.
+
 What the runner does with each declared table:
 
 - its live sorting and partition key already match the target (the operator
@@ -37,6 +45,7 @@ import json
 import re
 import signal
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,6 +72,7 @@ _CREATE_RE = re.compile(
     r"^\s*CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?loom\.(\w+)\s*\(", re.IGNORECASE
 )
 _ORDER_RE = re.compile(r"^\s*ORDER BY\s+(.+?)\s*$", re.MULTILINE)
+_VERSION_RE = re.compile(r"\bENGINE\s*=\s*ReplacingMergeTree\(\s*`?(\w*)", re.IGNORECASE)
 _PARTITION_RE = re.compile(r"^\s*PARTITION BY\s+(.+?)\s*$", re.MULTILINE)
 CONSISTENT = {"select_sequential_consistency": 1}
 
@@ -139,6 +149,13 @@ def layout_of(stmt: str) -> Layout:
         sorting_key=_key(order.group(1)) if order else "",
         partition_key=_key(part.group(1)) if part else "",
     )
+
+
+def version_column(stmt: str) -> str:
+    """The column a target statement's ReplacingMergeTree keeps the newest row by: its
+    first engine argument, or '' when it has none (the last insert wins)."""
+    m = _VERSION_RE.search(stmt)
+    return m.group(1) if m else ""
 
 
 def without_partition_key(stmt: str) -> str:
@@ -375,6 +392,43 @@ def targets_in(sql: str, stmts: Iterable[str]) -> dict[str, str]:
     return {s: t for s in stmts if (t := target_table(s)) in tables}
 
 
+def steps_before(stmts: Iterable[str], targets: Mapping[str, str]) -> dict[str, str]:
+    """{statement: table} for the statements of `stmts` before each target of `targets`
+    (`targets_in`) and after the one before it: the steps on that table's old layout."""
+    steps: dict[str, str] = {}
+    pending: list[str] = []
+    for s in stmts:
+        if s in targets:
+            steps |= dict.fromkeys(pending, targets[s])
+            pending = []
+        else:
+            pending.append(s)
+    return steps
+
+
+def statements_to_run(
+    stmts: list[str], targets: Mapping[str, str], states: Mapping[str, tuple[str, int]]
+) -> list[str]:
+    """The statements of a declaring file the runner runs: `stmts` without the steps of a
+    table whose rows it does not copy itself (`states` from `preflight`), since a step runs
+    with the copy. On a server the tool ran them, and N-1 writes on the new key since its
+    swap; an empty or missing table holds no row to step on."""
+    left_out = {s: t for s, t in steps_before(stmts, targets).items() if states[t][0] != "blocked"}
+    for t, n in Counter(t for t in left_out.values() if states[t][0] == "matches").items():
+        print(
+            f"    · loom.{t}: {n} step(s) on the old layout left out; they ran with the copy "
+            "into the target layout"
+        )
+    return [s for s in stmts if s not in left_out]
+
+
+def find_steps(table: str, file: str, mig_dir: Path = MIGRATIONS_DIR) -> list[str]:
+    """The steps on `table`'s old layout in its declaring `file` (`find_target`), in order."""
+    sql = (mig_dir / file).read_text("utf-8")
+    stmts = split_statements(sql)
+    return [s for s, t in steps_before(stmts, targets_in(sql, stmts)).items() if t == table]
+
+
 # -- What the operator rebuild tools share ------------------------------------
 # scripts/ops/table_rebuild.py (sort and partition keys) and
 # scripts/ops/vector_codec_rebuild.py (vector layouts) both copy a table into a
@@ -458,10 +512,19 @@ def swap_in(ch: Any, table: str) -> None:
         log("could not stop merges on the rollback copy:", str(e)[:120])
 
 
-def guidance(table: str, run: str, live: bool | None, twin: bool | None, pre: bool | None) -> str:
+def guidance(
+    table: str,
+    run: str,
+    live: bool | None,
+    twin: bool | None,
+    pre: bool | None,
+    *,
+    steps: bool = False,
+) -> str:
     """The next step from what the three names hold. `live` / `twin` / `pre`: None
     when the name is absent, else whether it holds the target layout; `run` is the
-    tool's command line up to its flags. Pure."""
+    tool's command line up to its flags; `steps`: the declaring file has steps on the
+    old layout, whose run after a swap reads the rollback copy. Pure."""
     tw, pr = f"loom.{table}{TWIN_SUFFIX}", f"loom.{table}{PRE_SUFFIX}"
     if live is None:
         return f"loom.{table} is absent: inspect {tw} and {pr} by hand before anything else"
@@ -478,7 +541,13 @@ def guidance(table: str, run: str, live: bool | None, twin: bool | None, pre: bo
             f"either by hand"
         )
     if live and pre is not None:
-        return f"swapped: `{run} --rollback --yes` undoes it, `--drop-pre-rebuild --yes` keeps it"
+        kept = f"swapped: `{run} --rollback --yes` undoes it, `--drop-pre-rebuild --yes` keeps it"
+        if steps and pre is False:
+            kept += (
+                f"; a run stopped after its exchange is finished first by `{run} --yes`, "
+                f"which runs the steps on the old layout again, reading {pr}"
+            )
+        return kept
     if live:
         return "on the target layout; nothing to do"
     if pre:

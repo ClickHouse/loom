@@ -122,6 +122,12 @@ export function readsOrg(whoami: WhoAmI | null): boolean {
   return whoami.reads_org ?? hasPlatformAdminClaim(whoami);
 }
 
+/** An org admin of the token's own org, or a platform admin (`authz.org_admin_of`): a token
+ *  of `*` that holds org_admin administers no org. */
+export function administersOrg(whoami: WhoAmI | null): boolean {
+  return hasPlatformAdminClaim(whoami) || (hasOrgAdminClaim(whoami) && whoami?.org !== "*");
+}
+
 /** An org or platform admin's own reach (`authz.own_reach`), not a `*` claim's: the org's
  *  namespaces are listed for it (`namespace.list`), and its reach decides no step of the
  *  server-side default (`savePick`). */

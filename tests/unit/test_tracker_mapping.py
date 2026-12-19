@@ -174,7 +174,7 @@ def test_a_mapped_table_supplies_every_column_the_statements_read() -> None:
         "FROM `acme`.`issues`)"
     )  # MergeTree: no FINAL
     assert "ifNull(toDateTime64(`closed_at`, 3), toDateTime64(0, 3)) AS `closed_at`" in sql
-    # the id is derived, exactly as namespaces.doc_id computes it
+    # the id is derived, exactly as `item_ids.legacy_id` computes the older form
     assert "6ba7b8109dad11d180b400c04fd430c8" == uuid.NAMESPACE_DNS.hex
     assert "'github_issue_private:', 'github_issue:')" in sql
     replacing = m.TableMap(
@@ -424,10 +424,9 @@ def test_checks_follow_the_tracker_then_the_deployment(monkeypatch) -> None:
     entry = lambda extra: json.dumps(  # noqa: E731
         {
             "sources": {"acme": {**base, **extra}},
-            "namespaces": {"tracker-acme": {"source": "acme", "repos": ["Acme/w"]}},
+            "namespaces": {"tracker-acme": {"org": "acme", "source": "acme", "repos": ["Acme/w"]}},
         }
     )
-    monkeypatch.setattr(settings, "tracker_org", "acme", raising=False)
     monkeypatch.setattr(settings, "tracker_checks_from", "", raising=False)
     monkeypatch.setattr(settings, "tracker_checks_repo", "", raising=False)
     monkeypatch.setattr(settings, "tracker_sources_json", entry({}), raising=False)

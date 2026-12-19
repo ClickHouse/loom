@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from server.core.datetimes import parse_iso_dt, to_naive_utc
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.pg_lease import PublicationPending
+from server.embedding.documents import fit_inputs
 from server.memory.api.models_bulk import (
     BLACKLISTED,
     CHECKS_REQUIRED,
@@ -1102,7 +1103,9 @@ async def _bulk_embed_rows(
         retired_texts = [text for _, text in retired]
         clock.mark("prepare")
         batch_vectors = await embedder.embed_many(
-            value_texts + key_texts + entity_texts + retired_texts
+            await fit_inputs(
+                embedder, value_texts + key_texts + entity_texts + retired_texts, path="memory"
+            )
         )
         clock.mark("embed")
         value_vectors = [list(v) for v in batch_vectors[: len(value_texts)]]

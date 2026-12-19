@@ -324,7 +324,10 @@ async def _signs_in_elsewhere(
         how = f"<p>Run <b>loom login --url {address}</b> instead.</p>"
     else:
         denied = oauth.back_to_client(
-            pending["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"]
+            pending["redirect_uri"],
+            {"error": "access_denied"},
+            pending["mcp_state"],
+            iss=oauth.idp_return_issuer(),
         )
         how = (
             f"<p>Connect your client to <b>{address}/mcp</b> instead.</p>"

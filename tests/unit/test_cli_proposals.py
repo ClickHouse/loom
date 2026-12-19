@@ -1778,7 +1778,8 @@ def test_show_prints_where_a_copy_came_from(
 ) -> None:
     """Fails when `show` does not name the namespace, the rule and the revision a copy
     rule's run copied the text from under the proposer, names a source for a proposal
-    the answer names no rule or no namespace for, or prints a served name unescaped."""
+    the answer names no rule for, does not say a source the answer withholds is
+    withheld, or prints a served name unescaped."""
     monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
     pending = [
         _proposal("copied", copied_from="handbook", copy_rule="rule-7f3a@3"),
@@ -1796,9 +1797,12 @@ def test_show_prints_where_a_copy_came_from(
         "  copied from     handbook by copy rule rule-7f3a, revision 3",
         _PROPOSED,
     ]
-    for key in ("typed", "no_revision", "no_rule", "no_namespace"):
+    for key in ("typed", "no_revision", "no_rule"):
         head = _shown(capsys, key)
-        assert head[2] == _PROPOSED and "copied from" not in "\n".join(head), key
+        assert head[2] == _PROPOSED and "copied" not in "\n".join(head), key
+    assert _shown(capsys, "no_namespace")[2] == (
+        "  copied by       copy rule rule-7f3a, revision 3; source withheld"
+    )
     assert _shown(capsys, "forged")[2] == (
         "  copied from     hand\\x1b[2Jbook by copy rule rule@7f3a, revision 4\\n"
     )

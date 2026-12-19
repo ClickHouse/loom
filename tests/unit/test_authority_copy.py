@@ -386,7 +386,7 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     monkeypatch.setattr(saga, "_step_verify_residue", verify)
     monkeypatch.setattr(erasure_backends, "all_backends", lambda: [])
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", record)
-    monkeypatch.setattr(saga_steps, "_mirrors_of", mirrors_of)
+    monkeypatch.setattr(saga_steps, "mirrors_of", mirrors_of)
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
     monkeypatch.setattr(erasure_pg_ledger, "reopen", reopen)
 

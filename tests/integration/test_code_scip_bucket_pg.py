@@ -76,12 +76,12 @@ def bucket(ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch) -> _Bucket:  # noqa
     """The bucket, with the Postgres database and the ClickHouse side of `ch`, where no
     namespace is under a legal hold."""
 
-    async def no_holds(*_a: Any, **_k: Any) -> list[str]:
-        return []
+    async def no_holds(*_a: Any, **_k: Any) -> tuple[list[str], dict[str, str]]:
+        return [], {}
 
     fake = _Bucket(ch)
     monkeypatch.setattr(object_store, "_client", lambda: fake)
-    monkeypatch.setattr(steps_held, "held_namespaces", no_holds)
+    monkeypatch.setattr(steps_held, "scope_holders", no_holds)
     monkeypatch.setattr(settings, "document_s3_bucket", BUCKET)
     monkeypatch.setattr(settings, "document_s3_prefix", "loom/originals")
     monkeypatch.setattr(settings, "document_object_store", "s3")

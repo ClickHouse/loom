@@ -316,6 +316,15 @@ def test_temporal_order_verbs_canonicalize_to_precedes(raw: str, verb: str, flip
     assert "precedes" in CANONICAL_RELATIONS
 
 
+def _edges(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each edge once out of the rows written, as the store reads them: FINAL keeps each
+    author's last row, and `collapse` takes the author rows as one edge."""
+    from server.memory.store import operator_edges
+
+    final = {(r["from_key"], r["to_key"], r["relation"], r["author"]): r for r in rows}
+    return operator_edges.collapse(list(final.values()))
+
+
 class _Evidence:
     """The kinds gate, the experiment rows the caller reads at `from_key`, the stored
     edges, and the keys each recompute was asked for."""
@@ -371,7 +380,7 @@ def evidence(monkeypatch: pytest.MonkeyPatch) -> _Evidence:
 
         w.edge_reads.append(sequential_reads_active())
         rows = [r for r in w.stored if r["from_key"] in keys and r["relation"] in relations]
-        return operator_edges._newest(rows)
+        return _edges(rows)
 
     monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
     monkeypatch.setattr(ops, "kind_heads", kind_heads)
@@ -435,7 +444,7 @@ def test_a_re_link_of_a_live_evidence_edge_is_no_new_assessment(
 
     async def recompute(org: str, ns: str, keys: list[str], *, actor: str) -> list[Any]:
         # The status the real derivation gives from the stored live edges.
-        live = [r for r in operator_edges._newest(evidence.stored) if r["tombstoned_at"] is None]
+        live = [r for r in _edges(evidence.stored) if r["tombstoned_at"] is None]
         edges = [operator_edges.as_edge(r) for r in live if r["to_key"] in keys]
         win = kind_status._winners([hyp], edges, [hyp, *exps], [])[hyp.memory_id]
         assert win is not None

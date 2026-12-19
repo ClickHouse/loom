@@ -145,6 +145,7 @@
           "ttl_days",
           "saves_to"
         ],
+        "default_namespace": [],
         "revoke_token": [
           "name"
         ],
@@ -227,7 +228,13 @@
         "list": [
           "project",
           "mine_only",
-          "limit"
+          "from_session",
+          "limit",
+          "key_prefixes",
+          "state",
+          "repo",
+          "branch",
+          "saved_within_days"
         ],
         "save": [
           "brief_key",
@@ -1311,6 +1318,10 @@
               "body",
               "options"
             ],
+            "source_import_archive": [
+              "body",
+              "options"
+            ],
             "source_inspect": [
               "body",
               "options"
@@ -1493,6 +1504,31 @@
               "options"
             ],
             "review": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "live": {
+          "class": "LiveOps",
+          "methods": {
+            "source_add": [
+              "body",
+              "options"
+            ],
+            "source_check": [
+              "body",
+              "options"
+            ],
+            "source_list": [
+              "body",
+              "options"
+            ],
+            "source_remove": [
+              "body",
+              "options"
+            ],
+            "source_rotate": [
               "body",
               "options"
             ]
@@ -2632,6 +2668,10 @@
               "body",
               "options"
             ],
+            "source_set_audience": [
+              "body",
+              "options"
+            ],
             "source_set_mapping": [
               "body",
               "options"
@@ -3163,7 +3203,8 @@
           "group_by",
           "namespace",
           "agent",
-          "operation"
+          "operation",
+          "measures"
         ]
       }
     },
@@ -3408,6 +3449,9 @@
               "body"
             ],
             "tenant_inflight_set": [
+              "body"
+            ],
+            "tenant_quota_list": [
               "body"
             ],
             "tenant_quota_set": [
@@ -3726,8 +3770,10 @@
           "cursor",
           "match",
           "contains",
+          "contains_whole",
           "include_hidden",
           "include_turns",
+          "coverage",
           "extra"
         ],
         "search_page": [
@@ -3743,8 +3789,10 @@
           "cursor",
           "match",
           "contains",
+          "contains_whole",
           "include_hidden",
           "include_turns",
+          "coverage",
           "extra"
         ],
         "synthesize": [
@@ -4132,6 +4180,8 @@
           "query",
           "memory_type",
           "tags",
+          "tags_every",
+          "exclude_tags",
           "scope",
           "user_id",
           "session_id",
@@ -4170,6 +4220,7 @@
           "include_duplicates",
           "exclude_keys",
           "explain",
+          "coverage",
           "extra"
         ],
         "search_trace": [

@@ -126,7 +126,7 @@ async def test_a_schema_in_use_gains_optional_fields_only(
     ch = _store(monkeypatch, OLD)
     field = SchemaFieldInput(name="urgency", type="string", **{flag: True})
     with pytest.raises(ValueError, match="optional fields only"):
-        await hrec.add_schema_fields("o", "n", SID, [field])
+        await hrec.add_schema_fields("o", "n", {"schema_id": SID, "name": "decision"}, [field])
     assert ch.inserted("loom.memory_schema_fields") == []
 
 
@@ -144,11 +144,13 @@ def test_an_outcome_in_an_old_namespace_evolves_before_its_record_write(
         events.append(("schema", sequential_reads_active()))
         return {"status": "active", "schema_id": SID}
 
-    async def old_fields(org: str, ns: str, schema_id: str) -> list[dict[str, Any]]:
+    async def old_fields(org: str, ns: str, schema: dict[str, Any]) -> list[dict[str, Any]]:
         events.append(("fields", sequential_reads_active()))
         return [{"field_name": n} for n in OLD]
 
-    async def evolve(org: str, ns: str, schema_id: str, fields: list[SchemaFieldInput]) -> int:
+    async def evolve(
+        org: str, ns: str, schema: dict[str, Any], fields: list[SchemaFieldInput]
+    ) -> int:
         events.append(("evolve", [f.name for f in fields]))
         return len(fields)
 

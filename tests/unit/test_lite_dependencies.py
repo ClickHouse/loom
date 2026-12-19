@@ -134,7 +134,13 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
     cells = next(s["run"] for s in jobs["engine"]["steps"] if s.get("id") == "cells")
     assert '"windows-latest"' in cells
     selector = cells.split("lite='", 1)[1].split("'", 1)[0]
-    for path in ("server/cli/_lite_child.py", "server/core/file_lock.py"):
+    for path in (
+        "server/cli/_lite_child.py",
+        "server/cli/lite_service.py",
+        "server/cli/_lite_windows.py",
+        "server/cli/serve.py",
+        "server/core/file_lock.py",
+    ):
         assert re.search(selector, path), path
     assert jobs["smoke"]["defaults"]["run"]["shell"] == "bash"
     (smoke,) = [s for s in jobs["smoke"]["steps"] if "lite_smoke.py" in s.get("run", "")]
@@ -154,21 +160,21 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
     assert triggers["push"]["branches"] == ["main"] and triggers["schedule"]
 
 
-def test_the_release_holds_only_lite_and_the_sdk_that_runs_it_for_the_engine() -> None:
+def test_only_lite_its_npx_launcher_and_the_python_sdk_wait_for_the_engine() -> None:
     import yaml
 
     jobs = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/release.yml").read_text())["jobs"]
-    # The preflight, which every build needs, warns; lite's own engine check, which
-    # refuses outside a pull request, holds pypi-lite, and a final's SDK waits on that.
+    # Preflight warns. Lite's engine check holds the wheels and their consumers.
     assert "python3 scripts/gates/lite_engine.py --report" in _runs(jobs["preflight"])
     assert "needs.pypi-lite.result == 'success'" in jobs["pypi"]["if"]
+    assert "needs.pypi-lite.result == 'success'" in jobs["npm-lite"]["if"]
 
     def needs(job: dict) -> list[str]:
         value = job.get("needs", [])
         return [value] if isinstance(value, str) else list(value)
 
     waiting = {name for name, job in jobs.items() if {"lite", "pypi-lite"} & set(needs(job))}
-    assert waiting == {"pypi-lite", "pypi"}
+    assert waiting == {"pypi-lite", "npm-lite", "pypi"}
 
 
 @pytest.mark.parametrize("minor", [12, 13])

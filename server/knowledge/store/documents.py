@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import ch_params
+from server.core import ch_params, governance_journal
 from server.core.ch import own_write_reads, plain_reads, sequential_reads
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError, LegalHoldError
 from server.core.final_reads import keyed_by_index
@@ -32,7 +32,7 @@ from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     HoldsUnreadable,
-    held_set_of,
+    held_set_in,
     hold_from_row,
     source_names_of,
     unreadable_message,
@@ -440,9 +440,10 @@ async def _newest(
                 newest[uri] = got
                 continue
             if not columns:
-                await pg_documents.drop_unbacked(
-                    org, namespace, uri, int(heads[uri].row["version"])
-                )
+                with governance_journal.not_journalled("erasure.fence"):
+                    await pg_documents.drop_unbacked(
+                        org, namespace, uri, int(heads[uri].row["version"])
+                    )
             heads.pop(uri)
             if got is not None:
                 newest[uri] = got
@@ -1096,8 +1097,10 @@ class DocumentOwnerRow(TypedDict):
     # Who protected the document; '' for no one.
     protected_by: str
     # A source's copy listed at the address it is served at: the address it is stored at,
-    # which its marks are kept under. Never on a namespace's own row; never served.
+    # which its marks are kept under, and its source's id. Never on a namespace's own row;
+    # never served.
     stored_at: NotRequired[tuple[str, str]]
+    source_id: NotRequired[str]
 
 
 class DocumentListRow(DocumentOwnerRow):
@@ -1389,17 +1392,7 @@ async def list_with_chunk_counts(
     )
     extra_where += prefixes_sql(params, uri_prefixes or ())
     extra_where += hidden_sql(params, hidden)
-    if cursor is not None:
-        cur_ts, cur_ns, cur_uri = cursor
-        if cur_ts.tzinfo is not None:
-            cur_ts = cur_ts.astimezone(UTC).replace(tzinfo=None)
-        extra_where += (
-            f" AND ({', '.join(sort_keys)}) < "
-            "(toDateTime({cur_ts:String}, 'UTC'), {cur_ns:String}, {cur_uri:String})"
-        )
-        params["cur_ts"] = cur_ts.strftime("%Y-%m-%d %H:%M:%S")
-        params["cur_ns"] = cur_ns
-        params["cur_uri"] = cur_uri
+    extra_where += _past_sql(params, sort_keys, cursor)
     extra_where += property_equals_sql(params, org, namespaces, property_equals)
     extra_where += not_replaced_sql(params, org, namespaces, exclude_replaced)
     extra_where += excluded_sql(params, exclude)
@@ -1415,6 +1408,50 @@ async def list_with_chunk_counts(
         params=params,
     )
     return await _with_chunk_counts(org, page, ch)
+
+
+def _past_sql(params: dict[str, Any], sort_keys: Sequence[str], cursor: Position | None) -> str:
+    """' AND …' keeping the rows a list sorted by `sort_keys`, each descending, holds past
+    `cursor`, its values set in `params`; '' for None."""
+    if cursor is None:
+        return ""
+    cur_ts, cur_ns, cur_uri = cursor
+    if cur_ts.tzinfo is not None:
+        cur_ts = cur_ts.astimezone(UTC).replace(tzinfo=None)
+    params.update(cur_ts=cur_ts.strftime("%Y-%m-%d %H:%M:%S"), cur_ns=cur_ns, cur_uri=cur_uri)
+    return (
+        f" AND ({', '.join(sort_keys)}) < "
+        "(toDateTime({cur_ts:String}, 'UTC'), {cur_ns:String}, {cur_uri:String})"
+    )
+
+
+async def live_addresses(
+    org: str,
+    namespace: str,
+    *,
+    limit: int,
+    tag_filter: TagFilter | None = None,
+    uri_prefixes: Sequence[str] = (),
+    cursor: Position | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """One page of the namespace's live documents in a list's `ingested` order, newest
+    first, each its `source_uri` and `ingested_at` alone: no text, no other column and no
+    chunk count, for a pass that reads the rows it handles apart. Pass the last one's
+    `list_order.position` as `cursor` to continue past it."""
+    sort_keys = list_order.keys("ingested")
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    where = list_filters_sql(
+        params, include_superseded=False, tag_filter=tag_filter, tags_none=(), dated=None
+    )
+    where += prefixes_sql(params, uri_prefixes)
+    where += _past_sql(params, sort_keys, cursor)
+    return await (ch or _default_client()).query_all(
+        "SELECT source_uri, ingested_at FROM loom.documents FINAL"
+        f" WHERE org = {{org:String}} AND namespace = {{ns:String}}{where}"
+        f" ORDER BY {' DESC, '.join(sort_keys)} DESC LIMIT {{lim:UInt32}}",
+        params=params,
+    )
 
 
 async def list_deleted(
@@ -1977,15 +2014,16 @@ async def _refuse_held(rows: Sequence[DocumentInsertRow]) -> None:
 async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) -> None:
     """`_refuse_held` over the tombstones of one namespace. A row is covered by the
     source names of its own tags or of the address's head in ClickHouse (under the
-    Postgres authority the row's head may not be there yet), or by its address. It runs
-    below authorization, so the refusal names no hold."""
+    Postgres authority the row's head may not be there yet), by its address, or by the
+    repository its address names; in a mirror, by the source targets of its namespace's
+    holds alone. It runs below authorization, so the refusal names no hold."""
     uris = list(dict.fromkeys(str(r["source_uri"]) for r in rows))
     try:
         with sequential_reads():
             active = await holds_store.active_rows(org, ns)
             if len(active) > MAX_ACTIVE_HOLDS:
                 raise HoldsUnreadable("more active holds than this build takes")
-            held = held_set_of(hold_from_row(r) for r in active)
+            held = held_set_in(ns, (hold_from_row(r) for r in active))
             stored = await holds_store.source_tags_of(org, ns, uris) if held.has_sources() else {}
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadableError(unreadable_message("delete")) from e
@@ -2244,37 +2282,6 @@ async def reconcile_page(
         },
     )
     return [cast(ReconcileRow, r) for r in rows]
-
-
-async def retag_candidates(
-    org: str,
-    namespace: str,
-    *,
-    tag: str,
-    actor: str,
-    repo_tags: Sequence[str],
-    limit: int,
-    ch: _CHClient | None = None,
-) -> list[str]:
-    """Up to `limit` addresses of the namespace's live documents tagged `tag` and written
-    by `actor` whose `repo:` tags are not `repo_tags`: candidates a caller re-reads under
-    each document's claim."""
-    rows = await (ch or _default_client()).query_all(
-        "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String}"
-        " AND namespace = {ns:String} AND superseded_at IS NULL AND has(tags, {tag:String})"
-        " AND actor = {actor:String}"
-        " AND arraySort(arrayFilter(t -> startsWith(t, 'repo:'), tags)) != {want:Array(String)}"
-        " ORDER BY source_uri LIMIT {n:UInt32}",
-        {
-            "org": org,
-            "ns": namespace,
-            "tag": tag,
-            "actor": actor,
-            "want": sorted(repo_tags),
-            "n": int(limit),
-        },
-    )
-    return [str(r["source_uri"]) for r in rows]
 
 
 async def reconcile_rows(

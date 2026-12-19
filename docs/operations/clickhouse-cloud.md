@@ -124,10 +124,14 @@ service's `max_connections` leaves for Loom. Raising `webWorkers` needs
   `vector_similarity_index_cache_size` and
   `max_build_vector_similarity_index_thread_pool_size`
   ([document vector index](deployment.md#document-vector-index)). They are the
-  service's, and Loom's user cannot change them. Loom reads the cache size and refuses
-  `hnsw` for a namespace whose graph would not fit in 80% of it beside the graphs
-  already served, so the cache bounds how many chunks a service can index. No namespace
-  has an index until its administrator sets the method.
+  service's, and Loom's user cannot change them. Loom reads the cache size, takes 80% of
+  it as the vector index memory budget unless `vector_index_memory_budget_bytes` is set,
+  and refuses `hnsw` for a namespace whose graph, counted at its loaded bytes, would not
+  fit beside the graphs already served, so the cache bounds how many chunks a service
+  can index. No namespace has an index until its administrator sets the method. The
+  part counts take the service's active parts together, at four times
+  `vector_index_part_budget`, since the service bounds every table's parts as one; no
+  build of this release reads them.
 
 ## A multi-org deployment
 
@@ -150,9 +154,11 @@ Postgres authority, and there the runner creates the memory tables and the table
 `schemas/schema.sql` partitions by tenant (`namespaces`, `user_state`, `shared`,
 `working_memory` and the rest) with no partition key
 ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)). The index tables keep
-their tenant partitions: `knowledge_vector_index_max_namespaces_per_org: 1` keeps
-`chunk_vectors` at one partition an org, and `memory_vectors` holds no partition while
-`memory_vector_index_max_namespaces_per_org` keeps its default, 0.
+their tenant partitions, one for each namespace whose method is `hnsw`: the vector index
+memory budget bounds how many graphs, and so how many partitions, `chunk_vectors` and
+`memory_vectors` hold. `values-cell.yaml` sets `vector_index_memory_org_share_max: 0.1`,
+so one org's graphs take at most a tenth of that budget and past it only that org's
+builds are held.
 
 A ClickHouse-only deployment, and a cell whose ClickHouse already held those tables, keep
 their partitions: one an org in the tables that partition by org, and one for each namespace
@@ -165,9 +171,11 @@ search them, and run the document half of the [vector index
 check](deployment.md#check-the-vector-indexes-at-cell-scale): every replica's cache must
 hold the cell's document graphs.
 
-Originals go to the bucket, so no ClickHouse backup carries their bytes: the pod role needs
-S3 rights on `document_s3_prefix`, and the bucket versioning with a
-`NoncurrentVersionExpiration` rule ([backup and
+Originals go to the bucket, and under the Postgres authority (every cell) context offloads
+too, so no ClickHouse backup carries their bytes: the pod role needs S3 rights on
+`document_s3_prefix`, under the Postgres authority on `<document_s3_prefix>-offloads` and
+`<document_s3_prefix>-scip` (compiler-tier upload parts) too, and the bucket versioning with
+a `NoncurrentVersionExpiration` rule ([backup and
 recovery](backup-and-recovery.md#the-portable-dump)). Sign-up stays off, both for
 namespaces and for new orgs: an org a sign-up makes is one no operator chose, and the org
 count is what keeps `chunk_vectors` and any table that still partitions by org within the
