@@ -816,7 +816,7 @@ namespace; and `loom docs stale` lists the token's namespace and compares no sec
 with the checkout. `--repo` with the host and path of the repository, when they hold
 no `@`, `?` or `#`, with its `repo:<id>` or with its code namespace names the repository
 for them, as that line says, and so does `--namespace` where the command takes one.
-`loom ingest-sessions` and
+`loom ingest-transcript` and
 `loom import-native-memory` tag what they import from a checkout whose remote has no
 identity with its `project:` tag alone. The `repo:<id>` they tag is the one the
 coding-agent plugins stamp from the same remote, which they reduce by this rule; the

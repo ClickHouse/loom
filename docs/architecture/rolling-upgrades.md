@@ -8374,7 +8374,7 @@ in ClickHouse as before.
      and `memory.instructions_plan` (refused with a 422) and of `decision.pr_block`, a
      `loom-repo:` value, a
      repository URL in a memory's text, and the remote of a checkout that
-     `loom ingest-sessions` and `loom import-native-memory` tag by, which then carries
+     `loom ingest-transcript` and `loom import-native-memory` tag by, which then carries
      its `project:` tag alone. The id the two commands tag is the one the coding-agent
      plugins stamp from the same remote of at most 1,024 characters, from the plugin
      version that reduces a remote by this rule; a plugin before that version can stamp
@@ -10864,7 +10864,7 @@ in ClickHouse as before.
      parts `<digits>/<name>`, which `code.repos` on both builds matches to the entry
      `code.repo.add` stores for that remote; an entry whose `repo` is itself such a
      remote is keyed `host/<name>` on N-1 and `<digits>/<name>` on N. A memory that a
-     hook, `loom ingest-sessions` or `loom import-native-memory` tagged keeps its tags.
+     hook, `loom ingest-transcript` or `loom import-native-memory` tagged keeps its tags.
      One captured by a client without the rule in a checkout whose remote has a path of
      two parts carries its `project:` tag and no `repo:` tag, so a read that filters by
      the repository tag does not find it, as for a memory captured in a checkout before
@@ -10918,7 +10918,7 @@ in ClickHouse as before.
      derives one, a pass of N writes them and a pass of N-1 retires them; where N-1
      alone derives one, the reverse; until every replica runs N.
      An entry's other rows keyed by the id N-1 derives behave as rule 388 says for an
-     entry whose id changes. A memory that a hook, `loom ingest-sessions` or
+     entry whose id changes. A memory that a hook, `loom ingest-transcript` or
      `loom import-native-memory` tagged keeps its tags: one captured by a client without
      the rule carries the id N-1 derives and stays in that id's scope, or, where N-1
      derives none, its `project:` tag and no `repo:` tag; a capture by a client with the
