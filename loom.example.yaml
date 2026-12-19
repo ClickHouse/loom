@@ -4115,6 +4115,15 @@ settings:
   # [restart]
   # live_private_hosts: ""
 
+  # Seconds a live result may be served from a process's cache at most; an operation's
+  # cache time, the registration's permission lag and a request's max_age_s only shorten
+  # it. 0 caches nothing. [live]
+  # live_cache_ttl_max_s: 300.0
+
+  # Live results one process keeps cached at most; the least recently used leaves first.
+  # [live]
+  # live_cache_max_entries: 10000
+
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
   # loom_search drops knowledge hits below this cosine similarity (the conversation

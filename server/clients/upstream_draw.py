@@ -29,6 +29,7 @@ from server.core.upstream_budget import BudgetKey, Declared
 
 # not a setting: a wait that would leave less than this before the deadline is not waited
 SEND_MARGIN_S = 0.05
+LIVE_WAIT_S = 5.0  # not a setting: a live call waits out one refusal this long at most
 LIMIT_MEMO_S = 60.0  # not a setting: an unchanged header limit is reported at most once a minute
 LIMIT_MEMO_MAX = 256  # not a setting: bounds the memo of reported limits
 
@@ -241,10 +242,18 @@ def credential_ref(*, connection_id: str, source_id: str, sealed_id: str = "") -
 
 def denial(exc: BaseException) -> BudgetDenied | None:
     """The budget refusal `exc` was raised from, if any."""
+    return raised_from(exc, BudgetDenied)
+
+
+def raised_from[E: BaseException](
+    exc: BaseException, types: type[E] | tuple[type[E], ...]
+) -> E | None:
+    """`exc`, or the first error of its `__cause__` chain, that is one of `types`: each
+    client raises its own error from a refusal or a transport failure."""
     seen: set[int] = set()
     cur: BaseException | None = exc
     while cur is not None and id(cur) not in seen:
-        if isinstance(cur, BudgetDenied):
+        if isinstance(cur, types):
             return cur
         seen.add(id(cur))
         cur = cur.__cause__

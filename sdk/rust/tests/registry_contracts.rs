@@ -18590,6 +18590,16 @@ fn tracker_contract() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "tracker.contract:readiness"
     );
+    assert_eq!(
+        encoded["current"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "tracker.contract:current"
+    );
+    assert_eq!(
+        encoded["version_rule"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "tracker.contract:version_rule"
+    );
 }
 #[test]
 fn tracker_source_inspect() {

@@ -2016,7 +2016,12 @@ in ClickHouse as before.
      `ALTER TABLE loom.documents MATERIALIZE COLUMN source_link, MATERIALIZE COLUMN dated_at`:
      each is a mutation that rewrites the column in every part, and nothing requires
      it. After a rollback N-1 keeps the columns and the stored keys and reads neither.
-     `tests/unit/test_document_dated_at.py` runs the migration's statements over rows
+     Migration 293 parses the date at millisecond precision in the range check: at
+     second precision ClickHouse 26.8 reads a date before 1970 as 1970-01-01 and the
+     check passes it. A changed expression rewrites no part, so a row stored under the
+     old one whose `source_modified_at` is before 1970 may keep the date 1970-01-01
+     until the same `MATERIALIZE COLUMN dated_at` rewrites it.
+     `tests/unit/test_document_dated_at.py` runs the migrations' statements over rows
      written before and after them; the mixed-version gate does not check this rule.
 
 107. **A replacing bulk load** (`replace` on `knowledge.bulk_add`, `unchanged` on its
@@ -6623,6 +6628,8 @@ in ClickHouse as before.
      or `loom migrate` applies migration files, the migration fence runs it first, ahead
      of the other steps), `table_copied:org_model_calls`, which copies each org's
      model-call switch but those of orgs deleting or deleted,
+     `table_copied:namespace_types`, which copies the namespaces' memory types but those of
+     orgs deleting or deleted and keeps the ClickHouse table,
      `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
      `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
@@ -10863,7 +10870,7 @@ in ClickHouse as before.
      does not check this rule.
 
 528. **An erasure's audit rows around its ledger rows** (migration
-     `293_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+     `294_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and its
@@ -10897,13 +10904,13 @@ in ClickHouse as before.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 292: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 293: a deployment upgraded from 1.4 by the full stop ran none
      before N. Every build before N writes any other saga's receipt after its completed
      row and passes a failed write, so an erasure it completed whose request is older
      than the export's ledger may have no receipt once the ledger's TTL drops its row, and
      the export does not name it. The export's file holds erasures from the last beat of
      a process of any build before N in `loom.instances`, plus a live window and the
-     shutdown drain, or from when N's first process applied migration 293 when that is
+     shutdown drain, or from when N's first process applied migration 294 when that is
      later (`receipts_from`), and the apply refuses a point before then: N's recovery worker
      writes the start row of a session saga N-1 requested before running it again, and
      the receipt of each saga it completes. With `--past-erasure-window` it carries the

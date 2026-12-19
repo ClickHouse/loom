@@ -79,11 +79,13 @@ def refuse_unfiltered_machine() -> None:
         raise SystemExit(str(e)) from e
 
 
-# sandbox_init's error runs over several lines; its first says why.
-_SANDBOXED = """import sys
+# sandbox_init's error runs over several lines; its first says why. A module read
+# through the path Python names it by shows a profile that applies but closes Python.
+_SANDBOXED = """import os, sys
 from loom_extractor.child import sandbox
 try:
     sandbox(sys.argv[1])
+    open(os.__file__, "rb").close()
 except OSError as e:
     sys.exit(str(e).splitlines()[0])
 """
@@ -91,9 +93,10 @@ except OSError as e:
 
 def refuse_unsandboxed(private: str) -> None:
     """macOS: a throwaway child applies the Seatbelt profile as each extraction's
-    does (`child.sandbox`). A system that refuses it (a rule its macOS does not
-    know, a service already in a sandbox) would refuse every extraction, so the
-    service does not start."""
+    does (`child.sandbox`) and reads a module of the standard library under it. A
+    system that refuses the profile (a rule its macOS does not know, a service
+    already in a sandbox), or a profile that closes Python, would refuse every
+    extraction, so the service does not start."""
     probe = subprocess.run(
         [sys.executable, "-B", "-s", "-P", "-c", _SANDBOXED, private],
         cwd="/",
@@ -104,7 +107,10 @@ def refuse_unsandboxed(private: str) -> None:
     )
     if probe.returncode != 0:
         why = (probe.stderr.strip().splitlines() or ["no reason given"])[-1]
-        raise SystemExit(f"a child cannot apply the Seatbelt profile, so none could extract: {why}")
+        raise SystemExit(
+            f"a child cannot apply the Seatbelt profile or read Python under it, so none "
+            f"could extract: {why}"
+        )
 
 
 def refuse_unconfinable(config: Config) -> None:

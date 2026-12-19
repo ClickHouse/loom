@@ -250,6 +250,8 @@ class LegCoverage(_NullsLeftOut):
     hits: int | None = Field(default=None, ge=0)
     # Milliseconds the leg took.
     ms: int | None = Field(default=None, ge=0)
+    # Seconds until a rate-limited or broken upstream takes the leg's next call.
+    retry_after_s: float | None = Field(default=None, ge=0)
     # Namespaces the reason concerns, readable ones only (a fan-out or scope limit).
     namespaces: list[str] | None = None
     # How many more names the summary view left out of `namespaces`.

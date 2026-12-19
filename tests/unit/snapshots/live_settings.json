@@ -193,6 +193,8 @@
  "langfuse_timeout_s",
  "live_breaker_cooldown_s",
  "live_breaker_failures",
+ "live_cache_max_entries",
+ "live_cache_ttl_max_s",
  "live_leg_min_ms",
  "live_legs_in_flight_per_org",
  "live_sources_max_per_namespace",

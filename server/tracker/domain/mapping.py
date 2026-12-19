@@ -31,7 +31,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.contract import concrete_type, default_expr, family_ok, uuid5_sql
+from server.tracker.domain.current import retired_from_state
 
 MAPPING_VERSION = 1
 
@@ -300,7 +302,8 @@ def derived_default(logical: str, col: str, tmap: TableMap, cols: dict[str, str]
     ones — generic facts about issues and PRs, not any one tracker's: a PR's
     state from whether it merged and closed, when it merged from when it
     closed, when an item last changed from when it opened and closed, a PR's
-    number from its PR number. None = the typed default."""
+    number from its PR number, whether an instance is retired from its state.
+    None = the typed default."""
 
     def m(c: str, fam: str) -> str:
         return _column_sql(logical, c, fam, tmap, cols)
@@ -329,6 +332,8 @@ def derived_default(logical: str, col: str, tmap: TableMap, cols: dict[str, str]
         created = m("created_at", "DateTime")
         closed = m("closed_at", "DateTime") if _mapped(tmap, "closed_at") else epoch
         return f"greatest({created}, {closed})"
+    if logical == INSTANCES and col == "is_retired" and _mapped(tmap, "state"):
+        return retired_from_state(m("state", "String"))
     return None
 
 
