@@ -2850,9 +2850,14 @@ file the tier's build reads beside its sources can reach (below): the later buil
 did not list the file, vouched for its own rows of it, as when that window put back a
 configuration the batch's commit changed. The batch built from the later commit keeps that
 mark, and the batch of exactly that window ends it where it does not name the file, but
-for a Go window. A batch's move writes the watermark's detail as a JSON object of the
-batch's ID (`batch`), the digest of the parts it applied (`digest`) and, for a late batch,
-that later commit (`past`). Where no mirror here holds both commits,
+for a Go window. Where the later build ran from the batch's commit, by the base its move
+recorded, the batch marks none of them: built over exactly that window, that build listed
+each file whose rows the window moved. A batch's move writes the watermark's detail as a
+JSON object of the batch's ID (`batch`), the digest of the parts it applied (`digest`),
+its base where that is a full commit id (`base`) and, for a late batch, that later commit
+(`past`) and the base the detail it replaced recorded for that commit's build
+(`past_base`). A native pass's move records no base, so a late batch past it marks the
+window. Where no mirror here holds both commits,
 nothing orders them, and batches apply in upload order; where a read of the mirror fails,
 the batch stays pending (`waits for its tier` in the log) for a pass whose read works, and
 under the Postgres authority its job runs again (`runs again later`), up to its cap.
@@ -2876,7 +2881,8 @@ reach: the files of a Go module for its `go.mod` or `go.sum`, and every file of 
 any other such change, as a manifest's `exports` or a tsconfig another project extends can
 retarget an import anywhere. After a late move back, a file the late batch wrote at the
 watermark's commit counts every change since that commit, and any other file only a change
-since the kept commit. These marks hold `window:` and the window no build covered, and the
+since the kept commit; where the kept commit's build ran from the watermark's commit
+(`past_base`), every file counts only a change since the kept commit. These marks hold `window:` and the window no build covered, and the
 batch of exactly that window ends each one of a file it does not name; a delta that applies
 the file, or the tier's next full run, ends the rest, and so the marks of a window two
 batches built and of a Go window, whose producer uploads a batch per module. A later

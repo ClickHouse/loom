@@ -571,10 +571,12 @@ async def _apply_held(
     kept in it, by the entry's mirror
     (`watermark_past`), is late: its apply leaves the files a later build wrote, marked
     stale, and marks those it writes that the window from its commit to the later one can
-    move, in place of a window before its base (`apply_delta`'s `late`), and its move takes
-    the watermark back to its commit, from which the tier's next build applies them again,
-    keeping that later commit (`moved_detail`), so another batch of its commit, or a run of
-    this one whose move landed, is late too.
+    move, in place of a window before its base, but where the later commit's build ran from
+    its commit (`later_build_base`, `apply_delta`'s `late`), and its move takes the
+    watermark back to its commit, from which the tier's next build applies them again,
+    keeping that later commit and the base its build ran from (`moved_detail`), so another
+    batch of its commit, or a run of this one whose move landed, is late too. Every move
+    records the batch's own base there, which a late batch past it reads.
     Before its first row the batch names itself under `applying_key`: a native pass that
     claims the rows while it is still pending, its apply cut or its move held, builds
     nothing past its rows (`entry_lock.BatchPending`); the key holds its commit and its
@@ -593,6 +595,7 @@ async def _apply_held(
     from server.code.app.index.scip_delta import (
         Unbuilt,
         apply_delta,
+        later_build_base,
         mark_window_unbuilt,
         watermark_past,
         watermark_stamp,
@@ -605,6 +608,8 @@ async def _apply_held(
             # the record may name the commit by a prefix the delta spells out (`_decode`)
             commit = delta.commit
             later = await watermark_past(repo, org, ns, tier, commit)
+            # the base the later commit's build ran from, which a late move keeps beside it
+            later_base = await later_build_base(repo, org, ns, tier, later) if later else ""
             # a late batch's apply marks the window past its commit (`apply_delta`'s `late`)
             unbuilt = Unbuilt() if later else await window_unbuilt(repo, org, ns, tier, delta)
             if later:
@@ -637,10 +642,17 @@ async def _apply_held(
                     tier=tier,
                     leased=leased,
                     late=later,
+                    late_base=later_base,
                 )
                 async with leased():
                     await mark_window_unbuilt(repo, org, ns, tier, unbuilt)
-                    attempt = moved_detail(str(batch["batch_id"]), digest, later)
+                    attempt = moved_detail(
+                        str(batch["batch_id"]),
+                        digest,
+                        later,
+                        base=delta.base,
+                        past_base=later_base,
+                    )
                     published = await _publish(
                         repo, batch, delta, tier=tier, held_to=held_to, at=at, attempt=attempt
                     )

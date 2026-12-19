@@ -26,6 +26,8 @@ from server.core.past_time import CLOCK_MARGIN_S
 # version (`scip-java 0.10`, `scip-java@0.10`), never a name that only starts so
 # (`scip-javascript`).
 _JVM_PRODUCER = re.compile(r"(?:jvm|scip-jvm|scip-java)(?:[ @/]|$)")
+# a full commit id, as the mirror's reads take one (`gitrepo.missing_commits`)
+_FULL_ID = re.compile(r"[0-9a-f]{40}")
 
 
 def watermark_key_for(producer: str) -> str:
@@ -93,16 +95,25 @@ def named_detail_of(detail: object) -> tuple[str, int, str]:
     )
 
 
-def moved_detail(batch_id: str, digest: str, past: str = "") -> str:
+def moved_detail(
+    batch_id: str, digest: str, past: str = "", *, base: str = "", past_base: str = ""
+) -> str:
     """The detail a batch's move writes beside its commit in its tier's watermark
     (`scip_apply._publish`): its ID and the digest of the parts its apply read
     (`scip_apply.parts_digest`), so the row names the attempt that moved, which other parts
     sent under the ID do not match (`scip_apply._moved`, `CodeRepo._unmoved_applies`), and
     for a late batch `past`, the later commit whose build it moved the watermark back from:
-    a later batch of a commit that one follows is late too (`scip_delta.watermark_past`)."""
+    a later batch of a commit that one follows is late too (`scip_delta.watermark_past`).
+    It also holds `base`, the commit the batch's build ran from, and for a late batch
+    `past_base`, the one the build of `past` ran from, each where it is a full commit id
+    (`moved_bases_of`): a build from a late batch's commit to the later one covered exactly
+    the window between (`scip_delta.later_build_base`)."""
     held = {"batch": batch_id, "digest": digest}
     if past:
         held["past"] = past
+    for key, value in (("base", base), ("past_base", past_base)):
+        if _FULL_ID.fullmatch(value := value.strip().lower()):
+            held[key] = value
     return json.dumps(held, separators=(",", ":"))
 
 
@@ -111,6 +122,14 @@ def moved_detail_of(detail: object) -> tuple[str, str, str]:
     and "" for a detail it did not write, a native pass's or a build's before this one."""
     held = _json_object(detail)
     return str(held.get("batch") or ""), str(held.get("digest") or ""), str(held.get("past") or "")
+
+
+def moved_bases_of(detail: object) -> tuple[str, str]:
+    """The base of the batch's build and, for a late batch, the base of the build of the
+    later commit it kept, that `moved_detail` wrote; "" for each it did not write, as a
+    native pass's move and an earlier release's batch write none."""
+    held = _json_object(detail)
+    return str(held.get("base") or ""), str(held.get("past_base") or "")
 
 
 def moved_by(entry: Mapping[str, Any] | None, commit: str, batch_id: str, digest: str) -> bool:

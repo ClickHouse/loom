@@ -11338,7 +11338,13 @@ in ClickHouse as before.
      late. Of the files such an N batch writes that no later build wrote, it marks stale at
      its commit each one whose bytes the window from its commit to the later one changed,
      and with `window:` and that window each other one a change of a `build_input` file in
-     it can reach, where N-1 marks none. N writes a retired compiler row at the commit of the build that retired it, where
+     it can reach, where N-1 marks none. N records in the move's detail the base the
+     batch's build ran from (`base`) and, on a late move, the base the replaced detail
+     recorded for the later commit's build (`past_base`); N-1 reads neither key and
+     writes neither, nor does an N native pass. Where the later build ran from the late
+     batch's commit, the N late batch marks none of its window, and the next N batch after
+     that move counts only the changes since the kept commit for every file; after an
+     N-1 move, whose detail names no base, both mark as for any other later build. N writes a retired compiler row at the commit of the build that retired it, where
      N-1 keeps the row's own commit, so a late N batch does not see an edge only an N-1
      build retired and can restore it. N's apply of a file whose rows it finds unchanged
      writes one of them again at its commit, which N-1 reads as the row it was, and an N late

@@ -313,6 +313,7 @@ async def apply_delta(
     tier: str,
     leased: Callable[[], AbstractAsyncContextManager[Any]] = contextlib.nullcontext,
     late: str = "",
+    late_base: str = "",
 ) -> ScipApplyStats:
     """Apply `delta` a round of files at a time, each round read off the event loop; its
     deleted paths go last. A `late` delta, an uploaded batch whose commit `late` follows,
@@ -324,7 +325,8 @@ async def apply_delta(
     writes that no later build wrote whose bytes, or a build input that can reach it, the
     window from its commit to `late` changed (`_late_unbuilt`, `mark_window_unbuilt`): the
     later build, which did not list the file, vouched for its own rows of it, and the move
-    back would vouch for these. `tier` is the compiler tier the delta comes from: its
+    back would vouch for these, but where that build ran from its commit (`late_base`, the
+    base its move recorded). `tier` is the compiler tier the delta comes from: its
     skipped files are marked stale under it, and so is each file it applies whose row
     nothing here ties to the delta's commit (`_mark_stale`, `uncovered_of`), but for a tier
     dated by indexed_at (`INDEXED_AT_TIERS`). A native pass's first apply claims the tier's
@@ -407,7 +409,11 @@ async def apply_delta(
     skipped = {p for p in skipped_paths if not out_of_scope(p) and not refused(p)}
     skipped |= left
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
-    unbuilt = await _late_unbuilt(repo, org, ns, tier, delta.commit, late, wrote) if late else None
+    unbuilt = None
+    if late:
+        unbuilt = await _late_unbuilt(
+            repo, org, ns, tier, delta.commit, late, wrote, later_base=late_base
+        )
     async with leased():
         await end_window_marks(repo, org, ns, tier, delta)
         await _mark_stale(
@@ -795,6 +801,23 @@ async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
     return ""
 
 
+async def later_build_base(repo: CodeRepo, org: str, ns: str, tier: str, later: str) -> str:
+    """The commit the build of `later` ran from, by `tier`'s watermark's detail
+    (`moved_bases_of`): `later` is the later commit a late batch's move kept beside the
+    commit it moved to, with the base it kept, or the commit the watermark holds, whose
+    batch's move named its own (`watermark_past`). '' where the detail names none, as a
+    native pass's move and an earlier release's batch write none: the window from a late
+    batch's commit to `later` then reads as no build's."""
+    from server.code.domain.index.compiler_tiers import moved_bases_of, moved_detail_of
+
+    with own_write_reads():
+        entry = await repo.get_state_entry(org, ns, _WATERMARKS[tier]) or {}
+    base, past_base = moved_bases_of(entry.get("detail"))
+    if later and later == moved_detail_of(entry.get("detail"))[2]:
+        return past_base
+    return base if later and later == str(entry.get("value") or "") else ""
+
+
 class Unbuilt(NamedTuple):
     """What `window_unbuilt` finds of a batch's window, or `_late_unbuilt` of the window
     past a late delta's commit: the files whose bytes the window between changed, marked at
@@ -847,13 +870,14 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     not list and that the change can reach (`_reach`) is one too, as the change can move its
     rows and leave its bytes: after a late move back, for a file the late batch wrote at the
     watermark's commit a change since that commit, and for any other a change since the
-    kept one. Their marks hold `WINDOW_MARK` and the window no build covered for them, and
-    the batch of exactly that window ends each one of a file it does not name
-    (`end_window_marks`); a window two batches built, or a Go one, ends none, and a later
-    unbuilt window that reaches the file replaces the mark (`mark_window_unbuilt`).
+    kept one, as for every file where the kept commit's build ran from the watermark's
+    commit (`moved_bases_of`). Their marks hold `WINDOW_MARK` and the window no build
+    covered for them, and the batch of exactly that window ends each one of a file it does
+    not name (`end_window_marks`); a window two batches built, or a Go one, ends none, and
+    a later unbuilt window that reaches the file replaces the mark (`mark_window_unbuilt`).
     `OrderUnread` when a read of the mirror fails: the batch waits for one that works."""
     from server.code.app.index import gitrepo
-    from server.code.domain.index.compiler_tiers import moved_detail_of
+    from server.code.domain.index.compiler_tiers import moved_bases_of, moved_detail_of
 
     base = delta.base.strip().lower()
     if tier in INDEXED_AT_TIERS or not base or FEATURE_FULL in delta.features:
@@ -934,6 +958,7 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         changed - own,
         since_kept - own,
         listed | set(asked),
+        covered=bool(kept) and moved_bases_of(entry.get("detail"))[1] == held,
     )
     return Unbuilt(tuple(asked), delta.commit, reached)
 
@@ -947,6 +972,8 @@ async def _window_reached(
     changed: set[str],
     since_kept: set[str],
     left_out: set[str],
+    *,
+    covered: bool = False,
 ) -> tuple[tuple[str, str], ...]:
     """The files of `tier` holding compiler rows, but `left_out`, that a build input the
     window between the watermark's commit and the batch's base changed can reach
@@ -954,17 +981,19 @@ async def _window_reached(
     (`window_unbuilt`). After a late move back, the kept commit's build covered the window
     up to it for every file but those the late batch wrote after it, at the watermark's
     commit: those count every change since that commit, and the rest only what changed
-    since the kept one. `commits` is the watermark's, the kept and the base."""
+    since the kept one. Where that build ran from the watermark's commit (`covered`), it
+    covered the window for those too, and every file counts only what changed since the
+    kept one. `commits` is the watermark's, the kept and the base."""
     held, kept, base = commits
     kept_reach = _reach(tier, since_kept) if kept else set()
     reach = _reach(tier, changed)
-    if not (reach or kept_reach):
+    if not (kept_reach if covered else reach or kept_reach):
         return ()
     with own_write_reads():
         rowed = await repo.live_scip_rowed_paths(org, ns)
     candidates = sorted(p for p in rowed - left_out if owns_path(tier, p))
-    built: dict[str, set[str]] = {}
-    if kept and candidates:
+    built: dict[str, set[str]] = {}  # none read where every file counts the kept window
+    if kept and not covered and candidates:
         with own_write_reads():
             built = await repo.scip_row_commits(org, ns, candidates)
     reached = []
@@ -978,7 +1007,15 @@ async def _window_reached(
 
 
 async def _late_unbuilt(
-    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, later: str, written: set[str]
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tier: str,
+    commit: str,
+    later: str,
+    written: set[str],
+    *,
+    later_base: str = "",
 ) -> Unbuilt:
     """What a late delta of `commit` leaves unbuilt of the files whose rows it wrote and no
     later build up to `later` wrote (`written`): the later build, which did not list them,
@@ -991,13 +1028,16 @@ async def _late_unbuilt(
     window, the mark the next batch from `later` gives a file the late batch wrote at the
     watermark's commit (`_window_reached`), so that batch keeps it, and the batch of exactly
     that window ends it where it does not name the file, but for the Go tier
-    (`end_window_marks`). Empty for a tier dated by indexed_at. `OrderUnread` when a read of
-    the mirror fails, and the batch waits; raises where no mirror here holds `commit`,
-    which `watermark_past` read: the batch fails, its files marked, as `_written_past`
-    does."""
+    (`end_window_marks`). Empty for a tier dated by indexed_at, and where the build of
+    `later` ran from `commit` (`later_base`, `later_build_base`): built over exactly that
+    window, it listed each file whose rows the window moved, and each file the window
+    changed, as a batch's own window's files are its build's (`window_unbuilt`), so no file
+    the late batch wrote is one. `OrderUnread` when a read of the mirror fails, and the
+    batch waits; raises where no mirror here holds `commit`, which `watermark_past` read:
+    the batch fails, its files marked, as `_written_past` does."""
     from server.code.app.index import gitrepo
 
-    if not written or tier in INDEXED_AT_TIERS:
+    if not written or tier in INDEXED_AT_TIERS or later_base == commit.strip().lower():
         return Unbuilt()
     changed: set[str] = set()
     try:

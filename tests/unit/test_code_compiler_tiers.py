@@ -18,6 +18,9 @@ from server.code.domain.index.compiler_tiers import (
     TIERS,
     build_input,
     compiler_tiers,
+    moved_bases_of,
+    moved_detail,
+    moved_detail_of,
     normalize_producer,
     owned_suffixes,
     owns_path,
@@ -246,3 +249,16 @@ def test_every_tier_names_workers_the_registry_builds() -> None:
         assert set(t.workers) <= built, (t.producer, set(t.workers) - built)
     deltas = {n for n in built if n.startswith("code_scip_") and n.endswith("_delta")}
     assert deltas <= {w for t in TIERS for w in t.workers}
+
+
+def test_a_move_s_detail_records_each_base_that_is_a_full_commit_id() -> None:
+    """A batch's move records its base and, on a late move, the base of the later commit's
+    build, each as a full commit id in lower case; an abbreviated or empty one is left out,
+    as is either key in a detail an earlier release or a native pass wrote, and the ID,
+    digest and later commit read as before."""
+    late = moved_detail("b1", "d1", "c" * 40, base=" " + "A" * 40, past_base="b" * 40)
+    assert moved_detail_of(late) == ("b1", "d1", "c" * 40)
+    assert moved_bases_of(late) == ("a" * 40, "b" * 40)
+    assert moved_bases_of(moved_detail("b1", "d1", base="a" * 7)) == ("", "")
+    for detail in ("b1", "", '{"batch": "b1", "digest": "d1"}', None):
+        assert moved_bases_of(detail) == ("", "")
