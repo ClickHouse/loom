@@ -388,7 +388,11 @@ async def _rerank_with_builtin_local(
         with traced("rerank.local", model=alias, candidates=len(head)):
             # not provider_health.recording: it would count a loading model as a failure
             try:
-                scores = await local_rerank.reranker(alias).scores(query, passages, budget)
+                # the org `require` checked: a search of another org may take this one's
+                # wait for the slot (`_Turns`)
+                scores = await local_rerank.reranker(alias).scores(
+                    query, passages, budget, org=customer.current()
+                )
             # caught inside the span: a loading model, a busy slot (a deadline passed while
             # waiting for it included) or an inference the caller's own deadline cut is a
             # kept order, not a failed span or call

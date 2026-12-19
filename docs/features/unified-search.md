@@ -44,7 +44,8 @@ budget leaves out waits on model providers and live sources, a call still in fli
 reranker or connected source moves the deadline out. A `builtin:local` reranker's wait for the process's one
 inference slot is Loom time and does not move it, though the inference it waits behind does when the request's
 other section runs it: a section stops that wait 500 ms before the deadline as it then stands, keeps its fused
-order, names `busy` in `degraded` and answers with its hits. The 500 ms window counts wall time, so while what is
+order, names `busy` in `degraded` and answers with its hits. A search of another org can take that wait from it,
+with the same answer at once. The 500 ms window counts wall time, so while what is
 left of it exceeds what is left of the budget less 300 ms, the deadline falls during a wait on a model provider
 too, down to that budget's part, and once that part is spent a rerank that outlasts the rest of the window is
 cut with none of the section's hits. A section

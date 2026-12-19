@@ -1011,12 +1011,21 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
   finds both taken, whose rerank timeout passes while it waits, or whose `search.query`
   section deadline comes within 500 ms meanwhile, keeps its fused order and names `busy`
-  in `degraded`, which counts no provider failure. So does one that waited and has less
-  time left than the alias's last inference took for as much text: it starts none, which
-  would end past its deadline and hold the slot from the next search. The inference and
-  the one wait are shared by every org the process serves, with no share per org, so one
-  org's steady stream of reranked searches can leave another org's searches in that
-  process keeping their fused order as `busy`. A `code.search`
+  in `degraded`, which counts no provider failure. So does one that finds the slot taken,
+  before its wait or after it, with less time left than the alias's last finished inference
+  took for as much text: it starts none, which would end past its deadline and hold the
+  slot from the next search. Before its wait that is the inference before the running one,
+  so a search that would fit at the running inference's speed can still keep its order;
+  waiting on that chance, it would keep other searches from the wait. The wait goes to
+  another org than the running inference's when one asks: a search of another org takes
+  it from a waiting search of the inference's org (a `search.query` section waiting for
+  its other section's inference included), and the search it displaced keeps its fused
+  order as `busy` at once. So one org's steady stream of reranked searches keeps another
+  org's waiting for one inference at most; a wait held by a third org is kept, so with
+  three orgs reranking at once one can still keep its order as `busy`. A `search.query`
+  that reads mirrored items does not name its org to the reranker: such searches of every
+  org count as one org, and one of them running while a plain search of its own org waits
+  keeps another org's search out. A `code.search`
   `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
   `partial_reason`. Text dense in tokens costs more than prose: a table rule makes each
   dash a token, and code is dense too. On one thread, as in a pod of two CPUs and two web

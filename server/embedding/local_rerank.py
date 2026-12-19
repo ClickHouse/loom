@@ -22,6 +22,7 @@ import logging
 import time
 import weakref
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -109,31 +110,61 @@ class Busy(Exception):
         super().__init__(f"builtin:local:{alias} is busy")
 
 
+@dataclass(eq=False)
+class _Seat:
+    """The search waiting for the slot (`_Turns.seat`): its org, the timeout of the slice of
+    its wait now running, and whether a search of another org took the seat from it."""
+
+    org: str
+    slice: asyncio.Timeout | None = None
+    displaced: bool = False
+
+
 class _Turns:
     """One inference at a time per process (per event loop: a server process runs one),
     since an inference holds every thread the process has (`onnx_threads`), and one search
     waiting for it: a queue would hold each search behind every earlier one. One waiter,
     not none, because search.query runs its memory and knowledge sections at once and both
     rerank (the namespace's `rerank_endpoint`, `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`): the
-    second to reach the slot would usually find the first's inference running. `rate`
-    holds each alias's seconds per character in its last inference here, each pair counting
-    PAIR_CHARS beside its text. Every org the process serves takes turns at the slot and
-    the one wait, with no share per org: one org's steady searches can leave another's
-    keeping their order (`Busy`)."""
+    second to reach the slot would usually find the first's inference running.
+
+    The seat goes to another org than the one whose inference runs (`holder`) when one asks:
+    a search of another org takes it from a search of the holder's org (a search.query
+    section waiting for its other section's inference included), which keeps its order
+    (`Busy`) at once. So no org holds the slot and the seat while another org's search wants
+    a turn, and that search's turn comes after the running inference. A seat held by another
+    org than the holder's is kept, so with three orgs asking at once the third can still find
+    no turn. The org is the one the search's model calls are for (`customer.current()`),
+    which a search.query reading mirrored items, run as private work, does not name: every
+    org's such searches count as one org here, and one of them running while a plain search
+    of its own org waits keeps another org's search out.
+
+    `rate` holds each alias's seconds per character in its last inference here, each pair
+    counting PAIR_CHARS beside its text."""
 
     def __init__(self) -> None:
         self.slot = asyncio.Semaphore(1)
-        self.waiting = 0
+        self.holder: str | None = None
+        self.seat: _Seat | None = None
         self.rate: dict[str, float] = {}
 
-    async def admit(self, alias: str, deadline: float, chars: int) -> None:
-        """Take the slot for an inference of `alias` over `chars` characters (as `rate`
+    def release(self) -> None:
+        """Free the slot: its inference ended, or never started."""
+        self.holder = None
+        self.slot.release()
+
+    async def admit(self, alias: str, deadline: float, chars: int, org: str) -> None:
+        """Take the slot for `org`'s inference of `alias` over `chars` characters (as `rate`
         counts them) that must end by `deadline`, in loop time; it is held on return. Raises
-        Busy, holding nothing, while another search waits for the slot; when the slot is
-        free but the caller's cut is due; when `deadline` or the caller's cut less
-        CUT_RESERVE_S (`cut_deadline`, read again every _RECHECK_S) passes during the wait;
-        or when the search waited and has less time left than `alias`'s last inference here
-        took for as much text."""
+        Busy, holding nothing: while another search waits for the slot, unless that one is
+        of the org whose inference runs and `org` is not, when this search takes its seat
+        and that one's wait ends as Busy; when the slot is free but the caller's cut is due;
+        when `deadline` or the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again
+        every _RECHECK_S) passes during the wait; or when a search that finds the slot taken
+        has less time left, before its wait or after it, than `alias`'s last finished
+        inference here took for as much text. Before the wait that is the inference before
+        the running one, whose rate is not known until it ends, so a search the running
+        inference's rate would have let start can still be refused."""
         loop = asyncio.get_running_loop()
 
         def wait_left() -> float:
@@ -141,38 +172,57 @@ class _Turns:
 
         # A waiter is contention with the slot free too: between its slice's end and its next
         # acquire, a search taking the slot would put it behind that inference as well.
-        if not (self.slot.locked() or self.waiting > 0):
+        if not self.slot.locked() and self.seat is None:
             # A task whose cut is due is cut at its caller's next check: an inference started
             # now would hold the slot while its scores are thrown away, and the kept order
             # may still answer before that check.
             if cut_deadline.left_s() <= 0:
                 raise Busy(alias)
             await self.slot.acquire()  # free: returns without suspending
+            self.holder = org
             return
         # The time left never rises (`BudgetDeadline`), so a search with none left to wait
-        # gets none by waiting.
-        if self.waiting or wait_left() <= 0:
+        # gets none by waiting, and takes no seat from another search. Nor does one with less
+        # than `alias`'s last finished inference here took for as much text: the running
+        # inference may end at a lower rate that would let it start, but seated it would keep
+        # other searches out on that chance.
+        if wait_left() <= 0 or self._too_slow(alias, deadline, chars):
             raise Busy(alias)
-        self.waiting += 1
+        if (seated := self.seat) is not None:
+            # Only while an inference runs: from a release until the waiter it woke runs,
+            # the slot is that waiter's and `holder` is None.
+            if seated.org != self.holder or org == self.holder:
+                raise Busy(alias)
+            seated.displaced = True
+            if seated.slice is not None and not seated.slice.expired():
+                seated.slice.reschedule(loop.time())  # its slice ends now
+        seat = self.seat = _Seat(org)
         try:
             while True:
                 try:
-                    async with asyncio.timeout(min(wait_left(), _RECHECK_S)):
+                    async with asyncio.timeout(min(wait_left(), _RECHECK_S)) as seat.slice:
                         await self.slot.acquire()
                     break
                 except TimeoutError:
-                    if wait_left() <= 0:
+                    if seat.displaced or wait_left() <= 0:
                         raise Busy(alias) from None
         finally:
-            self.waiting -= 1
-        rate = self.rate.get(alias)
-        if rate is not None and deadline - loop.time() < rate * chars:
+            if self.seat is seat:
+                self.seat = None
+        self.holder = org
+        if self._too_slow(alias, deadline, chars):
             # Started, it would end past its deadline and hold the slot from the next search,
             # leaving that one the same short time. One that found the slot free starts
             # anyway, so a model slower than the budget fails as such and the estimate
             # stays current.
-            self.slot.release()
+            self.release()
             raise Busy(alias)
+
+    def _too_slow(self, alias: str, deadline: float, chars: int) -> bool:
+        """Whether `alias`'s last inference here, at its rate, says an inference over
+        `chars` characters started now ends past `deadline`, in loop time."""
+        rate = self.rate.get(alias)
+        return rate is not None and deadline - asyncio.get_running_loop().time() < rate * chars
 
 
 _TURNS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Turns] = weakref.WeakKeyDictionary()
@@ -231,12 +281,15 @@ class LocalReranker:
             task.add_done_callback(retrieve_task)
         raise Unready(self.alias)
 
-    async def scores(self, query: str, passages: list[str], budget_s: float) -> list[float]:
+    async def scores(
+        self, query: str, passages: list[str], budget_s: float, *, org: str
+    ) -> list[float]:
         """One score per passage, in input order, within `budget_s` for the wait for the slot
         and the inference; only the inference is a provider wait. Raises Unready while the
-        model is not loaded, Busy when the search gets no turn at the slot (`_Turns.admit`),
-        and TimeoutError when the budget ends during the inference, which keeps the slot
-        until it ends. The caller's cut does not bound the inference (`BudgetDeadline`)."""
+        model is not loaded, Busy when the search, which is `org`'s, gets no turn at the slot
+        (`_Turns.admit`), and TimeoutError when the budget ends during the inference, which
+        keeps the slot until it ends. The caller's cut does not bound the inference
+        (`BudgetDeadline`)."""
         model = self.model()
         query = query[:QUERY_CHARS]
         batch = batch_for(self._threads)
@@ -244,7 +297,7 @@ class LocalReranker:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + budget_s
         turns = _turns()
-        await turns.admit(self.alias, deadline, chars)
+        await turns.admit(self.alias, deadline, chars, org)
         # Nothing suspends from here until `_done` is attached, which alone releases the slot,
         # so no cancellation can leave it held.
         started = loop.time()
@@ -253,7 +306,7 @@ class LocalReranker:
 
         def _done(task: asyncio.Future[list[float]]) -> None:
             # released when the inference ends, whether or not its caller still waits
-            turns.slot.release()
+            turns.release()
             if task.cancelled():
                 return
             if (error := task.exception()) is None:
