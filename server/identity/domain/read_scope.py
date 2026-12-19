@@ -520,13 +520,13 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "namespace.register_category": "registers a category",
     "namespace.list_ontology": "the registered ontology",
     "namespace.register_ontology": "registers an ontology",
-    # Writes that answer with what they wrote (ids, versions, counts). Each looks
-    # its target row up inside the read scope, so another user's row is absent,
-    # and the transport refuses a body naming a user other than the token's pin.
-    # Not here: writes to tables keyed without a user (records, decisions,
-    # procedure_runs, conversation threads, context blobs), which would fold
-    # into or overwrite another user's row. The two deletes' cleanup by key and a
-    # suggestion's reject write such tables anyway, as their entries say.
+    # Writes that answer with what they wrote (ids, versions, counts). Each looks its target
+    # row up inside the read scope, so another user's row is absent, and the transport
+    # refuses a body naming a user other than the token's pin. Not here: writes to tables
+    # keyed without a user (records, decisions, procedure_runs, conversation threads,
+    # context blobs), which would fold into or overwrite another user's row. The two
+    # deletes' cleanup by key and a suggestion's reject write such tables anyway, as their
+    # entries say.
     "conversation.save_message": "a write: the turn is saved as the pinned user, and a "
     "stored turn another user owns is refused, not claimed",
     "conversation.unsave_message": "a write: only the pinned user's saved row changes; "
@@ -548,7 +548,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "memory.delete": "a write: its cleanup by key reaches the rows every user derived from "
     "the key (summaries, records, run ledgers, shared chunks)",
     "memory.delete_version": "a write: it reads the version it ends under the read scope, "
-    "and its cleanup is that of memory.delete with expected_version",
+    "and puts back a removed chunk only for a row inside the scope (the deleter's own "
+    "session's when the worker finishes it); its other cleanup by key is memory.delete's",
     "memory.touch": "a write",
     "memory.lock": "a write",
     "memory.unlock": "a write",

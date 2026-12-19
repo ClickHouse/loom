@@ -1405,63 +1405,99 @@ async def test_a_deleted_passage_is_not_restored_through_a_newer_heads_chunks(
 _PAST = datetime(2020, 1, 1)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("other", "served"),
-    [
-        ({"session_id": "s2"}, True),
-        ({"user_id": "u2"}, True),
-        ({"user_id": ""}, True),
-        ({"session_id": "s2", "expires_at": _PAST}, False),
-        ({"session_id": "s2", "status": "superseded"}, False),
-        ({"session_id": "s2", "valid_to": _PAST}, False),
-        ({"session_id": "s2", "sensitivity": "high"}, False),
-    ],
-    ids=["other session", "other user", "empty user", "expired", "superseded", "ended", "high"],
-)
-async def test_a_passage_another_row_of_the_key_serves_stays_live(
-    ch: KeptCH, other: dict[str, Any], served: bool
-) -> None:
-    # A key's chunk rows are shared by every user, agent and session holding it: another
-    # row search serves keeps a shared passage live when this row's version is deleted; an
-    # expired, superseded, ended or high one does not.
-    kept, shared = await _delete_beside_another_row(ch, other)
-    expected = kept if served else [c for c in kept if c not in shared]
-    assert await _live_chunk_contents(ch) == sorted(expected)
+_OWN_USER = ReadFilters("own_user", "-", None)
+_OWN_SESSION = ReadFilters("own_session", "-", "-")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("scope", "other", "served"),
     [
-        (ReadFilters("own_user", "-", None), {"session_id": "s2"}, True),
-        (ReadFilters("own_user", "-", None), {"user_id": "u2"}, False),
-        (ReadFilters("own_session", "-", "-"), {"session_id": "s2"}, False),
+        (WHOLE_NAMESPACE, {"session_id": "s2"}, True),
+        (WHOLE_NAMESPACE, {"user_id": "u2"}, True),
+        (WHOLE_NAMESPACE, {"user_id": ""}, True),
+        (WHOLE_NAMESPACE, {"session_id": "s2", "expires_at": _PAST}, False),
+        (WHOLE_NAMESPACE, {"session_id": "s2", "status": "superseded"}, False),
+        (WHOLE_NAMESPACE, {"session_id": "s2", "valid_to": _PAST}, False),
+        (WHOLE_NAMESPACE, {"session_id": "s2", "sensitivity": "high"}, False),
+        (_OWN_USER, {"session_id": "s2"}, True),
+        (_OWN_USER, {"user_id": "u2"}, False),
+        (_OWN_SESSION, {"session_id": "s2"}, False),
     ],
-    ids=["own user, other session", "own user, other user", "own session, other session"],
+    ids=[
+        "other session",
+        "other user",
+        "empty user",
+        "expired",
+        "superseded",
+        "ended",
+        "high",
+        "own user, other session",
+        "own user, other user",
+        "own session, other session",
+    ],
 )
-async def test_a_bounded_delete_counts_only_rows_its_token_may_read(
+async def test_a_passage_another_row_of_the_key_serves_stays_live(
     ch: KeptCH,
     monkeypatch: pytest.MonkeyPatch,
     scope: ReadFilters,
     other: dict[str, Any],
     served: bool,
 ) -> None:
-    # Under a token bounded to one user (or session), a row outside its scope does not keep
-    # a shared passage live: whether the passage comes back must not tell the caller that
-    # another user's row holds it.
+    # A key's chunk rows are shared by every user, agent and session holding it: another row
+    # search serves keeps a shared passage live when this row's version is deleted; an
+    # expired, superseded, ended or high one does not, nor one outside the scope of a token
+    # bounded to one user or session, whose delete must not tell it that another user's row
+    # holds the passage.
     monkeypatch.setattr(hm, "request_scope", lambda: scope)
-    kept, shared = await _delete_beside_another_row(ch, other)
+    head, kept, shared = await _seed_beside_another_row(ch, other)
+    out = await hm.handle_memory_delete_version(
+        MemoryDeleteVersionInput(**_ID, memory_key=_KEY, version=head)
+    )
+    assert out.tombstoned is True
     expected = kept if served else [c for c in kept if c not in shared]
     assert await _live_chunk_contents(ch) == sorted(expected)
 
 
-async def _delete_beside_another_row(
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("other", "served"),
+    [({"agent": "a2"}, True), ({"session_id": "s2"}, False), ({"user_id": "u2"}, False)],
+    ids=["same session", "other session", "other user"],
+)
+async def test_a_check_the_worker_finishes_counts_only_the_deleters_session(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, other: dict[str, Any], served: bool
+) -> None:
+    # The worker does not know the bound of the token that deleted, so the restore it runs
+    # counts only rows of the deleter's own session, which every such token may read.
+    from server.core.errors import BackendUnavailableError
+    from server.memory.workers import delete_version_check
+    from server.settings import settings
+
+    head, kept, shared = await _seed_beside_another_row(ch, other)
+    key_moved_on = hm._key_moved_on
+
+    async def check_fails(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("timeout")
+
+    monkeypatch.setattr(hm, "_key_moved_on", check_fails)
+    with pytest.raises(BackendUnavailableError):
+        await hm.handle_memory_delete_version(
+            MemoryDeleteVersionInput(**_ID, memory_key=_KEY, version=head)
+        )
+    monkeypatch.setattr(hm, "_key_moved_on", key_moved_on)
+    monkeypatch.setattr(settings, "delete_version_check_grace_seconds", 0)
+    assert await delete_version_check.run_pass() == 1
+    expected = kept if served else [c for c in kept if c not in shared]
+    assert await _live_chunk_contents(ch) == sorted(expected)
+
+
+async def _seed_beside_another_row(
     ch: KeptCH, other: dict[str, Any]
-) -> tuple[list[str], set[str]]:
-    """Deletes the version of a long head of the key beside another row of the key, its
-    identity and state changed by `other`, whose value shares the head's opening chunk:
-    the other row's chunk texts and the shared ones."""
+) -> tuple[int, list[str], set[str]]:
+    """A long head of the key beside another row of the key, its identity and state changed
+    by `other`, whose value shares the head's opening chunk, with the chunks of both: the
+    head's version, the other row's chunk texts and the shared ones."""
     ch.create("SET enable_quantized_codec = 1", ddl("memory_chunks"))
     head = time.time_ns() - 10_000_000_000
     removed_value = _OPENING + "\n\n" + " ".join(f"old tail {i} of the note." for i in range(300))
@@ -1478,11 +1514,7 @@ async def _delete_beside_another_row(
     await ch.insert("loom.memory_chunks", removed + kept)
     shared = {r["content"] for r in removed} & {r["content"] for r in kept}
     assert shared, "the values share their opening chunk"
-    out = await hm.handle_memory_delete_version(
-        MemoryDeleteVersionInput(**_ID, memory_key=_KEY, version=head)
-    )
-    assert out.tombstoned is True
-    return [r["content"] for r in kept], shared
+    return head, [r["content"] for r in kept], shared
 
 
 @pytest.mark.asyncio

@@ -1,10 +1,12 @@
 """Finish the checks memory.delete_version owes after its tombstone.
 
 Runs the checks a memory.delete_version 503 left owed, under the key lock, as the delete
-would have (`handlers.rerun_delete_check`). Running a check twice is harmless. Under
-Postgres the checks of one pass share one wait for ClickHouse (LOOM_PG_PROJECTION_WAIT_MS):
-while it lags, a check that finds its key unpublished fails at once instead of holding its
-key's lock for a wait of its own.
+would have (`handlers.rerun_delete_check`). Running a check twice is harmless. The bound of
+the token that deleted is not kept, so a check run here puts back only the chunks a row of
+the deleter's own session still serves (`_deleter_session`). Under Postgres the checks of
+one pass share one wait for ClickHouse (LOOM_PG_PROJECTION_WAIT_MS): while it lags, a check
+that finds its key unpublished fails at once instead of holding its key's lock for a wait of
+its own.
 
 ClickHouse-only reads the owed checks from loom.delete_version_checks. Under Postgres each
 check is a job of kind `delete_version_check` (`pg_delete_checks`): a pass claims one at a
@@ -27,6 +29,7 @@ from typing import Any
 
 from server.core import jobs, pg, pg_lease
 from server.core.error_summary import error_summary
+from server.identity.domain.read_scope import ReadFilters
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -63,7 +66,9 @@ async def run_pass() -> int:
                     check["session_id"],
                     check["memory_key"],
                 ):
-                    await rerun_delete_check(check, deadline=deadline)
+                    await rerun_delete_check(
+                        check, deadline=deadline, scope=_deleter_session(check)
+                    )
                 finished += 1
             except Exception as e:  # noqa: BLE001 — one key's check must not stop the others
                 pass_context.note_failure(e, "delete_version_check")
@@ -121,7 +126,11 @@ async def _run_job(job: jobs.Job, wait_until: float) -> int:
             check["memory_key"],
         ):
             with pg_lease.leased(job.deadline):
-                await rerun_delete_check(check, deadline=min(wait_until, job.deadline))
+                await rerun_delete_check(
+                    check,
+                    deadline=min(wait_until, job.deadline),
+                    scope=_deleter_session(check),
+                )
     except Exception as e:  # noqa: BLE001 — one key's check must not stop the others
         pass_context.note_failure(e, "delete_version_check")
         await _end(jobs.fail(job, error_summary(e), retry_after_s=retry_s))
@@ -131,6 +140,15 @@ async def _run_job(job: jobs.Job, wait_until: float) -> int:
         await _end(jobs.fail(job, "the run outlasted its lease", retry_after_s=retry_s))
         return 0
     return int(await _end(jobs.complete(job)))
+
+
+def _deleter_session(check: dict[str, Any]) -> ReadFilters:
+    """The rows a check run here counts when it puts chunks back: those of the deleter's own
+    session, which every token that could have deleted the row may read. Another session's
+    or user's row keeps no passage live, as after `memory.delete`."""
+    return ReadFilters(
+        scope="own_session", user_id=check["user_id"], session_id=check["session_id"]
+    )
 
 
 async def _end(ending: Awaitable[Any]) -> bool:

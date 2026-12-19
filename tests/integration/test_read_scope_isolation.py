@@ -874,12 +874,12 @@ def _append_authority_refusal(base: str, response: httpx.Response) -> bool:
 def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str], ch_client: Any
 ) -> None:
-    """A token pinned to W (who holds nothing) sends every write a bounded token may
-    call at V's keys, ids and brief, plus a delete, lock, touch and outcome (by key and
-    by id), a versioned delete at its exact agent, session and version, and an if_match
-    probe at each of V's facts. No answer carries V's nonce or hash, a refusal is a 409
-    or a 423 (W's own lock), or an append's exact unsupported authority refusal. Each of
-    V's rows and its usage counters read back unchanged afterwards."""
+    """A token pinned to W (who holds nothing) sends every write a bounded token may call at
+    V's keys, ids and brief, plus a delete, lock, touch and outcome (by key and by id), a
+    versioned delete at its exact agent, session and version, and an if_match probe at each
+    of V's facts. No answer carries V's nonce or hash, a refusal is a 409 or a 423 (W's own
+    lock), or an append's exact unsupported authority refusal. Each of V's rows and its
+    usage counters read back unchanged afterwards."""
     ns_tok, w_tok = tokens["namespace"], tokens["pinned_w"]
     ids = list(seed.memory_ids_v)
 

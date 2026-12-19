@@ -1457,9 +1457,9 @@ async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_he
     assert not await memory_repo.key_holds_established_fact("o", "n", key, ch=ch)
     for h in accepted:
         h["status"] = "active"
-    # The deleter's own head (s2) counts too: it is a write that landed above the
-    # delete's tombstone, which ClickHouse may not hold yet. Another user's head counts
-    # only for a request that may read it.
+    # The deleter's own head (s2) counts too: it is a write that landed above the delete's
+    # tombstone, which ClickHouse may not hold yet. Another user's head counts only for a
+    # request that may read it.
     heads.append(_head("s6", user_id="u2", memory_type="semantic", value="theirs"))
     besides = ("a", "u", "s2")
     mine = [
@@ -1471,6 +1471,11 @@ async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_he
         "o", "n", key, besides=besides, scope=own_user, ch=ch
     )
     assert served == mine
+    own_session = ReadFilters(scope="own_session", user_id="u", session_id="s2")
+    served = await memory_repo.served_key_rows(
+        "o", "n", key, besides=besides, scope=own_session, ch=ch
+    )
+    assert served == [{"memory_type": "semantic", "value": "mine"}]
     served = await memory_repo.served_key_rows(
         "o", "n", key, besides=besides, scope=WHOLE_NAMESPACE, ch=ch
     )

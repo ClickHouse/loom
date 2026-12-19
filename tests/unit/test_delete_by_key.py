@@ -370,9 +370,9 @@ def test_a_versioned_delete_checks_and_tombstones_under_the_key_lock(world, monk
 def test_a_versioned_delete_under_a_pinned_scope_ends_only_the_pinned_users_row(
     world, monkeypatch
 ) -> None:
-    """memory.delete_version serves a token pinned to one user (`NARROW_SAFE_OPS`). Admission
-    runs its body as the pinned user, and the handler reads the version it ends under the
-    request's read scope, so even a body naming another user ends nothing of that user's."""
+    """memory.delete_version serves a token pinned to one user (`NARROW_SAFE_OPS`).
+    Admission runs its body as the pinned user, and the handler reads the version it ends
+    under the request's read scope, so a body naming another user ends nothing of theirs."""
     from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 
     rows = {user: world["row"].model_copy(update={"user_id": user}) for user in ("bob", "alice")}

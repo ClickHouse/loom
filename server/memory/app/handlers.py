@@ -1203,14 +1203,16 @@ async def finish_delete_check(
     *,
     tombstone: int | None = None,
     deadline: float | None = None,
+    scope: ReadFilters | None = None,
 ) -> MemoryDeleteVersionOutput:
     """The check memory.delete_version owes after its tombstone (the recorded one, or
     `tombstone` when recovery wrote it again), and its answer: when the key moved on
     (`_key_moved_on`) nothing derived is retired; otherwise the delete stands and what
     `existing` (the removed version) derived retires. The recorded check is then marked
-    done. Safe to run again: a retry and the delete_version_check worker run it for a
-    delete whose own run failed. `deadline` bounds the wait for ClickHouse
-    (`_history_in_clickhouse`)."""
+    done. Safe to run again: a retry and the delete_version_check worker run it for a delete
+    whose own run failed. `deadline` bounds the wait for ClickHouse
+    (`_history_in_clickhouse`). `scope` bounds the rows the chunk restore counts
+    (`_restore_newer_chunks`): the request's when None."""
     checked = int(check["checked"])
     tombstone = int(check["tombstone"]) if tombstone is None else tombstone
     # Not for the delete's own tombstone: `_after_checked` sets it aside, and one whose
@@ -1221,7 +1223,11 @@ async def finish_delete_check(
         answer = moved_on
     else:
         tombstoned, downgraded = await _retire_derived(
-            existing, version=tombstone, op="memory.delete_version", only_its_chunks=True
+            existing,
+            version=tombstone,
+            op="memory.delete_version",
+            only_its_chunks=True,
+            scope=scope,
         )
         answer = MemoryDeleteVersionOutput(
             tombstoned=True,
@@ -1245,17 +1251,19 @@ async def rerun_delete_check(
     *,
     deadline: float | None = None,
     owes_job: bool = False,
+    scope: ReadFilters | None = None,
 ) -> MemoryDeleteVersionOutput | None:
     """Run an owed check (the caller holds the key lock) and answer as its delete would
     have, or close it and answer None when the removed version was erased since. When the
     tombstone is missing from the key's history (its insert failed), the check runs against
-    another tombstone of this same delete (a retry's), or writes one when nothing came
-    after the removed version, at a new version so the namespace's watermark moves, or
-    otherwise answers how the key moved on. An insert that timed out can still commit: it
-    lands aimed at the same version and counts as this same delete (`_key_moved_on`).
-    `deadline` bounds the waits for ClickHouse (`_history_in_clickhouse`). `owes_job`,
-    under Postgres only: no job of the check exists, so a tombstone written here commits
-    one; a retry and the worker run a check whose job exists."""
+    another tombstone of this same delete (a retry's), or writes one when nothing came after
+    the removed version, at a new version so the namespace's watermark moves, or otherwise
+    answers how the key moved on. An insert that timed out can still commit: it lands aimed
+    at the same version and counts as this same delete (`_key_moved_on`). `deadline` bounds
+    the waits for ClickHouse (`_history_in_clickhouse`). `owes_job`, under Postgres only: no
+    job of the check exists, so a tombstone written here commits one; a retry and the worker
+    run a check whose job exists. `scope` bounds the rows the chunk restore counts, as for
+    `finish_delete_check`."""
     import server.memory.store as memory_repo
 
     checked, tombstone = int(check["checked"]), int(check["tombstone"])
@@ -1295,7 +1303,9 @@ async def rerun_delete_check(
             ):
                 raise BackendUnavailableError("the recovered tombstone no longer matches its check")
             removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
-    return await finish_delete_check(removed, check, tombstone=tombstone, deadline=deadline)
+    return await finish_delete_check(
+        removed, check, tombstone=tombstone, deadline=deadline, scope=scope
+    )
 
 
 async def _close_check(check: dict[str, Any]) -> None:
@@ -1424,18 +1434,20 @@ async def _head_carries(existing: Any, top: int, row: Any) -> bool:
     return all(mine[c] == theirs[c] for c in mine if c not in skip)
 
 
-async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> None:
+async def _restore_newer_chunks(
+    existing: Any, *, tombstone: int, op: str, scope: ReadFilters
+) -> None:
     """Put back the chunks the removed row `existing` shares with a value search still
-    serves: the key's newest value after it, and every other row of the key the request
-    may read, since a key's memory.set chunk rows are shared by every user, agent and
-    session holding it. A chunk row is named by its index and text, so a value keeping a
-    passage at the same index shares the row, and its write may land after the delete's
-    check but before the retire. On ClickHouse a write inserts its row before its chunks,
-    and this read follows the retire, so it sees any write whose chunks it caught; under
-    Postgres a first write's row may follow its chunks, so the values are read from the
-    authority's heads (`served_key_rows`), the deleter's own newer head included. The
-    values are read again after the restore: a delete, or a write the chunks no longer
-    serve, that found them retired and left them has them retired again."""
+    serves: the key's newest value after it, and every other row of the key `scope` may
+    read, since a key's memory.set chunk rows are shared by every user, agent and session
+    holding it. A chunk row is named by its index and text, so a value keeping a passage at
+    the same index shares the row, and its write may land after the delete's check but
+    before the retire. On ClickHouse a write inserts its row before its chunks, and this
+    read follows the retire, so it sees any write whose chunks it caught; under Postgres a
+    first write's row may follow its chunks, so the values are read from the authority's
+    heads (`served_key_rows`), the deleter's own newer head included. The values are read
+    again after the restore: a delete, or a write the chunks no longer serve, that found
+    them retired and left them has them retired again."""
     from server.memory.app import set_chunks as _set_chunks
 
     removed = _set_chunks.passage_identities(existing.value, existing.memory_type)
@@ -1449,14 +1461,14 @@ async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> No
         "user_id": str(existing.user_id or "-"),
     }
     try:
-        shared = removed & await _served_chunks(existing, tombstone=tombstone)
+        shared = removed & await _served_chunks(existing, tombstone=tombstone, scope=scope)
         if not await _set_chunks.restore_set_chunks(identities=shared, ch=ch, **key_chunks):
             return
     except Exception as e:  # noqa: BLE001 — the newer row stands; its chunks only aid search
         log.warning("%s: shared chunks of %s not restored: %s", op, existing.memory_key, e)
         return
     try:
-        stale = shared - await _served_chunks(existing, tombstone=tombstone)
+        stale = shared - await _served_chunks(existing, tombstone=tombstone, scope=scope)
     except Exception as e:  # noqa: BLE001 — unread, the restored chunks retire again
         log.warning("%s: head of %s unread: %s", op, existing.memory_key, e)
         stale = shared
@@ -1468,24 +1480,26 @@ async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> No
         log.warning("%s: restored chunks of %s not retired again: %s", op, existing.memory_key, e)
 
 
-async def _served_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple[int, str]]:
+async def _served_chunks(
+    existing: Any, *, tombstone: int, scope: ReadFilters
+) -> frozenset[tuple[int, str]]:
     """The chunk identities search still serves under the key of `existing`: those of its
     own newest value after it (other than the delete's own `tombstone`), and those of every
-    other row of the key that the request may read and search serves. A row counts when it
-    is embedded too (a high row's chunks stay retired). Under Postgres the authority's heads
+    other row of the key that `scope` may read and search serves. A row counts when it is
+    embedded too (a high row's chunks stay retired). Under Postgres the authority's heads
     hold the own newest value as well (`served_key_rows`), so no history is read."""
     import server.memory.store as memory_repo
     from server.memory.app import set_chunks as _set_chunks
 
     served: set[tuple[int, str]] = set()
-    # Only rows the request may read: under a token bounded to one user, whether a chunk
-    # comes back must not tell the caller that another user's row holds its passage.
+    # Only rows inside the scope: under a token bounded to one user, whether a chunk comes
+    # back must not tell the caller that another user's row holds its passage.
     for r in await memory_repo.served_key_rows(
         existing.org,
         existing.namespace,
         existing.memory_key,
         besides=(existing.agent, existing.user_id, existing.session_id),
-        scope=request_scope(),
+        scope=scope,
     ):
         value = memory_repo.parse_memory_value(str(r["value"]))
         served |= _set_chunks.set_chunk_identities(
@@ -1667,11 +1681,18 @@ async def _write_tombstone_row(
 
 
 async def _retire_derived(
-    existing: Any, *, version: int, op: str, only_its_chunks: bool = False
+    existing: Any,
+    *,
+    version: int,
+    op: str,
+    only_its_chunks: bool = False,
+    scope: ReadFilters | None = None,
 ) -> tuple[int, int]:
     """Retire what was derived from the row a tombstone at `version` removed: its vectors,
     its chunks, a procedure's run ledger, a decision's record, and the summaries built from
-    it. Returns how many consolidated summaries it tombstoned and downgraded."""
+    it. Returns how many consolidated summaries it tombstoned and downgraded. `scope` bounds
+    the rows the chunk restore of a delete held to one version counts: the request's when
+    None."""
     import server.memory.store as memory_repo
 
     ch = get_client()
@@ -1708,7 +1729,12 @@ async def _retire_derived(
             existing, ch=ch, only_its_own=only_its_chunks
         )
         if only_its_chunks:
-            await _restore_newer_chunks(existing, tombstone=version, op=op)
+            await _restore_newer_chunks(
+                existing,
+                tombstone=version,
+                op=op,
+                scope=request_scope() if scope is None else scope,
+            )
 
     # A procedure's run ledger must not outlive the procedure.
     # Best-effort: the tombstone above is the erasure of record; a ledger
