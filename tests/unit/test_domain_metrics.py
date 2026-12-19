@@ -814,11 +814,12 @@ def test_governance_removals_count_by_kind_cause_and_reason_only(monkeypatch) ->
     monkeypatch.setattr(m, "_governance_deferred", deferred)
     m.record_governance_removals(kind="recording", cause="retention", removed=497, deferred=3)
     m.record_governance_removals(kind="gdrive", cause="retention", removed=0, deferred=0)
-    m.record_governance_removals(kind="slack", cause="rule", removed=2, deferred=0, reason="legal")
+    m.record_governance_removals(kind="slack", cause="rule", removed=2, deferred=1, reason="legal")
     # `reason` is one of the closed set removals.REASONS, or '' when no person asked.
     unasked = {"kind": "recording", "cause": "retention", "reason": ""}
     asked = {"kind": "slack", "cause": "rule", "reason": "legal"}
-    assert removed.calls == [(497, unasked), (2, asked)] and deferred.calls == [(3, unasked)]
+    assert removed.calls == [(497, unasked), (2, asked)]
+    assert deferred.calls == [(3, unasked), (1, asked)]
 
 
 def test_store_check_counts_by_mode_and_verdict_only(monkeypatch) -> None:

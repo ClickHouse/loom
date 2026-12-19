@@ -75,6 +75,13 @@ def rule_number(rule_id: str) -> int:
     return int(tail) if tail.isdigit() and rule_id.startswith("r_") else 0
 
 
+def asked_reason(kind: str, reason: str | None) -> str:
+    """Why a person asked a rule's removals, as its audit row and the removals metric name
+    it: a `document` rule's reason, privacy when none is stored (a row written before
+    reasons were recorded); '' for another kind, which carries no reason."""
+    return (reason or "privacy") if kind == "document" else ""
+
+
 @dataclass(frozen=True, slots=True)
 class Rule:
     rule_id: str
@@ -415,6 +422,7 @@ __all__ = [
     "RuleSet",
     "RulesUnreadable",
     "TurnHeader",
+    "asked_reason",
     "canonical",
     "decode_rule",
     "default_stored_item_meta",

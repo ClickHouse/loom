@@ -394,7 +394,8 @@ For each source, under its turn lease:
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
 `sources` and `blocked`; the counters `loom.knowledge.governance.removed` and `.deferred`
-carry the source kind and the cause ([telemetry](../features/observability/telemetry.md)).
+carry the source kind, the cause and, for a removal a person asked for (a `document`
+rule's), its reason ([telemetry](../features/observability/telemetry.md)).
 
 ### Released holds
 

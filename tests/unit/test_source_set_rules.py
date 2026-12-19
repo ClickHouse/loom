@@ -1144,6 +1144,35 @@ def test_document_rules_of_two_reasons_email_the_admins_once_for_each(
     ]
 
 
+def test_a_document_rule_stored_without_a_reason_removes_for_privacy_when_sent_again(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `document` rule stored before reasons were recorded, sent again to
+    remove the copy its confirm left, is counted and mailed with no reason: its audit row
+    says privacy."""
+    _src, uri = _mirrored(w)
+    mailed: list[dict[str, Any]] = []
+
+    async def tell(org: str, namespace: str, **kw: Any) -> None:
+        mailed.append(kw)
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("the removal records could not be written")
+
+    monkeypatch.setattr(op.admin_mail, "tell_source_admins", tell)
+    remove = document_removals.privacy_remove
+    monkeypatch.setattr(document_removals, "privacy_remove", unread)
+    with pytest.raises(RuntimeError):
+        _confirm(add=[_document("https://drive/9")])
+    (row,) = [r for r in w.rules if r["kind"] == "document"]
+    row["reason"] = ""  # as a row written before reasons were recorded holds it
+    monkeypatch.setattr(document_removals, "privacy_remove", remove)
+    call(add=[_document("https://drive/9")])
+    assert w.docs[uri].deleted and len([r for r in w.rules if r["kind"] == "document"]) == 1
+    assert [r["reason"] for r in w.recorded] == ["privacy"]
+    assert [m["reason"] for m in mailed] == ["privacy"]
+
+
 def test_a_document_rule_records_privacy_and_the_caller_by_default(w: GovWorld) -> None:
     _drive(w)
     _confirm(add=[_document("https://drive/2")])
