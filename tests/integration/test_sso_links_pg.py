@@ -3,14 +3,15 @@ ClickHouse (LOOM_CH_HOST), each test in a Postgres database of its own: the upgr
 one-time step copies every link, unlinked ones too, the newest version of each, and leaves
 out one Postgres cannot store, while every read refuses until it has passed; an org's own
 sign-in connection reaches only its org's accounts and links, and the deployment's IdP reads
-past what a connection wrote and past every row of an org whose connection serves; a link
-and an unlink rewrite the row in Postgres alone and move the org's grant generation, and a
-link verifies the account's email for the alias and grant reads; the people map folds a
-verified contact email with a capital past ASCII into its account's handle; and the reads
-use the table's indexes (`server/auth/pg_sso_links.py`). The answers ClickHouse-only gives
-on the same rows: tests/integration/test_sso_links.py. Every server statement here runs
-under the Postgres authority: the run's moved-table check counts any on a copied ClickHouse
-table but the copy step's own."""
+past what a connection wrote and past every row of an org whose connection serves, which
+`loom sso adopt` still counts as signing in with SSO; a link and an unlink rewrite the row
+in Postgres alone and move the org's grant generation, and a link verifies the account's
+email for the alias and grant reads; the people map folds a verified contact email with a
+capital past ASCII into its account's handle; and the reads use the table's indexes
+(`server/auth/pg_sso_links.py`). The answers ClickHouse-only gives on the same rows:
+tests/integration/test_sso_links.py. Every server statement here runs under the Postgres
+authority: the run's moved-table check counts any on a copied ClickHouse table but the copy
+step's own."""
 
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ import pytest
 from server.auth import aliases, org_connections, pg_sso_links, sso_links
 from server.core import grant_cache, mode_steps, pg, pg_grants
 from server.core.ch import query_tag
+from server.identity.app import account_admin
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import ch_client_from_env, register_rows, unique_org
@@ -223,8 +225,13 @@ async def _connection_rows(ch: Any, beta: str, acme: str) -> None:
     await pg_sso_links.write(
         "other@b.example", [(acme, "carol")], "self", linked=True, issuer=ORG_ISSUER
     )
-    # An SSO account the deployment's IdP made in acme before acme had a connection.
+    # An SSO account the deployment's IdP made in acme before acme had a connection, and a
+    # link it made there, each the address's only one; beta holds a password account for each.
     await _account(ch, acme, "u-dave", "dave@a.example")
+    await _account(ch, beta, "dave", "dave@a.example", password="argon2-hash")
+    await _account(ch, acme, "gina", "gina@a.example", password="argon2-hash")
+    await pg_sso_links.write("gina@a.example", [(acme, "gina")], "self", linked=True, issuer=ISSUER)
+    await _account(ch, beta, "gina", "gina@a.example", password="argon2-hash")
     # frank's beta account has a password and no link: only acme's link names the address.
     await _account(ch, beta, "frank", "frank@b.example", password="argon2-hash")
     await _account(ch, acme, "frank", "frank@b.example", password="argon2-hash")
@@ -264,6 +271,13 @@ async def test_a_connection_and_the_deployments_idp_each_read_their_own_view(
     # Every row of an org whose connection serves is out of the deployment IdP's view.
     dave = await sso_links.reaching("dave@a.example")
     assert dave == ([] if acme_serves else [(acme, "u-dave")])
+    # An adoption skips an address with an SSO account or link in such an org, as
+    # ClickHouse-only does: turning the connection off brings that one back.
+    plan = await account_admin.adopt_plan("a.example", beta)
+    assert {(p["email"], p["skip"]) for p in plan} == {
+        ("dave@a.example", "already signs in with SSO; link by its password instead"),
+        ("gina@a.example", "already signs in with SSO; link by its password instead"),
+    }
     # An operator's adoption reads every password account at the domain no link reaches.
     found = await sso_links.unlinked_in_domain("b.example", beta)
     assert [(a["contact_email"], a["namespace"]) for a in found] == [

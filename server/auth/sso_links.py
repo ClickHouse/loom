@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -66,18 +67,20 @@ async def reach(org: str, *, platform_org: str = "") -> pg_sso_links.Reach:
     of an org with a serving connection; within `platform_org` alone when a sign-in under
     `oidc_jit_org_mode=personal` names the org it signs in to."""
     from server.auth import org_connections
-    from server.settings import settings
 
     if org:
         return pg_sso_links.Reach(org=org)
+    closed = tuple(sorted(await org_connections.closed_orgs()))
+    return replace(_every_org(), org=platform_org, closed=closed)
+
+
+def _every_org() -> pg_sso_links.Reach:
+    """The deployment's own IdP's view in every org, those with a serving connection too:
+    no account an org's connection made and no link one made."""
+    from server.settings import settings
+
     own = settings.oidc_issuer.rstrip("/")
-    return pg_sso_links.Reach(
-        org=platform_org,
-        env=True,
-        tag=ORG_SSO_TAG,
-        closed=tuple(sorted(await org_connections.closed_orgs())),
-        issuers=("", own, f"{own}/"),
-    )
+    return pg_sso_links.Reach(env=True, tag=ORG_SSO_TAG, issuers=("", own, f"{own}/"))
 
 
 # Active password accounts naming an email and not linked to it.
@@ -126,12 +129,14 @@ async def unlinked_in_domain(domain: str, org: str = "") -> list[dict[str, Any]]
 
 
 async def reached_by_sso(emails: list[str]) -> set[str]:
-    """Which of `emails` a sign-in through the deployment's own IdP already reaches: an
-    SSO account, or a link, in its view (`reach`)."""
+    """Which of `emails` an SSO account or a link names, in every org, for `loom sso adopt`.
+    Under Postgres it leaves out what an org's connection made, which the deployment's own
+    IdP never reaches, and keeps the rows of an org whose connection serves, which that IdP
+    reaches again once the connection is turned off."""
     if not emails:
         return set()
     if pg.enabled():
-        return await pg_sso_links.reached(emails, await reach(""))
+        return await pg_sso_links.reached(emails, _every_org())
     rows = await get_client().query_all(
         f"""
         SELECT contact_email AS email FROM loom.namespaces FINAL

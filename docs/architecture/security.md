@@ -2132,6 +2132,9 @@ people. While one serves:
   `org-sso`, whatever the deployment's JIT settings;
 - the deployment's own provider reads past every account and link a connection made and
   every row of the org (`sso_links.reach`), so neither captures nor blocks the other.
+  `loom sso adopt` still skips an email that an SSO account or a link of the org names,
+  unless the connection made it: the deployment's provider reaches those again once the
+  connection stops serving.
 
 A session started through a connection keeps its id and issuer and refreshes at that
 provider. Its role at a refresh is the lower of the role it held and the connection's role
