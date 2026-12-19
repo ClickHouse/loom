@@ -121,8 +121,9 @@ Rules:
   and the branches added with it, from a platform admin only; `code.repo.set_shard_group` changes it
   later for every registry entry of the repository together (a repository with an operator
   entry names its `shard_group` in the configuration: REPO_FROM_CONFIG). A branch added
-  with `code.repo.add_branch` takes the group of the repository's entries, and one added
-  with `code.repo.add` to another group is refused (SHARD_GROUP_SPLIT). `code.repos` reports each entry's `shard_group`
+  with `code.repo.add_branch` is stored in the group of the repository's registry entries,
+  and one added with `code.repo.add` to another group than they store is refused
+  (SHARD_GROUP_SPLIT). `code.repos` reports each entry's `shard_group`
   and `shard_group_empty`, true while no workers pod serves that group.
 - A branch is indexed the way the index it is added from is when it is added: it takes
   that index's path rules (`path_prefixes`, `exclude`, `embed_exclude`, `exclude_generated`), its compiler

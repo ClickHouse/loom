@@ -765,6 +765,42 @@ async def test_code_repo_add_branch_inherits_the_repository(plane) -> None:
     assert ei.value.to_detail()["code"] == "NOT_A_REPO"
 
 
+@pytest.mark.asyncio
+async def test_a_branch_added_beside_registry_siblings_stores_their_group_not_the_operators(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operator trunk moved to another group overlays the registry's branches of its
+    repository in memory only. A branch added from the trunk stores what those branches
+    store, so dropping the operator entry leaves the repository in one group."""
+    import json
+
+    from server.settings import settings
+
+    def stored() -> list[tuple[str, str]]:
+        rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+        return [(r["namespace"], r["shard_group"]) for r in rows]
+
+    first = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.7")
+    )
+    assert first.shard_group == "" and stored() == [("code-clickhouse-26-7", "")]
+
+    moved = [{"namespace": "code-clickhouse", "repo": "ClickHouse/ClickHouse", "shard_group": "x"}]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(moved))
+    reg.reset_for_tests()
+    second = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.8")
+    )
+    assert second.shard_group == "", "the registry's group, not the operator trunk's"
+    assert stored() == [("code-clickhouse-26-7", ""), ("code-clickhouse-26-8", "")]
+
+    # The operator entry is dropped: every branch left is in one group.
+    monkeypatch.setattr(settings, "code_repos_json", "[]")
+    reg.reset_for_tests()
+    await reg.refresh_db_repos(force=True)
+    assert {c.shard_group for c in repos.configured_repos() if c.source == "registry"} == {""}
+
+
 def _link_rows(plane: Any) -> list[tuple[str, str, str, str]]:
     from server.tracker.app import binding
 

@@ -697,15 +697,19 @@ class _Wired:
         import contextlib
 
         from server.code.app import repo_admin
+        from server.core.errors import ValidationError
 
         self.set: list[tuple[str, Any]] = []
         self.moved: list[str] = []
+        self.gone: set[str] = set()
         self.refreshed = 0
 
         async def refresh(**_: Any) -> None:
             self.refreshed += 1
 
         async def live_row(c: Any) -> dict[str, Any]:
+            if c.namespace in self.gone:
+                raise ValidationError(f"{c.namespace} was removed", code="NOT_A_REPO")
             return {"org": c.org, "namespace": c.namespace, "github_token_enc": "sealed"}
 
         async def set_group(c: Any, group: str, *, current: dict[str, Any]) -> None:
@@ -717,6 +721,7 @@ class _Wired:
         monkeypatch.setattr(repo_admin, "_is_platform_admin", lambda auth: admin)
         monkeypatch.setattr(repo_admin, "current_auth", lambda: None)
         monkeypatch.setattr(repo_admin, "account_change", lambda *a: contextlib.nullcontext())
+        monkeypatch.setattr(repo_admin, "accounts_change", lambda *a: contextlib.nullcontext())
         monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", refresh)
         monkeypatch.setattr(repo_admin.reg, "live_row", live_row)
         monkeypatch.setattr(repo_admin.reg, "set_shard_group", set_group)
@@ -884,6 +889,33 @@ async def test_set_shard_group_moves_every_entry_of_the_repository_together(
 
 
 @pytest.mark.asyncio
+async def test_a_repository_losing_a_branch_is_refused_before_the_first_row_is_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Where one compare-and-set is not available (ClickHouse authority) the rows are
+    written one by one: every row is read first, so a removed branch refuses the move
+    with nothing written, whichever order the rows are in."""
+    from server.code.api.models_repos import CodeRepoSetShardGroupInput
+    from server.code.app import repo_admin
+    from server.core.errors import ValidationError
+
+    def row(ns: str, branch: str) -> Any:
+        return repo_registry.row_to_config(
+            {"org": "o", "namespace": ns, "repo": "o/a", "git_branch": branch, "row_kind": "page"}
+        )
+
+    a, b, c = row("code-a", "a"), row("code-b", "b"), row("code-c", "c")
+    wired = _Wired(monkeypatch, a, admin=True, siblings=[b, c])
+    wired.gone = {"code-b"}
+    with pytest.raises(ValidationError) as refused:
+        await repo_admin.handle_code_repo_set_shard_group(
+            CodeRepoSetShardGroupInput(org="o", namespace="code-a", shard_group="heavy")
+        )
+    assert refused.value.extra["code"] == "NOT_A_REPO"
+    assert wired.moved == [], "A and C are not moved while B is gone"
+
+
+@pytest.mark.asyncio
 async def test_set_shard_group_refuses_a_repository_with_an_operator_branch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -919,6 +951,27 @@ def test_a_branch_added_to_another_group_than_its_repository_is_refused(
             repo_admin._require_one_group("o", "o/a", "", group)
         assert split.value.extra["code"] == "SHARD_GROUP_SPLIT"
         assert "'heavy'" in split.value.message
+
+
+def test_an_add_beside_registry_rows_in_another_group_is_refused_whatever_an_operator_overlays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import repo_admin
+    from server.core.errors import ValidationError
+
+    release = dataclasses.replace(
+        repo_config(org="o", namespace="code-a-26-8", repo="o/a"),
+        source="registry",
+        row_kind="page",
+    )
+    monkeypatch.setattr(repo_admin, "registry_repos", lambda: [release])
+    repo_admin._require_stored_group("o", "o/a", "", "")
+    repo_admin._require_stored_group("o", "o/other", "", "heavy")
+    repo_admin._require_stored_group("p", "o/a", "", "heavy")  # another org's row is its own
+    with pytest.raises(ValidationError) as split:
+        repo_admin._require_stored_group("o", "o/a", "", "heavy")
+    assert split.value.extra["code"] == "SHARD_GROUP_SPLIT"
+    assert repo_admin._stored_group("o", repo_config(org="o", repo="o/a", shard_group="x")) == ""
 
 
 @pytest.mark.asyncio

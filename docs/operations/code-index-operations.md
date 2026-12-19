@@ -646,7 +646,8 @@ one or more groups.
   how a group's list gives affinity (an entry that names another group is refused at
   render). A self-service entry takes it from `code.repo.add` (its
   `shard_group`) and `code.repo.set_shard_group`, which only a platform admin calls; a branch added
-  with `code.repo.add_branch` takes its source entry's. `""` and `default` name the default
+  with `code.repo.add_branch` is stored in the group the repository's registry entries store (an
+  operator entry's group overlays them while it is listed and is not copied onto the branch). `""` and `default` name the default
   group, which every entry that names none belongs to. The registry holds it in a
   `shard_group` column of `loom.code_repos`. The group belongs to the repository: every
   entry of one repository (its trunk and its branches share one mirror) names the same
@@ -675,7 +676,9 @@ as a change of members does: the new owner clones the mirror and continues from 
 entry's watermarks, and the old owner sweeps its mirror after the grace.
 `code.repo.set_shard_group` moves every registry entry of the repository together and
 refuses a repository with an operator entry (`REPO_FROM_CONFIG`): change its `shard_group`
-in the configuration.
+in the configuration. A repository that loses or gains an entry while the move is being
+made is refused whole (`SHARD_GROUP_CHANGED` under Postgres, `NOT_A_REPO` when an entry is
+gone before the first row is written elsewhere): read it again and repeat the call.
 
 A group that an entry names and no pod serves leaves the entry indexed by nobody, and Loom
 says so rather than skip it silently. Every process reads the presence rows on the registry

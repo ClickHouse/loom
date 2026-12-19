@@ -220,10 +220,17 @@ async def test_a_paused_shard_group_move_cannot_finish_over_a_newer_one(copied: 
     )
     with pytest.raises(ValidationError):
         await pg_code_repos.change_shard_groups(org, light, "heavy", same_repo=same)
-    # A namespace with no active page row here is the caller's to move another way.
+    # Namespaces none of which has an active page row here are the caller's to move another
+    # way; a set some of which has none is a partial one, refused with nothing written.
     assert not await pg_code_repos.change_shard_groups(
         org, {"code-none": ""}, "heavy", same_repo=same
     )
+    with pytest.raises(ValidationError) as partial:
+        await pg_code_repos.change_shard_groups(
+            org, {**light, "code-none": ""}, "heavy", same_repo=same
+        )
+    assert partial.value.extra["code"] == "SHARD_GROUP_CHANGED"
+    assert {r["shard_group"] for r in await pg_code_repos.registry_rows([org])} == {"light"}
     assert await pg_code_repos.change_shard_groups(
         org, {**light, "code-app-26-9": "light"}, "heavy", same_repo=same
     )
@@ -527,6 +534,60 @@ async def test_set_shard_group_moves_every_row_of_the_repository_and_lands_it(
     seen = {r["namespace"]: r for r in await _mirror(client, org)}
     assert sorted(seen) == ["code-app", "code-app-26-8"]
     assert all(r["shard_group"] == "heavy" for r in seen.values())
+
+
+async def test_a_repository_losing_a_branch_before_the_locked_read_is_refused_whole(
+    dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewers' interleaving: branches A, B and C are read in that order, and B is
+    deactivated before the locked read. The move is refused before any write, so A and C
+    are not split from each other, and a repeat once B is gone moves the two that are
+    left."""
+    import contextlib
+
+    from server.code.api.models_repos import CodeRepoSetShardGroupInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry, shard_groups
+    from server.core.errors import ValidationError
+
+    org = unique_org("repos-gone")
+    pg_code_repos.register_mirror()
+    await mode_steps.run_once(pg_code_repos.STEP, _step(client))
+    await mode_steps.require_passed(pg_code_repos.STEP)
+    for ns, branch in (("code-a", "a"), ("code-b", "b"), ("code-c", "c")):
+        await pg_code_repos.put(
+            _entry(org, ns, repo="acme/app", git_branch=branch, row_kind="page", shard_group="")
+        )
+    repo_registry.reset_for_tests()
+    shard_groups.reset_for_tests()
+    monkeypatch.setattr(repo_admin, "require_code_intel", lambda: None)
+    monkeypatch.setattr(repo_admin, "_require_same_org", lambda org: None)
+    monkeypatch.setattr(repo_admin, "_is_platform_admin", lambda auth: True)
+    monkeypatch.setattr(repo_admin, "current_auth", lambda: None)
+    monkeypatch.setattr(repo_admin, "account_change", lambda *a: contextlib.nullcontext())
+    monkeypatch.setattr(repo_admin, "accounts_change", lambda *a: contextlib.nullcontext())
+
+    real = repo_admin.reg.set_shard_groups
+
+    async def after_b_is_removed(*args: Any, **kwargs: Any) -> bool:
+        assert await pg_code_repos.deactivate(org, "code-b")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(repo_admin.reg, "set_shard_groups", after_b_is_removed)
+    call = CodeRepoSetShardGroupInput(org=org, namespace="code-a", shard_group="heavy")
+    with pytest.raises(ValidationError) as refused:
+        await repo_admin.handle_code_repo_set_shard_group(call)
+    assert refused.value.extra["code"] == "SHARD_GROUP_CHANGED"
+    for namespace in ("code-a", "code-c"):
+        head = await pg_code_repos.row(org, namespace)
+        assert head is not None and head["shard_group"] == "", namespace
+
+    monkeypatch.setattr(repo_admin.reg, "set_shard_groups", real)
+    done = await repo_admin.handle_code_repo_set_shard_group(call)
+    assert done.namespaces == ["code-a", "code-c"]
+    for namespace in ("code-a", "code-c"):
+        head = await pg_code_repos.row(org, namespace)
+        assert head is not None and head["shard_group"] == "heavy", namespace
 
 
 async def test_reconcile_records_the_step_only_over_a_mirror_without_the_token(

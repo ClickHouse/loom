@@ -431,7 +431,10 @@ async def change_shard_groups(
     written, when a row is no longer in the group it was read in or another active page row
     of the org for which `same_repo` holds (a branch added meanwhile) is not among them, so
     a move that was paused cannot finish over a newer one and two moves cannot split a
-    repository. False, nothing written, when a namespace has no active page row here."""
+    repository. A set only some of whose namespaces still have an active page row is the
+    same refusal (a branch removed meanwhile), so a repository is never moved in part.
+    False, nothing written, only when none of them has one here: the rows are not in this
+    head and the caller moves them another way."""
     await _copied()
     for n in was:
         pg.refuse_unstorable({"org": org, "namespace": n, "shard_group": group})
@@ -442,11 +445,12 @@ async def change_shard_groups(
             org,
         )
         held = {r["namespace"]: r for r in rows}
-        if not set(was) <= set(held):
+        if not set(was) & set(held):
             return False
-        stale = [n for n in was if held[n]["shard_group"] != was[n]]
+        gone = [n for n in was if n not in held]
+        stale = [n for n in was if n in held and held[n]["shard_group"] != was[n]]
         newcomers = [n for n, r in held.items() if n not in was and same_repo(dict(r))]
-        if stale or newcomers:
+        if gone or stale or newcomers:
             raise ValidationError(
                 "the repository's entries changed while its shard group was being set: "
                 "read them again and retry",
