@@ -15,7 +15,7 @@ past those links and accounts, and past every row of an org with a serving conne
 ClickHouse alone has no connections, and its reads leave nothing out (`scope`).
 
 Under the Postgres authority the links are rows of the Postgres table
-(`server.auth.pg_sso_links`, schemas/pg_migrations/119_sso_links.sql), read beside the
+(`server.auth.pg_sso_links`, schemas/pg_migrations/120_sso_links.sql), read beside the
 registry's head in one statement and copied from ClickHouse at the upgrade's boot
 (`copy_step`); ClickHouse-only keeps the ClickHouse table.
 """

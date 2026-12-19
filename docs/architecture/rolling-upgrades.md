@@ -10546,26 +10546,6 @@ in ClickHouse as before.
      side; the mixed-version gate checks that N refuses a bound of 1,000,000 while N-1
      serves and stores nothing, then stores it once N-1 stops and clears it before N-1
      starts again (`document_bound_waits_for_the_fleet`).
-
-512. **Single sign-on links in Postgres** (`loom.sso_links`, Postgres migration
-     `119_sso_links.sql`): under the Postgres authority N reads and writes every single
-     sign-on link in Postgres, each link and unlink in the transaction that moves the org's
-     grants generation (rule 348), and a read that takes the links beside the namespace
-     registry or the grants reads them in the same Postgres statement. The first boot of N
-     copies the newest version of every ClickHouse link once, unlinked ones too; a link
-     whose text or key Postgres cannot store is left out and logged, which leaves its
-     account's email unverified until it is linked again. The ClickHouse rows stay, frozen:
-     no link read or write reaches them but the copy and org deletion; a statement over
-     every table with an `org` column (the org name probe, the held-bytes count) still sees
-     them. A Postgres restored to a point before the copy ended has no record of it, and the
-     next boot copies the frozen rows again before it serves, so the links come back as they
-     were at the copy. A link holds no memory content: a user erasure leaves it, and org
-     deletion deletes it in both stores. N-1 reads and writes the ClickHouse table; N is
-     part of the full stop after 1.4, so no N-1 process serves beside it. Under the
-     ClickHouse authority N reads and writes the table as N-1. A rollback is the full stop's
-     restore of both stores. `tests/unit/test_sso_links_pg.py` and
-     `tests/integration/test_sso_links_pg.py` check N's side; the mixed-version gate does
-     not check this rule.
 513. **Relation fields of the namespace ontology wait for the whole fleet** (migration
      283, seven columns of `loom.namespace_ontology` with defaults; no `rmt_carry`): N-1
      reads and writes the table as before, and its insert leaves the new columns at their
@@ -10694,6 +10674,26 @@ in ClickHouse as before.
      options, and the sources take their kinds' defaults.
      `tests/unit/test_knowledge_source_kind_options.py` checks the gate; the mixed-version
      gate does not.
+
+519. **Single sign-on links in Postgres** (`loom.sso_links`, Postgres migration
+     `120_sso_links.sql`): under the Postgres authority N reads and writes every single
+     sign-on link in Postgres, each link and unlink in the transaction that moves the org's
+     grants generation (rule 348), and a read that takes the links beside the namespace
+     registry or the grants reads them in the same Postgres statement. The first boot of N
+     copies the newest version of every ClickHouse link once, unlinked ones too; a link
+     whose text or key Postgres cannot store is left out and logged, which leaves its
+     account's email unverified until it is linked again. The ClickHouse rows stay, frozen:
+     no link read or write reaches them but the copy and org deletion; a statement over
+     every table with an `org` column (the org name probe, the held-bytes count) still sees
+     them. A Postgres restored to a point before the copy ended has no record of it, and the
+     next boot copies the frozen rows again before it serves, so the links come back as they
+     were at the copy. A link holds no memory content: a user erasure leaves it, and org
+     deletion deletes it in both stores. N-1 reads and writes the ClickHouse table; N is
+     part of the full stop after 1.4, so no N-1 process serves beside it. Under the
+     ClickHouse authority N reads and writes the table as N-1. A rollback is the full stop's
+     restore of both stores. `tests/unit/test_sso_links_pg.py` and
+     `tests/integration/test_sso_links_pg.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 
