@@ -359,7 +359,7 @@ def test_the_journal_files() -> None:
         "297_authority_copy_gate.sql",
         "298_decision_lineage.sql",
         "299_slack_follow_gate.sql",
-        "299_deployment_moves.sql",
+        "300_deployment_moves.sql",
     ]
 
 
