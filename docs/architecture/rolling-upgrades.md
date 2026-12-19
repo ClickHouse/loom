@@ -10548,7 +10548,7 @@ in ClickHouse as before.
      starts again (`document_bound_waits_for_the_fleet`).
 
 512. **Single sign-on links in Postgres** (`loom.sso_links`, Postgres migration
-     `118_sso_links.sql`): under the Postgres authority N reads and writes every single
+     `119_sso_links.sql`): under the Postgres authority N reads and writes every single
      sign-on link in Postgres, each link and unlink in the transaction that moves the org's
      grants generation (rule 348), and a read that takes the links beside the namespace
      registry or the grants reads them in the same Postgres statement. The first boot of N

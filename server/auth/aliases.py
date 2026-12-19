@@ -336,22 +336,18 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
 async def _account_held(org: str, lowered: str) -> bool:
     """`held_by_loom_principal`'s account branch on the registry's and the links' heads: an
     account of `org` whose handle, or whose verified contact email, is `lowered` in any
-    case, folded as `str.lower()` folds it. The "C" fold matches ASCII letters alone, so a
-    text that holds another character is read back and folded here. Refuses until the links'
-    copy has passed: a command run beside a booting server would find no link."""
+    case, folded as `str.lower()` folds it (`folded_or_wide`). Refuses until the links' copy
+    has passed: a command run beside a booting server would find no link."""
     from server.auth import pg_sso_links
     from server.core import mode_steps, pg, pg_grants
-    from server.core.pg_registry import folded
+    from server.core.pg_registry import folded_or_wide
 
     await mode_steps.ready(pg_sso_links.STEP)
-
-    def matches(column: str) -> str:
-        return f"({folded(column)} = $2 OR octet_length({column}) > length({column}))"
-
     rows = await pg.fetch_rows(
         f"SELECT n.owner_email, n.contact_email, {pg_grants.VERIFIED_EMAIL} AS verified"
-        f" FROM loom.namespaces AS n WHERE n.org = $1 AND ({matches('n.owner_email')}"
-        f" OR (n.contact_email <> '' AND {matches('n.contact_email')}))",
+        " FROM loom.namespaces AS n WHERE n.org = $1"
+        f" AND ({folded_or_wide('n.owner_email', '$2')}"
+        f" OR (n.contact_email <> '' AND {folded_or_wide('n.contact_email', '$2')}))",
         org,
         lowered,
     )

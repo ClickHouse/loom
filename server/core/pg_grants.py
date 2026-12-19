@@ -161,12 +161,13 @@ async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
 
 async def subject_held(org: str, lowered: str) -> bool:
     """Whether a row of `org`, of any status, is written under `lowered` (a lower-cased
-    spelling) in any case, folded as `str.lower()` folds it, a non-ASCII letter included.
-    lower() on the "C" column folds ASCII letters alone, so a subject that holds another
-    character (more bytes than characters) is read back and folded here."""
+    spelling) in any case, folded as `str.lower()` folds it, a non-ASCII letter included
+    (`folded_or_wide`)."""
+    from server.core.pg_registry import folded_or_wide
+
     found = await pg.fetch_rows(
         "SELECT subject FROM loom.namespace_grants WHERE org = $1"
-        " AND (lower(subject) = $2 OR octet_length(subject) > length(subject))",
+        f" AND {folded_or_wide('subject', '$2')}",
         org,
         lowered,
     )
