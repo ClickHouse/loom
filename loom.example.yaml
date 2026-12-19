@@ -4107,6 +4107,14 @@ settings:
   # deadline). [live]
   # live_leg_min_ms: 200
 
+  # Most live sources one namespace may hold; another add is refused. [live]
+  # live_sources_max_per_namespace: 50
+
+  # Comma-separated hostnames or IP literals, no port, that a live source may reach on a
+  # loopback or private address (never a link-local or instance-metadata address).
+  # [restart]
+  # live_private_hosts: ""
+
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
   # loom_search drops knowledge hits below this cosine similarity (the conversation
@@ -6544,6 +6552,13 @@ settings:
   # Estimated price of one ClickHouse CPU second, USD, for cost.summary's
   # `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. [live]
   # cost_unit_price_cpu_s: null
+
+  # Member rows of an org's identity-provider groups, a deleted group's included, past
+  # which cost.summary grouped by idp_group answers 422 SCOPE_TOO_LARGE under the
+  # Postgres authority; 0 = off. The read sends them all with its statement, about 45
+  # bytes of text a row, and a request's peak in the process is about 100 bytes a row:
+  # about 190 MiB at the default. [live]
+  # cost_group_members_ceiling_rows: 2000000
 
   # Seconds a namespace's caps and spend, read in one statement, answer this process's
   # cost checks before they are read again; also the longest a failed read backs off

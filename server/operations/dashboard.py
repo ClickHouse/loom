@@ -359,4 +359,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "Experimental source worker setup; the dashboard has no team source view yet"
         ),
     },
+    # ---- live sources, until their tab
+    dict.fromkeys(
+        ("live.source.add", "live.source.list", "live.source.remove", "live.source.rotate"),
+        f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
+    ),
 )

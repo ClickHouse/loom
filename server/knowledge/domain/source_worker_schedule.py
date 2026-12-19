@@ -19,7 +19,7 @@ from typing import Any
 from server.core.datetimes import as_aware_utc
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain.mcp_worker_source import copied_at
-from server.knowledge.domain.sources import CUT_RATE_LIMITED, CUT_READER_BOUND
+from server.knowledge.domain.sources import CUT_ABSENCE_CHECK, CUT_RATE_LIMITED, CUT_READER_BOUND
 
 OK = "ok"
 IMPORTING = "importing"
@@ -95,6 +95,10 @@ class TurnState:
     # The registry row's version the last ended turn ran on.
     turn_version: int = 0
     turn_partial: bool = False
+    # Whether the last ended turn's time cut the absence check of its complete listing:
+    # the stored `absence_cut_at` is that turn's end stamp, so a stamp an earlier turn
+    # left, which a build without the key did not clear, says nothing.
+    turn_absence_cut: bool = False
     last_full_at: str = ""
     verified_at: str = ""
     # Whole seconds between the last two turns that ended without an error; 0 until the
@@ -126,6 +130,7 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
     counts = detail.get("counts")
     requested_at = _text(detail.get("requested_at"))
     turn = _text(detail.get("turn"))
+    turn_ended_at = _text(detail.get("turn_ended_at"))
     return TurnState(
         requested_at=requested_at,
         request_full=detail.get("full") is True,
@@ -135,9 +140,10 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
         turn=turn,
         turn_seq=_number(detail.get("turn_seq")),
         turn_done=detail.get("turn_done") is True,
-        turn_ended_at=_text(detail.get("turn_ended_at")),
+        turn_ended_at=turn_ended_at,
         turn_version=_number(detail.get("turn_version")),
         turn_partial=detail.get("turn_partial") is True,
+        turn_absence_cut=bool(turn_ended_at) and detail.get("absence_cut_at") == turn_ended_at,
         last_full_at=_text(detail.get("last_full_at")),
         verified_at=_text(detail.get("verified_at")),
         verified_gap_s=_number(detail.get("verified_gap_s")),
@@ -323,9 +329,11 @@ def ended(
     full_interval: int,
     claimed_at: datetime,
     now: datetime,
+    absence_cut: bool = False,
 ) -> dict[str, Any]:
     """The sync state a turn's last commit leaves, from the state `detail` it read; the
-    turn was claimed at `claimed_at` on row version `version`. A full listing that
+    turn was claimed at `claimed_at` on row version `version`, and `absence_cut` says
+    its time cut the absence check of its complete listing. A full listing that
     completes sweeps the record of the puts a required suite holds, and revoked access
     clears it (`source_worker_held`)."""
     state = turn_state(detail)
@@ -347,6 +355,9 @@ def ended(
     )
     after.pop("not_before", None)
     after.pop("decided_version", None)
+    after.pop("absence_cut_at", None)
+    if absence_cut:
+        after["absence_cut_at"] = stamp
     if status in NEEDS_PERSON:
         after["decided_version"] = version
     if status == FAILED:
@@ -400,6 +411,8 @@ def cut_reason_of(state: TurnState) -> str:
     that the listing goes on."""
     if state.turn_partial:
         return CUT_READER_BOUND
+    if state.turn_absence_cut:
+        return CUT_ABSENCE_CHECK
     if state.status == FAILED and state.reason == "rate_limited":
         return CUT_RATE_LIMITED
     return ""

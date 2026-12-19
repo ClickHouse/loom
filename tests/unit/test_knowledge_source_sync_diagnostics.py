@@ -148,7 +148,7 @@ def test_per_file_failures_emit_no_mirrored_log(
     mirrored: bool,
     stage: str,
 ) -> None:
-    async def fetch(*args: Any) -> Any:
+    async def fetch(*args: Any, **_kw: Any) -> Any:
         if stage == "extract":
             raise extractors.ExtractionFailed("corrupt", "private extractor output")
         if stage == "fetch":

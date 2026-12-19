@@ -1097,8 +1097,10 @@ class DocumentOwnerRow(TypedDict):
     # Who protected the document; '' for no one.
     protected_by: str
     # A source's copy listed at the address it is served at: the address it is stored at,
-    # which its marks are kept under. Never on a namespace's own row; never served.
+    # which its marks are kept under, and its source's id. Never on a namespace's own row;
+    # never served.
     stored_at: NotRequired[tuple[str, str]]
+    source_id: NotRequired[str]
 
 
 class DocumentListRow(DocumentOwnerRow):

@@ -19,6 +19,7 @@ import {
   authorTagsBody,
   authorTagsChoice,
   CHANNEL_SHORT,
+  commentsChoice,
   channelLabel,
   channelName,
   detailsHidden,
@@ -41,6 +42,7 @@ import { useStore } from "../lib/state";
 import { Alert } from "../components/ui/Alert";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 import { SourceAuthorTags } from "./SourceAuthorTags";
+import { SourceComments } from "./SourceComments";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 
 interface Props {
@@ -123,9 +125,18 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [storedTags, setStoredTags] = useState(source.kind_options ? authorTagsChoice(source.kind_options) : null);
   const [tags, setTags] = useState(storedTags);
   const tagsChanged = tags !== storedTags;
+  // A shared Drive source's comments likewise; null: the source has no checkbox.
+  const [storedComments, setStoredComments] = useState(commentsChoice(source));
+  const [comments, setComments] = useState(storedComments);
+  const commentsChanged = comments !== storedComments;
+  // Both options travel in one `kind_options`, each only when changed.
+  const options = {
+    ...(tagsChanged && tags !== null ? authorTagsBody(tags).kind_options : {}),
+    ...(commentsChanged && comments !== null ? { include_comments: comments } : {}),
+  };
   const switched = {
     ...(miningChanged && mining !== null ? { mine_decisions: mining } : {}),
-    ...(tagsChanged && tags !== null ? authorTagsBody(tags) : {}),
+    ...(Object.keys(options).length ? { kind_options: options } : {}),
   };
   const [review, setReview] = useState<{ stamp: string; links: KnowledgeSourceParsedLink[]; valid: boolean } | null>(
     null,
@@ -144,12 +155,12 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // A slack source's notice the mining switch rewrote, to post again; Done closes.
   const [changedNotice, setChangedNotice] = useState("");
   const links = sourceLinks(linksText);
-  const stamp = JSON.stringify([links, removed, mining, tags]);
+  const stamp = JSON.stringify([links, removed, mining, tags, comments]);
   const rows = slack ? channels.length : items.length;
   const selected = items.filter((_, index) => !slack && removed.includes(index));
   const selectedChannels = channels.filter((_, index) => slack && removed.includes(index));
   const removals = slack ? selectedChannels.length : selected.length;
-  const changed = links.length > 0 || removals > 0 || miningChanged || tagsChanged;
+  const changed = links.length > 0 || removals > 0 || miningChanged || tagsChanged || commentsChanged;
   // A slack source's added channels need the check's notice and the person's statement;
   // a removal or a switch alone needs neither.
   const noticed = slack && links.length > 0 && asked?.stamp === stamp;
@@ -217,7 +228,10 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             setRemoved([]);
             if (!missed.includes("add_links")) setLinksText("");
             if (!missed.includes("mine_decisions")) setStoredMining(mining);
-            if (!missed.includes("kind_options")) setStoredTags(tags);
+            if (!missed.includes("kind_options")) {
+              setStoredTags(tags);
+              setStoredComments(comments);
+            }
             setReview(null);
           }
           setUnapplied(unappliedLine(missed, stored));
@@ -303,6 +317,9 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       const freshTags = fresh.kind_options ? authorTagsChoice(fresh.kind_options) : null;
       setStoredTags(freshTags);
       setTags(freshTags);
+      const freshComments = commentsChoice(fresh);
+      setStoredComments(freshComments);
+      setComments(freshComments);
       setReview(null);
       setNeedsReload(false);
       // The reload button goes with its note; focus moves to the field that comes next.
@@ -460,6 +477,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         {tags !== null && storedTags !== null && (
           <SourceAuthorTags value={tags} onChange={setTags} stored={storedTags} id="source-author-tags" />
         )}
+        {comments !== null && <SourceComments checked={comments} onChange={setComments} id="source-comments" />}
       </fieldset>
       {problems.length > 0 && <ErrorNote>{problems.join(" ")}</ErrorNote>}
       {review?.stamp === stamp && (
@@ -473,6 +491,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
                   `${removals} ${slack ? (removals === 1 ? "channel" : "channels") : removals === 1 ? "item" : "items"} to remove`,
                 miningChanged && `decision mining turned ${mining ? "on" : "off"}`,
                 tagsChanged && `author tags turned ${tags}`,
+                commentsChanged && `comments turned ${comments ? "on" : "off"}`,
               ]
                 .filter(Boolean)
                 .join(" · ")}

@@ -91,7 +91,7 @@ async def test_a_governed_hit_carries_and_notes_the_shared_copy_it_serves(
     row = {**_row("definition/arr", "ARR"), "version": 41}
     store["rows"] = [row]
     notes: Notes = {}
-    token = read_receipts._notes.set(notes)
+    token = read_receipts._notes.set(read_receipts._Bag(notes))
     try:
         leg = await term_leg._read("o", "n", "what is ARR", set(), None, "m")
     finally:
@@ -115,7 +115,7 @@ async def test_a_later_page_notes_the_copy_its_check_read(store: dict[str, Any])
     [parked] = (await term_leg._read("o", "n", "what is ARR", set(), None, "m")).hits
     row["version"] = 43  # promoted again with the same text
     notes: Notes = {}
-    token = read_receipts._notes.set(notes)
+    token = read_receipts._notes.set(read_receipts._Bag(notes))
     try:
         [served] = await term_leg.refresh_parked("o", "n", "what is ARR", [parked], whole=False)
     finally:
