@@ -1,4 +1,4 @@
-"""Shell launchers and skill files keep their committed LF bytes in a checkout."""
+"""Plugin scripts, skills and section fixtures keep their committed bytes on checkout."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ EXAMPLES = (
     "integrations/cline/hooks/PreToolUse",
     "integrations/codex-plugin/skills/memory/SKILL.md",
     "skills/memory/SKILL.md",
+    "tests/fixtures/doc_sections/commonmark_edges.md",
 )
 
 
