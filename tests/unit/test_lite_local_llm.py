@@ -610,6 +610,61 @@ def test_the_variable_stops_a_start_whose_named_settings_file_chooses_no_llm(
     assert not (data / lite.SETTINGS_FILE).exists()
 
 
+@pytest.mark.parametrize("spelling", ["relative from another directory", "symlinked parent"])
+def test_loom_env_file_naming_the_directorys_own_loom_env_is_as_if_unset(
+    monkeypatch: pytest.MonkeyPatch,
+    data: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    spelling: str,
+) -> None:
+    """Fails when Lite compares LOOM_ENV_FILE's text with the directory's loom.env rather
+    than the file each names, resolves a relative one from the data directory rather than
+    the working directory the server reads it from, or takes any LOOM_ENV_FILE set as
+    another file: the flag would stop the start, and the variable and the question would
+    write nothing."""
+    # Two levels down, so the relative spelling names another file from the data directory.
+    cwd = tmp_path / "elsewhere" / "deeper"
+    cwd.mkdir(parents=True)
+    monkeypatch.chdir(cwd)
+
+    def named(directory: Path) -> str:
+        """`directory`'s loom.env, spelled unlike the path Lite resolves for it."""
+        target = directory / lite.SETTINGS_FILE
+        if spelling == "relative from another directory":
+            return os.path.relpath(target, cwd)
+        link = tmp_path / f"{directory.name}-link"
+        try:
+            link.symlink_to(directory, target_is_directory=True)
+        except (OSError, NotImplementedError) as e:  # Windows without the privilege
+            pytest.skip(f"no symlink on this system: {e}")
+        return str(link / lite.SETTINGS_FILE)
+
+    # The flag writes the preset into loom.env, and the server reads it there.
+    env = {"LOOM_ENV_FILE": named(data)}
+    assert env["LOOM_ENV_FILE"] != str(data / lite.SETTINGS_FILE)
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env, local_llm="ollama")
+    assert code == 0 and len(started) == 2
+    assert _settings_file(data) == LITE_PRESET
+    assert started[-1].env["LOOM_ENV_FILE"] == env["LOOM_ENV_FILE"]
+    # The variable writes on a new directory.
+    fresh = tmp_path / "variable"
+    env = {"LOOM_ENV_FILE": named(fresh), "LOOM_LOCAL_MODELS": "ollama"}
+    started, _, code = _lite(monkeypatch, fresh, health=[None, _UP], env=env)
+    assert code == 0 and len(started) == 2
+    assert _settings_file(fresh) == LITE_PRESET
+    # A new directory's start on a terminal is asked.
+    asked = _on_terminal(monkeypatch, "y")
+    fresh = tmp_path / "asked"
+    env = {"LOOM_ENV_FILE": named(fresh)}
+    started, _, code = _lite(monkeypatch, fresh, health=[None, _UP], env=env, ollama=True)
+    assert code == 0 and len(started) == 2
+    assert asked == [local_llm_preset.OFFER.format(model=MODEL)]
+    assert _settings_file(fresh) == LITE_PRESET
+    printed = capsys.readouterr()
+    assert "LOOM_ENV_FILE" not in printed.out + printed.err
+
+
 def test_a_lite_holding_the_directory_gets_the_preset_and_a_restart_note(
     monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

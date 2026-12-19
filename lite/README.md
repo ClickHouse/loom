@@ -121,24 +121,23 @@ with `--local-llm ollama`: it writes the local-LLM preset, the one `install.sh` 
 for the Docker stack, into `loom.env`, and names the model to pull.
 `LOOM_LOCAL_MODELS=ollama` writes it too, but only on the first start of a new data
 directory with no LLM key, provider or model set, so a start that repeats it keeps your
-edits. Lite edits only that directory's `loom.env`: with `LOOM_ENV_FILE` naming another
-file or empty, the option, and the variable where it would write, print the lines to set
-in that file or in Lite's environment instead and stop the start (exit 2). On a
-directory Lite has served, which can hold a key saved under Models & keys, the variable
-writes nothing, and with no local LLM chosen it prints a line naming
-`--local-llm ollama`, or naming `LOOM_ENV_FILE` when that names another file or is
-empty. The first start of a new data directory, run from a terminal,
-asks when Ollama is running, no LLM is set and Lite reads that directory's `loom.env`
-(`LOOM_ENV_FILE` unset or naming it); a start from the SDK, the user service or
-the background of a shell never asks, nor does `--local-llm off`.
+edits.
+
+The first start of a new data directory, run from a terminal, asks when Ollama is
+running and no LLM is set; a start from the SDK, the user service or the background of
+a shell never asks, nor does `--local-llm off`.
+
 Run Ollama with `OLLAMA_CONTEXT_LENGTH=32768`, since extraction prompts are longer than
 its default window. Ask AI keeps `qwen3:8b`, so Ollama loads both models, about 18 GB
 of memory at that window; `LOOM_LLM_MODEL=qwen3:8b` in `loom.env` runs one model for
-both. With the user service running, run the command once with `--local-llm ollama`
-and with `--path` set to the `Data:` directory that `service status` prints, then
+both.
+
+With the user service running, run Lite once more with `--local-llm ollama` and with
+`--path` set to the `Data:` directory that `service status` prints, then
 `service restart`; with the service stopped, that command starts Lite in the foreground.
 [Models and keys](https://github.com/ClickHouse/loom/blob/main/docs/getting-started/models-and-keys.md#on-loom-lite)
-says when Lite writes the preset and how its lines differ from the installer's.
+says when Lite writes the preset or asks, including with `LOOM_ENV_FILE` set, and how
+its lines differ from the installer's.
 
 ## Platforms
 
