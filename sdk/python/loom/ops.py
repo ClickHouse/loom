@@ -7987,7 +7987,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
     },
     "memory.for_file": {"include_documents": ""},
-    "memory.search": {"since": "", "until": ""},
+    "memory.search": {"exclude_tags": "", "since": "", "tags_every": "", "until": ""},
+    "memory.search_trace": {"exclude_tags": "", "tags_every": ""},
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
@@ -28314,6 +28315,8 @@ class MemorySearchInput(TypedDict, total=False):
         ]
     ]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
@@ -28420,6 +28423,8 @@ class MemorySearchBody(TypedDict, total=False):
         ]
     ]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
@@ -28585,6 +28590,8 @@ class MemorySearchTraceInput(TypedDict, total=False):
         ]
     ]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     search_mode: NotRequired[
@@ -28691,6 +28698,8 @@ class MemorySearchTraceBody(TypedDict, total=False):
         ]
     ]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     search_mode: NotRequired[
