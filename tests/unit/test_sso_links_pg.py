@@ -232,16 +232,19 @@ async def test_an_import_counts_and_lands_only_the_links_postgres_can_store(
 
 
 async def test_a_release_unlinks_the_account_in_one_statement(postgres: _Postgres) -> None:
-    postgres.answers["UPDATE loom.sso_links"] = "UPDATE 2"
+    linked = "SELECT email FROM loom.sso_links"
+    postgres.answers[linked] = [{"email": "a@x.io"}, {"email": "b@x.io"}]
     await sso_links.forget_account("acme", "alice", "op")
-    ((sql, args),) = _sent(postgres, "loom.sso_links")
+    # The links it drops are read under their locks first: the journal keys its record.
+    (locked, (sql, args)) = _sent(postgres, "loom.sso_links")
+    assert locked == (pg_sso_links._LINKED_TO, ("acme", "alice"))
     assert sql == pg_sso_links._FORGET and args == ("acme", "alice", "op")
     assert postgres.changed == ["acme"]
-    # No link to drop: the org's generations stay.
+    # No link to drop: no update, and the org's generations stay.
     postgres.sent.clear()
-    postgres.answers["UPDATE loom.sso_links"] = "UPDATE 0"
+    postgres.answers[linked] = []
     await sso_links.forget_account("acme", "bob", "op")
-    assert len(_sent(postgres, "UPDATE loom.sso_links")) == 1 and postgres.changed == ["acme"]
+    assert not _sent(postgres, "UPDATE loom.sso_links") and postgres.changed == ["acme"]
 
 
 async def test_a_link_postgres_cannot_store_is_refused_before_any_statement(

@@ -516,6 +516,12 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     ),
     **_ordinary("loom.knowledge_source_rules", "follows removed_at: a removed rule's row", "state"),
     **_ordinary(
+        "loom.knowledge_source_rules",
+        "why a document rule removes for good and who asked; no access or limit",
+        "reason",
+        "requester",
+    ),
+    **_ordinary(
         "loom.knowledge_source_rules", _BOOK, "created_by", "created_at", "removed_by", "version"
     ),
     **_ordinary("loom.knowledge_sources", _KEY, "org", "namespace", "name"),

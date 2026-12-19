@@ -612,7 +612,7 @@ async def test_a_collection_create_moves_the_collections_mark_once(
     async def head(rows: list[dict[str, Any]]) -> None:
         steps.append(("head", rows[0]["namespace"]))
 
-    async def registry(rows: list[dict[str, Any]], *, grants: bool = False) -> None:
+    async def registry(rows: list[dict[str, Any]], *, grants: bool = False, **kw: Any) -> None:
         steps.append(("registry", rows[0]["namespace"]))
 
     async def nothing(*args: Any, **kw: Any) -> None:

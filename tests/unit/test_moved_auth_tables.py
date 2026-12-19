@@ -347,6 +347,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/sso_links.py:forget_account": "pg:server.auth.pg_sso_links.forget",
         "server/auth/sso_links.py:_write": "pg:server.auth.pg_sso_links.write",
         "server/auth/sso_links.py:copy_step": "copy",
+        "server/core/governance_fields.py:<module>": "classification",
         "server/auth/login.py:resolve_identity_for_email": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
         "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
