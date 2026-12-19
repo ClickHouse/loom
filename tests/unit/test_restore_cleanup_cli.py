@@ -132,8 +132,9 @@ def test_an_upgrade_step_not_yet_passed_names_the_command_that_runs_it(
     monkeypatch.setattr(restore, "run_connected", step_open)
     assert app.main(["restore-cleanup", "--apply"]) == 1
     err = capsys.readouterr().err
-    assert "restore cleanup failed: the first Postgres-mode boot has not passed" in err
+    assert "restore cleanup failed: the upgrade's one-time step table_copied:" in err
     assert "run `loom migrate`" in err and "keep the deployment stopped" in err
+    assert "start a server" not in err  # a restore keeps every server stopped
 
 
 def test_a_cleanup_whose_shutdown_did_not_complete_says_so_and_not_that_it_failed(

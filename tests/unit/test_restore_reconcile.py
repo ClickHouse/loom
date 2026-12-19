@@ -3533,8 +3533,18 @@ def test_a_reconcile_whose_cleanup_meets_an_open_upgrade_step_names_the_command(
     monkeypatch.setattr(cli_restore, "_restore_private_sources", step_open)
     assert asyncio.run(cli_restore._private_sources(None, apply=True, restored="postgres")) == 1
     err = capsys.readouterr().err
-    assert "cleanup failed: the first Postgres-mode boot has not passed" in err
+    assert "cleanup failed: the upgrade's one-time step table_copied:" in err
     assert "run `loom migrate`" in err and "publication remains held" in err
+    assert "start a server" not in err  # a restore keeps every server stopped
+
+    from server.core.pg import AuthorityMismatch
+
+    async def mismatched(*_a: Any, **_k: Any) -> None:
+        raise AuthorityMismatch("set LOOM_STORAGE_AUTHORITY to match")
+
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", mismatched)
+    assert asyncio.run(cli_restore._private_sources(None, apply=True, restored="postgres")) == 1
+    assert "cleanup failed: set LOOM_STORAGE_AUTHORITY to match" in capsys.readouterr().err
 
     async def broken(*_a: Any, **_k: Any) -> None:
         raise RuntimeError("postgres://loom:secret@db/loom refused")
