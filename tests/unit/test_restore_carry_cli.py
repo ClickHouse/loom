@@ -149,8 +149,8 @@ def _store(
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     # The receipts' read joins the starts of the runs they name: routed first.
     ch.on("AS run_from", sessions or [])
-    ch.on("completed_at AS receipt_at", ledger_late or [])
-    ch.on("AS receipt_at", late or [])
+    ch.on("completed_at AS last_at", ledger_late or [])
+    ch.on("AS last_at", late or [])
     ch.on("event_type = 'erasure.started'", started or [])
     held = [
         {
@@ -1865,18 +1865,23 @@ def test_the_export_names_an_erasure_the_store_completed_that_the_ledger_read_le
     scope and its latest completion. One the ledger read holds is carried as an erasure."""
     receipt = {"org": "o", "scope_type": "user_id", "scope_value": "u9"}
     late = [
-        receipt | {"id": "e-old", "receipt_at": "2000-01-01 00:00:05"},
-        receipt | {"id": "e-1", "receipt_at": "2000-01-01 00:00:00"},  # the ledger's
+        receipt | {"id": "e-old", "last_at": "2000-01-01 00:00:05"},
+        receipt | {"id": "e-1", "last_at": "2000-01-01 00:00:00"},  # the ledger's
         # An apply's rerun after the store's own completion: the latest stands.
-        receipt | {"id": "e-band", "receipt_at": "2000-01-01 00:00:09"},
+        receipt | {"id": "e-band", "last_at": "2000-01-01 00:00:09"},
     ]
     # The ledger's last day holds a completion whose receipt never landed, a speaker's
-    # with no scope shown, and e-band's own, earlier, row.
+    # with no scope shown, and e-band's own, earlier, row, whose stored scope names the
+    # mirror its receipt shows as `-`.
+    late.append(receipt | {"id": "e-band2", "scope_type": "namespace", "scope_value": "-"})
+    late[-1] |= {"last_at": "2000-01-01 00:00:09"}
     ledger_late = [
-        receipt | {"id": "e-lost", "receipt_at": "2000-01-01 00:00:02"},
+        receipt | {"id": "e-lost", "last_at": "2000-01-01 00:00:02"},
         {"id": "e-sp", "org": "o", "scope_type": "speaker", "scope_value": ""}
-        | {"receipt_at": "2000-01-01 00:00:03"},
-        receipt | {"id": "e-band", "receipt_at": "2000-01-01 00:00:04"},
+        | {"last_at": "2000-01-01 00:00:03"},
+        receipt | {"id": "e-band", "last_at": "2000-01-01 00:00:04"},
+        {"id": "e-band2", "org": "o", "scope_type": "namespace", "scope_value": "mirror-x"}
+        | {"last_at": "2000-01-01 00:00:04"},
     ]
     out = tmp_path / "carry.jsonl"
     store = _store(late=late, ledger_late=ledger_late)
@@ -1890,8 +1895,9 @@ def test_the_export_names_an_erasure_the_store_completed_that_the_ledger_read_le
         ("e-sp", "00:00:03", ""),
         ("e-old", "00:00:05", "u9"),
         ("e-band", "00:00:09", "u9"),
+        ("e-band2", "00:00:09", "mirror-x"),
     ]
-    assert lines[-1] == {"kind": "end", "entries": 10}
+    assert lines[-1] == {"kind": "end", "entries": 11}
     # The apply reads the record whole: the kind is one of its own.
     assert restore_carry._checked(out)["format"] == restore_carry.FORMAT
 
@@ -1930,6 +1936,16 @@ def test_an_erasure_the_store_completed_after_the_point_is_named_with_no_ledger_
     before.mkdir()
     assert _run(_record(before, _late(BEFORE)), apply=False, ch=copy.ch) == 0
     assert "completed at line" not in capsys.readouterr().out
+    # A speaker's is sent again from its preview; two shown as `-` are two.
+    shown = tmp_path / "shown"
+    shown.mkdir()
+    speaker = _late(AFTER, "e-sp", scope_type="speaker", scope_value="")
+    mirrors = [_late(AFTER, f"e-m{n}", scope_type="namespace", scope_value="-") for n in (1, 2)]
+    rc = _run(_record(shown, speaker, *mirrors), apply=False, ch=copy.ch)
+    assert rc == restore_carry.UNCARRIED_EXIT
+    captured = capsys.readouterr()
+    assert "erasures; run `erasure.speaker_preview` for the speaker again" in captured.out
+    assert "3 erasures are not carried" in captured.err
 
 
 def test_an_unfinished_speaker_erasure_of_the_copy_fences_no_write(
@@ -1941,7 +1957,7 @@ def test_an_unfinished_speaker_erasure_of_the_copy_fences_no_write(
     rc = _run(_record(tmp_path, _refusal(AFTER)), apply=False, ch=copy.ch)
     assert rc == restore_carry.UNCARRIED_EXIT
     out = capsys.readouterr().out
-    assert "run `erasure.speaker_preview` for the speaker again and send" in out
+    assert "run `erasure.speaker_preview` for the speaker again, and send" in out
     assert "fails while it runs" not in out
 
 

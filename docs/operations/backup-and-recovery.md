@@ -1216,7 +1216,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   carried. The apply names each erasure whose refusals the file holds from the point on
   and which it does not carry, one requested before the file's window, by the line of the
   file that holds its user or namespace, and each erasure the store completed from the
-  point on whose request is older still, by its receipt's line, unless a line of its
+  point on whose request is older still, by its own line, unless a line of its
   refusals named it: its deletes are not carried. It then exits 3 once
   nothing failed: start the server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on
   an address no client is configured for, send `erasure.request` for the user, namespace
@@ -1255,14 +1255,14 @@ restore did not bring back. An erasure the copy holds unfinished and the file do
 carry is named: one requested before the file's erasures, which no command runs again. The
 store may have finished it after the backup copied its ledger, an abandoned one with
 `loom erasure-re-verify --resume`, so the copy may hold rows of its scope that a later
-step deleted: the apply exits 3 and names it by its receipt's line, as above, and by its
-row here until the copy's ledger drops it with its TTL, 90 days after its request, a day
-after the export at most. Its request is older than the ledger `erasure.status` reads, and
-that row holds the scope; a speaker's in its stored form, which `erasure.request` refuses:
-run `erasure.speaker_preview` for the speaker again and send the scope it answers. A
-carried delete in its scope fails until the ledger's TTL drops it: run the apply again
-then. An abandoned one, a session's and a speaker's fence no write, which the refusal
-check leaves out. A session
+step deleted: the apply exits 3 and names it by its own line, as above, and by its row
+here until the copy's ledger drops it with its TTL, 90 days after its request, a day after
+the export at most. Its request is older than the ledger `erasure.status` reads, and that
+row holds the scope; a speaker's in its stored form, which `erasure.request` refuses: run
+`erasure.speaker_preview` for the speaker again, and send `erasure.request` with the
+selection it previews and its `preview_sha256`. A carried delete in its scope fails until
+the ledger's TTL drops it: run the apply again then. An abandoned one, a session's and a
+speaker's fence no write, which the refusal check leaves out. A session
 saga's row older than 6 days is left out, as every reader of the ledger leaves it. A
 session's erasure the apply runs again writes its ledger rows at the apply's time, which a
 later apply of the file reads until the ledger's TTL drops them, 7 days after the apply:
