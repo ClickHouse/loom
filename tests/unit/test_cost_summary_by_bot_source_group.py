@@ -7,7 +7,8 @@ head's. The statements run on clickhouse-local against the production table defi
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import math
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,11 +18,12 @@ import pytest
 
 from server.auth.context import OrgScopeFilter
 from server.core import pg, pg_groups
-from server.core.errors import OverloadedError, ScopeTooLargeError
+from server.core.errors import OverloadedError, RateLimitedError, ScopeTooLargeError
 from server.insights.api.models_cost import CostSummaryInput, CostSummaryOutput
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
 from server.knowledge.app import source_names
+from server.observability.budget_shape import current_budget_shape
 from server.settings import settings
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
@@ -280,67 +282,163 @@ def test_by_group_under_postgres_an_org_past_the_member_ceiling_is_refused(
     assert {r.idp_group: r.ops for r in out.rows} == {"group:eng": 2, "group:ops": 1, "": 3}
 
 
-def test_by_group_under_postgres_a_read_past_the_process_limit_waits_then_answers_503(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """At a limit of 1, a read that starts while another holds the slot waits for what is
-    left of the op's budget: it reads once the first is done, or answers 503 OVERLOADED
-    without reading. A failed read gives its slot back. ClickHouse-only joins its own table
-    and takes no slot."""
-    reading, release = asyncio.Event(), asyncio.Event()
+@pytest.fixture
+def head_read(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Postgres mode at one group read slot, with the orgs whose memberships were read, in
+    order; the org "broken" fails its read. A wait has no end unless a test sets the time
+    left."""
     read: list[str] = []
 
     async def memberships(org: str, *, at_most: int | None) -> str:
         read.append(org)
-        if org == "slow":
-            reading.set()
-            await release.wait()
         if org == "broken":
             raise ConnectionError("the head went away")
         return HEAD_MEMBERSHIPS
 
-    budgets: list[str] = []
-    left_s = 0.05
-
-    def time_left_s(op: str) -> float:
-        budgets.append(op)
-        return left_s
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_groups, "memberships", memberships)
-    monkeypatch.setattr(cost_store, "request_time_left_s", time_left_s)
     monkeypatch.setattr(settings, "cost_group_reads_max_concurrent", 1)
+    monkeypatch.setattr(h, "request_time_left_s", lambda op: math.inf)
+    yield read
+    assert h._GROUP_READS_BY_ORG == {}
+
+
+async def _hold(org: str, held: asyncio.Event, done: asyncio.Event) -> None:
+    """A summary of `org` whose reads run until `done` is set."""
+    async with h._group_table(org, ["idp_group"]) as table:
+        assert table is not None and table.files[0].data == HEAD_MEMBERSHIPS.encode()
+        held.set()
+        await done.wait()
+
+
+def test_by_group_under_postgres_a_summary_past_the_slots_answers_503_when_its_budget_ends(
+    monkeypatch: pytest.MonkeyPatch, head_read: list[str]
+) -> None:
+    """The slot is held while the first summary's reads run, after its memberships are
+    read; the second answers without reading them."""
+    monkeypatch.setattr(h, "request_time_left_s", lambda op: 0.05)
 
     async def run() -> None:
-        nonlocal left_s
-        first = asyncio.create_task(cost_store.scan_table("slow", ["idp_group"]))
-        await reading.wait()
+        held, done = asyncio.Event(), asyncio.Event()
+        first = asyncio.create_task(_hold("slow", held, done))
+        await held.wait()
         with pytest.raises(OverloadedError) as busy:
-            await cost_store.scan_table("acme", ["idp_group"])
-        assert busy.value.extra == {"retry_after_s": 2, "reason": "group_reads_busy"}
-        assert read == ["slow"]
-
-        monkeypatch.setattr(pg, "enabled", lambda: False)
-        assert await cost_store.scan_table("acme", ["idp_group"]) is None
-        monkeypatch.setattr(pg, "enabled", lambda: True)
-
-        left_s = 30.0
-        waiting = asyncio.create_task(cost_store.scan_table("acme", ["idp_group"]))
-        await asyncio.sleep(0.01)
-        assert read == ["slow"] and not waiting.done()
-        release.set()
-        for done in await asyncio.gather(first, waiting):
-            assert done is not None and done.files[0].data == HEAD_MEMBERSHIPS.encode()
-        assert read == ["slow", "acme"]
-
-        with pytest.raises(ConnectionError):
-            await cost_store.scan_table("broken", ["idp_group"])
-        # A free slot is taken at once, even with the budget spent.
-        left_s = 0.0
-        assert await cost_store.scan_table("acme", ["idp_group"]) is not None
+            async with h._group_table("acme", ["idp_group"]):
+                pass
+        assert busy.value.extra == {"retry_after_s": 1, "reason": "group_reads_busy"}
+        done.set()
+        await first
 
     asyncio.run(run())
-    assert budgets == ["cost.summary"] * 5
+    assert head_read == ["slow"]
+
+
+def test_by_group_under_postgres_a_waiting_summary_reads_once_the_slot_is_free(
+    head_read: list[str],
+) -> None:
+    async def run() -> None:
+        held, done = asyncio.Event(), asyncio.Event()
+        first = asyncio.create_task(_hold("slow", held, done))
+        await held.wait()
+        waiting = asyncio.create_task(_hold("acme", asyncio.Event(), done))
+        await asyncio.sleep(0.01)
+        assert head_read == ["slow"] and not waiting.done()
+        done.set()
+        await asyncio.gather(first, waiting)
+        assert head_read == ["slow", "acme"]
+
+    asyncio.run(run())
+
+
+def test_by_group_under_postgres_an_org_past_half_the_slots_answers_429(
+    monkeypatch: pytest.MonkeyPatch, head_read: list[str]
+) -> None:
+    """Of 4 slots an org holds 2; another org still takes one."""
+    monkeypatch.setattr(settings, "cost_group_reads_max_concurrent", 4)
+
+    async def run() -> None:
+        done = asyncio.Event()
+        holds = [asyncio.Event(), asyncio.Event(), asyncio.Event()]
+        tasks = [
+            asyncio.create_task(_hold(org, held, done))
+            for org, held in zip(["acme", "acme", "globex"], holds, strict=True)
+        ]
+        for held in holds:
+            await held.wait()
+        with pytest.raises(RateLimitedError) as org_busy:
+            async with h._group_table("acme", ["idp_group"]):
+                pass
+        assert org_busy.value.extra == {"retry_after_s": 2, "reason": "group_reads_org_busy"}
+        done.set()
+        await asyncio.gather(*tasks)
+
+    asyncio.run(run())
+    assert head_read == ["acme", "acme", "globex"]
+
+
+def test_by_group_under_postgres_a_failed_read_gives_its_slot_back(
+    monkeypatch: pytest.MonkeyPatch, head_read: list[str]
+) -> None:
+    """Failed in the memberships read or in the reads after it. A free slot is taken at
+    once, even with the budget spent."""
+    monkeypatch.setattr(h, "request_time_left_s", lambda op: 0.0)
+
+    async def run() -> None:
+        with pytest.raises(ConnectionError):
+            async with h._group_table("broken", ["idp_group"]):
+                pass
+        with pytest.raises(RuntimeError):
+            async with h._group_table("acme", ["idp_group"]):
+                raise RuntimeError("a ClickHouse read failed")
+        async with h._group_table("acme", ["idp_group"]) as table:
+            assert table is not None
+
+    asyncio.run(run())
+    assert head_read == ["broken", "acme", "acme"]
+
+
+def test_by_group_clickhouse_only_and_other_groupings_take_no_slot(
+    monkeypatch: pytest.MonkeyPatch, head_read: list[str]
+) -> None:
+    async def no_slot(*args: Any, **kw: Any) -> None:
+        raise AssertionError("a slot was taken")
+
+    monkeypatch.setattr(h, "acquire_slot", no_slot)
+
+    async def run() -> None:
+        async with h._group_table("acme", ["day", "bot"]) as table:
+            assert table is None
+        monkeypatch.setattr(pg, "enabled", lambda: False)
+        async with h._group_table("acme", ["idp_group"]) as table:
+            assert table is None
+
+    asyncio.run(run())
+    assert head_read == []
+
+
+def test_by_group_with_measures_waits_while_the_measures_budget_lasts(
+    monkeypatch: pytest.MonkeyPatch, head_read: list[str]
+) -> None:
+    """The shape is noted before the slot's wait reads the time left, which it prices."""
+    asked: list[tuple[str, str]] = []
+
+    def time_left_s(op: str) -> float:
+        asked.append((op, current_budget_shape()))
+        return 30.0
+
+    monkeypatch.setattr(h, "request_time_left_s", time_left_s)
+    monkeypatch.setattr(h, "get_client", _NoClickHouse)
+    inp = CostSummaryInput(
+        org="acme",
+        namespace="team-a",
+        from_date=TODAY,
+        to_date=TODAY,
+        group_by=["idp_group"],
+        measures=["storage"],
+    )
+    with pytest.raises(AssertionError, match="ClickHouse"):
+        asyncio.run(h.handle_cost_summary(inp))
+    assert asked == [("cost.summary", "measures")]
 
 
 @sql_test

@@ -1366,17 +1366,24 @@ def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
     return OverloadedError(message, retry_after_s=_POOL_RETRY_AFTER_S)
 
 
-async def acquire_slot(slots: asyncio.Semaphore, what: str, **extra: Any) -> None:
-    """One of `slots`, or 503 OVERLOADED after `ch_pool_wait_ms`. Each caller
-    (ClickHouse streams, the document bucket's streams and transfers, knowledge.grep)
+async def acquire_slot(
+    slots: asyncio.Semaphore, what: str, *, wait_s: float | None = None, **extra: Any
+) -> None:
+    """One of `slots`, or 503 OVERLOADED after `wait_s` seconds (`ch_pool_wait_ms` when
+    None). A free slot is taken even at a `wait_s` of 0. Each caller (ClickHouse streams,
+    the document bucket's streams and transfers, knowledge.grep, cost.summary by group)
     passes slots of its own and names them in `what` for the error, which carries
     `extra` (a `reason`)."""
-    wait_ms = int(settings.ch_pool_wait_ms)
-    if wait_ms <= 0:
-        await slots.acquire()
-        return
+    if wait_s is None:
+        wait_ms = int(settings.ch_pool_wait_ms)
+        if wait_ms <= 0:
+            await slots.acquire()
+            return
+        wait_s = wait_ms / 1000.0
     try:
-        await asyncio.wait_for(slots.acquire(), timeout=wait_ms / 1000.0)
+        # Not wait_for, which at a timeout of 0 refuses a free slot too.
+        async with asyncio.timeout(wait_s):
+            await slots.acquire()
     except TimeoutError:
         from server.core.errors import OverloadedError
 

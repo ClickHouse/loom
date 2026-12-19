@@ -3009,7 +3009,7 @@
           "maximum": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Membership reads of cost.summary by idp_group under the Postgres authority that one process runs at once (each up to about 2 s, a pooled connection and 190 MiB); one past them waits while the request's op budget lasts, then answers 503 OVERLOADED."
+          "description": "cost.summary reads by idp_group, each holding its org's member table, one process runs at once under the Postgres authority, an org half; keep it below pg_pool_max_size."
         },
         "cost_unit_price_cpu_s": {
           "anyOf": [

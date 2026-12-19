@@ -163,6 +163,7 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,
     "server/identity/workers/org_usage_recount.py::_passed_over": "per-org: an org's recount that timed out, dropped when its retry is due",
     "server/insights/app/analysis.py::_running": _PER_ORG,
+    "server/insights/app/cost.py::_GROUP_READS_BY_ORG": "in-flight: an org's running cost.summary reads by idp_group, deleted when the count returns to 0",
     "server/insights/app/provider_barrier.py::_sweep_stale": "in-flight: a sweep pass's blockers, emptied when the pass ends",
     "server/insights/workers/usage_cost_rollup.py::_retry_at": "owed: an hour still to roll up, dropped once rolled up or past LOOKBACK",
     "server/knowledge/app/anchor_reconcile.py::_DECISIONS_QUEUED": _PER_ORG,

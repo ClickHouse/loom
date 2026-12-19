@@ -12,14 +12,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import Coroutine, Mapping, Sequence
+import weakref
+from collections import defaultdict
+from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from server.core import pg
 from server.core.background import gather_or_cancel
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, acquire_slot, get_client
+from server.core.errors import RateLimitedError
 from server.core.naming import named
 from server.core.repo_base import _CHClient
+from server.core.slots import LoopSemaphores, loop_semaphore
 from server.insights.api.models_cost import (
     GROUP_BY_VALUES,
     TOP_OPS,
@@ -39,6 +45,7 @@ from server.insights.domain import usage_measures as measures_domain
 from server.insights.store import cost as cost_store
 from server.insights.store import usage_measures
 from server.observability.budget_shape import note_budget_shape
+from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -64,6 +71,10 @@ _SCAN_DIMS = (
 )
 # Ordinary clock skew; a turn dated further ahead counts in turns_dated_ahead.
 _AHEAD_SLACK = timedelta(seconds=5)
+# The group read slots, one registry per value of cost_group_reads_max_concurrent, so a
+# changed value applies to the summaries that start after it.
+_GROUP_READS: defaultdict[int, LoopSemaphores] = defaultdict(weakref.WeakKeyDictionary)
+_GROUP_READS_BY_ORG: dict[str, int] = {}  # org -> slots held; a key is deleted at 0
 
 
 def _is_platform_admin() -> bool:
@@ -238,8 +249,6 @@ async def _measures_and_names(
     named = _source_names(input, dims, raw_rows, scope)
     if not input.measures:
         return raw_rows, {}, await named
-    # In the request's own task: a sibling read's context ends with it.
-    note_budget_shape("measures")
     wanted = set(input.measures)
     computed = "compute" in wanted
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
@@ -388,6 +397,51 @@ async def _summary_reads(
     return raw_rows, None, hits, saved
 
 
+@asynccontextmanager
+async def _group_table(org: str, dims: Sequence[str]) -> AsyncIterator[ExternalData | None]:
+    """The membership table the summary's reads send (`cost_store.scan_table`), read and
+    kept in a group read slot until those reads are done, so the slots bound both the
+    pooled connections and the tables a process holds. ClickHouse-only takes no slot."""
+    if "idp_group" not in dims or not pg.enabled():
+        yield None
+        return
+    async with _group_read_slot(org):
+        yield await cost_store.scan_table(org, dims)
+
+
+@asynccontextmanager
+async def _group_read_slot(org: str) -> AsyncIterator[None]:
+    """A slot of `cost_group_reads_max_concurrent`. An org may hold half of them (at least
+    one), 429 RATE_LIMITED past that; a summary that finds them all busy waits while its op
+    budget lasts, then answers 503 OVERLOADED."""
+    size = settings.cost_group_reads_max_concurrent
+    held = _GROUP_READS_BY_ORG.get(org, 0)
+    if held >= max(1, size // 2):
+        raise RateLimitedError(
+            "too many cost.summary reads by idp_group at once for this organization; retry shortly",
+            retry_after_s=2,
+            reason="group_reads_org_busy",
+        )
+    _GROUP_READS_BY_ORG[org] = held + 1
+    try:
+        slots = loop_semaphore(_GROUP_READS[size], size)
+        await acquire_slot(
+            slots,
+            "cost.summary idp_group slot",
+            wait_s=request_time_left_s("cost.summary"),
+            reason="group_reads_busy",
+        )
+        try:
+            yield
+        finally:
+            slots.release()
+    finally:
+        if _GROUP_READS_BY_ORG[org] > 1:
+            _GROUP_READS_BY_ORG[org] -= 1
+        else:
+            del _GROUP_READS_BY_ORG[org]
+
+
 async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     ch = get_client()
     user_id = named(input.user_id)
@@ -438,32 +492,35 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     if turn_dim is not None:
         return await _turn_summary(input, turn_dim, where, params, ch)
     include_marked = _marked_costs_allowed(input)
+    if input.measures:
+        # In the request's own task, since a sibling read's context ends with it, and before
+        # the group read slot's wait, which the shape's budget bounds.
+        note_budget_shape("measures")
     # Read once for the request: the summary's scan and the compute read both send it.
-    groups = await cost_store.scan_table(input.org, dim_cols)
-    raw_rows, whole, cache_hits_total, cache_saved_total = await _summary_reads(
-        input,
-        where,
-        params,
-        dims=dim_cols,
-        scan=needs_events_scan,
-        include_marked=include_marked,
-        groups=groups,
-        ch=ch,
-    )
-
-    raw_rows, measure_totals, names = await _measures_and_names(
-        input,
-        raw_rows,
-        dims=dim_cols,
-        where=where,
-        params=params,
-        scope_where=scope_where,
-        scope_params=scope_params,
-        scope=scope,
-        include_marked=include_marked,
-        groups=groups,
-        ch=ch,
-    )
+    async with _group_table(input.org, dim_cols) as groups:
+        raw_rows, whole, cache_hits_total, cache_saved_total = await _summary_reads(
+            input,
+            where,
+            params,
+            dims=dim_cols,
+            scan=needs_events_scan,
+            include_marked=include_marked,
+            groups=groups,
+            ch=ch,
+        )
+        raw_rows, measure_totals, names = await _measures_and_names(
+            input,
+            raw_rows,
+            dims=dim_cols,
+            where=where,
+            params=params,
+            scope_where=scope_where,
+            scope_params=scope_params,
+            scope=scope,
+            include_marked=include_marked,
+            groups=groups,
+            ch=ch,
+        )
 
     # By model, an op of two models counts in both rows' `ops`: the totals count each op
     # once, under its costliest model.
