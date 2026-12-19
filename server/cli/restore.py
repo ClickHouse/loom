@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import ClickHouseUnreachable, OrgFree, reads, run_connected, writes
+from server.core.mode_steps import StepOpen
 from server.core.pg import AuthorityMismatch
 from server.core.retirement import unfinished
 
@@ -134,16 +135,12 @@ def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
     step = "check" if args.dry_run else "cleanup"
     try:
         return run_connected(_go, org_free=_restore_cleanup_org_free(args))
-    except (ClickHouseUnreachable, AuthorityMismatch) as e:
-        # Nothing ran; both texts are Loom's own. ClickHouseUnreachable is a SystemExit,
-        # which `except Exception` misses.
-        reason = str(e).strip().removeprefix("✗ ")
+    except ClickHouseUnreachable as e:  # a SystemExit, which `except Exception` misses
+        reason = str(e).strip().removeprefix("✗ ")  # the address tried, no credential
     except Exception as e:  # maintenance errors must not print credentials or stored metadata
         if unfinished(e):
             raise  # the command ran; `loom` prints the shutdown's line and its remedy
-        from server.knowledge.app.connected_restore import failure_text
-
-        reason = failure_text(e)
+        reason = _failure(e)
     print(
         f"connected-account or crawl restore {step} failed: {reason}; keep the deployment stopped",
         file=sys.stderr,
@@ -305,15 +302,25 @@ async def _private_sources(ch: Any, *, apply: bool, restored: Restored) -> int:
     try:
         await _restore_private_sources(ch, apply=apply, restored=restored)
     except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
-        from server.knowledge.app.connected_restore import failure_text
-
         step, after = ("cleanup", "; publication remains held") if apply else ("check", "")
         print(
-            f"loom reconcile: connected-account or crawl {step} failed: {failure_text(e)}{after}",
+            f"loom reconcile: connected-account or crawl {step} failed: {_failure(e)}{after}",
             file=sys.stderr,
         )
         return 1
     return 0
+
+
+def _failure(e: BaseException) -> str:
+    """A private-source step's failure on one line: a refusal's own text where it names
+    the setting to change or the command to run (`AuthorityMismatch`, `StepOpen`), which
+    `loom` prints for every command; else only the error's type (`failure_text`), which
+    holds no credential or stored metadata."""
+    if isinstance(e, AuthorityMismatch | StepOpen):
+        return str(e)
+    from server.knowledge.app.connected_restore import failure_text
+
+    return failure_text(e)
 
 
 async def _restore_private_sources(ch: Any, *, apply: bool, restored: Restored | None) -> None:

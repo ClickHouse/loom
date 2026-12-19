@@ -3518,3 +3518,28 @@ def test_the_restore_delete_takes_rows_above_a_head_and_every_row_of_a_headless_
         params,
     )
     assert [(r["memory_key"], int(r["version"])) for r in found] == [("c", 2), ("c", 3)]
+
+
+def test_a_reconcile_whose_cleanup_meets_an_open_upgrade_step_names_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refusal whose text is its remedy prints that text; any other error only its
+    type, which holds no credential."""
+    from server.core.mode_steps import StepOpen
+
+    async def step_open(*_a: Any, **_k: Any) -> None:
+        raise StepOpen("table_copied:oauth_signin_state")
+
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", step_open)
+    assert asyncio.run(cli_restore._private_sources(None, apply=True, restored="postgres")) == 1
+    err = capsys.readouterr().err
+    assert "cleanup failed: the first Postgres-mode boot has not passed" in err
+    assert "run `loom migrate`" in err and "publication remains held" in err
+
+    async def broken(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("postgres://loom:secret@db/loom refused")
+
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", broken)
+    assert asyncio.run(cli_restore._private_sources(None, apply=False, restored="postgres")) == 1
+    err = capsys.readouterr().err
+    assert "check failed: RuntimeError" in err and "secret" not in err
