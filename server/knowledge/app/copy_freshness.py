@@ -320,10 +320,11 @@ async def counted_rows(
 
 
 async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Withheld:
-    """The sources of `namespaces` whose stamp is more than `bound_seconds()` old; a
-    stamp exactly at the bound is served. The comparison is made on every call against
-    the kept stamps. Never raises: stamps that cannot be read leave out every copy
-    address of the namespaces asked, and the request is noted `copy_stamps_unread`."""
+    """The sources of `namespaces` whose stamp is more than `bound_seconds()` old, and of
+    those the ones past the copy age bound (`Withheld.stale`); a stamp exactly at the
+    bound is served. The comparison is made on every call against the kept stamps.
+    Never raises: stamps that cannot be read leave out every copy address of the
+    namespaces asked, and the request is noted `copy_stamps_unread`."""
     try:
         found = await stamps(org, namespaces, ch=ch)
     except Exception as e:  # noqa: BLE001 — an unread freshness withholds, it must not fail the read
@@ -337,14 +338,15 @@ async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Wi
     bound = bound_seconds()
     max_age = int(settings.knowledge_source_worker_copy_max_age_seconds)
     now = utc_now()
-    ages = [
-        ((namespace, source.source_id), (now - source.stamp).total_seconds())
+    past = {
+        (namespace, source.source_id): age
         for namespace, sources in found.items()
         for source in sources
-    ]
+        if (age := (now - source.stamp).total_seconds()) > bound
+    }
     return Withheld(
-        pairs=frozenset(pair for pair, age in ages if age > bound),
-        stale=frozenset(pair for pair, age in ages if age > max_age),
+        pairs=frozenset(past),
+        stale=frozenset(pair for pair, age in past.items() if age > max_age),
     )
 
 

@@ -175,6 +175,7 @@ CACHE_NAMES = frozenset(
         "knowledge.body_marks",
         "knowledge.copy_stamps",
         "knowledge.coverage_sources",
+        "knowledge.coverage_sources_over_bound",
         "knowledge.decision_links_fleet",
         "knowledge.index_skips",
         "knowledge.query_history_breakers",

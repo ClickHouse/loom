@@ -354,8 +354,8 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
         got.asked.append("knowledge")
         return "knowledge"
 
-    async def published(*_args: Any) -> dict[str, Any]:
-        return {"results": [], "namespaces_skipped": got.knowledge_skipped}
+    async def published(*_args: Any) -> Any:
+        return fanout._Knowledge({"results": [], "namespaces_skipped": got.knowledge_skipped}, None)
 
     async def profile(*_args: Any, **_kwargs: Any) -> list[Any]:
         got.asked.append("profile")
@@ -478,9 +478,9 @@ async def test_a_finished_mirrored_knowledge_search_outlasts_a_section_cut_at_th
     async def scope(*_args: Any) -> tuple[str, ReadPlan]:
         return "knowledge", ReadPlan(ORG, marked=True)
 
-    async def published(*_args: Any) -> dict[str, Any]:
+    async def published(*_args: Any) -> Any:
         await asyncio.sleep(0.05)  # the check reads the items' keys again
-        return {"results": []}
+        return fanout._Knowledge({"results": []}, None)
 
     cancelled: list[str] = []
     reads.memory = _blocking(cancelled, "memory")
@@ -653,8 +653,9 @@ async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_t
         coverage_tally.add_withheld("unverified_copy", [("docs", "copy-a"), ("docs", "copy-a")])
         return "knowledge"
 
-    async def published(*_args: Any) -> dict[str, Any]:
-        return {"results": [], "namespaces_skipped": [], fanout.BELOW_FLOOR_DROPPED: 2}
+    async def published(*_args: Any) -> Any:
+        section = {"results": [], "namespaces_skipped": [], fanout.BELOW_FLOOR_DROPPED: 2}
+        return fanout._Knowledge(section, None)
 
     monkeypatch.setattr(coverage_sources, "coverage_sources", sources)
     monkeypatch.setattr(fanout, "_run_knowledge", knowledge)

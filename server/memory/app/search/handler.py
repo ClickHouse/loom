@@ -68,7 +68,7 @@ from server.memory.app.search.ranking import (
     _apply_mention_boost,
     _run_external_rerank,
 )
-from server.memory.app.search.request import _resolve_search_input
+from server.memory.app.search.request import _resolve_search_input, _settle_scope
 from server.memory.app.search.scope import (
     _launch_scope_reads,
     _prelaunch_canonical_lookup,
@@ -217,9 +217,12 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
 def _coverage(input: MemorySearchInput, out: MemorySearchOutput) -> Coverage:
     """The coverage (`input.coverage`) of a memory.search answer: its memory leg searched,
     or partly searched with the readable namespaces left unread, past the fan-out's limit
-    or, under `taken_up`, past the third or the scope ceiling. Every path that answers
-    the op (a search, a parked page) passes here."""
-    reason = "scope_ceiling" if input.namespace_scope == "taken_up" else "fanout_limit"
+    or, under `taken_up`, past the third or the scope ceiling. The scope is the one the
+    search settled (`_settle_scope`), so a `taken_up` request read as `all_mine` names the
+    fan-out's limit; a parked page, which keeps no settled input, settles the request's.
+    Every path that answers the op (a search, a parked page) passes here."""
+    settled = out._settled_input or _settle_scope(input)
+    reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
     empty = not out.results and not out.taken_up_results
     return present_coverage([leg], empty=empty, view=input.coverage)

@@ -351,7 +351,7 @@ def indexed(monkeypatch):
         return "knowledge"
 
     async def published(*args):
-        return {"results": []}
+        return fanout._Knowledge({"results": []}, None)
 
     async def no_rows(*args, **kwargs):
         return []

@@ -9,7 +9,9 @@ cache for every search: it runs on its own (`_fill`), one at a time per namespac
 search that stops waiting for it leaves it running. A search whose read fails or finds
 more than `SOURCE_READ_ROWS` sources, or that answered `GRACE_S` before the read did,
 answers `SourcesUnread`: the caller then reports its documents leg partly searched
-(`sources_unread`), never a source as current.
+(`sources_unread`), never a source as current. A failed read is logged once, and a read
+past the bound is kept as long as a listing for the namespaces it read (`_over_bound`),
+so the searches that would send it again answer unread without it.
 
 A source shown to every reader of its namespace is listed under its name. A mirrored
 source is listed when the request searches its mirror (`ReadPlan.discovery_sources`):
@@ -60,6 +62,9 @@ class SourcesUnread:
 class SourcesOverBound(RuntimeError):
     """One read found more active sources than it may return."""
 
+    def __init__(self) -> None:
+        super().__init__("active sources over the read's bound")
+
 
 # What `coverage_sources` answers.
 Sources = list[SourceCoverage] | SourcesUnread
@@ -89,6 +94,14 @@ _cache: TtlCache[tuple[str, str], tuple[_Listed, ...]] = TtlCache(
     name="knowledge.coverage_sources",
     maxsize=10_000,
 )
+# The namespace sets whose read found more than `SOURCE_READ_ROWS` sources, kept as long
+# as a namespace's sources, so a search that would send the same read answers unread
+# without it. Keyed by the set read: one of its namespaces alone may be under the bound.
+_over_bound: TtlCache[tuple[str, frozenset[str]], bool] = TtlCache(
+    lambda: float(settings.runtime_overrides_refresh_seconds),
+    name="knowledge.coverage_sources_over_bound",
+    maxsize=1_000,
+)
 # The reads in flight, each under every (org, namespace) it reads, so a search that
 # misses the cache joins the read already running for a namespace.
 _filling: dict[tuple[str, str], asyncio.Task[_Read]] = {}
@@ -117,7 +130,7 @@ async def beside[T](
         try:
             return found, await asyncio.wait_for(sources, GRACE_S)
         except TimeoutError as e:
-            return found, _unread(org, e)
+            return found, _unread(e)
     finally:
         if not sources.done():
             sources.cancel()
@@ -139,7 +152,7 @@ async def coverage_sources(
     try:
         cached = await _cached(org, namespaces)
     except Exception as e:  # noqa: BLE001 — unread source states leave the leg partial, never fail the read
-        return _unread(org, e)
+        return _unread(e)
     searched = {(namespace, source) for (_mirror, source), namespace in (mirrors or {}).items()}
     listed = [
         SourceCoverage(
@@ -156,9 +169,10 @@ async def coverage_sources(
     return listed
 
 
-def _unread(org: str, error: BaseException) -> SourcesUnread:
-    """`error` as `SourcesUnread`, logged and noted `coverage_sources_unread`."""
-    log.warning("coverage sources unread for org %s: %s", log_value(org), error_summary(error))
+def _unread(error: BaseException) -> SourcesUnread:
+    """`error` as `SourcesUnread`, noted `coverage_sources_unread`. The read that failed
+    logs its error once (`_filled`), however many searches waited for it; a search that
+    stopped waiting is no failure to log."""
     degradations.partial("knowledge", "coverage_sources_unread", error)
     return SourcesUnread(error)
 
@@ -179,6 +193,8 @@ async def _cached(org: str, namespaces: Sequence[str]) -> list[tuple[str, _Liste
         else:
             missed.append(namespace)
     if missed:
+        if _over_bound.get((org, frozenset(missed))):
+            raise SourcesOverBound()
         reads.add(_fill(org, missed))
     for task in reads:
         # Shielded: a search that stops waiting leaves the read to fill the cache.
@@ -209,23 +225,23 @@ async def _shared_read(org: str, namespaces: list[str], tag: str) -> _Read:
 
 def _filled(org: str, namespaces: list[str], task: asyncio.Task[_Read]) -> None:
     """Take the finished `task` off the reads in flight, under the namespaces it still
-    holds, and its outcome, so a failure no search waited for is not reported as never
-    retrieved."""
+    holds, and log its failure: once a read, whether a search waited for it or not."""
     for namespace in namespaces:
         if _filling.get((org, namespace)) is task:
             del _filling[(org, namespace)]
-    if not task.cancelled():
-        task.exception()
+    if not task.cancelled() and (error := task.exception()) is not None:
+        log.warning("coverage sources unread for org %s: %s", log_value(org), error_summary(error))
 
 
 async def _read(org: str, namespaces: list[str]) -> _Read:
     """Read the active sources of `namespaces` and their states, judge each source, and
     keep each namespace's: two statements for the names one parameter carries. Raises
-    `SourcesOverBound` past `SOURCE_READ_ROWS` sources."""
+    `SourcesOverBound` past `SOURCE_READ_ROWS` sources, and keeps that for the set read."""
     began = time.monotonic()
     sources = await store.coverage_sources_in(org, namespaces, limit=SOURCE_READ_ROWS + 1)
     if len(sources) > SOURCE_READ_ROWS:
-        raise SourcesOverBound("active sources over the read's bound")
+        _over_bound.put((org, frozenset(namespaces)), True, started=began)
+        raise SourcesOverBound()
     states = (
         await store.read_states_of(
             org, {(src.namespace, src.name): src.source_id for src in sources}
@@ -235,18 +251,13 @@ async def _read(org: str, namespaces: list[str]) -> _Read:
     )
     now = utc_now()
     sync_interval_s = int(settings.knowledge_source_sync_interval_seconds)
-    full_interval_s = int(settings.knowledge_source_sync_full_interval_seconds)
     judged: dict[str, list[_Listed]] = {ns: [] for ns in namespaces}
     for src in sources:
         state = states.get((src.namespace, src.name))
         # A stored state that is no JSON object, or an empty one, says nothing: unread.
         detail = json_object(state["detail"]) if state else {}
         found_state, last_synced_at, lag_bound_s = source_state(
-            src,
-            detail or None,
-            now=now,
-            sync_interval_s=sync_interval_s,
-            full_interval_s=full_interval_s,
+            src, detail or None, now=now, sync_interval_s=sync_interval_s
         )
         judged[src.namespace].append(
             _Listed(

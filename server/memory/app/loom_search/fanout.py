@@ -21,7 +21,7 @@ import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from server.core import request_tail, request_work, scan_slots
@@ -284,10 +284,15 @@ async def _run_knowledge(
 # The key of the knowledge section that counts the hits the similarity floor dropped;
 # absent when none was.
 BELOW_FLOOR_DROPPED = "below_floor_dropped"
-# The key the knowledge section carries how its keyword ranking scored under, for its
-# coverage leg (`knowledge_leg`). It is no field of the section: `_knowledge_result`
-# takes it off before the section is served.
-_LEXICAL = "_lexical"
+
+
+class _Knowledge(NamedTuple):
+    """The knowledge section as served, and how the keyword ranking of the searches it
+    was built from scored (`lexical_leg.first_path`), which its coverage leg names
+    (`knowledge_leg`) and the section does not carry."""
+
+    section: dict[str, Any]
+    lexical: str | None
 
 
 async def _filtered_knowledge(
@@ -295,7 +300,7 @@ async def _filtered_knowledge(
     widen: Callable[[int], Awaitable[KnowledgeSearchOutput]],
     agent: str,
     top_k: int,
-) -> dict[str, Any]:
+) -> _Knowledge:
     know = first.model_dump()
     lexical = first._lexical
 
@@ -312,18 +317,17 @@ async def _filtered_knowledge(
     know["results"] = await served_hits(
         know["results"], expanded, lambda hit: hit["tags"], request_rule_agent(agent), top_k
     )
-    know[_LEXICAL] = lexical
     section, below = knowledge_above_floor(know)
     if below:
         section[BELOW_FLOOR_DROPPED] = below
-    return section
+    return _Knowledge(section, lexical)
 
 
 async def _ordinary_knowledge(
     first: repo_docs.RepoSearch,
     wider: repo_docs.RepoSearch | None,
     agent: str,
-) -> dict[str, Any]:
+) -> _Knowledge:
     await first.ordinary()
     served_wider = False
 
@@ -339,17 +343,15 @@ async def _ordinary_knowledge(
         ordinary = await repo_docs.run_repo_search(request, ReadPlan(request.base.input.org))
         return await ordinary.current()
 
-    section = await _filtered_knowledge(
+    knowledge = await _filtered_knowledge(
         first.output, expanded, agent, int(first.request.base.input.top_k)
     )
     if wider is not None and not served_wider:
         wider.discard()  # unused or failed: its legs' notes go with it, its renders' too
-    return section
+    return knowledge
 
 
-async def _knowledge_section(
-    first: repo_docs.RepoSearch, plan: ReadPlan, agent: str
-) -> dict[str, Any]:
+async def _knowledge_section(first: repo_docs.RepoSearch, plan: ReadPlan, agent: str) -> _Knowledge:
     wider: repo_docs.RepoSearch | None = None
     widening_error: Exception | None = None
     top_k = int(first.request.base.input.top_k)
@@ -417,12 +419,12 @@ async def _knowledge_section(
 
 async def _published_knowledge(
     first: repo_docs.RepoSearch, plan: ReadPlan, agent: str
-) -> dict[str, Any]:
+) -> _Knowledge:
     with request_tail.publication_group() as publication:
-        section = await _knowledge_section(first, plan, agent)
+        knowledge = await _knowledge_section(first, plan, agent)
         # answer_first retains section metadata and counts withheld hits.
         publication.commit()
-        return section
+        return knowledge
 
 
 # The section of a leg `reviewed_only` did not run. Its plane records no review by another
@@ -583,9 +585,9 @@ async def _knowledge_result(
     with the coverage `sources` read beside the search. Its leg is the search's
     (`knowledge_leg`), and the hits the similarity floor dropped are a trim of the
     answer."""
-    section = await _published_knowledge(first, read, agent)
+    section, lexical = await _published_knowledge(first, read, agent)
     leg = knowledge_leg(
-        section.pop(_LEXICAL, None),
+        lexical,
         section.get("namespaces_skipped") or [],
         sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
     )

@@ -407,6 +407,9 @@ class _PackState:
     # The coverage sources of the namespaces the knowledge section searched, read beside
     # its search; None when it did not search.
     sources: Sources | None = None
+    # The copies the knowledge section's reads left out for their state, and its
+    # recheck's: no other section's read counts into the pack's coverage.
+    tally: coverage_tally.Tally = field(default_factory=coverage_tally.Tally)
 
     async def slot_result(self) -> OutOfDateSlot | None:
         """The startup slot: None when no slot was asked for or its read failed, which
@@ -2044,12 +2047,13 @@ async def _pack_knowledge(
 
     # A worker copy's source state is read with the passages' marks (`CheckedPack._marked`);
     # the source states of the coverage while the passages are searched.
-    passages, st.sources = await beside(
-        collect(request, plan, st.input.agent, keep=not_noise()),
-        st.input.org,
-        request.namespaces,
-        mirrors=plan.discovery_sources,
-    )
+    with coverage_tally.collect(st.tally):
+        passages, st.sources = await beside(
+            collect(request, plan, st.input.agent, keep=not_noise()),
+            st.input.org,
+            request.namespaces,
+            mirrors=plan.discovery_sources,
+        )
     return passages
 
 
@@ -2453,6 +2457,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         out_of_date_slot=prefix.out_of_date_slot,
         failed=dict(prefix.failed),
         sources=prefix.sources,
+        tally=prefix.tally,
     )
 
 
@@ -2575,14 +2580,14 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     """The pack's coverage in the summary view: one leg per section it lists
     (`_listed`), in pack order (`_pack_leg`); the sources of the namespaces its knowledge
     section searched; and the copies that section's reads left out for their state
-    (`coverage_tally`). `empty` says no section rendered anything."""
+    (`st.tally`). `empty` says no section rendered anything."""
     legs = [_pack_leg(st, name) for name in _PACK_SECTIONS if _listed(st.wanted, st.input, name)]
     served = any(leg.leg == "knowledge" and leg.state in SERVED_STATES for leg in legs)
     sources = st.sources if served and isinstance(st.sources, list) else []
     return present_coverage(
         legs,
         sources=sources,
-        withheld=coverage_tally.withheld() if served else None,
+        withheld=st.tally.counts() if served else None,
         empty=empty,
         view="summary",
     )
@@ -2661,7 +2666,8 @@ class CheckedPack:
             direct, stack = None, None
             if self._direct is not None:
                 try:
-                    direct = await self._marked(await self._direct.ordinary())
+                    with coverage_tally.collect(self._prefix.tally):
+                        direct = await self._marked(await self._direct.ordinary())
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "knowledge_dropped", exc)
                     self._prefix.failed["knowledge"] = error_code(exc)
@@ -2700,7 +2706,8 @@ class CheckedPack:
                     direct, stack, failed = None, None, False
                     if self._direct is not None:
                         try:
-                            direct = await self._marked(await self._direct.current())
+                            with coverage_tally.collect(self._prefix.tally):
+                                direct = await self._marked(await self._direct.current())
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "knowledge_dropped", exc)
                             self._prefix.failed["knowledge"] = error_code(exc)
@@ -2761,8 +2768,9 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
             st.failed["knowledge"] = error_code(err)
     if input.include_knowledge and st.wanted("memory_stack") and not input.reviewed_only:
         scopes.add(input.namespace)
+    # The knowledge section counts the copies a stale list holds back (`ReadPlan.keeps_stale`).
     plan = (
-        await source_access.prepare(input.org, sorted(scopes))
+        await source_access.prepare(input.org, sorted(scopes), keeps_stale=request is not None)
         if scopes
         else source_access.ReadPlan(input.org)
     )
@@ -2782,11 +2790,8 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
 async def handle_context_pack(input: ContextPackInput) -> ContextPackOutput:
     from server.knowledge.app import source_publication
 
-    # The knowledge section's reads count the copies they leave out for their state into
-    # the pack's coverage.
-    with coverage_tally.collect():
-        checked = await run_checked_pack(input)
-        output = await checked.current()
+    checked = await run_checked_pack(input)
+    output = await checked.current()
     for proof in checked.publication_proofs():
         source_publication.retain(proof)
     # Every render sets it (`_render_checked_pack`); the metric never fails the pack.

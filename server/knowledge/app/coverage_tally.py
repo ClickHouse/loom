@@ -37,10 +37,11 @@ _tally: ContextVar[Tally | None] = ContextVar("loom_coverage_tally", default=Non
 
 
 @contextmanager
-def collect() -> Iterator[Tally]:
-    """Count what the reads inside the block withhold, in the tally it yields. A task
+def collect(tally: Tally | None = None) -> Iterator[Tally]:
+    """Count what the reads inside the block withhold into `tally`, a new one when None,
+    and yield it: an answer whose reads run apart counts them into one tally. A task
     started inside shares it: a task copies the context, and the tally is one object."""
-    tally = Tally()
+    tally = Tally() if tally is None else tally
     token = _tally.set(tally)
     try:
         yield tally

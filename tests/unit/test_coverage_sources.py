@@ -1,6 +1,7 @@
 """The sources a search's coverage lists (`coverage_sources`): one read per namespace for
 the cache's life, joined by a search that misses the cache while it runs, a failed or
-overfull read kept nowhere and answered as unread, a mirrored source listed only to a
+overfull read kept nowhere and answered as unread, an overfull read not sent again for
+the same namespaces, a failed read logged once, a mirrored source listed only to a
 request that searches its mirror, and a search answered as unread once its grace is out
 while the read runs on to fill the cache."""
 
@@ -142,11 +143,13 @@ async def test_a_failed_read_answers_unread_and_keeps_nothing(fake: _Store) -> N
     assert fake.calls == ["sources", "sources", "states"]
 
 
-async def test_a_read_past_its_bound_answers_unread_and_keeps_nothing(
+async def test_a_read_past_its_bound_answers_unread_and_keeps_only_that(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A read asks for one source past the bound; finding it fails the read whole, so no
-    namespace's list is cut short and none of it is kept."""
+    namespace's list is cut short and none of it is kept. The outcome is kept for the set
+    of namespaces read: the same search answers unread without sending the read again,
+    and a search over another set reads. Fails when every search past the bound reads."""
     monkeypatch.setattr(coverage_sources, "SOURCE_READ_ROWS", 2)
     degradations.begin()
     got = await coverage_sources.coverage_sources(ORG, ["team"])
@@ -154,9 +157,38 @@ async def test_a_read_past_its_bound_answers_unread_and_keeps_nothing(
     assert isinstance(got.error, coverage_sources.SourcesOverBound)
     assert fake.limits == [3] and fake.calls == ["sources"]
     assert any("coverage_sources_unread" in n for n in degradations.current())
+    again = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert isinstance(again, coverage_sources.SourcesUnread) and fake.calls == ["sources"]
+    assert [s.name for s in await coverage_sources.coverage_sources(ORG, ["ops"])] == ["x"]  # type: ignore[union-attr]
+    coverage_sources._over_bound.clear()
     monkeypatch.setattr(coverage_sources, "SOURCE_READ_ROWS", 3)
     got = await coverage_sources.coverage_sources(ORG, ["team"])
     assert isinstance(got, list) and len(got) == 2
+
+
+async def test_a_failed_read_is_logged_once_however_many_searches_wait_for_it(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Two searches that share one failed read log it once; fails when each search
+    logs the read's error."""
+    release = asyncio.Event()
+
+    async def failing(org: str, namespaces: list[str], *, limit: int) -> list[KnowledgeSource]:
+        await release.wait()
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(store, "coverage_sources_in", failing)
+    searches = [
+        asyncio.ensure_future(coverage_sources.coverage_sources(ORG, ["team"])) for _ in range(2)
+    ]
+    await asyncio.sleep(0)
+    release.set()
+    with caplog.at_level("WARNING", logger=coverage_sources.__name__):
+        got = await asyncio.gather(*searches)
+        await asyncio.sleep(0)
+    assert all(isinstance(g, coverage_sources.SourcesUnread) for g in got)
+    logged = [r.getMessage() for r in caplog.records if r.name == coverage_sources.__name__]
+    assert logged == [f"coverage sources unread for org {ORG}: ConnectionError"]
 
 
 async def test_a_mirrored_source_is_listed_only_when_the_caller_reads_it(fake: _Store) -> None:
@@ -260,7 +292,7 @@ async def test_beside_answers_the_work_error_and_the_read_still_fills_the_cache(
 
 
 async def test_beside_answers_unread_once_the_grace_after_the_work_is_out(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A state read still running `GRACE_S` after the search answered leaves the search
     answered with the sources unread, inside the grace; the read runs on and fills the
@@ -280,11 +312,14 @@ async def test_beside_answers_unread_once_the_grace_after_the_work_is_out(
     degradations.begin()
     loop = asyncio.get_running_loop()
     began = loop.time()
-    found, sources = await coverage_sources.beside(work(), ORG, ["team"])
+    with caplog.at_level("WARNING", logger=coverage_sources.__name__):
+        found, sources = await coverage_sources.beside(work(), ORG, ["team"])
     assert loop.time() - began < 1
     assert found == "found" and isinstance(sources, coverage_sources.SourcesUnread)
     assert isinstance(sources.error, TimeoutError)
     assert any("coverage_sources_unread" in n for n in degradations.current())
+    # A read still running is no failure.
+    assert not [r for r in caplog.records if r.name == coverage_sources.__name__]
     release.set()
     await asyncio.gather(*set(coverage_sources._filling.values()))
     _, again = await coverage_sources.beside(work(), ORG, ["team"])

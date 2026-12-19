@@ -63,7 +63,6 @@ def source_state(
     *,
     now: datetime,
     sync_interval_s: int,
-    full_interval_s: int,
 ) -> Judged:
     """`src`'s state at `now`, when it last synced and its lag bound: how long it may go
     without a sync before it stops reading `current`. From its stored sync state
@@ -71,12 +70,9 @@ def source_state(
     matches decides: a paused assignment, a missing state, a worker's source by its last
     verified turn (bound `SILENT_SECONDS`, past which it reads `not_syncing`), a stopped
     status, a status this build does not know, then the time since the last sync
-    against twice `sync_interval_s` (the bound, past which it reads `behind`).
-
-    Every caller passes the source's whole schedule, `full_interval_s` (the full listing
-    interval) beside `sync_interval_s`. No rule here reads it: a worker's source is
-    bounded by the silence its copies are judged by, so its bound agrees with its
-    state."""
+    against twice `sync_interval_s` (the bound, past which it reads `behind`). A worker's
+    source is bounded by the silence its copies are judged by, so its bound agrees with
+    its state, and no rule reads the full listing interval."""
     if _paused(src):
         return "paused", None, None
     if detail is None:

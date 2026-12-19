@@ -37,9 +37,9 @@ def install(monkeypatch, *, ordinary_needs_widen=False, fail_ordinary_wider=Fals
     async def resolve(inp):
         return knowledge_search.SearchRequest(inp.model_copy(deep=True), (inp.namespace,), ())
 
-    async def prepare(org, namespaces):
+    async def prepare(org, namespaces, *, keeps_stale=False):
         events.append("prepare")
-        return source_access.ReadPlan(org, marked=True)
+        return source_access.ReadPlan(org, marked=True, keeps_stale=keeps_stale)
 
     async def leaf(request, plan):
         events.append(("knowledge", codes_only()))
@@ -220,6 +220,6 @@ async def test_a_wider_ranking_over_a_sample_leaves_the_section_incomplete():
         asked.append(k)
         return wider
 
-    section = await fanout._filtered_knowledge(first, widen, "support-bot", 2)
+    section, lexical = await fanout._filtered_knowledge(first, widen, "support-bot", 2)
     assert asked and [h["source_uri"] for h in section["results"]] == ["a", "b"]
-    assert section[fanout._LEXICAL] == "capped"
+    assert lexical == "capped" and "_lexical" not in section

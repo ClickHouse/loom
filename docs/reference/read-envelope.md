@@ -206,10 +206,11 @@ a source a worker syncs a day, past which it reads `not_syncing`. Each server ju
 sources of a namespace when it reads them, with the sync interval as it is then, and keeps
 the judged sources for `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`. The states are read
 beside the search, one read at a time for each namespace, which every search that needs
-it waits for. A read that fails or finds more than 10,000 active sources keeps nothing
-and leaves the documents leg `partial` with `sources_unread`. A search whose read is
-still running 100 ms after it answered reports the same, and the read runs on to keep
-the states for the next search.
+it waits for. A read that fails or finds more than 10,000 active sources keeps no state
+and leaves the documents leg `partial` with `sources_unread`; a read past that bound is
+not sent again for the same namespaces until `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`
+have passed. A search whose read is still running 100 ms after it answered reports the
+same, and the read runs on to keep the states for the next search.
 
 ### Withheld and trimmed
 

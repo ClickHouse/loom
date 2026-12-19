@@ -78,7 +78,7 @@ def search(monkeypatch):
         state.read.append((org, namespace, list(names)))
         return [namespace, *(f"resolved:{n}" if n == "@me" else n for n in names)]
 
-    async def prepare(org, namespaces):
+    async def prepare(org, namespaces, *, keeps_stale=False):
         state.prepared.append(list(namespaces))
         return SimpleNamespace(org=org, marked=False, discovery_sources={})
 

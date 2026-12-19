@@ -72,11 +72,15 @@ class AccessEvidence:
 class ReadPlan:
     org: str
     # The (mirror, source id) of each source a listing names, to its namespace, and when
-    # that listing started. A listing past the bound stays: `current` refuses its copies,
-    # and the reader is told of those its access list admits (`acl_stale`).
+    # that listing started.
     sources: dict[tuple[str, str], str] = field(default_factory=dict)
     listing_starts: dict[tuple[str, str], datetime] = field(default_factory=dict)
     reader: ReaderIdentity | None = None
+    # A listing past the bound and a group read past it are kept, for a read that counts
+    # the copies they hold back (`acl_stale`): `current` refuses those copies, and the
+    # reader is told of those its access list admits. Off, they are left out when read,
+    # so a read that counts nothing neither searches nor checks a copy it cannot serve.
+    keeps_stale: bool = False
     marked: bool = False
     unread: bool = False
     failed: bool = False
@@ -176,7 +180,7 @@ class ReadPlan:
         sources = await store.active_sources(
             self.org, sorted(set(initial.values())), workers=_worker_copies()
         )
-        snapshot = ReadPlan(self.org)
+        snapshot = ReadPlan(self.org, keeps_stale=self.keeps_stale)
         snapshot._auth = self._auth
         snapshot._scope_frozen = True
         snapshot._connected_pins = self._connected_pins
@@ -244,7 +248,7 @@ class ReadPlan:
             )
             if self.current(item):
                 out.append(item)
-            elif self.readable(item):
+            elif self.keeps_stale and self.readable(item):
                 # Refused only for its listing's or a group's age.
                 coverage_tally.add_withheld("acl_stale", [pair])
         return out
@@ -266,11 +270,18 @@ class ReadPlan:
         rows = await store.group_members(self.org, wanted) if wanted else []
         found: dict[tuple[str, str], dict[str, datetime]] = {}
         requested = set(wanted)
-        # A group read past the bound is kept with its time: `current` leaves it out
-        # and `readable` counts it.
+        # A group read past the bound is kept with its time under `keeps_stale`:
+        # `current` leaves it out and `readable` counts it.
         for row in rows:
             key = (row["namespace"], row["source_id"], row["group"])
-            if key not in requested or row["deleted"]:
+            if (
+                key not in requested
+                or row["deleted"]
+                or not (
+                    self.keeps_stale
+                    or fresh(row["read_at"], now(), settings.knowledge_source_acl_stale_seconds)
+                )
+            ):
                 continue
             members = {email.strip().lower() for email in row["members"]}
             if reader.emails.intersection(members):
@@ -303,9 +314,10 @@ async def has_active_mirrored_sources(org: str, namespace: str) -> bool:
     return bool(await store.active_sources(org, [namespace], workers=_worker_copies()))
 
 
-async def prepare(org: str, namespaces: list[str]) -> ReadPlan:
-    """Read public registrations first, then bind one marked, fail-closed mirror plan."""
-    plan = ReadPlan(org)
+async def prepare(org: str, namespaces: list[str], *, keeps_stale: bool = False) -> ReadPlan:
+    """Read public registrations first, then bind one marked, fail-closed mirror plan.
+    `keeps_stale` for a read that counts what it holds back (`ReadPlan.keeps_stale`)."""
+    plan = ReadPlan(org, keeps_stale=keeps_stale)
     auth = current_auth()
     plan._auth = auth
     if (
@@ -499,11 +511,14 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     plan.reader = await resolve_reader(plan.org, subject) if subject else None
 
     def admits_listing(r: dict[str, Any]) -> bool:
-        # A listing of a paired source, however old: `current` refuses a copy under a
-        # stale one, which is then counted `acl_stale` when its list admits the reader.
-        # A crawl's must be of its current generation.
+        # A fresh listing of a paired source, or any under `keeps_stale`: `current`
+        # refuses a copy under a stale one, which is then counted `acl_stale` when its
+        # list admits the reader. A crawl's must be of its current generation.
         key = (r["namespace"], r["source_id"])
-        if key not in pairs:
+        if key not in pairs or not (
+            plan.keeps_stale
+            or fresh(r["started_at"], now(), settings.knowledge_source_acl_stale_seconds)
+        ):
             return False
         generation = crawl_generations.get((pairs[key], r["source_id"]))
         return generation is None or r.get("crawl_generation") == generation

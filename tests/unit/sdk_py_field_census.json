@@ -190,7 +190,6 @@
   "memory.search_trace::chunk_cap_share": 1,
   "memory.search_trace::chunk_max_share": 1,
   "memory.search_trace::confidence_weight": 1,
-  "memory.search_trace::coverage": 1,
   "memory.search_trace::demote_tags": 1,
   "memory.search_trace::digest_descent": 1,
   "memory.search_trace::diversify": 1,

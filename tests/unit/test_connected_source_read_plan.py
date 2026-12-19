@@ -235,20 +235,21 @@ async def test_a_copy_refused_for_its_group_reads_age_is_counted_withheld(
     state, _bag = world
     _group_read(state, monkeypatch, members=["reader@example.com"])
     with acting_as(_auth(subject="reader@example.com")), coverage_tally.collect() as tally:
-        plan = await app.prepare("team", ["shared-space"])
+        plan = await app.prepare("team", ["shared-space"], keeps_stale=True)
         assert await plan.check([_candidate()], chunks=True) == []
         assert await plan.check([_candidate()], chunks=True) == []
     assert tally.counts() == {"acl_stale": 1}
 
 
 async def test_a_copy_under_a_stale_listing_is_counted_withheld(world) -> None:
-    """A listing past the bound stays in the plan, so a reader the copy's access list
-    admits is told it was held back for a stale list; fails when the listing's age
-    drops the source before the check, serves the copy, or calls the listing current."""
+    """A listing past the bound stays in a plan that keeps stale lists, so a reader the
+    copy's access list admits is told it was held back for a stale list; fails when the
+    listing's age drops the source before the check, serves the copy, or calls the
+    listing current."""
     state, _bag = world
     state.started = datetime.now(UTC) - timedelta(hours=2)
     with acting_as(_auth(subject="reader@example.com")), coverage_tally.collect() as tally:
-        plan = await app.prepare("team", ["shared-space"])
+        plan = await app.prepare("team", ["shared-space"], keeps_stale=True)
         assert plan.discovery_sources == {(_MIRROR, _SID): "shared-space"}
         assert not plan.serves("shared-space", _SID)
         assert await plan.check([_candidate()], chunks=True) == []
@@ -268,14 +269,36 @@ async def test_a_stale_copy_the_reader_could_not_read_is_counted_nowhere(
     else:
         _group_read(state, monkeypatch, members=["someone@example.com"])
     with acting_as(_auth(subject="reader@example.com")), coverage_tally.collect() as tally:
-        plan = await app.prepare("team", ["shared-space"])
+        plan = await app.prepare("team", ["shared-space"], keeps_stale=True)
         assert await plan.check([_candidate()], chunks=True) == []
     assert tally.counts() == {}
 
 
-async def test_a_current_copy_is_counted_nowhere(world) -> None:
+@pytest.mark.parametrize("stale", ["group read", "listing"])
+async def test_a_plan_that_keeps_no_stale_list_leaves_it_out_when_read(
+    world, monkeypatch: pytest.MonkeyPatch, stale: str
+) -> None:
+    """A read that counts nothing (knowledge.list, knowledge.get, a source read) drops a
+    listing or a group read past the bound as it reads it: the stale mirror is neither
+    searched nor checked, and nothing is counted though a tally is open. Fails when a
+    plan keeps stale lists it was not asked to."""
+    state, _bag = world
+    if stale == "listing":
+        state.started = datetime.now(UTC) - timedelta(hours=2)
+    else:
+        _group_read(state, monkeypatch, members=["reader@example.com"])
     with acting_as(_auth(subject="reader@example.com")), coverage_tally.collect() as tally:
         plan = await app.prepare("team", ["shared-space"])
+        assert await plan.check([_candidate()], chunks=True) == []
+        found = plan.discovery_sources
+    assert tally.counts() == {}
+    assert found == ({} if stale == "listing" else {(_MIRROR, _SID): "shared-space"})
+
+
+@pytest.mark.parametrize("keeps_stale", [False, True])
+async def test_a_current_copy_is_counted_nowhere(world, keeps_stale: bool) -> None:
+    with acting_as(_auth(subject="reader@example.com")), coverage_tally.collect() as tally:
+        plan = await app.prepare("team", ["shared-space"], keeps_stale=keeps_stale)
         assert plan.serves("shared-space", _SID)
         assert len(await plan.check([_candidate()], chunks=True)) == 1
     assert tally.counts() == {}
