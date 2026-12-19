@@ -79,8 +79,13 @@ TOMBSTONE_JSON = json.dumps(TOMBSTONE_BODY, sort_keys=True)
 
 _STRICT = "SETTINGS keeper_map_strict_mode = 1"
 READ = "SELECT key, rev, by, gen, body FROM loom.control_state"
+# `insert_keeper_max_retries = 0`: the KeeperMap sink would otherwise retry its create multi
+# inside the server after a Keeper connection loss, and a retry of a create that landed answers
+# `Node exists`; with it off, `Node exists` on the one attempt `create` sent means the key was
+# already there, and a lost answer surfaces as another error (state (c) of `create`).
 INSERT = (
-    f"INSERT INTO loom.control_state (key, rev, by, gen, body) {_STRICT}, async_insert = 0 "
+    f"INSERT INTO loom.control_state (key, rev, by, gen, body) {_STRICT}, async_insert = 0, "
+    "insert_keeper_max_retries = 0 "
     "VALUES ({key:String}, 1, {by:String}, {gen:String}, {body:String})"
 )
 # The version and incarnation test sits in the WHERE: it is evaluated on the znode version the
@@ -388,6 +393,8 @@ class KeeperControlState:
 
         The states: (1) the first send; its answer is (a) success: revision 1; (b) `Node exists`
         on the one attempt this call sent: the key was there and this insert did not land
+        (the insert runs with `insert_keeper_max_retries = 0`, so the server does not retry it
+        after a Keeper connection loss and answer `Node exists` for its own row)
         (a refusal is an answer); (c) anything else, or `Node exists` after the client sent
         more than one attempt (the driver's retry of an insert whose first answer was lost
         sees `Node exists` for the insert it already landed): uncertain. (2) A read-back

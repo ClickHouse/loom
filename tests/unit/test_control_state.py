@@ -3731,3 +3731,9 @@ async def test_valid_astral_text_is_accepted_and_sent_on_both_backends(
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     assert await PgControlState().create("f:k", body) == 1
     assert json.loads(sent[0]) == body
+
+
+def test_the_keeper_insert_turns_off_the_servers_keeper_retry() -> None:
+    """A server-side retry of a landed create would answer `Node exists`, which `create` reads
+    as a key that was already there; the insert must reach Keeper once per client attempt."""
+    assert "insert_keeper_max_retries = 0" in cs.INSERT
