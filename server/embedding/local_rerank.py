@@ -112,8 +112,6 @@ class _Turns:
         loop = asyncio.get_running_loop()
 
         def wait_left() -> float:
-            # read again each slice: the cut can move out while another call is a provider
-            # wait (`BudgetDeadline`)
             return min(deadline - loop.time(), cut_deadline.left_s() - CUT_RESERVE_S)
 
         # A waiter is contention with the slot free too: between its slice's end and its next

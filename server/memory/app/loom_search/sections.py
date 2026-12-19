@@ -116,8 +116,8 @@ class BudgetDeadline:
     request bound there is no deadline. Read again on every call, it never rises short of
     an operator raising the op's budget. The budget leaves out provider waits, one still in
     flight included, so its part stops falling during one; the window counts wall time, so
-    once the budget less `reserve_s` is spent, the deadline falls during a provider wait
-    too."""
+    while what is left of the window exceeds what is left of the budget less `reserve_s`,
+    the deadline falls during a provider wait too, down to the budget's part."""
 
     op: str = "search.query"
     reserve_s: float = SEARCH_RESERVE_S
