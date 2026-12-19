@@ -84,6 +84,7 @@ from server.live.app.reach import LiveReach
 from server.live.domain import digests, outcomes
 from server.live.domain.model import (
     CANCEL_WAIT_S,
+    SYSTEM_ACTOR,
     Engine,
     EngineAnswer,
     Leg,
@@ -120,8 +121,6 @@ _BREAKERS: TtlCache[tuple[str, str], SourceCircuit] = TtlCache(
 )
 # Breaker transition rows, and the leg rows of every run (shielded when awaited).
 _TASKS = TaskSet()
-# The audit actor of a leg run outside any caller's token.
-_SYSTEM_ACTOR: Final = "system:live"
 
 # Legs one request may run at once in any process, within the org's cap.
 # not a setting: the floor of a request's fan-out, alike on every deployment
@@ -406,7 +405,7 @@ async def _run(
         legs,
         caller_org=reach.org,
         event=event,
-        actor=_SYSTEM_ACTOR if service else writer_actor(_SYSTEM_ACTOR),
+        actor=SYSTEM_ACTOR if service else writer_actor(SYSTEM_ACTOR),
         request_id=request_id_var.get() or "",
         private=codes_only(),
     )
@@ -1006,7 +1005,7 @@ def _breaker_changed(reg: Registration, old: str, new: str) -> None:
         "from": old.lower(),
         "to": new.lower(),
     }
-    row = _emit("live.breaker", reg.org, reg.namespace, _SYSTEM_ACTOR, [subject])
+    row = _emit("live.breaker", reg.org, reg.namespace, SYSTEM_ACTOR, [subject])
     _TASKS.spawn(row, name="live.breaker.audit")
 
 

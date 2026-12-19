@@ -1,8 +1,8 @@
 # ruff: noqa: F811 — the `store` fixture is imported and named in signatures
 """Checking a stored live source again (`sources.recheck`, `live.source.check`): the golden
 item stays as approval left it, a failed run keeps the passing check's time and the stored
-objects, a run cut at its bound writes only when it ran, and a registration changed under
-the check is left as it is."""
+objects and tells the owners on every run, a run cut at its bound writes only when it ran,
+and a registration changed under the check, or removed before it, is left as it is."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ async def test_a_passing_recheck_keeps_the_golden_item_and_stays_ready(
     assert row["actor"] == "system:live" and not notices
 
 
-async def test_a_failing_recheck_refuses_notifies_once_and_keeps_the_last_pass(
+async def test_a_failing_recheck_refuses_notifies_and_keeps_the_last_pass(
     store: Store, notices: list[dict[str, Any]], failures: list[str]
 ) -> None:
     _ready(store)
@@ -79,9 +79,10 @@ async def test_a_failing_recheck_refuses_notifies_once_and_keeps_the_last_pass(
     assert "golden" in _codes(row)
     assert notices == [{"source_id": "src-1", "kind": "refused", "items": ["grants"]}]
     assert failures == ["grants"]
-    # Still refused: no second notice.
+    # Still refused: told again, so a notice an earlier run lost still goes out; the
+    # inbox keeps one a day.
     await handlers.recheck("acme", "team", "events", notify=True)
-    assert len(notices) == 1
+    assert len(notices) == 2
 
 
 async def test_an_unopened_credential_refuses_without_a_connection(
@@ -122,6 +123,14 @@ async def test_check_of_a_missing_source_is_not_found(store: Store) -> None:
         await handlers.handle_check(
             LiveSourceCheckInput(org="acme", namespace="team", name="absent")
         )
+
+
+async def test_a_recheck_of_a_removed_source_writes_nothing(store: Store) -> None:
+    _ready(store)
+    store.seed(deleted=1, credential_enc="")
+    written = len(store.rows)
+    assert await handlers.recheck("acme", "team", "events", notify=True) is None
+    assert len(store.rows) == written and store.connects == []
 
 
 async def test_a_check_cut_at_its_bound_writes_only_when_it_ran(

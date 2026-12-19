@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Final
 
 from server.core.remote_ch import connect
+from server.live.domain.checks import COMMENT_CHARS
 
 CREDENTIAL_PURPOSE: Final = "live_sources.credential"
 # The bound of a connection and of each check statement.
@@ -45,15 +46,18 @@ QUOTA_SQL: Final = (
 OBJECT_SQL: Final = "SELECT * FROM {db:Identifier}.{t:Identifier} LIMIT 0"
 # not a setting: the columns one checklist describes, at most
 COLUMNS_READ_MAX: Final = 20_000
+# Each comment is cut by the server, so a target's long comments never reach Loom.
+_COMMENT: Final = f"substringUTF8(comment, 1, {COMMENT_CHARS}) AS comment"
 COLUMNS_SQL: Final = (
-    "SELECT database, table, name, type, comment, is_in_primary_key, is_in_sorting_key "
+    f"SELECT database, table, name, type, {_COMMENT}, is_in_primary_key, is_in_sorting_key "
     "FROM system.columns "
     "WHERE database IN {dbs:Array(String)} "
     "AND concat(database, '.', table) IN {objects:Array(String)} "
     f"ORDER BY database, table, position LIMIT {COLUMNS_READ_MAX}"
 )
 TABLES_SQL: Final = (
-    "SELECT database, name, engine, comment, sorting_key, primary_key, partition_key, total_rows "
+    f"SELECT database, name, engine, {_COMMENT}, sorting_key, primary_key, partition_key, "
+    "total_rows "
     "FROM system.tables "
     "WHERE database IN {dbs:Array(String)} "
     "AND concat(database, '.', name) IN {objects:Array(String)} "

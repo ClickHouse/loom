@@ -11,7 +11,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from server.live.domain.model import SourceRow
+from server.live.domain.model import SYSTEM_ACTOR, SourceRow
 from server.observability import audit, metrics
 from server.tasks.app import inbox_notices
 from server.tasks.app.inbox_notices import InboxNotice
@@ -27,7 +27,6 @@ _NOTES: Final[Mapping[NoticeKind, str]] = {
         '`loom call live.source.check --namespace {namespace} --data \'{{"name": "{name}"}}\'`.'
     ),
 }
-_ACTOR: Final = "system:live"
 
 
 def note(row: SourceRow, kind: NoticeKind, subject: Mapping[str, Any]) -> str:
@@ -50,7 +49,7 @@ async def notify_owner(row: SourceRow, *, kind: NoticeKind, subject: Mapping[str
         "live.source.notice",
         org=org,
         namespace=ns,
-        actor=_ACTOR,
+        actor=SYSTEM_ACTOR,
         subject={
             "source_id": row.source_id,
             "source_name": row.source_name,

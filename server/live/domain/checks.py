@@ -271,7 +271,8 @@ _ROLES_OFF = "The user holds roles that are not default roles ({names})."
 _PROCESSES_OPEN = (
     "The user can read other users' statements in system.processes; give it a row policy."
 )
-# Item 7 when the grants themselves could not be read.
+# Item 7 when the grants, or the plan that shows a row policy on system.processes, could
+# not be read.
 GRANTS_UNREAD: Final = "The user's grants could not be read."
 _REVOKE = "REVOKE <grant> ON <scope> FROM <login>"
 _DEFAULT_ROLES = "SET DEFAULT ROLE ALL TO <login>"
@@ -343,7 +344,7 @@ def processes_limited(plan: Sequence[str]) -> bool:
     return any(line.lstrip(" \t│├└─").startswith(_ROW_POLICY_STEP) for line in plan)
 
 
-def names(items: Sequence[str]) -> str:
+def name_list(items: Sequence[str]) -> str:
     """At most four names, each cut, then how many more: a detail's list."""
     shown = ", ".join(n[:_NAME_CHARS] for n in items[:_DETAIL_NAMES])
     rest = len(items) - _DETAIL_NAMES
@@ -356,8 +357,8 @@ def grants_result(
     """Item 7 from what the grants review found and the processes check: one sentence and
     one fix for each kind of failure, in that order."""
     found = [
-        (_HOLDS_MORE.format(names=names(holds_more)), _REVOKE) if holds_more else None,
-        (_ROLES_OFF.format(names=names(roles_off)), _DEFAULT_ROLES) if roles_off else None,
+        (_HOLDS_MORE.format(names=name_list(holds_more)), _REVOKE) if holds_more else None,
+        (_ROLES_OFF.format(names=name_list(roles_off)), _DEFAULT_ROLES) if roles_off else None,
         (_PROCESSES_OPEN, _OWN_QUERIES) if processes_open else None,
     ]
     failed = [f for f in found if f is not None]
@@ -374,7 +375,7 @@ def grants_result(
 # The bounds of the stored objects' description: a comment's characters, an object's
 # columns, and the whole JSON, which drops columns from the largest objects first.
 # not a setting: the stored column and the schema cards that read it are sized for it
-_COMMENT_CHARS: Final = 1_000
+COMMENT_CHARS: Final = 1_000
 # not a setting: the stored column and the schema cards that read it are sized for it
 _COLUMNS_MAX: Final = 1_000
 # not a setting: the stored column and the schema cards that read it are sized for it
@@ -425,7 +426,7 @@ def describe_objects(
             {
                 "object": obj,
                 "engine": str(table.get("engine", "")),
-                "comment": str(table.get("comment", ""))[:_COMMENT_CHARS],
+                "comment": str(table.get("comment", ""))[:COMMENT_CHARS],
                 "sorting_key": str(table.get("sorting_key", "")),
                 "primary_key": str(table.get("primary_key", "")),
                 "partition_key": str(table.get("partition_key", "")),
@@ -434,7 +435,7 @@ def describe_objects(
                     {
                         "name": str(c["name"]),
                         "type": str(c["type"]),
-                        "comment": str(c.get("comment", ""))[:_COMMENT_CHARS],
+                        "comment": str(c.get("comment", ""))[:COMMENT_CHARS],
                         "key": _key(c),
                     }
                     for c in cols[:_COLUMNS_MAX]

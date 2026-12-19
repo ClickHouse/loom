@@ -39,6 +39,8 @@ CREATE SETTINGS PROFILE loom_live SETTINGS
     cancel_http_readonly_queries_on_client_close = 1,
     log_comment CHANGEABLE_IN_READONLY,
     date_time_output_format CHANGEABLE_IN_READONLY;
+-- On a server of 26.9 or later, Loom also sends the admission wait:
+ALTER SETTINGS PROFILE loom_live ADD SETTINGS workload_admission_timeout_ms CHANGEABLE_IN_READONLY;
 
 CREATE USER loom_live_reader IDENTIFIED WITH sha256_password BY '<password>'
     SETTINGS PROFILE 'loom_live';
@@ -117,9 +119,10 @@ The `live_registration_check` worker runs items 1 to 10 again for each source wh
 run is `live_registration_recheck_s` old (an hour by default), with the stored password;
 the `golden` item keeps what approval found. A failing run sets `check_state: refused`,
 keeps the time and the stored objects of the last passing run, and posts a notice into the
-namespace's reminder inbox, if it names one. A source serves for
-`live_registration_check_max_age_s` (two hours by default) after its last passing run;
-past it, or while refused or pending, its calls read `unavailable: registration_refused`.
+namespace's reminder inbox, if it names one, once a day while the source stays refused. A
+source serves for `live_registration_check_max_age_s` (two hours by default) after its last
+passing run; past it, or while refused or pending, its calls read
+`unavailable: registration_refused`.
 
 `live.source.list` shows each source's `serving` (`ready`, `pending`, `refused` or
 `stale`) and `check_expires_at`. After a fix, run the checklist at once:

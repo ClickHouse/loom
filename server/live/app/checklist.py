@@ -3,12 +3,11 @@ schedule.
 
 An add or a rotate runs them on the candidate it would store, and a re-check on the stored
 registration, before it takes the namespace's claim, so a slow target never holds the
-claim. Items 1 to 3 run first and
-stop at the first failure, since each later item needs a connection: the host and each
-replica host vetted through `registrations.vet` (1), TLS unless every address is loopback
-(2), and a login that reads the server's version (3). A failed login is told apart by the
-driver's exception type and ClickHouse's code only, in fixed words: the driver's text can
-name the login and the address.
+claim. Items 1 to 3 run first and stop at the first failure, since each later item needs a
+connection: the host and each replica host vetted through `registrations.vet` (1), TLS
+unless every address is loopback (2), and a login that reads the server's version (3). A
+failed login is told apart by the driver's exception type and ClickHouse's code only, in
+fixed words: the driver's text can name the login and the address.
 
 Items 4 to 10 then judge the user's read-only posture on one connection, each from what
 the server answers: read-only mode it cannot leave (4), no DDL (5), limits pinned with
@@ -16,9 +15,9 @@ overflow mode `throw` (6), read access only and no view of other users' statemen
 quota (8), the settings Loom sends being ones it may change (9), and every allowed object
 readable (10), whose columns become the stored description. Every item runs, so a refusal
 names each failing one; a statement that fails for any reason but the refusal its item
-expects fails the item with its fixed sentence, and only its code is logged. The
-connection sends no `readonly`, and no check depends on the client library's own setting
-checks, which another module of the process may change.
+expects fails the item with its fixed sentence, and only the statement and its code are
+logged. The connection sends no `readonly`, and no check depends on the client library's
+own setting checks, which another module of the process may change.
 """
 
 from __future__ import annotations
@@ -28,6 +27,7 @@ import ipaddress
 import logging
 import uuid
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Any
 
@@ -184,21 +184,25 @@ async def _ask(
     params: Mapping[str, Any] | None = None,
     *,
     settings: Mapping[str, Any] | None = None,
+    expected: AbstractSet[int] = frozenset(),
 ) -> tuple[list[dict[str, Any]] | None, int | None]:
     """One check statement: (its rows, None), or (None, the code it failed with: 0 when
-    the failure carries none, a timeout or a lost connection)."""
+    the failure carries none, a timeout or a lost connection). A code outside `expected`,
+    the answers its item reads as a verdict, is logged with the statement, never the
+    driver's text."""
     try:
         return await remote_clickhouse.query(client, sql, params, settings=settings), None
     except Exception as e:  # noqa: BLE001 — one statement fails its item, never the checklist; its text can name the login
-        return None, error_code(e) or 0
+        code = error_code(e) or 0
+    if code not in expected:
+        log.info("live source check: %r failed with code %s", sql, code)
+    return None, code
 
 
 async def _refused(client: Any, sql: str) -> bool:
     """Whether the server refused a trial statement as one setting a value the user may
-    not set; any other failure counts as not refused, and its code is logged."""
-    _, code = await _ask(client, sql)
-    if code is not None and code not in checks.REFUSED_CODES:
-        log.info("live source check: a trial statement failed with code %s", code)
+    not set; any other failure counts as not refused."""
+    _, code = await _ask(client, sql, expected=checks.REFUSED_CODES)
     return code in checks.REFUSED_CODES
 
 
@@ -250,8 +254,10 @@ async def _grants(client: Any, c: Candidate) -> CheckResult:
     direct, _ = await _ask(client, GRANTS_SQL[0])
     final, _ = await _ask(client, GRANTS_SQL[1])
     roles, _ = await _ask(client, ENABLED_ROLES_SQL)
-    plan, code = await _ask(client, PROCESSES_PLAN_SQL)
-    if direct is None or final is None or roles is None:
+    plan, code = await _ask(client, PROCESSES_PLAN_SQL, expected={checks.ACCESS_DENIED})
+    # A plan that failed for another reason (a timeout, a lost connection) proves nothing.
+    unread = plan is None and code != checks.ACCESS_DENIED
+    if direct is None or final is None or roles is None or unread:
         return checks.result("grants", False, detail=checks.GRANTS_UNREAD)
     # FINAL repeats the direct lines: each line once, so a role is named once.
     lines = dict.fromkeys(str(next(iter(r.values()))) for r in direct + final if r)
@@ -261,9 +267,7 @@ async def _grants(client: Any, c: Candidate) -> CheckResult:
         allow_remote=c.cluster_reads,
         read_access=checks.LIVE_READ_ACCESS,
     )
-    limited = code == checks.ACCESS_DENIED or (
-        plan is not None and checks.processes_limited([str(r.get("explain", "")) for r in plan])
-    )
+    limited = plan is None or checks.processes_limited([str(r.get("explain", "")) for r in plan])
     return checks.grants_result(review.refused, review.not_enabled, processes_open=not limited)
 
 
@@ -310,8 +314,6 @@ async def _sent(
             "quota_key": digests.principal_tag(principal, secret=settings.jwt_secret),
         },
     )
-    if code is not None:
-        log.info("live source check: the sent settings statement failed with code %s", code)
     return checks.result(
         "sent_settings", code is None, detail="" if code is None else ", ".join(sent)
     )
@@ -327,7 +329,8 @@ async def _objects(client: Any, c: Candidate) -> tuple[CheckResult, str]:
     """Item 10: every allowed object answers a read of no rows and is described by the
     catalogue, read at most `limits.max_in_flight` at once; and the objects' description."""
     reads = await bounded_gather(
-        c.limits.max_in_flight, (_ask(client, OBJECT_SQL, _named(o)) for o in c.objects)
+        c.limits.max_in_flight,
+        (_ask(client, OBJECT_SQL, _named(o), expected=_UNREADABLE.keys()) for o in c.objects),
     )
     listed = {
         "dbs": sorted({o.split(".", 1)[0] for o in c.objects}),
@@ -353,7 +356,7 @@ async def _objects(client: Any, c: Candidate) -> tuple[CheckResult, str]:
     result = checks.result(
         "objects",
         not failing,
-        detail=checks.names([f"{o} ({why})" for o, why in failing]),
+        detail=checks.name_list([f"{o} ({why})" for o, why in failing]),
         subject=failing[0][0] if failing else "",
     )
     return result, objects_json

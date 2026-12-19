@@ -22,11 +22,6 @@ import pytest_asyncio
 from tests.integration import _in_process
 from tests.integration._resources import ch_target
 
-# The settings that make the server send these on every statement changeable.
-_SENT_CHANGEABLE = ("log_comment", "date_time_output_format")
-_ADMISSION = "workload_admission_timeout_ms"
-_ADMISSION_SINCE = (26, 9)
-
 
 def host() -> str:
     """The test ClickHouse's host as the event-loop resolver reads it: no /etc/hosts."""
@@ -34,8 +29,11 @@ def host() -> str:
     return "127.0.0.1" if name == "localhost" else name
 
 
-def readonly_one(admission: bool) -> dict[str, str | None]:
-    """A `readonly = 1` profile that passes items 4 to 9, one clause per setting."""
+def readonly_one(version: str) -> dict[str, str | None]:
+    """A `readonly = 1` profile that passes items 4 to 9 on a server of `version`, one
+    clause per setting: every setting the checklist sends there is changeable."""
+    from server.live.domain import checks
+
     clauses: dict[str, str | None] = {
         "readonly": "readonly = 1",
         "allow_ddl": "allow_ddl = 0",
@@ -51,8 +49,8 @@ def readonly_one(admission: bool) -> dict[str, str | None]:
             "cancel_http_readonly_queries_on_client_close = 1"
         ),
     }
-    for name in (*_SENT_CHANGEABLE, *((_ADMISSION,) if admission else ())):
-        clauses[name] = f"{name} CHANGEABLE_IN_READONLY"
+    for name in checks.sent_settings_for(version):
+        clauses.setdefault(name, f"{name} CHANGEABLE_IN_READONLY")
     return clauses
 
 
@@ -83,9 +81,7 @@ class LiveTargets:
     drops: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        version = str(self.ch.command("SELECT version()"))
-        major, minor, *_ = (int(p) for p in version.split("."))
-        self.admission = (major, minor) >= _ADMISSION_SINCE
+        self.version = str(self.ch.command("SELECT version()"))
         self.database = f"live_remote_{self.suffix}"
         self.run(
             f"CREATE DATABASE {self.database}", f"DROP DATABASE IF EXISTS {self.database} SYNC"
@@ -122,7 +118,7 @@ class LiveTargets:
         settings clauses (a None clause is left out), by default `readonly_one`; `grants`:
         statements run after `GRANT SELECT` on the table, with `{user}` and `{db}`."""
         name, password = f"{label}_{self.suffix}", uuid.uuid4().hex
-        clauses = readonly_one(self.admission) if profile is None else profile
+        clauses = readonly_one(self.version) if profile is None else profile
         settings = ", ".join(c for c in clauses.values() if c)
         self.run(
             f"CREATE SETTINGS PROFILE {name}_p SETTINGS {settings}",

@@ -2,10 +2,12 @@
 """The read-only checklist against real ClickHouse users on the test's own server, through
 the real HTTP router in this process: each misconfigured user is refused with the item it
 fails and nothing is stored, both kinds of read-only user register, and a grant added after
-registration refuses the source on the next check pass, which then stops serving it."""
+registration refuses the source on the next check pass, which then stops serving it and
+posts a notice into the namespace's reminder inbox."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Any
@@ -32,7 +34,7 @@ pytestmark = pytest.mark.lite_differs(
 
 def _misconfigured(targets: LiveTargets, case: str) -> dict[str, Any]:
     """The user of `case`: a good one with one thing wrong."""
-    profile = readonly_one(targets.admission)
+    profile = readonly_one(targets.version)
     grants: list[str] = []
     quota = True
     match case:
@@ -118,7 +120,7 @@ async def test_each_misconfigured_user_refused(
 async def test_good_users_register_pending(
     served: Any, live_targets: LiveTargets, mint_test_token: Any, kind: str
 ) -> None:
-    profile = readonly_one(live_targets.admission) if kind == "readonly_one" else readonly_two()
+    profile = readonly_one(live_targets.version) if kind == "readonly_one" else readonly_two()
     user = live_targets.user(f"live_ok_{kind}", profile=profile)
     org, added = await _add(served, mint_test_token, user, "live-good")
     assert added.status_code == 200, added.text[:800]
@@ -135,7 +137,7 @@ async def test_good_users_register_pending(
 async def test_readonly_changeable_refused(
     served: Any, live_targets: LiveTargets, mint_test_token: Any
 ) -> None:
-    profile = readonly_one(live_targets.admission)
+    profile = readonly_one(live_targets.version)
     profile["readonly"] = "readonly = 1 MIN 0 MAX 1 CHANGEABLE_IN_READONLY"
     user = live_targets.user("live_ro_changeable", profile=profile)
     _, refused = await _add(served, mint_test_token, user, "live-ro-changeable")
@@ -146,7 +148,7 @@ async def test_pinned_limit_pair(
     served: Any, live_targets: LiveTargets, mint_test_token: Any
 ) -> None:
     """The second name of each pair pins it as the first does."""
-    profile = readonly_one(live_targets.admission)
+    profile = readonly_one(live_targets.version)
     profile["max_rows_to_read"] = "max_bytes_to_read = 100000000000"
     profile["max_result_rows"] = "max_result_bytes = 100000000"
     user = live_targets.user("live_pair", profile=profile)
@@ -205,6 +207,20 @@ async def test_checks_ignore_global_invalid_setting_action(
         common.set_setting("invalid_setting_action", before)
 
 
+async def _reminded(served: Any, mint: Any, org: str, ns: str) -> str:
+    """The namespace registered, owning an inbox it names for its reminders."""
+    inbox = "live-notices"
+    bearer = mint(org=org, namespaces=[ns], roles=["admin", "writer"], subject="owner@example.com")
+    for op, body in (
+        ("namespace.register", {"owner_email": "owner@example.com"}),
+        ("inbox.register", {"inbox": inbox, "owner_agent": "live-owner"}),
+        ("namespace.register", {"owner_email": "owner@example.com", "reminder_inbox": inbox}),
+    ):
+        answer = await post(served, bearer, op, {"org": org, "namespace": ns, **body})
+        assert answer.status_code == 200, (op, answer.text[:500])
+    return inbox
+
+
 async def test_insert_grant_after_registration_refuses_on_next_pass(
     served: Any, live_targets: LiveTargets, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -214,12 +230,14 @@ async def test_insert_grant_after_registration_refuses_on_next_pass(
     from server.live.domain.model import SourceRow
     from server.live.store import sources
     from server.live.workers import checks as check_pass
+    from server.tasks.app import inbox_notices
     from tests.fixtures.live.engine import ScriptedEngine
     from tests.fixtures.live.registrations import leg, reach
 
     user = live_targets.user("live_ok_grant", profile=readonly_two())
     org, added = await _add(served, mint_test_token, user, "live-grant")
     assert added.status_code == 200, added.text[:800]
+    inbox = await _reminded(served, mint_test_token, org, "analytics")
     row = await head(org, "analytics", "events")
     assert row is not None
     # Approval's stand-in: ready, with an approved spec and a passing golden item.
@@ -243,6 +261,16 @@ async def test_insert_grant_after_registration_refuses_on_next_pass(
         return [r for r in await due(*args, **kw) if r["org"] == org]
 
     monkeypatch.setattr(sources, "due_for_check", only_this_org)
+    # The inbox notice is delivered in the background: its outcome, once it ran.
+    sent: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+    deliver = inbox_notices.deliver
+
+    async def delivered(notice: Any) -> bool:
+        wrote = await deliver(notice)
+        sent.set_result(wrote)
+        return wrote
+
+    monkeypatch.setattr(inbox_notices, "deliver", delivered)
     with own_write_reads():
         out = await check_pass.run_pass()
         after = await head(org, "analytics", "events")
@@ -251,6 +279,12 @@ async def test_insert_grant_after_registration_refuses_on_next_pass(
             "AND event_type = 'live.source.notice'",
             params={"org": org},
         )
+        assert await asyncio.wait_for(sent, timeout=30)
+        events = await get_client().query_all(
+            "SELECT actor, patch, note FROM loom.task_events WHERE org = {org:String} "
+            "AND inbox = {inbox:String} AND event = 'live.source.refused'",
+            params={"org": org, "inbox": inbox},
+        )
     assert out["checked"] == 1 and out["refused"] == 1
     assert after is not None and after["check_state"] == "refused"
     items = {c["code"]: c["ok"] for c in json.loads(after["check_items"])}
@@ -258,6 +292,16 @@ async def test_insert_grant_after_registration_refuses_on_next_pass(
     assert after["check_ok_at"] == row["check_ok_at"]
     [notice] = notices
     assert json.loads(notice["subject"])["items"] == ["grants"]
+    [event] = events
+    assert event["actor"] == "process:live_check"
+    assert json.loads(event["patch"]) == {
+        "namespace": "analytics",
+        "source": "events",
+        "items": ["grants"],
+    }
+    assert event["note"].startswith(
+        "Live source events in analytics stopped serving: its checklist failed (grants)."
+    )
 
     engine = ScriptedEngine()
     reg = SourceRow.of(after).registration()

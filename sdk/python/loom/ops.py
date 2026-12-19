@@ -23650,7 +23650,7 @@ class LearningsReviewOutput(TypedDict, total=False):
 
 
 class LiveSourceAddInput(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
 
     org: Required[str]
     namespace: Required[str]
@@ -23686,7 +23686,7 @@ class LiveLimits(TypedDict, total=False):
 
 
 class LiveSourceAddBody(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -23813,7 +23813,7 @@ class LiveSourceRemoveOutput(TypedDict, total=False):
 
 
 class LiveSourceRotateInput(TypedDict, total=False):
-    "Replace a live source's credential. Loom checks the login with the new credential"
+    "Replace a live source's credential. Loom runs the checklist (the host, TLS, the login"
 
     org: Required[str]
     namespace: Required[str]
@@ -23823,7 +23823,7 @@ class LiveSourceRotateInput(TypedDict, total=False):
 
 
 class LiveSourceRotateBody(TypedDict, total=False):
-    "Replace a live source's credential. Loom checks the login with the new credential"
+    "Replace a live source's credential. Loom runs the checklist (the host, TLS, the login"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

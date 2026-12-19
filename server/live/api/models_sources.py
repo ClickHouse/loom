@@ -84,9 +84,10 @@ class LiveLimits(ClosedModel):
 
 
 class LiveSourceAddInput(BaseModel):
-    """Register a ClickHouse database for live reads, or re-add one to change it. Loom
-    checks the host, TLS and the login before it stores anything, and seals the credential.
-    On a re-add, every field left out keeps its stored value."""
+    """Register a ClickHouse database for live reads, or re-add one to change it. Loom runs
+    the checklist (the host, TLS, the login and the user's read-only checks) before it
+    stores anything, and seals the credential. On a re-add, every field left out keeps its
+    stored value."""
 
     org: str
     namespace: str
@@ -162,8 +163,9 @@ class LiveSourceAddInput(BaseModel):
 
 
 class LiveSourceRotateInput(BaseModel):
-    """Replace a live source's credential. Loom checks the login with the new credential
-    before it stores anything; a failed check keeps the old one."""
+    """Replace a live source's credential. Loom runs the checklist (the host, TLS, the login
+    and the user's read-only checks) with the new credential before it stores anything; a
+    failed check keeps the old one."""
 
     org: str
     namespace: str

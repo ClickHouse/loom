@@ -981,11 +981,11 @@ on the workers-lease holder each pass.
 
 First step: run `live.source.list` in each namespace that registers live sources; a
 source reads `serving` `refused` or `stale`, and a namespace admin sees its `checks`, each
-failing item with its fix. The `live.source.notice` audit rows name the sources that
-turned refused. Fix the item on the target, then run `live.source.check` for the source,
-which answers the new verdict. A source that stays `stale` while its runs never finish
-within 40 seconds has a slow target or too many objects; the `loom.live.check_failures`
-counter reads `reason="timeout"` for it. Remove a source that should not serve any more
+failing item with its fix. The `live.source.notice` audit rows name the sources the
+worker's runs refused. Fix the item on the target, then run `live.source.check` for the
+source, which answers the new verdict. A source that stays `stale` while its runs never
+finish within 40 seconds has a slow target or too many objects; the
+`loom.live.check_failures` counter reads `reason="timeout"` for it. Remove a source that should not serve any more
 with `live.source.remove`.
 
 ## Related

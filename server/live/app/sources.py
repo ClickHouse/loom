@@ -45,7 +45,7 @@ from server.live.app.checklist import Candidate
 from server.live.app.engines import EngineAdapter
 from server.live.domain import checks
 from server.live.domain.checks import CheckResult
-from server.live.domain.model import Limits, SourceRow, instant
+from server.live.domain.model import SYSTEM_ACTOR, Limits, SourceRow, instant
 from server.live.store import sources
 from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
 from server.memory.app.provenance import writer_actor
@@ -64,7 +64,6 @@ log = logging.getLogger(__name__)
 CHECKLIST_S: Final = 40.0
 # The principal a re-check runs as: no caller's reads go through it.
 _CHECK_PRINCIPAL: Final = "service"
-_CHECK_ACTOR: Final = "system:live"
 _UNOPENED: Final = "The stored credential cannot be opened."
 # The `reason` of every add refusal that asks for the credential.
 CREDENTIAL_REQUIRED: Final = "credential_required"
@@ -472,16 +471,17 @@ def _timeout_text(row: SourceRow) -> str:
 async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, Any] | None:
     """Run the stored registration's checklist again, every item but the golden one, which
     keeps what approval proved, and write the verdict: the row written, or None when the
-    registration changed or went while it was checked, so nothing was written and the next
-    pass checks it again. A failed run keeps the stored `check_ok_at` and objects, so a
-    refused registration's age is never restarted; a run cut at `CHECKLIST_S` writes only
-    `checked_at`, which puts the registration behind the others due, and refuses with
-    `check_timeout`. With `notify`, a registration this run turns refused tells its
-    owners."""
+    registration is gone, or changed or went while it was checked, so nothing was written.
+    A failed run keeps the stored `check_ok_at` and objects, so a refused registration's
+    age is never restarted; a run cut at `CHECKLIST_S` writes only `checked_at`, which puts
+    the registration behind the others due, and refuses with `check_timeout`. With
+    `notify`, every run that reads refused tells the owners: the inbox keeps one notice per
+    registration and UTC day, so a notice a failed read or delivery lost goes out on a
+    later run."""
     started = int(time.time())
     head = await registrations.row(org, ns, name, fresh=True)
     if head is None or head.deleted:
-        raise NotFoundError("no live source by that name")
+        return None
     a = _adapter(head.engine)
     ran = await _rechecked(a, head)
     async with registrations.writing(org, ns, wait_s=registrations.WRITE_WAIT_S):
@@ -495,7 +495,7 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
         ):
             return None
         now = naive_utc_now_ms()
-        actor = writer_actor(_CHECK_ACTOR)
+        actor = writer_actor(SYSTEM_ACTOR)
         if ran is None:
             await registrations.write_next(current, started, checked_at=now, actor=actor)
             metrics.record_live_check_failure(reason="timeout")
@@ -516,7 +516,7 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
             server_version=version or current.server_version,
         )
     failing = [r.code for r in results if not r.ok]
-    if notify and current.check_state != "refused" and row["check_state"] == "refused":
+    if notify and row["check_state"] == "refused":
         await notices.notify_owner(current, kind="refused", subject={"items": failing})
     for code in failing:
         metrics.record_live_check_failure(reason=code)
@@ -533,9 +533,7 @@ async def handle_check(input: LiveSourceCheckInput) -> LiveSourceRow:
         head = await registrations.row(org, ns, name, fresh=True)
         if head is None or head.deleted:
             raise NotFoundError("no live source by that name")
-        raise ValidationError(
-            "the source changed while it was checked; nothing was stored; check it again"
-        )
+        raise ValidationError(_CHANGED)
     return view(SourceRow.of(row), admin=True)
 
 

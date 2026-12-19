@@ -117,14 +117,17 @@ async def test_a_trial_the_server_runs_fails_its_item(
 
 @pytest.mark.parametrize(("code", "ok"), [(164, True), (452, True), (62, False), (0, False)])
 async def test_a_trial_counts_as_refused_only_for_its_two_codes(
-    target: FakeTarget, code: int, ok: bool
+    target: FakeTarget, caplog: pytest.LogCaptureFixture, code: int, ok: bool
 ) -> None:
     trial = checks.trial("readonly", 0)
     if code:
         target.codes[trial] = code
     else:
         target.allowed_trials = {"readonly"}
-    assert (await _run(target))["readonly"].ok is ok
+    with caplog.at_level("INFO", logger=checklist.log.name):
+        assert (await _run(target))["readonly"].ok is ok
+    # Only a failure the item does not expect is logged, by its code.
+    assert (f"{trial!r} failed with code" in caplog.text) is (code == 62)
 
 
 def test_each_trial_is_built_from_the_constant_names_with_an_integer() -> None:
@@ -158,6 +161,28 @@ def test_the_processes_plan_shows_a_row_policy(plan: list[str], limited: bool) -
 async def test_an_unreadable_processes_table_passes(target: FakeTarget) -> None:
     target.processes_plan = None  # 497
     assert (await _run(target))["grants"].ok
+
+
+async def test_a_plan_that_fails_otherwise_reads_unread_and_logs_its_code(
+    target: FakeTarget, caplog: pytest.LogCaptureFixture
+) -> None:
+    target.processes_plan = ["ReadFromSystemProcesses"]
+    target.codes[remote_clickhouse.PROCESSES_PLAN_SQL] = 159  # TIMEOUT_EXCEEDED
+    with caplog.at_level("INFO", logger=checklist.log.name):
+        grants = (await _run(target))["grants"]
+    assert not grants.ok and grants.detail == checks.GRANTS_UNREAD
+    assert "failed with code 159" in caplog.text
+    assert "refused. (FAKE)" not in caplog.text
+
+
+async def test_a_failed_read_logs_its_code_and_fails_with_the_fixed_sentence(
+    target: FakeTarget, caplog: pytest.LogCaptureFixture
+) -> None:
+    target.codes[remote_clickhouse.QUOTA_SQL] = 210  # NETWORK_ERROR
+    with caplog.at_level("INFO", logger=checklist.log.name):
+        quota = (await _run(target))["quota"]
+    assert checks.refusal_text([quota]) == checks.CHECK_ITEMS["quota"].refusal
+    assert "failed with code 210" in caplog.text
 
 
 async def test_a_grants_failure_names_every_kind_with_its_fix(target: FakeTarget) -> None:
@@ -225,7 +250,10 @@ def test_a_live_user_holds_fewer_access_types_than_a_tracker_user() -> None:
     lines = ["GRANT SELECT, CREATE TEMPORARY TABLE, dictGet ON db.* TO reader"]
     narrowed = review_grants(lines, [], read_access=checks.LIVE_READ_ACCESS)
     assert narrowed.refused == ["CREATE TEMPORARY TABLE", "dictGet"]
-    assert review_grants(["GRANT REMOTE ON *.* TO reader"], [], read_access=checks.LIVE_READ_ACCESS)
+    remote = review_grants(
+        ["GRANT REMOTE ON *.* TO reader"], [], read_access=checks.LIVE_READ_ACCESS
+    )
+    assert remote.refused == ["REMOTE"]
     assert not review_grants(
         ["GRANT REMOTE ON *.* TO reader"],
         [],

@@ -334,9 +334,10 @@ own run, never the pass. The write reads the head again under the namespace's cl
 drops the verdict when the credential, the target or the objects changed meanwhile. A
 failing run writes `refused` and keeps `check_ok_at` and `objects_json` from the last
 passing one; a run cut at its bound writes only `checked_at`, which moves the registration
-behind the others due. A registration that turns refused gets a `live.source.notice`
-audit row and, when its namespace names a reminder inbox, one `live.source.refused` inbox
-event per registration and UTC day.
+behind the others due. Each worker run that reads a registration refused writes a
+`live.source.notice` audit row and, when its namespace names a reminder inbox, sends a
+`live.source.refused` inbox event, stored once per registration and UTC day, so a notice a
+failed read or delivery lost goes out on a later run.
 
 `registrations.serving_state` is the one rule for whether a registration serves, read by
 the broker's classify step and by `live.source.list` (`serving`, `check_expires_at`): a

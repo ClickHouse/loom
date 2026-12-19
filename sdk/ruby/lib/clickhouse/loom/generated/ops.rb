@@ -2607,7 +2607,7 @@ module ClickHouse
       # The `live.*` operations.
       class LiveOps < OpGroup
         # `live.source.add` (admin, experimental).
-        # Register a ClickHouse database for live reads, or re-add one to change it. Loom
+        # Register a ClickHouse database for live reads, or re-add one to change it. Loom runs
         # Required: org, namespace, name.
         def source_add(body = nil, request_options: nil, **fields)
           call_op("live.source.add", body, fields, request_options)
@@ -2635,7 +2635,7 @@ module ClickHouse
         end
 
         # `live.source.rotate` (admin, experimental).
-        # Replace a live source's credential. Loom checks the login with the new credential
+        # Replace a live source's credential. Loom runs the checklist (the host, TLS, the login
         # Required: org, namespace, name, credential.
         def source_rotate(body = nil, request_options: nil, **fields)
           call_op("live.source.rotate", body, fields, request_options)

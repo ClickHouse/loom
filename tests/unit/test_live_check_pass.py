@@ -1,8 +1,9 @@
 # ruff: noqa: F811 — the `store` fixture is imported and named in signatures
 """The `live_registration_check` worker's pass: a slow target ends its own re-check, never
 the pass; no re-check starts without the time it needs before the pass deadline; a claim
-cut at its block's end ends one registration; an engine this build does not serve is left
-alone; and the unsafe gauge counts refused and stale registrations."""
+cut at its block's end ends one registration; a registration removed before its re-check
+and an engine this build does not serve are left alone; and the unsafe gauge counts refused
+and stale registrations."""
 
 from __future__ import annotations
 
@@ -154,6 +155,23 @@ async def test_a_cut_claim_ends_one_registration(
     out = await worker.run_pass()
     assert run["failures"] == ["ClaimExpired"]
     assert out["checked"] == 1 and run["checked"] == ["first.example.com", "second.example.com"]
+
+
+async def test_a_registration_removed_before_its_recheck_is_skipped(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _due(store, "gone", "gone.example.com", datetime(2026, 1, 1))
+    _due(store, "kept", "db.example.com", datetime(2026, 1, 2))
+    due_for_check = worker.sources.due_for_check
+
+    async def then_removed(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        due = await due_for_check(*args, **kw)
+        store.seed(source_name="gone", source_id="src-gone", deleted=1, credential_enc="")
+        return due
+
+    monkeypatch.setattr(worker.sources, "due_for_check", then_removed)
+    assert await worker.run_pass() == {"checked": 1, "refused": 0}
+    assert run["failures"] == [] and run["checked"] == ["db.example.com"]
 
 
 async def test_an_engine_without_an_adapter_is_left_alone(
