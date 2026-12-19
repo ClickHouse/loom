@@ -225,12 +225,12 @@ def _participant_basis(
     person: PersonKeys, turn_map: TurnMap, ties: Mapping[str, set[str]]
 ) -> list[str]:
     """Per participant: how it matches the person ('email', 'slack_id', 'name') or ''."""
-    chat = turn_map.kind == "chat"
+    slack = turn_map.slack_keyed()
     out: list[str] = []
     for q in turn_map.participants:
         if q.email and person.has_email(q.email):
             out.append("email")
-        elif chat and q.store_id and person.has_slack(q.store_id):
+        elif slack and q.store_id and person.has_slack(q.store_id):
             out.append("slack_id")
         elif (
             not q.email
@@ -255,7 +255,7 @@ def _turn_basis(
     p = parts[turn.speaker_ref] if 0 <= turn.speaker_ref < len(parts) else None
     if p is not None and p.email and person.has_email(p.email):
         return "email"
-    if turn_map.kind == "chat" and p is not None and p.store_id and person.has_slack(p.store_id):
+    if turn_map.slack_keyed() and p is not None and p.store_id and person.has_slack(p.store_id):
         return "slack_id"
     tied_elsewhere = (p is not None and bool(p.email)) or _foreign(
         person, ties, normalize_name(turn.speaker)

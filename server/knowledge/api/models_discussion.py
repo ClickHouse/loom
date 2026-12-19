@@ -88,7 +88,8 @@ class DiscussionParticipant(BaseModel):
 
 class _DiscussionFields(BaseModel):
     kind: Literal["meeting", "chat"] = Field(
-        description="meeting for a transcript, chat for a Slack thread or channel-day."
+        description="meeting for a transcript; chat for a Slack thread or channel-day, or an "
+        "issue with its comments."
     )
     title: str = Field(default="", description="The document's title.")
     topic: str = Field(

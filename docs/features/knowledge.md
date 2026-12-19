@@ -135,6 +135,65 @@ created it ([creation date and author](#creation-date-and-author)).
 [The `dated_at` column](../architecture/clickhouse.md#the-final-write-rule) holds a
 document's date: its `source_modified_at`, or its write time when it has none.
 
+### Re-chunking stored documents
+
+A stored document keeps the windows it was cut with after a window setting or the
+embedder changes. `loom rechunk` cuts the stored text of a namespace's documents again
+under the settings and the embedder in force. The deployment's operator runs it on the
+server host ([maintenance](../operations/maintenance.md)):
+
+```bash
+loom settings set knowledge_window_tokens_prose 600
+loom rechunk --org acme --namespace docs --source design-decks          # dry run
+loom rechunk --org acme --namespace docs --source design-decks --apply
+```
+
+`--source NAME` reads the documents of one [source](#document-sources), in its mirror for
+a mirrored source; `--source-uri URI` reads one document; with neither the command reads
+every document of the namespace.
+
+- A document is unchanged when its new cut gives the same embedding inputs, in order, as
+  its live chunks hold under the serving model. It gets no embedding call and no write.
+- A changed document is written again through `knowledge.upsert` with its stored text,
+  title, description, tags and metadata, under the review route `internal:rechunk`. It
+  keeps its author, its `source_class`, its access list, its hidden passages and, for a
+  chat or a transcript, its turn map, and gets a new revision. A window whose input did
+  not change keeps its stored vector; only the others are embedded.
+- A file `knowledge.ingest` stored from an upload is skipped and named under
+  `to ingest again:`: its windows come from the file, and only a new `knowledge.ingest`
+  of its original cuts or embeds it again, which after a change of `LOOM_EMBEDDING_MODEL`
+  it needs before vector search finds it. A document a source synced from a file is cut
+  again from its text.
+- A document whose windows are unchanged keeps its chunks as they are, their noise
+  labels included; `knowledge.update_metadata` with `reindex=true` writes one again.
+- The run stops when the daily spend cap holds it, or cannot be read. The cap is read
+  before the first page of 50 documents and again before each page that follows one that
+  spent. It is the namespace's (`daily_cost_cap_usd`), and for a mirrored source the
+  mirror's, where the run's spend is filed: with no cap of its own, the deployment's
+  `default_daily_cost_cap_usd`, and none when that is 0. Run it again after the cap
+  resets: the documents it rewrote read as unchanged and cost nothing.
+
+The command prints the documents it read, then the changed ones by content class: their
+windows, the windows embedded again, the windows that kept their vector and the
+embedding cost, then how long the run took:
+
+```text
+re-chunked source design-decks of acme/docs: 42 document(s), 3 unchanged, 1 uploaded file(s) skipped, 0 failed
+class        documents  windows  re-embedded  reused  cost_usd
+prose               38      705          240     465    0.0024
+total               38      705          240     465    0.0024
+took 84.2 s; model my-embedder
+an uploaded file is cut from its original, not its stored text: ingest the original again to re-chunk it
+  to ingest again: kb://decks/roadmap.pdf
+```
+
+A dry run prints the same table as an estimate, an upper bound: a write also reuses the
+vector of a window another document of the namespace holds. `--json` prints the counts as
+one object, the skipped uploads' addresses in `skipped_uploads`. The command exits 0 when
+every document it read was unchanged, rewritten or a skipped upload, 1 when a document
+failed (each is named under `failed:`), 2 when it refused to start (an unknown source, or
+`--source` with `--source-uri`) and 3 when the spend cap held it.
+
 ## Operations
 
 All operations are in the [knowledge group](../reference/operations.md#knowledge) of
@@ -3683,15 +3742,15 @@ document.
 The label is written with the chunks: a document stored before it existed, written
 through an earlier build during a rolling upgrade, or retitled by
 `knowledge.update_metadata` without `reindex=true`, keeps the chunks' earlier label
-(none reads as content) until its chunks are written again. Run the relabel once the
-last earlier build is gone; a sync writes only the files that changed.
-`loom rechunk --org O --namespace N --apply` rewrites every text document of a
-namespace, a synced one included, and every ingested file too, which it turns into a
-text document: in a namespace that holds ingested files, rechunk each text document
-with `--source-uri`, and relabel an ingested file by a new `knowledge.ingest` of its
-original. A reindex and `loom rechunk` rewrite the content they read, over its version:
-under the Postgres authority a source written since refuses the rewrite (409, a rechunk
-lists it under `failed`) instead of being replaced by the older text.
+(none reads as content) until its chunks are written again. Relabel once the last
+earlier build is gone, with `knowledge.update_metadata` and `reindex=true` for a text
+document and a new `knowledge.ingest` of its original for an ingested file; a sync
+writes only the files that changed. `loom rechunk` writes a document again only when
+its windows change ([re-chunking](#re-chunking-stored-documents)), so it relabels a
+retitled document and leaves one whose windows are unchanged. A reindex and
+`loom rechunk` rewrite the content they read, over its version: under the Postgres
+authority a source written since refuses the rewrite (409, a rechunk lists it under
+`failed`) instead of being replaced by the older text.
 
 **Collapse and narrowing.** Collapsing keeps the best window of a long section, leaving room for another section.
 `narrow_spans` returns one sentence pair instead of a whole section, for one extra batched embed call.
@@ -6165,7 +6224,7 @@ a decision's **More** menu.
 
 | Setting                                                                                                                                                                            | Effect                                                                                                                                                                                                                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_KNOWLEDGE_WINDOW_TOKENS_<CLASS>`, `LOOM_KNOWLEDGE_WINDOW_STRIDE_SHARE`                                                                                                       | How documents are split: the embedder's tokens in one window of each content class and the share of a window between window starts ([Chunking](../architecture/chunking.md), [Knowledge → Chunking](../reference/configuration.md#chunking)). `loom rechunk --org O --namespace N --apply` re-chunks existing documents after a change. |
+| `LOOM_KNOWLEDGE_WINDOW_TOKENS_<CLASS>`, `LOOM_KNOWLEDGE_WINDOW_STRIDE_SHARE`                                                                                                       | How documents are split: the embedder's tokens in one window of each content class and the share of a window between window starts ([Chunking](../architecture/chunking.md), [Knowledge → Chunking](../reference/configuration.md#chunking)). `loom rechunk` [re-chunks](#re-chunking-stored-documents) stored documents after changes. |
 | `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`                                                                                                                                               | Which namespace kinds an `all_mine` search spans ([Knowledge → Search](../reference/configuration.md#search)).                                                                                                                                                                                                                          |
 | `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES`                                                                                                                                             | How many of the caller's namespaces an `all_mine` search reads besides the addressed one ([Knowledge → Search](../reference/configuration.md#search)).                                                                                                                                                                                  |
 | `LOOM_KNOWLEDGE_NOISE_FILTER`                                                                                                                                                      | Whether [noise sections](#searching) rank below the hits close to the query and stay out of `context.pack` and `memory.stack` ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                                                                   |
@@ -6190,8 +6249,10 @@ a decision's **More** menu.
   model's name is the key: point `LOOM_EMBEDDING_MODEL` at a new name when the model
   behind it changes.
 - **Search reads only the live embedding model's vectors.** After changing
-  `LOOM_EMBEDDING_MODEL`, documents are invisible to vector search until re-embedded
-  (`loom rechunk --apply` re-chunks and re-embeds them).
+  `LOOM_EMBEDDING_MODEL`, documents are invisible to vector search until re-embedded:
+  `loom rechunk --apply` re-chunks and re-embeds them
+  ([re-chunking](#re-chunking-stored-documents)), and skips a file `knowledge.ingest`
+  stored from an upload, which only a new `knowledge.ingest` of its original embeds again.
 - **A namespace with no chunk has no lexical leg**; its results are vector-only. The
   leg appears at the first search after the first upload. The statistics it ranks with
   (a namespace's chunk count and mean chunk length, and each term's document frequency)

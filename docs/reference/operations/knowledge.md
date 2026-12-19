@@ -2035,7 +2035,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 
 Preview an assignment of a document source to a worker subject and write nothing.
 
-`POST /v1/knowledge.source.worker_assign_preview` · MCP `loom_knowledge_source_worker_assign_preview` · role `admin` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_assign_preview` · MCP `loom_knowledge_source_worker_assign_preview` · role `admin` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
