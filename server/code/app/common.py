@@ -288,11 +288,24 @@ async def seeding_each(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
     return held
 
 
-# The details a build's own publication writes on the `git_head` row: the finish's
-# `seeded`/`bootstrap` (`bootstrap.finish_first_index`), and the empty detail a head
+# The details a build's own publication writes on the `git_head` row (`head_is_publication`
+# says in which phase each counts): the finish's `seeded`/`bootstrap` (`bootstrap.finish_first_index`), and the empty detail a head
 # written before details were recorded carries. A head under an open phase with any
 # other detail was moved by a writer that reconciled nothing — it is no publication.
 _BUILD_HEAD_DETAILS = frozenset({"seeded", "bootstrap", ""})
+
+
+def head_is_publication(phase: Any, detail: str) -> bool:
+    """Whether a head row with `detail` is a build's publication under a seed document at
+    `phase` (an open one). A `bootstrap` head and a legacy empty one are a full build's
+    (a give-up's replacement) in any open phase. A `seeded` head is the seeded finish's,
+    written in `finish` before the document says `done`, and in no other phase: a rewind
+    that advanced the document to `heal` and died before it cleared the head leaves the
+    finish's `seeded` head under rows the heal is still rewriting, which is no
+    publication, whatever the detail says."""
+    if detail == "seeded":
+        return phase == "finish"
+    return detail in _BUILD_HEAD_DETAILS
 
 
 async def _publication(
@@ -314,6 +327,7 @@ async def _publication(
     docs = await seed_state.read_many(unique)
     generations: dict[tuple[str, str], tuple[str, int]] = {}
     open_: list[tuple[str, str]] = []
+    phases: dict[tuple[str, str], Any] = {}
     for pair, doc in zip(unique, docs, strict=True):
         if doc is None:
             generations[pair] = ("", 0)
@@ -321,6 +335,7 @@ async def _publication(
         generations[pair] = seed_state.generation(doc)
         if doc.body.get("phase") in seed_state.UNPUBLISHED:
             open_.append(pair)
+            phases[pair] = doc.body.get("phase")
     # The head's value and its detail come from one row version, in one statement: a
     # writer that moves the head between two reads (the heal's stale-head repair clears
     # both) must not leave a value of one version beside a detail of another, which reads
@@ -338,7 +353,11 @@ async def _publication(
     held: set[tuple[str, str]] = set()
     for pair in open_:
         row = rows.get(pair)
-        if row is None or not row.get("value") or row.get("detail", "") not in _BUILD_HEAD_DETAILS:
+        if (
+            row is None
+            or not row.get("value")
+            or not head_is_publication(phases[pair], str(row.get("detail", "")))
+        ):
             held.add(pair)
     return [pair for pair in unique if pair in held], generations
 

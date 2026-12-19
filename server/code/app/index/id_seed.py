@@ -114,7 +114,7 @@ async def refresh(repo: Any) -> None:
                     for key, doc in docs.items()
                     if doc.body.get("chunk_id_seed") and doc.body["chunk_id_seed"] != key[1]
                 }
-                from server.code.app.common import _BUILD_HEAD_DETAILS
+                from server.code.app.common import head_is_publication
 
                 settled: set[tuple[str, str]] = set()
                 for (org, ns), doc in docs.items():
@@ -123,12 +123,12 @@ async def refresh(repo: Any) -> None:
                     head_row = head_rows.get((org, ns))
                     head = str(head_row.get("value") or "") if head_row is not None else ""
                     # A head under an open phase is a publication only when a build wrote
-                    # it (`common._BUILD_HEAD_DETAILS`); an operator's `code.reindex`
+                    # it (`common.head_is_publication`); an operator's `code.reindex`
                     # detail keeps the seed open, as `common._publication` reads it.
                     published = (
                         bool(head)
                         and head_row is not None
-                        and str(head_row.get("detail") or "") in _BUILD_HEAD_DETAILS
+                        and head_is_publication(phase, str(head_row.get("detail") or ""))
                     )
                     if phase == seed_state.FINISH:
                         if not published or head != str(body.get("head") or ""):

@@ -1988,6 +1988,7 @@ async def _resume_unrecorded(
     *,
     owed: int = 0,
     tries: dict[str, int] | None = None,
+    attempted: int | None = None,
 ) -> tuple[list[tuple[str, bool]], list[list[str]]]:
     """Resume HEAL on `paths` carrying an error row above the mark and no recorded
     verdict, the ingest again answering `stats`; returns what was retired and the ingests."""
@@ -2004,7 +2005,8 @@ async def _resume_unrecorded(
 
     async def heal(repo_: Any, cfg: Any, head: str, paths_: list[str], **_kw: Any) -> Any:
         ingested.append(list(paths_))
-        return reconcile.HealResult(attempted=len(paths_), file_stats=stats)
+        n = len(paths_) if attempted is None else attempted
+        return reconcile.HealResult(attempted=n, file_stats=stats)
 
     async def tombstone_file(
         repo_: Any, org: str, ns: str, *, path: str, keep_row: bool = False, **_kw: Any
@@ -2038,6 +2040,35 @@ async def test_a_restart_without_a_recorded_verdict_ingests_again_and_retires_th
     assert ingested == [["src/empty.rb"]]
     assert retired == [("src/empty.rb", True)]
     assert _doc()[seed._PAYLOAD_EMPTY] == {"src/empty.rb": 1}
+
+
+async def test_a_stop_before_the_first_round_charges_no_attempt_to_any_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4987298930: `stop_after` expired before the first round, twice. `heal`
+    breaks before counting that round (`attempted` 0, no stats), so no path was tried: each
+    pass leaves the path owed and uncharged, the second does not spend it, and nothing is
+    retired without a retry."""
+    tries: dict[str, int] = {}
+    for _ in range(2):
+        retired, ingested = await _resume_unrecorded(
+            monkeypatch, [], ["src/a.rb", "src/b.rb"], owed=2, tries=tries, attempted=0
+        )
+        assert retired == [] and ingested == [["src/a.rb", "src/b.rb"]]
+    assert tries == {}
+    assert _doc().get(seed._PAYLOAD_EMPTY, {}) == {}
+
+
+async def test_only_the_paths_a_partial_heal_reached_are_charged_a_failed_try(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The heal reached the first path and returned no stats for it (it raised); the second
+    was never reached. Only the first is charged, the second stays owed uncharged."""
+    tries: dict[str, int] = {}
+    retired, _ = await _resume_unrecorded(
+        monkeypatch, [], ["src/a.rb", "src/b.rb"], owed=2, tries=tries, attempted=1
+    )
+    assert retired == [] and tries == {"src/a.rb": 1}
 
 
 async def test_a_restart_without_a_recorded_verdict_keeps_the_degraded_file_s_new_chunk(
@@ -5011,6 +5042,36 @@ async def test_a_manual_head_under_a_healing_build_takes_the_builds_step_not_a_w
     _hold(seed.HEAL, base="code-main", copy_mark=100, head="b" * 40)
     plan = await _plan(monkeypatch, tmp_path, _Manual)
     assert plan.bootstrap and not plan.walk, "the build owns the entry until it publishes"
+
+
+class _Rewound:
+    """The `CodeRepo` of a pass planning one entry whose watermark (`h1`, detail `seeded`) is
+    a seeded finish's, under a document a rewind advanced to `heal` at the moved head."""
+
+    async def get_states(self, org: str, ns: str, keys: Any) -> dict[str, str]:
+        return {"git_head": "a" * 40}
+
+    async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
+        rows = {(o, n): {"value": "a" * 40, "detail": "seeded"} for o, n in pairs or []}
+        return {key: rows for key in keys}, 0
+
+
+@pytest.mark.seeding_read
+@pytest.mark.parametrize("phase", [seed.COPY, seed.HEAL, seed.EDGES, seed.DEPENDENTS])
+async def test_a_seeded_head_under_a_phase_before_the_finish_takes_the_builds_step(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, phase: str
+) -> None:
+    """Review 4987222487: a rewind died after it advanced the document to `heal` and before
+    it cleared `git_head`. The `seeded` watermark of the earlier finish is still there, under
+    copied rows the heal rewrites. It is no publication in any phase before `finish`: the
+    read gate is closed and the entry is planned into the build's leg, whose step repairs the
+    stale head, not into a walk of commits over it."""
+    _hold(phase, base="code-main", copy_mark=100, head="b" * 40)
+    plan = await _plan(monkeypatch, tmp_path, _Rewound)
+    assert plan.bootstrap and not plan.walk and not plan.pending
+    from server.code.app import common
+
+    assert await common.seeding(_ORG, "code-feat") is True
 
 
 @pytest.mark.seeding_read

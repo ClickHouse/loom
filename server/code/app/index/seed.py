@@ -1120,7 +1120,12 @@ async def _retire_error_payloads(
             # Stats exist for the files an ingest returned from; a clean one needs no
             # verdict. A raise is no stats and no settlement.
             returned = {str(getattr(s, "path", "")) for s in healed.file_stats}
-            for p in retry:
+            # `heal` stops before a round it does not start (the stop came first), so only
+            # the first `attempted` paths were tried: a path past them was never reached,
+            # is not a failed try, stays owed and is charged nothing.
+            attempted = retry[: int(getattr(healed, "attempted", len(retry)) or 0)]
+            left += len(retry) - len(attempted)
+            for p in attempted:
                 if p not in returned:
                     tries[p] = tries.get(p, 0) + 1
                     if tries[p] >= _HEAL_TRIES:
