@@ -299,7 +299,7 @@ async def test_rerank_http_fallback_notes_the_degradation(monkeypatch):
         )
     ]
     D.begin()
-    out = await R.rerank(endpoint="slow", prompt_template="", query="q", candidates=cands)
+    out = await R.rerank(endpoint="slow", prompt_template="", query="q", candidates=cands, org="o")
     assert out == cands  # fail-open order kept
     # The note reaches the op's `degraded` list: the kind, the text in the log.
     assert D.current() == ["rerank: input_order_kept (ReadTimeout)"]

@@ -134,10 +134,7 @@ class _Turns:
     (`Busy`) at once. So no org holds the slot and the seat while another org's search wants
     a turn, and that search's turn comes after the running inference. A seat held by another
     org than the holder's is kept, so with three orgs asking at once the third can still find
-    no turn. The org is the one the search's model calls are for (`customer.current()`),
-    which a search.query reading mirrored items, run as private work, does not name: every
-    org's such searches count as one org here, and one of them running while a plain search
-    of its own org waits keeps another org's search out.
+    no turn. The org is the one the search addresses, which its caller passes.
 
     `rate` holds each alias's seconds per character in its last inference here, each pair
     counting PAIR_CHARS beside its text."""
@@ -189,9 +186,8 @@ class _Turns:
         if wait_left() <= 0 or self._too_slow(alias, deadline, chars):
             raise Busy(alias)
         if (seated := self.seat) is not None:
-            # Only while an inference runs: from a release until the waiter it woke runs,
-            # the slot is that waiter's and `holder` is None.
-            if seated.org != self.holder or org == self.holder:
+            # From a release until the waiter it woke runs, the slot is that waiter's.
+            if self.holder is None or seated.org != self.holder or org == self.holder:
                 raise Busy(alias)
             seated.displaced = True
             if seated.slice is not None and not seated.slice.expired():
@@ -286,9 +282,9 @@ class LocalReranker:
     ) -> list[float]:
         """One score per passage, in input order, within `budget_s` for the wait for the slot
         and the inference; only the inference is a provider wait. Raises Unready while the
-        model is not loaded, Busy when the search, which is `org`'s, gets no turn at the slot
-        (`_Turns.admit`), and TimeoutError when the budget ends during the inference, which
-        keeps the slot until it ends. The caller's cut does not bound the inference
+        model is not loaded, Busy when the search, which addresses `org`, gets no turn at the
+        slot (`_Turns.admit`), and TimeoutError when the budget ends during the inference,
+        which keeps the slot until it ends. The caller's cut does not bound the inference
         (`BudgetDeadline`)."""
         model = self.model()
         query = query[:QUERY_CHARS]

@@ -31,7 +31,7 @@ def _hit(key: str, score: float, session: str = "s1") -> _MemorySearchHit:
 def _ctx(hits: list[_MemorySearchHit]) -> Any:
     return SimpleNamespace(
         input=SimpleNamespace(
-            query="where does the user live now?", namespace="n", search_mode="semantic"
+            org="o", query="where does the user live now?", namespace="n", search_mode="semantic"
         ),
         endpoint="builtin:openai",
         prompt_template="",

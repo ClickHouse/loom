@@ -298,7 +298,7 @@ async def test_a_code_search_named_llm_reranker_keeps_the_fused_order(
     ]
     with _serving(_op("code.search"), monkeypatch):
         out = await rerank(
-            endpoint="builtin:openai", prompt_template="", query="q", candidates=candidates
+            endpoint="builtin:openai", prompt_template="", query="q", candidates=candidates, org="o"
         )
     assert out is candidates and llm_attempts == []
 

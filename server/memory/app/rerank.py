@@ -172,6 +172,7 @@ async def rerank(
     prompt_template: str,
     query: str,
     candidates: list[RerankCandidate],
+    org: str,
     excerpt_chars: int = 300,
     timeout_s: float | None = None,
     own_deadline: bool = False,
@@ -184,6 +185,9 @@ async def rerank(
     it is the caller's own deadline (knowledge.search's): builtin:local, which that
     caller lets bound itself, then keeps the order with no provider failure, as the
     caller's own cut of any other reranker does.
+
+    `org` is the org the search addresses: builtin:local takes its turn at the process's
+    one inference as that org's (`_Turns`).
     """
     if not endpoint or endpoint == "none" or not candidates:
         return candidates
@@ -208,6 +212,7 @@ async def rerank(
             alias,
             query,
             candidates,
+            org=org,
             excerpt_chars=excerpt_chars,
             timeout_s=timeout_s,
             own_deadline=own_deadline,
@@ -357,6 +362,7 @@ async def _rerank_with_builtin_local(
     query: str,
     candidates: list[RerankCandidate],
     *,
+    org: str,
     excerpt_chars: int = 300,
     timeout_s: float | None = None,
     own_deadline: bool = False,
@@ -388,11 +394,7 @@ async def _rerank_with_builtin_local(
         with traced("rerank.local", model=alias, candidates=len(head)):
             # not provider_health.recording: it would count a loading model as a failure
             try:
-                # the org `require` checked: a search of another org may take this one's
-                # wait for the slot (`_Turns`)
-                scores = await local_rerank.reranker(alias).scores(
-                    query, passages, budget, org=customer.current()
-                )
+                scores = await local_rerank.reranker(alias).scores(query, passages, budget, org=org)
             # caught inside the span: a loading model, a busy slot (a deadline passed while
             # waiting for it included) or an inference the caller's own deadline cut is a
             # kept order, not a failed span or call

@@ -146,7 +146,9 @@ class _SearchRenderer:
             await proofs.check()
         reranked_by = ""
         if self.endpoint and len(all_hits) > 1:
-            all_hits, reranked = await _rerank(self.endpoint, self.input.query, all_hits, self.pool)
+            all_hits, reranked = await _rerank(
+                self.endpoint, self.input.query, all_hits, self.pool, org=self.input.org
+            )
             if proofs is not None:
                 await proofs.check()
             reranked_by = self.endpoint if reranked else ""
@@ -843,6 +845,8 @@ async def _rerank(
     query: str,
     hits: list[_SearchHit],
     top: int,
+    *,
+    org: str,
 ) -> tuple[list[_SearchHit], bool]:
     """The first `top` fused hits in the reranker's order, the rest after it, and
     whether the reranker produced the order. Each candidate shows the chunk's context
@@ -882,6 +886,7 @@ async def _rerank(
                     prompt_template="",
                     query=query,
                     candidates=candidates,
+                    org=org,
                     excerpt_chars=chars,
                     timeout_s=settings.knowledge_search_rerank_timeout_s if local else None,
                     own_deadline=local,

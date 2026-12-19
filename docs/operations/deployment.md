@@ -1022,10 +1022,7 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   its other section's inference included), and the search it displaced keeps its fused
   order as `busy` at once. So one org's steady stream of reranked searches keeps another
   org's waiting for one inference at most; a wait held by a third org is kept, so with
-  three orgs reranking at once one can still keep its order as `busy`. A `search.query`
-  that reads mirrored items does not name its org to the reranker: such searches of every
-  org count as one org, and one of them running while a plain search of its own org waits
-  keeps another org's search out. A `code.search`
+  three orgs reranking at once one can still keep its order as `busy`. A `code.search`
   `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
   `partial_reason`. Text dense in tokens costs more than prose: a table rule makes each
   dash a token, and code is dense too. On one thread, as in a pod of two CPUs and two web

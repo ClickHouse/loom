@@ -83,7 +83,7 @@ async def test_the_head_takes_the_rerankers_order_and_shows_each_chunks_context(
     monkeypatch.setattr(rerank_mod, "rerank", _reversed)
     hits = [_hit("a.md"), _hit("b.md"), _hit("c.md")]
     hits[0]._context = "Lantern handbook > Refunds"
-    out, reranked = await ks._rerank("builtin:openai", "refunds", hits, 2)
+    out, reranked = await ks._rerank("builtin:openai", "refunds", hits, 2, org="o")
     assert reranked is True
     # the head of two is reversed; the third stays after it
     assert [h.source_uri for h in out] == ["b.md", "a.md", "c.md"]
@@ -104,7 +104,7 @@ async def test_a_rerank_that_keeps_the_fused_order_says_none_ran(monkeypatch, co
 
     monkeypatch.setattr(rerank_mod, "rerank", _kept)
     hits = [_hit("a.md"), _hit("b.md")]
-    out, reranked = await ks._rerank("builtin:openai", "q", hits, 30)
+    out, reranked = await ks._rerank("builtin:openai", "q", hits, 30, org="o")
     assert reranked is False and out is hits
 
 
@@ -178,6 +178,37 @@ async def test_the_search_reads_a_rerank_pool_and_reports_the_reranker(monkeypat
     )
     assert pools[-1] == 0 and plain.reranked_by == ""  # no reranker: no head to fetch
     assert [h.source_uri for h in plain.results] == ["a.md", "b.md"]
+
+
+@pytest.mark.asyncio
+async def test_a_marked_search_reranks_under_the_org_it_addresses(monkeypatch) -> None:
+    """A search over a namespace holding a source renders as private work; its rerank
+    still names the org the search addresses, the one builtin:local takes its turn under."""
+    from server.core.diagnostics import codes_only
+    from server.knowledge.app.search import ChunkHit
+
+    hits = [ChunkHit("n", f"{c}.md", 0, c, [], distance=0.1 * i) for i, c in enumerate("ab")]
+    _stub_handler(monkeypatch, hits)
+    calls: list[tuple[str, bool]] = []
+
+    async def _record(**kw: Any) -> list[Any]:
+        calls.append((kw["org"], codes_only()))
+        return list(reversed(kw["candidates"]))
+
+    monkeypatch.setattr(rerank_mod, "rerank", _record)
+    renderer = ks._SearchRenderer(
+        input=_input(rerank="builtin:local", top_k=2, collapse_sections=False),
+        embedder=ks.get_embedder(),
+        query_vec=[1.0],
+        endpoint="builtin:local",
+        pool=30,
+        skipped=[],
+        marked=True,
+        document_fields=False,
+    )
+    out = await renderer.render([("n", hits)], 0)
+    assert calls == [("o", True)]
+    assert [h.source_uri for h in out.results] == ["b.md", "a.md"]
 
 
 @pytest.mark.asyncio
@@ -261,7 +292,7 @@ async def test_a_reranker_past_its_time_limit_keeps_the_fused_order(monkeypatch)
 
     monkeypatch.setattr(rerank_mod, "rerank", _slow)
     hits = [_hit("a.md"), _hit("b.md")]
-    out, reranked = await ks._rerank("builtin:openai", "q", hits, 30)
+    out, reranked = await ks._rerank("builtin:openai", "q", hits, 30, org="o")
     assert reranked is False and out is hits
 
 
