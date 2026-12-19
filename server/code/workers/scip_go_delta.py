@@ -6,7 +6,8 @@ repository entry whose `scip_producer` is "go" it compares `git_head` with
 `scip_commit_go`, moves the configured checkout to `git_head` (fetching from
 the LOCAL bare clone code_ingest already advanced — never the network),
 works out which Go modules the window touched (the nearest `go.mod` above
-every changed `.go` / `go.mod` / `go.sum`; the first run with no watermark
+every changed `.go` / `go.mod` / `go.sum`, and each module in the directory of a
+changed `go.work` or `go.work.sum` or below it; the first run with no watermark
 is every module), runs `run_go_monorepo_delta.sh` in DELTA_OUT_DIR mode over
 those modules only (scip-go per module, repository-relative paths, generated
 documents dropped) and applies each module's
@@ -24,8 +25,9 @@ fetch (a private repository) is noted instead (state `unavailable`), not failed.
 The watermark moves on without either, and without a module whose delta is held; each
 such module's changed files that the tier holds rows for are marked stale (every one of
 its files with rows in a full run, or when the window changed its own `go.mod` or
-`go.sum`) until a delta of the module applies them, or a later run from the same base
-builds the module (`_mark_unbuilt`). A changed file with rows that a module's build
+`go.sum`, or a `go.work` or `go.work.sum` in its directory or above it) until a delta
+of the module applies them, or a later run from the same base builds the module
+(`_mark_unbuilt`). A changed file with rows that a module's build
 leaves out of its index (a build constraint, this host's platform, a generated file the
 entry drops), and in a full run each file with rows that a module it built does not
 index, is marked stale as a skipped document is, its rows kept for another producer's
@@ -140,6 +142,10 @@ RETRY = f"{WATERMARK}_retry"
 # are still to retire (`_retire_deleted`)
 DELETED_SINCE = f"{WATERMARK}_deleted_since"
 _MODULE_FILES = ("go.mod", "go.sum")
+# The files of a Go workspace. The go command looks for a `go.work` from the directory it
+# runs in up, so one is read for each module in its directory or below it
+# (`_workspace_changed`).
+_WORKSPACE_FILES = ("go.work", "go.work.sum")
 # A mark `_mark_unbuilt` writes holds this and the base of the run that did not build the
 # file's module; a delta that skips a document marks it with the delta's commit instead.
 _UNBUILT = "unbuilt:"
@@ -202,8 +208,12 @@ def _which(name: str, extra_dir: str) -> bool:
 
 def modules_for_window(changed: list[str], module_dirs: list[str]) -> list[str]:
     """The module directories a window's changed paths fall under: the
-    nearest `go.mod` directory above each path (the module index rule, `_nearest`), '.'
-    for the root module; pure, sorted, deduplicated."""
+    nearest `go.mod` directory above each path (the module index rule, `_nearest`), and
+    each module in the directory of a `go.work` or `go.work.sum` the window added, changed
+    or deleted, or below it (`_workspace_changed`), '.' for the root module; pure, sorted,
+    deduplicated. The go command reads that workspace for each such module, whether its
+    `use` directives name the module, which then builds against the workspace's modules
+    and `replace` directives, or not, and it refuses the module."""
     dirs = {d.strip("/") for d in module_dirs}
     out: set[str] = set()
     for path in changed:
@@ -211,6 +221,9 @@ def modules_for_window(changed: list[str], module_dirs: list[str]) -> list[str]:
         if owns_path("go", path) or posixpath.basename(path) in _MODULE_FILES:
             if module := _nearest(path, dirs):
                 out.add(module)
+    if any(posixpath.basename(p) in _WORKSPACE_FILES for p in changed):
+        reach = set(changed)
+        out |= {d or "." for d in dirs if _workspace_changed(d, reach)}
     return sorted(out)
 
 
@@ -254,10 +267,36 @@ def _nearest(path: str, dirs: set[str]) -> str | None:
 
 
 def _module_file_changed(module: str, changed: set[str]) -> bool:
-    """Whether `changed` holds the module's own `go.mod` or `go.sum`, which can move any
-    edge of it: `run_go_monorepo_delta.sh` then indexes every file of the module."""
+    """Whether `changed` holds the module's own `go.mod` or `go.sum`, or a `go.work` or
+    `go.work.sum` in its directory or one above it (`_workspace_changed`), which can move
+    any edge of it: `run_go_monorepo_delta.sh` then indexes every file of the module."""
     prefix = "" if module == "." else f"{module}/"
-    return any(prefix + name in changed for name in _MODULE_FILES)
+    return any(prefix + name in changed for name in _MODULE_FILES) or _workspace_changed(
+        module, changed
+    )
+
+
+def _workspace_changed(module: str, changed: set[str]) -> bool:
+    """Whether `changed` holds a `go.work` or `go.work.sum` in the module's directory or
+    one above it: the go command reads the first `go.work` it finds from the directory it
+    runs in, the module's in its build, up, and the workspace's modules and `replace`
+    directives can retarget any import of the module with no file of it changed. A nearer
+    `go.work` the window left as it was, which the go command finds first, is not looked
+    for: the module builds again."""
+    return any(
+        posixpath.join(d, name) in changed for d in _dirs_up(module) for name in _WORKSPACE_FILES
+    )
+
+
+def _dirs_up(module: str) -> list[str]:
+    """The module's directory ('.' or '' for the root) and each above it, '' for the root:
+    those a workspace file the go command reads for the module can be in."""
+    d = "" if module == "." else module
+    out = [d]
+    while d:
+        d = posixpath.dirname(d)
+        out.append(d)
+    return out
 
 
 async def _module_dirs(checkout: Path) -> list[str]:
@@ -1074,7 +1113,8 @@ async def _apply_run(
     `selected` modules over the checkout's `dirs`) and return the modules they are of.
     Each also answers for the files of its module that the run answers for
     (`_answers_of`, read once a pass, and every tracked Go file of a module whose own
-    `go.mod` or `go.sum` the window changed, which the harness builds whole) and that it
+    `go.mod` or `go.sum`, or a workspace file above it, the window changed, which the
+    harness builds whole, `_module_file_changed`) and that it
     holds no document, skip or deletion for, those with compiler rows (`_left_out`): it
     deletes the ones git deleted at `target`, and lists the others as skipped documents,
     so their rows stay, marked at `target` until a delta applies the file. Their rows
@@ -1093,7 +1133,8 @@ async def _apply_run(
     # only a module this run selected answers for its files, whatever the output names
     asked = {m: answered.get(m, set()) for m in selected}
     if base and (whole := {m for m in selected if _module_file_changed(m, reached)}):
-        # a window that changed the module's own go.mod or go.sum built it whole
+        # a window that changed the module's own go.mod or go.sum, or a go.work or
+        # go.work.sum above it, built it whole
         tracked = await _tracked_files(checkout, whole)
         for m, files in (await asyncio.to_thread(_by_module, tracked, dirs)).items():
             if m in whole:
@@ -1133,9 +1174,10 @@ async def _mark_unbuilt(
     """Mark stale (`SCIP_STALE_PREFIX`) the Go files of `modules` (of the checkout's
     `dirs`), which the run from `base` did not build, that the tier holds rows for and the
     run answers for (`reached`, `_answered`: the files it changed or a module it removed
-    handed on; in a full run, or for a module whose own `go.mod` or `go.sum` it changed,
-    every one). The watermark moves to the target past those changes while the rows
-    still describe the module's last build, or the removed module's. A delta of the module
+    handed on; in a full run, or for a module whose own `go.mod` or `go.sum`, or a
+    workspace file above it, it changed, every one, `_module_file_changed`). The
+    watermark moves to the target past those changes while the rows still describe the
+    module's last build, or the removed module's. A delta of the module
     that applies a file empties its mark (`apply_delta`), and so does a later run from
     `base` that builds the module (`_end_unbuilt`). A file with no rows has no edge to
     read as current. A mark in force
@@ -1177,7 +1219,8 @@ async def _end_unbuilt(
     Each marked file this run did not apply holds what it held at `base`, which the
     module's rows describe: a window that reverts a
     change to a module that would not build names none of its files, one that changes the
-    module's `go.mod` or `go.sum` builds it whole and applies every file its index holds
+    module's `go.mod` or `go.sum`, or a `go.work` or `go.work.sum` above it, builds it
+    whole and applies every file its index holds
     (`run_go_monorepo_delta.sh`), and the module's delta marked each file the run answers
     for that the build left out (a changed one, or in such a window any of the module's)
     in place of its unbuilt mark, a mark that ends only when a delta applies the file

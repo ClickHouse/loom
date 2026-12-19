@@ -789,6 +789,38 @@ def test_a_nested_modules_go_mod_rebuilds_that_module_alone(tmp_path: Path) -> N
     assert [f["path"] for f in delta["files"]] == ["sub/x.go"]
 
 
+@pytest.mark.parametrize("name", ["go.work", "go.work.sum"])
+@pytest.mark.parametrize("where", ["", "sub"], ids=["root", "nested"])
+@pytest.mark.parametrize("deleted", [False, True], ids=["added", "deleted"])
+def test_a_go_window_that_changes_a_workspace_file_builds_each_module_below_it_whole(
+    tmp_path: Path, name: str, where: str, deleted: bool
+) -> None:
+    """The go command reads a `go.work` from the module's directory up, and the workspace's
+    modules and `replace` directives can retarget any import of a module with no Go source
+    changed. A window that adds or deletes one, or its `go.work.sum`, builds each module in
+    its directory or below it whole, as a changed `go.mod` does: the nested module `sub`
+    in both places, the root module only for one at the root."""
+    w = _Window(tmp_path, "go")
+    (w.repo / "sub").mkdir()
+    (w.repo / "sub" / "go.mod").write_text("module example.com/sub\n")
+    (w.repo / "sub" / "x.go").write_text("package sub\n")
+    workspace = w.repo / where / name
+    if deleted:
+        workspace.write_text("go 1.22\n\nuse .\n")
+    w.base = _commit(w.repo, "add a nested module")
+    if deleted:
+        workspace.unlink()
+    else:
+        workspace.write_text("go 1.22\n\nuse .\n")
+    head = _commit(w.repo, f"change {where}/{name}")
+    w.run(head, ["x.go"])
+    out = tmp_path / "out"
+    delta = json.loads((out / "sub.json").read_text())
+    assert [f["path"] for f in delta["files"]] == ["sub/x.go"], w.output
+    assert delta["base"] == w.base
+    assert (out / ".json").exists() == (where == ""), w.output
+
+
 def test_a_go_window_that_cannot_be_diffed_fails_the_run(tmp_path: Path) -> None:
     """A git failure reading the module's window fails the run: read as no change, the
     module would be skipped and the worker would move its watermark past the window."""

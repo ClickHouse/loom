@@ -2709,16 +2709,21 @@ A module whose directory is not UTF-8 is none: no tier holds rows under it. The 
 moves past the changes of a module the pass did not build (failed, unreachable, held, or
 not accounted for), so each
 changed Go file of that module that holds compiler rows (in a full run, or when the window
-changed the module's own `go.mod` or `go.sum`, each file of the module that does) is marked
-stale, as a skipped document is, and answers name it in `scip_stale_files`. The mark ends
-when a delta of the module applies the file, or when a later run from the same base builds
-the module (a retry, including one whose window reverted the change). A window that changes
-a module's own `go.mod` or `go.sum` builds the module and applies every file its index
-holds, even with no Go file changed, since a dependency's version can move any of its
-edges. A changed Go file with compiler rows that its module's build leaves out of the
-module's index (a build constraint excludes it from this host's build, as one for another
-platform or behind a build tag, or the entry drops it as generated), each such file of a
-module whose own `go.mod` or `go.sum` the window changed, changed or not, and in a full
+changed the module's own `go.mod` or `go.sum`, or a `go.work` or `go.work.sum` in its
+directory or above it, each file of the module that does) is marked stale, as a skipped
+document is, and answers name it in `scip_stale_files`. The mark ends when a delta of the
+module applies the file, or when a later run from the same base builds the module (a
+retry, including one whose window reverted the change). A window that changes a module's
+own `go.mod` or `go.sum` builds the module and applies every file its index holds, even
+with no Go file changed, since a dependency's version can move any of its edges. So does
+a window that adds, changes or deletes a `go.work` or `go.work.sum`, for each module in
+its directory or below it, whether its `use` directives name the module or not: Go reads
+the first `go.work` it finds from the module's directory up, and the workspace's modules
+and `replace` directives can retarget any import. A changed Go file with compiler rows
+that its module's build leaves out of the module's index (a build constraint excludes it
+from this host's build, as one for another platform or behind a build tag, or the entry
+drops it as generated), each such file of a module whose own `go.mod` or `go.sum`, or a
+workspace file above it, the window changed, changed or not, and in a full
 run each file with compiler rows that a module the run builds does not index, is marked
 stale as a skipped document is. Its rows stay, as a producer that uploads from another
 platform or with other tags may compile it, and the mark ends when a delta applies the

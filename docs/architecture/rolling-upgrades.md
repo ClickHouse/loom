@@ -11115,12 +11115,13 @@ in ClickHouse as before.
 
 538. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
-     every such file of it when the window changed its own `go.mod` or `go.sum`
-     (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
-     `scip_commit_go`, and a later run from that base that builds the module ends the
-     mark, also for a file whose change was reverted, which no apply names, unless the
-     file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 539), one an unbuilt mark may have replaced. N-1 reads
+     every such file of it when the window changed its own `go.mod` or `go.sum`, or a
+     `go.work` or `go.work.sum` in its directory or above it (`scip_stale:go:<path>`,
+     value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
+     run from that base that builds the module ends the mark, also for a file whose change
+     was reverted, which no apply names, unless the file's fast-tier row holds bytes the
+     run's target lacks: the mark then becomes the target's revision mark (rule 539), one
+     an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -11158,14 +11159,17 @@ in ClickHouse as before.
      before the full run that clears it. N-1 neither writes nor reads the key, so a full
      run N-1 makes from the cleared watermark leaves them until N's next pass. N's
      harness builds a module whose own `go.mod` or `go.sum` a window changed and applies
-     every file its index holds; N-1's skips the module when no Go file changed, so its
-     files keep the edges of the module's last build, as they do on N-1 alone. N's pass also
-     marks a changed Go file with compiler rows that its module's build leaves out of the
-     index, any such file of a module whose own `go.mod` or `go.sum` the window changed, and
-     in a full run each Go file with rows that a module it builds does not index, as its
-     delta's skipped document (`scip_stale:go:<path>`, value the target commit), keeping the
-     rows, or retires them when the branch head no longer holds the file; it tombstones, as
-     a deletion does, the compiler rows of each Go file of a window that no module holds
+     every file its index holds, and N runs and builds so each module in the directory of a
+     `go.work` or `go.work.sum` the window changed or below it; N-1's skips the module when
+     no Go file changed, and N-1 runs no module for a workspace file, so its files keep the
+     edges of the module's last build, as they do on N-1 alone. N's pass also marks a
+     changed Go file with compiler rows that its module's build leaves out of the index,
+     any such file of a module whose own `go.mod` or `go.sum`, or a workspace file above
+     it, the window changed, and in a full run each Go file with rows that a module it
+     builds does not index, as its delta's skipped document (`scip_stale:go:<path>`,
+     value the target commit), keeping the rows, or retires them when the branch head no
+     longer holds the file; it tombstones, as a deletion does, the compiler rows of each
+     Go file of a window that no module holds
      once the window removed the `go.mod` above it (in a full run, of each such file with
      rows), and N's harness applies the files a removed module hands to the module above it,
      which N runs in full when it retries that module from a base before the window and the

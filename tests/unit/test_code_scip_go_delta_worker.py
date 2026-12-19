@@ -128,6 +128,21 @@ def test_modules_for_window_maps_paths_to_their_nearest_module() -> None:
     assert w.modules_for_window(["svc/x.GO", "lib/y.Go"], mods) == ["lib", "svc"]
 
 
+def test_a_changed_workspace_file_selects_every_module_in_its_directory_or_below() -> None:
+    """The go command looks for a `go.work` from the module's directory up, so a `go.work`
+    or `go.work.sum` a window added, changed or deleted reaches each module in its
+    directory or below it, whether its `use` directives name the module (it builds against
+    the workspace's modules and `replace` directives) or not (it is refused), with no Go
+    file of the module changed. A module above it or beside it does not read it."""
+    mods = ["", "svc", "svc/internal/tool", "lib", "tools/gen"]
+    every = [".", "lib", "svc", "svc/internal/tool", "tools/gen"]
+    assert w.modules_for_window(["go.work"], mods) == every
+    assert w.modules_for_window(["go.work.sum"], mods) == every
+    assert w.modules_for_window(["svc/go.work"], mods) == ["svc", "svc/internal/tool"]
+    assert w.modules_for_window(["tools/go.work.sum"], mods) == ["tools/gen"]
+    assert w.modules_for_window(["docs/go.work", "svc/notgo.work"], mods) == []
+
+
 def test_module_files_names_the_go_files_of_the_modules_asked_for() -> None:
     mods = ["", "svc", "svc/internal/tool", "lib"]
     paths = [
@@ -1010,7 +1025,14 @@ def _marks(state: dict[str, str]) -> dict[str, str]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("svc", ["broken", "unavailable", "held"])
-@pytest.mark.parametrize("module_file", ["", "svc/go.sum", "svc/go.mod", "svc/pkg/go.sum"], ids=str)
+@pytest.mark.parametrize(
+    "module_file",
+    [
+        *("", "svc/go.sum", "svc/go.mod", "svc/pkg/go.sum"),
+        *("go.work", "svc/go.work.sum", "lib/go.work", "svc/sub/go.work"),
+    ],
+    ids=str,
+)
 async def test_a_module_the_pass_did_not_build_keeps_its_changed_files_stale(
     monkeypatch, tmp_path: Path, svc: str, module_file: str
 ) -> None:
@@ -1018,8 +1040,10 @@ async def test_a_module_the_pass_did_not_build_keeps_its_changed_files_stale(
     of `svc` with compiler rows is marked stale with its run's base, before the watermark
     is written. `svc/new.go` has no rows (no edge to read as current), `svc/kept.go`
     did not change, `svc/sub` is its own module, and the modules that built mark nothing.
-    A change to `svc`'s own `go.mod` or `go.sum` can move any edge of it, so then every
-    file of `svc` with rows is marked; a `go.sum` Go does not read is not `svc`'s own."""
+    A change to `svc`'s own `go.mod` or `go.sum`, or to a `go.work` or `go.work.sum` in
+    its directory or above it, can move any edge of it, so then every file of `svc` with
+    rows is marked; a `go.sum` Go does not read is not `svc`'s own, and a workspace of
+    another directory or of one below `svc` is not `svc`'s."""
     state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
     if svc == "held":
         state["scip_commit_go_retry"] = json.dumps({"svc": "a" * 40})
@@ -1028,11 +1052,8 @@ async def test_a_module_the_pass_did_not_build_keeps_its_changed_files_stale(
     repo, writes = await _marking_pass(monkeypatch, tmp_path, state, svc, rows, changed)
     assert repo.consistent and all(repo.consistent)
     base = "a" * 40 if svc == "held" else "b" * 40
-    marked = (
-        ["svc/old.go", "svc/kept.go"]
-        if module_file in ("svc/go.sum", "svc/go.mod")
-        else ["svc/old.go"]
-    )
+    whole = ("svc/go.sum", "svc/go.mod", "go.work", "svc/go.work.sum")
+    marked = ["svc/old.go", "svc/kept.go"] if module_file in whole else ["svc/old.go"]
     assert _marks(state) == {f"scip_stale:go:{p}": f"unbuilt:{base}" for p in marked}
     assert writes.index("scip_stale:go:svc/old.go") < writes.index("scip_commit_go")
     assert state["scip_commit_go"] == "c" * 40
@@ -1461,6 +1482,55 @@ async def test_a_run_that_changes_a_module_s_go_mod_answers_for_every_file_of_it
     assert applies == [(c, ["svc/a.go"], [], ["svc/x_windows.go"])]
     assert state["scip_stale:go:svc/x_windows.go"] == c and "svc/x_windows.go" in rows
     assert state.get("scip_stale:go:svc/a.go", "") == ""
+    assert state["scip_commit_go"] == c
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workspace", ["go.work", "go.work.sum"])
+async def test_a_window_that_changes_only_a_go_work_builds_every_module_below_it_whole(
+    monkeypatch, tmp_path: Path, workspace: str
+) -> None:
+    """`a` replaces `example.com/dep` with `../v1`; the window adds only a root `go.work`
+    that uses `./a` and `./b` and replaces the dependency with `./v2`, or its
+    `go.work.sum`, and changes no Go file: `a/x.go`'s call into the dependency now
+    resolves in `v2`. Every module in the workspace file's directory or below it runs, and
+    each runs whole, as for a changed `go.mod`: `a`'s delta marks `a/x_windows.go`, which
+    it leaves out, at the target, and `b`, which fails, keeps each of its files with rows
+    stale with the run's base until a run from it builds `b`. `v1` and `v2`, which its
+    `use` directives leave out, run too: the go command reads the workspace for them as
+    well, below it."""
+    b, c = "b" * 40, "c" * 40
+    state = {"git_head": c, "scip_commit_go": b}
+    dirs = ["a", "b", "v1", "v2"]
+    tracked = [
+        *("a/go.mod", "a/x.go", "a/x_windows.go", "b/go.mod", "b/y.go", "b/z.go", workspace),
+        *("v1/go.mod", "v1/dep.go", "v2/go.mod", "v2/dep.go"),
+    ]
+    rows = {p for p in tracked if p.endswith(".go")}
+    outputs = {
+        "a": {"files": ["a/x.go"]},
+        "b": "broken",
+        "v1": {"files": ["v1/dep.go"]},
+        "v2": {"files": ["v2/dep.go"]},
+    }
+    _, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=dirs,
+        changed=[workspace],
+        tracked=tracked,
+        rows=rows,
+        outputs=outputs,
+    )
+    assert calls == [(b, dirs)]
+    assert (c, ["a/x.go"], [], ["a/x_windows.go"]) in applies
+    assert state["scip_stale:go:a/x_windows.go"] == c
+    assert {k: v for k, v in _marks(state).items() if v.startswith("unbuilt:")} == {
+        "scip_stale:go:b/y.go": f"unbuilt:{b}",
+        "scip_stale:go:b/z.go": f"unbuilt:{b}",
+    }
+    assert json.loads(state["scip_commit_go_retry"]) == {"b": b}
     assert state["scip_commit_go"] == c
 
 

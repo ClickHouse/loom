@@ -17,7 +17,9 @@
 #                  (per module, only the Go files the window
 #                  changed or deleted, and its own under a go.mod the window
 #                  deleted below it, or every document of a module whose own
-#                  go.mod or go.sum it changed; a module with none is skipped)
+#                  go.mod or go.sum it changed, or a go.work or go.work.sum in
+#                  the module's directory or above it; a module with none is
+#                  skipped)
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_GO, PYTHON, GOFLAGS, MODULES_FILE
 # (a NUL-separated list of module dirs to run instead of every go.mod; e.g. the ones
@@ -264,10 +266,23 @@ run_module() {
     }
     handed_on "$dir" "$prefix" "$work" || return 1
     # A changed go.mod or go.sum can move any edge of the module (a dependency's version
-    # or API) with no Go file changed, and the worker runs the module for it: the module
-    # builds and its delta holds every document.
+    # or API) with no Go file changed, and so can a go.work or go.work.sum in its
+    # directory or one above it: go reads the first go.work it finds from the module's
+    # directory up, and the workspace's modules and replace directives can retarget any
+    # import. The worker runs the module for either: the module builds and its delta
+    # holds every document.
+    local manifests=("${prefix:+$spec/}go.mod" "${prefix:+$spec/}go.sum") up=$prefix up_spec
+    while :; do
+      literal_pathspec up_spec "$up"
+      manifests+=("${up:+$up_spec/}go.work" "${up:+$up_spec/}go.work.sum")
+      [[ -n "$up" ]] || break
+      case $up in
+        */*) up=${up%/*} ;;
+        *) up="" ;;
+      esac
+    done
     git -C "$CHECKOUT" diff --quiet --end-of-options "$BASE" "$HEAD_SHA" -- \
-      "${prefix:+$spec/}go.mod" "${prefix:+$spec/}go.sum" || rc=$?
+      "${manifests[@]}" || rc=$?
     if ((rc == 1)); then
       every=1
     elif ((rc != 0)); then

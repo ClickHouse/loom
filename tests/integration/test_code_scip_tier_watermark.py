@@ -282,6 +282,64 @@ async def test_a_retry_that_skips_the_document_of_a_marked_file_keeps_it_stale(
 
 
 @pytest.mark.asyncio
+async def test_a_go_work_change_runs_the_modules_below_it_and_one_that_fails_reads_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Modules `a` and `b` built at `1`. `2` adds only a root `go.work`, whose `replace`
+    can retarget a dependency `a/x.go` calls into, and changes no Go file, so the fast tier
+    writes no Go row. The pass runs both modules whole: `b` builds, `a` fails, and
+    `a/x.go` reads stale, marked with the run's base, though the watermark moves to `2`.
+    The next pass runs `a` again from `1`, builds it, and `a/x.go` reads current."""
+    org, ns = unique_org("scip-go-work"), "code-go-work"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180))
+    await apply_delta(
+        repo, org, ns, ScipDelta(commit=C1, files=[_go_file(GO_A), _go_file(GO_B)]), tier="go"
+    )
+    await _tiers_ran(repo, org, ns, _ago(120), ["scip_commit_go"], monkeypatch, commit=C1)
+    await repo.set_state(org, ns, "git_head", C2)
+    builds = {"a": False, "b": True}
+    runs: list[tuple[str, list[str]]] = []
+
+    async def harness(co: Path, base: str, head: str, out: Path, modules: list[str], cfg: Any):
+        runs.append((base, list(modules)))
+        log = ""
+        for m in modules:
+            if not builds[m]:
+                log += f"skip {m}: scip-go failed: x\n"
+                continue
+            files = [_go_file(p).model_dump() for p in (GO_A, GO_B) if p[0] == m]
+            (out / f"{m}.json").write_text(
+                json.dumps({"delta_version": 1, "commit": head, "files": files})
+            )
+            log += f"done {m}\n"
+        return Unmasked(log.encode())
+
+    async def tracked(co: Path, modules: set[str]) -> list[str]:
+        return [p for p in ("go.work", "a/go.mod", GO_A, "b/go.mod", GO_B) if p[0] in modules]
+
+    monkeypatch.setattr(go_worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(go_worker, "git", AsyncMock())
+    monkeypatch.setattr(go_worker, "_run_harness", harness)
+    monkeypatch.setattr(go_worker, "_module_dirs", AsyncMock(return_value=["a", "b"]))
+    monkeypatch.setattr(go_worker, "_changed_paths", AsyncMock(return_value=["go.work"]))
+    monkeypatch.setattr(go_worker, "_tracked_files", tracked)
+    cfg = repo_config(org=org, namespace=ns, scip_producer="go")
+    with pytest.raises(TierDegraded):
+        await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+    assert runs == [(C1, ["a", "b"])]
+    assert await repo.get_state(org, ns, "scip_commit_go") == C2
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+    assert await repo.scip_stale_marks(org, ns, "go", value=f"unbuilt:{C1}") == {GO_A}
+    builds["a"] = True
+    assert await go_worker._run_repo(repo, cfg, go_worker.CodeScipGoDeltaResult())
+    assert runs[1:] == [(C1, ["a"])]
+    assert await repo.get_state(org, ns, "scip_commit_go_retry") == ""
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+
+
+@pytest.mark.asyncio
 async def test_the_files_written_after_a_watermark_are_all_while_it_is_unset_or_cleared(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

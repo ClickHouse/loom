@@ -86,6 +86,50 @@ def test_the_window_names_its_changed_paths_verbatim(checkout: tuple[Path, str, 
     assert sorted(modules) == ["svc/api", "svc/café", "tools/my tool"]
 
 
+def test_a_go_work_a_window_adds_or_deletes_selects_every_module_below_it(tmp_path: Path) -> None:
+    """Module `a` replaces `example.com/dep` with `../v1`. The window adds only a root
+    `go.work` that uses `./a` and `./b` and replaces the dependency with `./v2`: `a`'s
+    import of it now resolves in `v2`, and no file of a module changed. The go command
+    reads the `go.work` for each module below it, so every one runs, as they do for the
+    window that deletes it again."""
+    co = tmp_path / "ws"
+    co.mkdir()
+    _git(co, "init", "-q", "-b", "main")
+    _git(co, "config", "user.email", "t@example.invalid")
+    _git(co, "config", "user.name", "t")
+    files = {
+        "a/go.mod": "module example.com/a\n\ngo 1.22\n\nrequire example.com/dep v0.0.0\n\n"
+        "replace example.com/dep => ../v1\n",
+        "a/x.go": 'package a\n\nimport "example.com/dep"\n\nfunc X() { dep.F() }\n',
+        "b/go.mod": "module example.com/b\n\ngo 1.22\n",
+        "b/y.go": "package b\n",
+        "v1/go.mod": "module example.com/dep\n\ngo 1.22\n",
+        "v1/dep.go": "package dep\n\nfunc F() {}\n",
+        "v2/go.mod": "module example.com/dep\n\ngo 1.22\n",
+        "v2/dep.go": "package dep\n\nfunc F() {}\n",
+    }
+    for path, text in files.items():
+        (co / path).parent.mkdir(parents=True, exist_ok=True)
+        (co / path).write_text(text)
+    _git(co, "add", ".")
+    _git(co, "commit", "-q", "-m", "modules")
+    base = _git(co, "rev-parse", "HEAD")
+    (co / "go.work").write_text(
+        "go 1.22\n\nuse (\n\t./a\n\t./b\n)\n\nreplace example.com/dep => ./v2\n"
+    )
+    _git(co, "add", ".")
+    _git(co, "commit", "-q", "-m", "workspace")
+    added = _git(co, "rev-parse", "HEAD")
+    _git(co, "rm", "-q", "go.work")
+    _git(co, "commit", "-q", "-m", "no workspace")
+    deleted = _git(co, "rev-parse", "HEAD")
+    dirs = asyncio.run(w._module_dirs(co))
+    for window in ((base, added), (added, deleted)):
+        changed = asyncio.run(w._changed_paths(co, *window))
+        assert changed == ["go.work"]
+        assert w.modules_for_window(changed, dirs) == ["a", "b", "v1", "v2"]
+
+
 def test_a_base_the_checkout_lacks_is_base_unknown(checkout: tuple[Path, str, str]) -> None:
     co, _base, head = checkout
     with pytest.raises(BaseUnknown):
