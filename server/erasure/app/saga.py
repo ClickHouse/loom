@@ -684,17 +684,20 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         await erasure_pg_ledger.record(row)
     # What the census tail counts if a step fails before `verify.residue`.
     census_scope = census_scope_type(input.scope_type)
-    if input.scope_type == "session" and not run.started and SESSION_CARRIED_STEPS <= run.completed:
-        # `complete_session_carried` checkpointed this saga as every step done, under the
-        # apply's actor and with the census time it carries, and its receipt or completed
-        # row did not land: the copy holds the saga's deletes and the turns written to the
-        # session since that census, which a step would delete. A census counts those
-        # turns, so no residue a run is given reopens a step here. The checkpoint stands
-        # while it is the saga's latest row: a restore of another backup replaces it, and
-        # a run of the saga writes over it. So does a completed row under the apply's
-        # actor, a run's from it or the apply's own run's: the saga is done, and a run
-        # listed before that row writes nothing. The receipt and completed row are the
-        # apply's, as the checkpoint is, whichever row of the saga the run listed.
+    if input.scope_type == "session" and not run.started and not _IN_APPLY.get():
+        # `complete_session_carried` may have checkpointed this saga as every step done,
+        # under the apply's actor and with the census time it carries, and its receipt or
+        # completed row did not land: the copy holds the saga's deletes and the turns
+        # written to the session since that census, which a step would delete. A census
+        # counts those turns, so no residue a run is given reopens a step here. The
+        # checkpoint stands while it is the saga's latest row: a restore of another backup
+        # replaces it, and a run of the saga writes over it. So does a completed row under
+        # the apply's actor, a run's from it or the apply's own run's: the saga is done,
+        # and a run listed before that row writes nothing. The latest row is read whatever
+        # row the run resumes: the recovery worker lists without sequential consistency,
+        # so a replica behind the apply's rows lists an earlier checkpoint. The receipt and
+        # completed row are the apply's, as the checkpoint is. The apply's own run reads no
+        # such row: the copy may hold an earlier apply's, of a run the record follows.
         if (head := await erasure_ledger.carried_head(input.org, erasure_id)) is not None:
             run.carried = head
             row["actor"], row["requested_at"] = head.actor, head.requested_at
