@@ -11155,7 +11155,10 @@ in ClickHouse as before.
      row.
      `/v1/admin/ratelimit.set` on N installs no override for a longer namespace and clears
      one an N-1 server stored, and `/v1/admin/cell.ratelimit_namespace_set` on N refuses
-     the same install as `invalid_arguments`, where N-1 installs it. A token whose saved
+     the same install as `invalid_arguments`, where N-1 installs it. Where a governance
+     journal store is configured, a clear that lowers the limit is recorded first with
+     its whole key, and one whose record would pass the 16,384 bytes of a record body
+     answers 500 and leaves the override. A token whose saved
      default namespace an N-1 server stored past the bound is refused that name by N's
      gate, so N's default pick takes the caller's next candidate where N-1 picks the saved
      name. `erasure.status` of a namespace or session erasure of a longer namespace

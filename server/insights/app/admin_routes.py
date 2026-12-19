@@ -816,7 +816,9 @@ async def admin_ratelimit_set(
             }
         )
     # An install refuses a namespace name past the bound a call may send. The clear above
-    # asks no bound, so an override stored under a longer name can still be removed.
+    # asks no bound, so an override stored under a longer name can be removed. With a
+    # governance journal store a clear that lowers the limit is recorded first, under its
+    # whole key: a record past `governance_journal.BODY_MAX_BYTES` raises, the override stays.
     refuse_unsendable_namespace(ns)
     if input.capacity is None or input.rate is None:
         raise HTTPException(

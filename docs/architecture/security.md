@@ -3622,7 +3622,12 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `events.tail` for their namespace filter, `namespace.adopt` and `sso.link` for their
   namespace, `ratelimit.set` for the namespace of an override it installs (a clear asks
   no bound, so an override stored under a longer name can be removed),
-  `GET /v1/task/watch` for its org and `POST /v1/me/set-default-namespace`.
+  `GET /v1/task/watch` for its org and `POST /v1/me/set-default-namespace`. Where a
+  [governance journal](governance-journal.md) store is configured, a clear that lowers
+  the limit first writes a record that names the whole key, and a record body holds at
+  most 16,384 bytes: the clear of an override held under an ASCII name of 16,000
+  characters is made, and one whose record would be longer answers 500 and the override
+  stays.
   `cell.ratelimit_namespace_set` refuses the same install as `invalid_arguments`, before
   its started audit. `revoke_subject` answers an org that is padded or holds a `*` with a
   422 of its own first, which writes an org it cannot list as `(name not shown)`. Of the
