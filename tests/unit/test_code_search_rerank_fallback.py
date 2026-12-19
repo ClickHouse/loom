@@ -1,4 +1,4 @@
-"""`_rerank_units` reports a rerank only when the service produced one.
+"""`_rerank_units` counts a rerank only when the service produced one.
 
 The rerank service fails open by returning its input list unchanged (a
 provider error or an unparseable reply); that path must not count as
@@ -29,8 +29,8 @@ async def test_fallback_returns_fused_order_and_no_rerank_flag(monkeypatch):
 
     monkeypatch.setattr("server.memory.app.rerank.rerank", same_list)
     units = _units()
-    out, reranked = await _rerank_units("builtin:openai", "q", units)
-    assert reranked is False
+    out, ordered = await _rerank_units("builtin:openai", "q", units)
+    assert ordered == 0
     assert [u.unit_id for u in out] == ["u0", "u1", "u2"]
 
 
@@ -40,6 +40,6 @@ async def test_a_real_reorder_is_counted(monkeypatch):
         return list(reversed(candidates))
 
     monkeypatch.setattr("server.memory.app.rerank.rerank", reversed_list)
-    out, reranked = await _rerank_units("builtin:openai", "q", _units())
-    assert reranked is True
+    out, ordered = await _rerank_units("builtin:openai", "q", _units())
+    assert ordered == 3
     assert [u.unit_id for u in out] == ["u2", "u1", "u0"]

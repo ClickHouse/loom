@@ -55,14 +55,14 @@ async def _rerank_stage(
                 if picker is not None:
                     ranked, ordered, said = await _pick_units(picker, query, ranked)
                 else:
-                    ranked, reranked = await _rerank_units(
+                    ranked, ordered = await _rerank_units(
                         rerank_endpoint,
                         query,
                         ranked,
                         top=top,
                         excerpt_chars=chars,
                     )
-                    ordered, said = (min(len(ranked), top) if reranked else 0), ""
+                    said = ""
         except TimeoutError:
             if budget is not None:
                 budget.drop("rerank cut at the deadline")
@@ -153,11 +153,12 @@ async def _rerank_units(
     *,
     top: int = 50,
     excerpt_chars: int = 300,
-) -> tuple[list[CodeUnit], bool]:
+) -> tuple[list[CodeUnit], int]:
     """Re-order the top-`top` units via the shared rerank service (fail-open).
-    Returns (units, reranked): False when the call failed and the fused
-    order was kept, so the caller can count only real rerank assists."""
-    from server.memory.app.rerank import RerankCandidate, rerank
+    Returns the units and how many of the first ones the reranker ordered: 0 when the
+    call failed and the fused order was kept, so the caller counts only real rerank
+    assists, and fewer than `top` when builtin:local scored only the head its time fits."""
+    from server.memory.app.rerank import RerankCandidate, rerank_scored
 
     head, tail = units[:top], units[top:]
     by_id = {u.unit_id: u for u in head}
@@ -177,7 +178,7 @@ async def _rerank_units(
     try:
         # A search over several namespaces judges the call by each unit's (`u.namespace`).
         with endpoint_posture.carrying(u.namespace for u in head):
-            ordered = await rerank(
+            reranked = await rerank_scored(
                 endpoint=endpoint,
                 prompt_template="",
                 query=query,
@@ -189,16 +190,16 @@ async def _rerank_units(
     except Exception as e:  # noqa: BLE001 — fail-open keeps fused order
         degradations.partial("rerank", "input_order_kept", e)
         logger.warning("code.search rerank failed (%s); fused order kept", e)
-        return units, False
+        return units, 0
     # The service fails open by handing back the SAME candidate list (a provider error, or a reply
     # it could not parse — ~1.7% of calls). That is not a rerank: report it as none, so
     # `inline_rerank_used` counts only orders the model actually produced.
-    if ordered is candidates:
-        return units, False
-    reordered = [by_id[c.memory_key] for c in ordered if c.memory_key in by_id]
+    if not reranked.scored:
+        return units, 0
+    reordered = [by_id[c.memory_key] for c in reranked.order if c.memory_key in by_id]
     seen = {u.unit_id for u in reordered}
     reordered += [u for u in head if u.unit_id not in seen]
-    return reordered + tail, True
+    return reordered + tail, min(len(head), reranked.scored)
 
 
 # ---- the listwise pick -------------------------------------------------------------

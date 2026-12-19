@@ -1006,17 +1006,31 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   while it scored 30 candidates of 300 to 800 characters one at a time, as a process with
   up to six threads does; with more threads it scores them four at a time, which peaked
   about 230 MB higher on text dense in tokens. ONNX Runtime keeps that working memory.
-  Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
-  inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
+  Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one inference
+  at a time over at most the first 30 candidates, on its share of the CPUs (the CPUs
   divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
   finds both taken, whose rerank timeout passes while it waits, or whose `search.query`
   section deadline comes within 500 ms meanwhile, keeps its fused order and names `busy`
-  in `degraded`, which counts no provider failure. So does one that waited and has less
-  time left than the alias's last inference took for as much text: it starts none, which
-  would end past its deadline and hold the slot from the next search. The inference and
-  the one wait are shared by every org the process serves, with no share per org, so one
-  org's steady stream of reranked searches can leave another org's searches in that
-  process keeping their fused order as `busy`. A `code.search`
+  in `degraded`, which counts no provider failure. Once an inference of the alias has
+  finished in the process, a search scores only the run of first candidates that the rate
+  of the last one says ends within what is left of its rerank timeout when it takes the
+  slot, keeps the rest after them in fused order, and names `partly_reranked` with the
+  count in `degraded`. A search that finds the slot free scores at least its first
+  candidate, so the rate stays current; one that finds the slot taken and fits none,
+  before its wait or after it, keeps its order as `busy`, since an inference ending past
+  its deadline would hold the slot from the next search. Before its wait the rate is that
+  of the inference before the running one, so a search that would fit at the running
+  inference's speed can still keep its order; waiting on that chance, it would keep other
+  searches from the wait. The wait goes to
+  another org than the running inference's when one asks: a search of another org takes
+  it from a waiting search of the inference's org (a `search.query` section waiting for
+  its other section's inference included), and the search it displaced keeps its fused
+  order as `busy` at once. So one org's steady stream of reranked searches keeps another
+  org's waiting for one inference at most; a wait held by a third org is kept, so with
+  three orgs reranking at once one can still keep its order as `busy`. A `search.query`
+  that reads mirrored items does not name its org to the reranker: such searches of every
+  org count as one org, and one of them running while a plain search of its own org waits
+  keeps another org's search out. A `code.search`
   `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
   `partial_reason`. Text dense in tokens costs more than prose: a table rule makes each
   dash a token, and code is dense too. On one thread, as in a pod of two CPUs and two web
@@ -1024,8 +1038,10 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   docs with tables and code, 2.2 s and 3.6 s for knowledge.search's 30 of 800, and 7.4 s
   with every excerpt at the model's 512-token limit; `minilm-l12` takes twice as long, and
   four threads under a third of the time. So on one thread `minilm-l12` can pass
-  knowledge.search's 8 s rerank timeout when most excerpts are dense, and the search then
-  serves its fused order with a partial note in `degraded`. To serve it, give each web
+  knowledge.search's 8 s rerank timeout when most excerpts are dense: before an inference
+  of the alias has finished in the process, the search then serves its fused order with a
+  partial note in `degraded`, and later ones score the head the rate fits, which a search
+  denser than the last one can still overrun. To score every candidate, give each web
   process more threads (fewer web workers per pod, or more CPUs) or raise
   `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the

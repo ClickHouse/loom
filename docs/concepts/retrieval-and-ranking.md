@@ -151,7 +151,9 @@ server's CPU: it needs no key and sends no candidate text anywhere, so it is all
 behind a required inference gateway. Its aliases are `minilm-l6`, the default
 (ms-marco-MiniLM-L-6-v2), and `minilm-l12` (ms-marco-MiniLM-L-12-v2); each reads at
 most 512 tokens of the query and a candidate's excerpt together. It scores the first 30
-candidates of the pool, orders them by score (ties in fused order) and keeps the rest
+candidates of the pool, or fewer once the server has timed an inference: those the last
+one's rate says end within the rerank timeout, named as `partly_reranked` in `degraded`.
+It orders them by score (ties in fused order) and keeps the rest
 after them. A deployment serves the aliases `LOOM_LOCAL_RERANKERS` lists (`minilm-l6`
 by default; empty turns it off), where the `local-embedder` extra is installed (the
 image and Loom Lite have it). A name the server cannot run (an alias it does not serve,
@@ -164,7 +166,9 @@ the Helm chart's read-only root filesystem that takes a derived image or a writa
 directory ([local reranker](../operations/deployment.md#providers)). Searches keep their
 fused order until it lands. While a model loads, or while one search's inference runs
 and another waits for it, a search keeps its fused order at once and says so in
-`degraded`. The query an inference reads is cut to its first 2,000 characters.
+`degraded`, unless the waiting search is of the running one's org and the new one is not:
+the new one then waits in its place, and that one keeps its order. The query an inference
+reads is cut to its first 2,000 characters.
 
 Pass `rerank` when the order of the pool matters more than one more call per search. To
 measure that on your own queries, run each query with `rerank` and with `rerank="none"`
