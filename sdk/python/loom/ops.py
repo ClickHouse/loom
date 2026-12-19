@@ -29392,6 +29392,7 @@ class MemoryUpdateOutput(TypedDict, total=False):
     conflict_verdict: NotRequired[str]
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
+    idempotent_replay: NotRequired[str]
 
 
 class MemoryUpdateCandidate(TypedDict, total=False):
@@ -29440,6 +29441,7 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     conflict_verdict: NotRequired[str]
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
+    idempotent_replay: NotRequired[str]
 
 
 class MemoryUserCorrectionsAcceptInput(TypedDict, total=False):
@@ -31527,6 +31529,7 @@ class OpCapability(TypedDict, total=False):
     held_budget_ms: NotRequired[int]
     held_shape_budgets_ms: NotRequired[dict[str, int]]
     idempotent: Required[bool]
+    replays: NotRequired[Optional[bool]]
     audit: Required[bool]
     request_fields: NotRequired[list[str]]
     response_fields: NotRequired[list[str]]

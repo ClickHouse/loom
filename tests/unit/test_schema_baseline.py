@@ -345,6 +345,7 @@ def test_the_journal_files() -> None:
         "283_relation_registry.sql",
         "284_knowledge_source_cards.sql",
         "285_discussion_turn_author_kind.sql",
+        "286_memory_client_op_id.sql",
     ]
 
 

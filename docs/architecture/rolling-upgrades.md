@@ -10621,6 +10621,40 @@ in ClickHouse as before.
      unread and nothing else behind. `tests/unit/test_revalidation_core.py` (a state
      without the key starts a rotation, and an unknown key in it stays) checks N's side;
      the mixed-version gate does not check this rule.
+517. **A keyed write applies once, and a keyed call fails closed** (migration
+     `286_memory_client_op_id.sql`: `client_op_id` on `loom.memory` and
+     `loom.memory_versions`): N takes an idempotency key on every op that is not read-only
+     and not declared `replays=False`, and refuses a keyed call with a retryable 503
+     `BACKEND_UNAVAILABLE` when the stored answers or the in-progress claims cannot be
+     read. Under the ClickHouse authority a keyed `memory.update` or
+     `memory.update_by_id` stamps its revision with `client_op_id`, the scoped key and
+     the body hash, and a resend whose stored answer is missing answers that revision;
+     under Postgres the revision's commit marks the key `committed`. While both builds
+     serve:
+     - N-1 ignores the key on an op that is not idempotent, stores no answer of it, and
+       reads a store that cannot answer as a miss, so a keyed write that an N-1 replica
+       answers once may apply again on the next send. A client that needs a write to
+       apply once waits for the rollout to end.
+     - N-1 writes no `client_op_id`. A revision it writes over a keyed one carries the
+       column (rule 2), and the lookup answers the earliest version that names the key,
+       the keyed revision itself.
+     - The hash of a head that a delete's check stores for its recovery leaves
+       `client_op_id` out, as N-1's head holds no such field, so a delete checked on one
+       build is recovered on the other.
+     - Under Postgres, N-1 reads the key of `memory.update_by_id`, which it declares
+       idempotent, and answers a `committed` key in `memory.set`'s shape, with no
+       `updated` or `new_version`. So N commits an update's key with its revision only
+       once every replica runs migration 286 (`machines.fleet_at`); until then it stores
+       the answer as `done`, which both builds replay as it was sent.
+
+     A rollback leaves the column, which N-1 carries and never reads. Within a key's 24
+     hours of a rollback, a resent `memory.update_by_id` whose answer was lost after N
+     committed its key gets the `memory.set` shape from N-1 under Postgres.
+     `tests/unit/test_memory_update_replay.py`,
+     `tests/unit/test_memory_update_by_key.py` and
+     `tests/unit/test_idempotency_transport.py` check N's side, and the mixed-version
+     gate checks that a keyed `memory.update` N wrote, revised by N-1 and resent to N
+     after its stored answer is gone, answers N's revision as a committed replay.
 
 ## What checks them
 

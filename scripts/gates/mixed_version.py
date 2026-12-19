@@ -36,6 +36,9 @@ Then it writes from each build and reads from the other, and checks:
   and a base build that has no such op answers 404; `memory.history` with `since`
   and `until` lists the period's revisions on N, and a base build that does not
   read the two fields names them in `ignored_args`;
+- a keyed `memory.update` N wrote, revised by N-1 (which carries its `client_op_id` where it
+  does not know the column) and sent again to N once its stored answer is gone, answers
+  N's revision as a committed replay, and N-1 serves the text it wrote;
 - a session capture sent with `proposed` to a base build that does not know the field
   is served there: it names the field in `ignored_args`, and N lists the facts it wrote
   (skipped where N-1 knows the field); so is one sent with `expire_offered_before` alone
@@ -621,6 +624,7 @@ class Scenario:
         self.base_restore_read_at_a_time()
         self.memory_changes_across()
         self.memory_amend_across()
+        self.keyed_update_across()
         self.held_capture_across()
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
@@ -1284,6 +1288,61 @@ class Scenario:
         self.check(
             self.get("N", "facts/amended").get("value") == held,
             "N serves the amended key's current text after N-1 was asked to amend it",
+        )
+
+    def keyed_update_across(self) -> None:
+        """A keyed `memory.update` on N stamps its revision with `client_op_id`. A revision
+        N-1 writes over it carries the stamp where N-1 does not know the column (rule 2)
+        and names none where it does; either way N, sent the key again once its stored
+        answer is gone, answers its own revision as a committed replay and writes nothing,
+        and N-1 serves the text it wrote."""
+        key = {**self.ident, "memory_key": "facts/keyed-update"}
+        self.call("N", "memory.set", {**key, "value": "deploys happen on Tuesday"})
+        body = {**key, "value": "deploys happen on Thursday"}
+        sent = {"Idempotency-Key": f"mixed-version-{uuid.uuid4().hex}"}
+        first = self.new.call(self.token, "memory.update", body, sent)
+        later = self.call("N-1", "memory.update", {**key, "value": "deploys happen on Friday"})
+
+        def stamp(version: int) -> str:
+            return sql(
+                self.ch_port,
+                "SELECT client_op_id FROM loom.memory_versions WHERE org = {org:String} "
+                "AND namespace = {ns:String} AND memory_key = {k:String} "
+                "AND version = {v:UInt64} LIMIT 1",
+                {
+                    "org": self.org,
+                    "ns": key["namespace"],
+                    "k": key["memory_key"],
+                    "v": str(version),
+                },
+            )
+
+        keyed = stamp(first["new_version"])
+        self.check(bool(keyed), "N stamps the revision of a keyed memory.update")
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        knows = any(migrations.glob("*_memory_client_op_id.sql"))
+        self.check(
+            stamp(later["new_version"]) == ("" if knows else keyed),
+            "N-1's revision over a keyed one "
+            + ("names no key" if knows else "carries the stamp it does not know"),
+        )
+        sql(
+            self.ch_port,
+            "ALTER TABLE loom.idempotency DELETE WHERE org = {org:String} "
+            "AND operation = 'memory.update'",
+            {"org": self.org},
+            settings={"mutations_sync": "2"},
+        )
+        again = self.new.call(self.token, "memory.update", body, sent)
+        self.check(
+            again.get("idempotent_replay") == "committed"
+            and again.get("new_version") == first["new_version"],
+            "N answers a keyed memory.update resent after its stored answer is gone with "
+            "the revision the key wrote",
+        )
+        self.check(
+            self.get("N-1", key["memory_key"]).get("value") == "deploys happen on Friday",
+            "N-1 serves the text it wrote over the keyed revision",
         )
 
     def capture_offer_across(self) -> None:

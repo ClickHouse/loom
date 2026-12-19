@@ -15798,6 +15798,7 @@ export interface MemoryUpdateOutput {
   conflict_verdict?: string;
   conflict_peers?: number;
   duplicate_of?: string;
+  idempotent_replay?: string;
 }
 
 export interface MemoryUpdateByIdInput {
@@ -15820,6 +15821,7 @@ export interface MemoryUpdateByIdOutput {
   conflict_verdict?: string;
   conflict_peers?: number;
   duplicate_of?: string;
+  idempotent_replay?: string;
 }
 
 export interface MemoryUserCorrectionsAcceptInput {
@@ -17317,6 +17319,7 @@ export interface OpCapability {
   held_budget_ms?: number;
   held_shape_budgets_ms?: Record<string, number>;
   idempotent: boolean;
+  replays?: boolean | null;
   audit: boolean;
   request_fields?: string[];
   response_fields?: string[];

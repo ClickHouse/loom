@@ -15439,16 +15439,17 @@ type MemoryUpdateByIDInput struct {
 
 // MemoryUpdateByIDOutput is the response from memory.update_by_id.
 type MemoryUpdateByIDOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	Updated         bool               `json:"updated"`
-	NewVersion      *int64             `json:"new_version,omitempty"`
-	ContentSHA256   *string            `json:"content_sha256,omitempty"`
-	ConflictVerdict *string            `json:"conflict_verdict,omitempty"`
-	ConflictPeers   *int64             `json:"conflict_peers,omitempty"`
-	DuplicateOf     *string            `json:"duplicate_of,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Updated          bool               `json:"updated"`
+	NewVersion       *int64             `json:"new_version,omitempty"`
+	ContentSHA256    *string            `json:"content_sha256,omitempty"`
+	ConflictVerdict  *string            `json:"conflict_verdict,omitempty"`
+	ConflictPeers    *int64             `json:"conflict_peers,omitempty"`
+	DuplicateOf      *string            `json:"duplicate_of,omitempty"`
+	IdempotentReplay *string            `json:"idempotent_replay,omitempty"`
 }
 
 // MemoryUpdateCandidate is a model used by Loom operations.
@@ -15484,20 +15485,21 @@ type MemoryUpdateInput struct {
 
 // MemoryUpdateOutput is the response from memory.update.
 type MemoryUpdateOutput struct {
-	IgnoredArgs     *[]string                `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string       `json:"did_you_mean,omitempty"`
-	Mirrored        *bool                    `json:"mirrored,omitempty"`
-	Degraded        *[]string                `json:"degraded,omitempty"`
-	Updated         bool                     `json:"updated"`
-	MemoryID        *string                  `json:"memory_id,omitempty"`
-	MemoryKey       *string                  `json:"memory_key,omitempty"`
-	NewVersion      *int64                   `json:"new_version,omitempty"`
-	ContentSHA256   *string                  `json:"content_sha256,omitempty"`
-	Reason          *string                  `json:"reason,omitempty"`
-	Candidates      *[]MemoryUpdateCandidate `json:"candidates,omitempty"`
-	ConflictVerdict *string                  `json:"conflict_verdict,omitempty"`
-	ConflictPeers   *int64                   `json:"conflict_peers,omitempty"`
-	DuplicateOf     *string                  `json:"duplicate_of,omitempty"`
+	IgnoredArgs      *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                    `json:"mirrored,omitempty"`
+	Degraded         *[]string                `json:"degraded,omitempty"`
+	Updated          bool                     `json:"updated"`
+	MemoryID         *string                  `json:"memory_id,omitempty"`
+	MemoryKey        *string                  `json:"memory_key,omitempty"`
+	NewVersion       *int64                   `json:"new_version,omitempty"`
+	ContentSHA256    *string                  `json:"content_sha256,omitempty"`
+	Reason           *string                  `json:"reason,omitempty"`
+	Candidates       *[]MemoryUpdateCandidate `json:"candidates,omitempty"`
+	ConflictVerdict  *string                  `json:"conflict_verdict,omitempty"`
+	ConflictPeers    *int64                   `json:"conflict_peers,omitempty"`
+	DuplicateOf      *string                  `json:"duplicate_of,omitempty"`
+	IdempotentReplay *string                  `json:"idempotent_replay,omitempty"`
 }
 
 // MemoryUserCorrectionsAcceptInput is the request to memory.user_corrections.accept.
@@ -16829,6 +16831,7 @@ type OpCapability struct {
 	HeldBudgetMs       *int64            `json:"held_budget_ms,omitempty"`
 	HeldShapeBudgetsMs *map[string]int64 `json:"held_shape_budgets_ms,omitempty"`
 	Idempotent         bool              `json:"idempotent"`
+	Replays            Optional[bool]    `json:"replays,omitempty"`
 	Audit              bool              `json:"audit"`
 	RequestFields      *[]string         `json:"request_fields,omitempty"`
 	ResponseFields     *[]string         `json:"response_fields,omitempty"`

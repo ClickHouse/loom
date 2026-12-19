@@ -10649,6 +10649,8 @@ pub struct OpCapability {
     #[serde(default = "default_op_capability_held_shape_budgets_ms")]
     pub held_shape_budgets_ms: std::collections::HashMap<String, Integer>,
     pub idempotent: bool,
+    #[serde(default = "default_op_capability_replays")]
+    pub replays: Option<bool>,
     pub audit: bool,
     #[serde(default = "default_op_capability_request_fields")]
     pub request_fields: Vec<String>,
@@ -75698,6 +75700,8 @@ pub struct MemoryUpdateOutput {
     pub conflict_peers: Integer,
     #[serde(default = "default_memory_update_output_duplicate_of")]
     pub duplicate_of: String,
+    #[serde(default = "default_memory_update_output_idempotent_replay")]
+    pub idempotent_replay: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75930,6 +75934,8 @@ pub struct MemoryUpdateByIdOutput {
     pub conflict_peers: Integer,
     #[serde(default = "default_memory_update_by_id_output_duplicate_of")]
     pub duplicate_of: String,
+    #[serde(default = "default_memory_update_by_id_output_idempotent_replay")]
+    pub idempotent_replay: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -104258,6 +104264,9 @@ fn default_op_capability_held_budget_ms() -> Integer {
 fn default_op_capability_held_shape_budgets_ms() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_op_capability_replays() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_op_capability_request_fields() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -115723,6 +115732,9 @@ fn default_memory_update_output_conflict_peers() -> Integer {
 fn default_memory_update_output_duplicate_of() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_update_output_idempotent_replay() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_update_by_id_output_new_version() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -115736,6 +115748,9 @@ fn default_memory_update_by_id_output_conflict_peers() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_update_by_id_output_duplicate_of() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_update_by_id_output_idempotent_replay() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_user_corrections_accept_output_memory_key() -> String {

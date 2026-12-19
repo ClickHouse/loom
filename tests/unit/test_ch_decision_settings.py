@@ -34,6 +34,7 @@ from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.store import archive_imports, source_retirements
 from server.knowledge.store import sources as source_store
+from server.memory.store import MemoryRow, history
 
 OFF = {"use_query_condition_cache": 0}
 
@@ -182,6 +183,22 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
 
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _JOB = "ai_" + "0" * 24
+_HEAD = MemoryRow(
+    memory_id="22222222-2222-2222-2222-222222222222",
+    org="acme",
+    namespace="team",
+    agent="a",
+    user_id="-",
+    session_id="-",
+    memory_key="deploy_day",
+    memory_type="semantic",
+    value="Tuesday",
+    version=1,
+    expires_at=None,
+    confidence=1.0,
+    pinned=False,
+    created_at=datetime(2026, 1, 1),
+)
 
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -241,6 +258,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "source document count": lambda c: source_store.count_documents(
         "acme", "docs", "source:notes", ch=c
     ),  # type: ignore[arg-type]
+    "keyed revision replay": lambda c: history.revision_by_client_op(_HEAD, "key-1", since=0, ch=c),  # type: ignore[arg-type]
 }
 
 

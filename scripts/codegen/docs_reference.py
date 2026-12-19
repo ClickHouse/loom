@@ -132,16 +132,17 @@ def _mcp_address(op: Operation) -> str:
 
 
 NO_REPLAY_KIND = "idempotent, no replay"
+WRITE_NO_REPLAY_KIND = "write, no replay"
 
 
 def _kind(op: Operation) -> str:
     """An op's kind, the same text in the index's Kind cell and on its address line.
-    `idempotent` alone is an op whose answer the replay cache keeps
+    `idempotent` and `write` alone are ops whose answer the replay cache keeps
     (`gates.idempotency_check`)."""
     if op.read_only:
         return "read"
     if not op.idempotent:
-        return "write"
+        return "write" if op.replays else WRITE_NO_REPLAY_KIND
     return "idempotent" if op.replays else NO_REPLAY_KIND
 
 
@@ -174,8 +175,9 @@ def render_operations() -> str:
         "Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < "
         "`org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, "
         "unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), "
-        f"`{NO_REPLAY_KIND}` (safe to retry, and the server stores no answer of it) or "
-        "`write`; only an `idempotent` op answers a call repeated with one "
+        f"`{NO_REPLAY_KIND}` (safe to retry, and the server stores no answer of it), "
+        f"`write` or `{WRITE_NO_REPLAY_KIND}` (the server stores no answer of it); an "
+        "`idempotent` or `write` op answers a call repeated with one "
         "[idempotency key](http-api.md#idempotency) from its stored answer, and an op of "
         "any other kind runs again; **Listed under `all`** says whether an MCP "
         "connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with "

@@ -373,16 +373,20 @@ async def _idempotency_gate(
     """The replay decision (`gates.idempotency_check`) for the call's
     Idempotency-Key, rendered: a key reused with another body is a 409, one
     whose first request still runs a retryable 503; a stored answer replays
-    with its headers."""
+    with its headers. A store that cannot answer refuses the call as raised."""
     request_id, raw_body = call.request_id, call.raw_body
-    replay = await gates.idempotency_check(
-        op,
-        call.auth,
-        target,
-        request.headers.get("Idempotency-Key") or "",
-        payload,
-        transport="http",
-    )
+    try:
+        replay = await gates.idempotency_check(
+            op,
+            call.auth,
+            target,
+            request.headers.get("Idempotency-Key") or "",
+            payload,
+            transport="http",
+        )
+    except LoomServerError as e:
+        _emit_event(op, request_id, raw_body, 0, success=False, error_code=e.code, error=e)
+        raise
     if replay.conflict:
         # Each code a literal: the errors reference finds the codes the server answers by them.
         if replay.in_progress:
@@ -405,7 +409,7 @@ async def _idempotency_gate(
             status_code=409,
             detail={
                 "code": "IDEMPOTENT_CONFLICT",
-                "message": "Idempotency-Key reused with different body",
+                "message": idempotency.CONFLICT_MESSAGE,
             },
         )
     if replay.hit is not None:
@@ -1064,8 +1068,12 @@ def _success_headers(
     result: Any,
 ) -> None:
     """Headers a successful answer carries: the timing pair, the mentor's
-    hint when one fires for this call, and the ignored-args header."""
+    hint when one fires for this call, the ignored-args header, and the replay pair of
+    a handler that answered from what an earlier send of the key committed."""
     _stamp_timing(response, elapsed_ms, handler_ms)
+    if request_work.replayed():
+        response.headers["X-Loom-Idempotent-Replay"] = "committed"
+        response.headers["X-Idempotent-Replay"] = "true"
     _mentor_headers(op, raw_body, result, response)
     ignored = arg_header_value(op, raw_body, result)
     if ignored:

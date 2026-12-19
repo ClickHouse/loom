@@ -8156,6 +8156,51 @@ async def test_a_stored_answer_by_id_records_the_namespace_that_holds_the_row(
     assert again.json() == missing.json()
 
 
+async def test_a_committed_update_by_id_whose_answer_was_lost_is_replayed_once(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """Fails when a resend of a keyed `memory.update_by_id` whose answer was lost after its
+    revision committed writes another revision, or is not answered as a replay of the one
+    it committed: that answer records the namespace that holds the row, and the caller
+    holds the op's role there."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    written = await call("memory.set", _set(ns, "k", "a fact to update"))
+    assert written.status_code == 200, written.text
+    body = {"memory_id": written.json()["memory_id"], "value": "the fact, updated"}
+    keyed = {"Idempotency-Key": uuid.uuid4().hex}
+    first = await call("memory.update_by_id", body, **keyed)
+    assert first.status_code == 200 and first.json()["updated"], first.text
+    seq = await pg_conn.fetchval(
+        "SELECT seq FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND version = $3",
+        org,
+        ns,
+        first.json()["new_version"],
+    )
+    # The answer never reached the caller: the commit stands, the stored answer does not.
+    lost = await pg_conn.execute(
+        "UPDATE loom.idempotency SET state = 'committed', response_body = NULL, "
+        "row_namespace = NULL, lease_until = NULL, revisions = $2 "
+        "WHERE org = $1 AND operation = 'memory.update_by_id'",
+        org,
+        [[org, ns, seq]],
+    )
+    assert lost == "UPDATE 1"
+    again = await call("memory.update_by_id", body, **keyed)
+    assert again.status_code == 200, again.text
+    assert again.headers.get("X-Idempotent-Replay") == "true", again.text
+    assert again.headers.get("X-Loom-Idempotent-Replay") == "committed"
+    out = again.json()
+    assert out["idempotent_replay"] == "committed"
+    assert (out["new_version"], out["content_sha256"]) == (
+        first.json()["new_version"],
+        first.json()["content_sha256"],
+    )
+    revisions = await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, ns
+    )
+    assert revisions == 2  # the write and the one update
+
+
 async def test_a_stored_answer_records_the_namespaces_its_handler_checked(
     call: Any, pg_conn: Any, org: str
 ) -> None:

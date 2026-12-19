@@ -1585,7 +1585,7 @@ Read pasted links as a source's items, with no request to any store and nothing 
 
 Enable provider sync hints for an existing source, or disable its setup.
 
-`POST /v1/knowledge.source.push_configure` · MCP `loom_knowledge_source_push_configure` · role `admin` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.push_configure` · MCP `loom_knowledge_source_push_configure` · role `admin` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1615,7 +1615,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 
 Activate the exact pending setup.
 
-`POST /v1/knowledge.source.push_confirm` · not served over MCP · role `admin` · write · audited · experimental
+`POST /v1/knowledge.source.push_confirm` · not served over MCP · role `admin` · write, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1644,7 +1644,7 @@ Activate the exact pending setup.
 
 Read push setup as a namespace admin.
 
-`POST /v1/knowledge.source.push_status` · MCP `loom_knowledge_source_push_status` · role `admin` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.push_status` · MCP `loom_knowledge_source_push_status` · role `admin` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1849,7 +1849,7 @@ Add items to a registered document source or remove them, change a gdrive source
 
 Ask for one turn of one document source assigned to the calling worker subject.
 
-`POST /v1/knowledge.source.worker.claim` · MCP `loom_knowledge_source_worker_claim` · role `writer` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker.claim` · MCP `loom_knowledge_source_worker_claim` · role `writer` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1898,7 +1898,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 
 Upload one document of a claimed source: its text becomes the source's copy of `document_id`, an imported document every reader of the namespace can search.
 
-`POST /v1/knowledge.source.worker.put` · MCP `loom_knowledge_source_worker_put` · role `writer` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker.put` · MCP `loom_knowledge_source_worker_put` · role `writer` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2095,7 +2095,7 @@ Disconnect the caller's own worker accounts on one profile of a collection.
 
 Link the caller's own operator-provisioned worker account to an approved profile.
 
-`POST /v1/knowledge.source.worker_enroll` · MCP `loom_knowledge_source_worker_enroll` · role `viewer` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_enroll` · MCP `loom_knowledge_source_worker_enroll` · role `viewer` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2116,7 +2116,7 @@ Link the caller's own operator-provisioned worker account to an approved profile
 
 Link the caller's own enrolled worker account to a collection's team worker source.
 
-`POST /v1/knowledge.source.worker_link` · MCP `loom_knowledge_source_worker_link` · role `viewer` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_link` · MCP `loom_knowledge_source_worker_link` · role `viewer` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2134,7 +2134,7 @@ Link the caller's own enrolled worker account to a collection's team worker sour
 
 Preview a worker source on the caller's linked account; nothing is written.
 
-`POST /v1/knowledge.source.worker_preview` · MCP `loom_knowledge_source_worker_preview` · role `writer` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_preview` · MCP `loom_knowledge_source_worker_preview` · role `writer` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2189,7 +2189,7 @@ List provisioned source worker profiles and their current collection approval.
 
 Register the worker source a preview showed, with its fingerprint and evidence.
 
-`POST /v1/knowledge.source.worker_register` · MCP `loom_knowledge_source_worker_register` · role `writer` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_register` · MCP `loom_knowledge_source_worker_register` · role `writer` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

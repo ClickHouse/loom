@@ -540,7 +540,7 @@ module ClickHouse
       CODE = "HOST_REFUSED"
     end
 
-    # `IDEMPOTENT_CONFLICT`: Server code
+    # `IDEMPOTENT_CONFLICT`: HTTP 409. 409 — the idempotency key was sent before with another body: the write it keyed is already recorded.
     class IdempotentConflict < Error
       CODE = "IDEMPOTENT_CONFLICT"
     end

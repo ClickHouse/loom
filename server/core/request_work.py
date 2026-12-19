@@ -126,6 +126,10 @@ class RequestWork:
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
+    # How the call's idempotency key answered it (`idempotency.note`): `replayed` (the
+    # stored answer), `committed` (rebuilt from what an earlier send committed) or
+    # `refused` (the store did not answer); "" for none.
+    idempotent_replay: str = ""
     # Milliseconds the gates waited on what the op's budget does not price (the comment
     # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
     # (`budgets.judged_budget_ms`).
@@ -438,6 +442,13 @@ def mark_replayed() -> None:
 def replayed() -> bool:
     bag = _current.get()
     return bag is not None and bag.replayed
+
+
+def note_idempotent_replay(outcome: str) -> None:
+    """Note how the call's idempotency key answered it, for its ledger row."""
+    bag = _current.get()
+    if bag is not None:
+        bag.idempotent_replay = outcome
 
 
 def count_once(name: str) -> bool:

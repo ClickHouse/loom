@@ -3848,6 +3848,7 @@ async def test_a_high_update_is_fenced_only_when_its_commit_may_have_landed(
             high=True,
             record=_never,
             op="memory.update",
+            own=True,
         )
     assert bool(fences) is fenced
 
@@ -3888,6 +3889,7 @@ async def test_a_commit_that_may_have_landed_keeps_its_error_when_its_fence_fail
             high=True,
             record=_never,
             op="memory.update",
+            own=True,
         )
     # it may never have committed: the drop says the outcome is unknown
     assert raised.value is lost and dropped == ["fence_failed_outcome_unknown"]
@@ -3931,6 +3933,7 @@ async def test_a_high_update_cancelled_while_publishing_is_recorded_and_fenced(
             high=True,
             record=_record,
             op="memory.update",
+            own=True,
         )
     )
     await publishing.wait()
@@ -3986,6 +3989,7 @@ async def test_a_committed_revision_is_recorded_once_and_its_fence_never_its_ans
         high=high,
         record=_record,
         op="memory.update_by_id",
+        own=True,
     )
     assert answer is pending and recorded == ["recorded"]
     assert dropped == ([("memory.update_by_id", "fence_failed", "a/-/k")] if high else [])
@@ -4003,7 +4007,7 @@ async def test_an_update_over_a_moved_head_or_policy_answers_contended(
 
     monkeypatch.setattr(pg_publish, "commit", _commit)
     with pytest.raises(pg_memory.AdmissionContendedError):
-        await update._commit_revision(SimpleNamespace(), _row("k"), [], None)
+        await update._commit_revision(SimpleNamespace(), _row("k"), [], None, own=True)
 
 
 async def test_a_revision_commits_its_document_and_returns_a_pending_publication(
@@ -4019,7 +4023,7 @@ async def test_a_revision_commits_its_document_and_returns_a_pending_publication
     committed = SimpleNamespace(seqs=[1], deadline=None)
 
     async def _commit(_rows: Any, **kwargs: Any) -> Any:
-        sent.append(kwargs["documents"])
+        sent.append((kwargs["documents"], kwargs["idempotent"]))
         return committed
 
     async def _published(_committed: Any) -> None:
@@ -4027,8 +4031,11 @@ async def test_a_revision_commits_its_document_and_returns_a_pending_publication
 
     emb = [{"version": 1, "embedding": [0.1]}]
     monkeypatch.setattr(pg_publish, "commit", _commit)
-    assert await update._commit_revision(SimpleNamespace(), _row("k"), emb, None) is committed
-    assert sent == [emb]
+    assert (
+        await update._commit_revision(SimpleNamespace(), _row("k"), emb, None, own=True)
+        is committed
+    )
+    assert sent == [(emb, True)]  # the caller's revision commits its idempotency key
     monkeypatch.setattr(pg_publish, "publish", _published)
     assert await update._publish_revision(committed) is None  # type: ignore[arg-type]
 
@@ -7475,7 +7482,7 @@ async def test_an_update_whose_retirement_fails(
     row |= {"user_id": "-", "session_id": "-"}
     existing = SimpleNamespace(memory_type="semantic", sensitivity="")
     args = (existing, row, [], None, None)
-    kw = {"searchable": False, "high": False, "record": _ok, "op": "memory.update"}
+    kw = {"searchable": False, "high": False, "record": _ok, "op": "memory.update", "own": True}
     if authority == "postgres":
         pending = await update._land_revision(*args, **kw)
         assert isinstance(pending, pg_lease.PublicationPending)
