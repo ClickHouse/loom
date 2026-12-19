@@ -481,6 +481,21 @@ def test_a_checkout_whose_origin_names_no_host_owner_name_has_no_remote(tmp_path
     assert found is not None and found.remote == ""
 
 
+def test_digits_after_the_colon_of_login_at_host_are_the_owner(tmp_path: Path) -> None:
+    """Fails when the SDK reads the digits after the `:` of `login@host:path` as a port:
+    the owner/name, the reference `--repo` sends and the remote of a checkout whose
+    origin is written so are those of the repository's URL, where a port is dropped."""
+    origin = "git@git.example:1234/api.git"
+    urls = ("https://git.example/1234/api.git", "ssh://git@git.example:2222/1234/api.git")
+    for ref in (origin, *urls):
+        assert _checkout.owner_name(ref) == "1234/api", ref
+        assert _checkout.repo_reference(ref) == "git.example/1234/api", ref
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", origin)
+    found = _checkout.find(str(work))
+    assert found is not None and found.remote == "git.example/1234/api"
+
+
 def test_the_push_remote_is_the_one_git_pushes_the_branch_to(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

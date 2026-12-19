@@ -142,7 +142,8 @@ def test_an_origin_with_user_info_before_a_path_of_one_part_is_named_by_its_host
 def test_an_origin_with_a_path_of_two_parts_or_no_scheme_keeps_its_slug(tmp_path: Path) -> None:
     """Fails when the slug of an origin with an owner and a name changes with what its URL
     holds before the host, when the slug of `user@host:path` with a path of one part
-    holds its login, when the slug of a path of more than two parts is not its last two,
+    holds its login, when an owner of digits alone after the `:` of `user@host:path` is
+    read as a port, when the slug of a path of more than two parts is not its last two,
     or when a checkout with no origin reads one."""
     work = _checkout(tmp_path, "https://git.example/acme/api.git")
     for url, slug in (
@@ -153,6 +154,7 @@ def test_an_origin_with_a_path_of_two_parts_or_no_scheme_keeps_its_slug(tmp_path
         ("helper::https://ci:made-up@git.example/acme/api", "acme/api"),
         ("git@git.example:acme/api.git", "acme/api"),
         ("ci@git.example:api.git", "git.example/api"),
+        ("git@git.example:1234/api.git", "1234/api"),
         ("ci:made-up@git.example/acme/api", "acme/api"),
         ("ci@corp.example@git.example:acme/api.git", "acme/api"),
         ("https://ci:made-up@git.example/acme/platform/api.git", "platform/api"),

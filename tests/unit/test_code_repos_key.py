@@ -20,7 +20,7 @@ from server.code.api.models_repos import CodeReposInput
 from server.code.app import repo_scope
 from server.code.app import repos as repos_mod
 from server.code.app.repos import repo_slug
-from server.code.domain.index.remote import identity_parts
+from server.code.domain.index.remote import identity_parts, parse_remote
 from tests.unit import code_registry_fake
 
 _TABLE = json.loads(
@@ -128,6 +128,9 @@ DIFFERING: dict[str, tuple[str, str]] = {
     "acme:team/api:v2": ("team/api:v2", COLON),
     "https://git.example/acme:team/api:v2": ("team/api:v2", COLON),
     "git@git.example:acme/api:v2": ("acme/api:v2", COLON),
+    # In `login@host:path` digits after a `:` are a part of the path, never a port.
+    "git@[2001:db8::1]:1234/api.git": ("db8::1]:1234/api", COLON),
+    "git@git.example:acme/api:80/x": ("api:80/x", COLON),
     # After a remote-helper prefix the `:` of the scheme is read where a port stands,
     # so the port stays in the key.
     "helper::https://git.example:8443/api": ("git.example:8443/api", COLON),
@@ -188,6 +191,23 @@ def test_two_entries_on_two_ports_of_one_host_share_a_key(
     code_registry_fake.configure(monkeypatch, first, second)
     assert repos_mod._rows_for([first, second], "git.example/api") == [first, second]
     assert repo_scope.repo_trunk("acme", "git.example/api")[0] == "code-api-8443"
+
+
+def test_the_entry_of_an_owner_of_digits_is_found_by_the_name_of_its_checkout() -> None:
+    """Fails when the name the Python client gives a checkout whose origin is written
+    `login@host:path` with an owner of digits alone does not find the entry
+    `code.repo.add` stores for that remote and one configured by its owner/name, or
+    finds an entry whose `repo` is such a remote with another owner."""
+    origin = "git@git.example:1234/api.git"
+    candidate = _checkout.owner_name(origin)
+    assert candidate == "1234/api"
+    slugs = repos_mod._candidate_slugs(CodeReposInput(org="acme", repos=[candidate]))
+    assert slugs == ["1234/api"]
+    stored = SimpleNamespace(repo=parse_remote(origin).repo)
+    assert stored.repo == "git.example/1234/api"
+    configured = SimpleNamespace(repo="1234/api")
+    other = SimpleNamespace(repo="git@git.example:5678/api.git")
+    assert repos_mod._rows_for([stored, configured, other], slugs[0]) == [stored, configured]
 
 
 def test_the_key_is_the_plain_split_of_every_value_but_the_ones_listed() -> None:

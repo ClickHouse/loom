@@ -720,7 +720,11 @@ What Loom stores, matches and answers is the value read, and the repository id i
 derives from a remote is the id of that remote without its user info. A reference has a
 repository identity when its reduction (the value read, lowercased, without its scheme,
 the login of `user@host:path`, its port and `.git`, split at `/`) names a host and holds
-no `@`, `?` or `#` in any part. In a reduction of three parts or more the host part is
+no `@`, `?` or `#` in any part. A port stands after the host of a URL with a scheme and
+of a `host:port/path` written with none. In `login@host:path` the digits after the `:`
+are a part of the path, so `git@host:1234/name.git` names `host/1234/name`, as its URL
+does; a remote written `host:1234/name` with no login is read with a port, so write it
+with its login or as a URL. In a reduction of three parts or more the host part is
 read after its last `@`, since a host holds none: `first.last@corp.example@host:owner/name`
 names `host/owner/name`. A reference with an identity whose reduction has three parts
 or more names its `host/owner/name`, the first three parts, and the id derived from that

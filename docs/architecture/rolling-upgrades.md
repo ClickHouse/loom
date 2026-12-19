@@ -10530,6 +10530,56 @@ in ClickHouse as before.
      the orgs they remove. `tests/unit/test_governance_journal_record.py` and
      `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
      check this rule.
+510. **In `login@host:path` the digits after the `:` are a part of the path** (no
+     migration, no stored form): N reduces a remote or a reference written
+     `login@host:path`, with no scheme and no `:` in its login, without reading a port,
+     so `git@host:1234/name.git` names `host/1234/name` and the id of that text, as
+     `https://host/1234/name.git` does on both builds. N-1, the build before this rule,
+     reads the digits and the `/` after that `:` as a port: from a path of two parts it
+     derives no `host/owner/name` and no id, and from a longer path the
+     `host/owner/name` and the id of the path without its first part. Every other value
+     reduces alike on both builds: a URL with a scheme, a `host:port/path` with no
+     login, and a value whose text before the `@` holds a `:`. The Python SDK and the
+     coding-agent plugins reduce by N's rule from the release and the plugin version
+     that carry it. The id and the tag of a code registry entry are derived at each
+     read, and no row holds them. An entry whose remote has such a path of two parts
+     has no id on a replica of N-1, which answers a `repo:<id>` or an `X-Loom-Repo`
+     that names it as a repository that server does not index. Its documents follow
+     the id (rule 379): a pass of N writes them, a pass of N-1 retires them and the
+     next pass of N writes them again, until every replica runs N. An entry whose
+     remote has a longer path has the id of its URL on N, and its rows keyed by the id
+     N-1 derives behave as rule 388 says for an entry whose id changes. A client that
+     reduces by N's rule names a checkout of a remote with a path of two parts
+     `<digits>/<name>`, which `code.repos` on both builds matches to the entry
+     `code.repo.add` stores for that remote; an entry whose `repo` is itself such a
+     remote is keyed `host/<name>` on N-1 and `<digits>/<name>` on N. A memory that a
+     hook, `loom ingest-sessions` or `loom import-native-memory` tagged keeps its
+     tags. One captured by a client without the rule in a checkout whose remote has a
+     path of two parts carries its `project:` tag and no `repo:` tag, so a read that
+     filters by the repository tag does not find it, as for a memory captured in a
+     checkout before it had a remote, and every other read finds it. One captured from
+     a longer path carries the id N-1 derives and stays in that id's scope. A capture
+     by a client with the rule carries the id of the repository's URL. A legal hold on
+     `repository:<remote>` stores the id its build derives: N-1 refuses a remote with a
+     path of two parts and N places the hold, and a hold N-1 placed by a remote with a
+     longer path keeps the id it stored, so an operator places it again on N by the
+     remote or by `repo:<id>`. A run begun with such a remote as its `repo`, for a
+     repository the registry does not name for the caller, keeps what its begin stored:
+     for a path of two parts, no `repo_id` and the name `host/<name>` on N-1, the id and
+     `<digits>/<name>` on N. For a document whose `loom-repo:` is such a remote, a
+     record whose parse on N-1 named no repository is read as behind by N's reconcile
+     pass, which parses the document again and resolves its anchors against the id; a
+     record that holds the id N-1 derives from a longer path keeps it until the
+     document is parsed again, at another text or version, a newer parse version, or
+     other inputs or rules. No fleet gate, and no stored row is rewritten. After a
+     rollback N-1 derives its own values again: its next pass retires the documents of
+     an entry whose remote has a path of two parts and brings those of a longer one
+     back under its id, and a memory keeps the tag a plugin with the rule stamped.
+     `tests/unit/test_checkout.py`, `tests/unit/test_code_remote_spec.py`,
+     `tests/unit/test_code_repos_key.py`, `tests/unit/test_repo_ref.py` and
+     `tests/unit/test_doctor_client_registration.py` check N's side, and
+     `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

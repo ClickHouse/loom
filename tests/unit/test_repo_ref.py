@@ -106,6 +106,15 @@ def test_an_at_sign_before_the_host_keeps_the_id_and_the_name(ref: str) -> None:
     assert parse(ref) == RepoRef("f838eeb29e", "acme/api")
 
 
+def test_digits_after_the_colon_of_login_at_host_are_the_owner_a_run_stores() -> None:
+    """Fails when the digits after the `:` of `login@host:path` are read as a port: the
+    id and the name of a run begun with such a remote are those of the repository's
+    URL, and of the first three parts of a longer path."""
+    assert parse("git@git.example:1234/api.git") == RepoRef("3fa11b5fb7", "1234/api")
+    assert parse("git@git.example:1234/api.git") == parse("https://git.example/1234/api.git")
+    assert parse("git@git.example:1234/sub/api.git") == RepoRef("c23706602e", "1234/sub")
+
+
 @pytest.mark.parametrize(
     ("stored", "shown"),
     [

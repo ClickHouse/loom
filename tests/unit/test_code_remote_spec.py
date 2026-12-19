@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from server.code.domain.index.remote import parse_remote, repo_key, written_ref
+from server.code.domain.index.remote import (
+    host_owner_name,
+    parse_remote,
+    remote_parts,
+    repo_key,
+    repo_tag,
+    written_ref,
+)
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
 REMOTE = "server.code.domain.index.remote"
@@ -155,6 +162,49 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
     assert repo_key("", "https://www.gitlab.com/g/t") == "gitlab.com/g/t"
     assert repo_key("", "https://www.bitbucket.org/a/w.git") == "bitbucket.org/a/w"
     assert repo_key("", "https://bitbucket.org:8443/a/w") == "bitbucket.org/a/w"
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "git@git.example:1234/api.git",
+        "git@git.example:1234/sub/api.git",
+        "git@git.example:acme/api.git",
+        "git@git.example:/srv/git/api.git",
+    ],
+)
+def test_the_reduction_and_the_registry_key_read_login_at_host_alike(remote: str) -> None:
+    """Fails when the parts the reduction gives a `login@host:path` remote are not the
+    registry key of it: what follows the `:` is the path, an owner of digits alone
+    included, and the form has no port."""
+    assert "/".join(remote_parts(remote)) == repo_key("", remote)
+
+
+def test_each_owner_of_a_login_at_host_remote_has_its_own_tag() -> None:
+    """Fails when `login@host:path` remotes whose paths differ in their first part
+    alone, a first part of digits included, do not each name their own host/owner/name
+    and their own tag."""
+    remotes = (
+        "git@git.example:1234/sub/api.git",
+        "git@git.example:5678/sub/api.git",
+        "git@git.example:sub/api.git",
+    )
+    assert [host_owner_name(remote) for remote in remotes] == [
+        "git.example/1234/sub",
+        "git.example/5678/sub",
+        "git.example/sub/api",
+    ]
+    assert len({repo_tag(remote) for remote in remotes}) == 3
+
+
+def test_an_entry_of_a_login_at_host_remote_has_the_tag_of_its_url() -> None:
+    """Fails when the tag of the entry a `login@host:path` remote with an owner of
+    digits alone parses to, read from its remote or from its `repo`, is not the tag of
+    the repository's URL."""
+    spec = parse_remote("git@git.example:1234/api.git")
+    assert (spec.repo, spec.url) == ("git.example/1234/api", "git@git.example:1234/api.git")
+    assert repo_tag(spec.url or spec.repo) == repo_tag(spec.repo) == "repo:3fa11b5fb7"
+    assert repo_tag("https://git.example/1234/api.git") == "repo:3fa11b5fb7"
 
 
 @pytest.mark.parametrize(

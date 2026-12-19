@@ -599,6 +599,32 @@ test("a checkout whose remote holds user info is tagged, sent and shown by the r
   }
 });
 
+test("a checkout whose origin is `login@host:path` with an owner of digits is named, tagged and sent as its URL is", () => {
+  // The form has no port: the digits after the `:` are the owner.
+  const named = { id: "3fa11b5fb7", slug: "1234/api", canonical: "git.example/1234/api" };
+  assert.deepEqual(repoIdentity("https://git.example/1234/api.git"), named);
+  assert.deepEqual(repoIdentity("git@git.example:1234/api.git"), named);
+  const saved = { ...process.env };
+  process.env.LOOM_API_KEY = "";
+  delete process.env.LOOM_PROJECT_SCOPE;
+  delete process.env.LOOM_REPO_REMOTE;
+  try {
+    // On the public code host the lookup states the host, the owner and the name.
+    const root = tmpRepo("git@github.com:1234/api.git");
+    assert.deepEqual(checkoutRemotes(root, {}), [
+      { slug: "1234/api", stated: "github.com/1234/api", via: "origin", name: "1234/api", at: "github.com/1234/api" },
+    ]);
+    const id = createHash("sha256").update("github.com/1234/api").digest("hex").slice(0, 10);
+    const scope = resolveScope(root);
+    assert.deepEqual(scope.repo, { id, slug: "1234/api", canonical: "github.com/1234/api" });
+    assert.deepEqual(scope.tags, [`project:${scope.project}`, `repo:${id}`]);
+    assert.deepEqual(repoHeader(scope, "claude-code"), { "X-Loom-Repo": `repo:${id}`, "X-Loom-Client": "claude-code" });
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
 test("a checkout whose remote is over the bound is tagged, sent and shown as a checkout with no remote", () => {
   const saved = { ...process.env };
   process.env.LOOM_API_KEY = "";

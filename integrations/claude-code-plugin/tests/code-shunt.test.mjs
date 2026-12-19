@@ -285,6 +285,16 @@ test("repoSlug names a remote by its host and name when its path has one part, w
   assert.equal(repoSlug("first.last@corp.example@git.example:acme/api.git"), "acme/api");
 });
 
+test("repoSlug reads the digits after the `:` of `login@host:path` as the owner", () => {
+  // The form has no port: the owner and the name are those of the repository's URL.
+  assert.equal(repoSlug("git@git.example:1234/api.git"), "1234/api");
+  assert.equal(repoSlug("first.last@corp.example@git.example:1234/api.git"), "1234/api");
+  assert.equal(repoSlug("https://git.example/1234/api.git"), "1234/api");
+  // A URL has a port there, and so has `host:port/path` written with no login.
+  assert.equal(repoSlug("ssh://git@git.example:1234/api.git"), "git.example/api");
+  assert.equal(repoSlug("git.example:8443/api"), "git.example/api");
+});
+
 test("pathUnder and prefixes", () => {
   assert.equal(pathUnder("/r", "/r/src/a.cpp"), "src/a.cpp");
   assert.equal(pathUnder("/r", "/elsewhere/x"), null);

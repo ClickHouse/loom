@@ -120,8 +120,13 @@ const NO_PORT = /(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@/
 const REDUCED_SCHEME = new RegExp(`^[${LETTER}+]+://`, "i");
 // The login of `user@host:path`: one run with no `/` before the first `@`.
 const REDUCED_LOGIN = /^[^@/]+@/;
-// A port is a run of decimal digits of any script, as the server's `\d` is.
+// A port is a run of decimal digits of any script, as the server's `\d` is. One
+// stands after the host of a URL with a scheme and of a `host:port/path`
+// written with none.
 const REDUCED_PORT = /:(\p{Nd}+)?\//u;
+// `login@host:path` has no port number: digits after its `:` are a part of the
+// path, and only a `:` right before a `/` is dropped.
+const REDUCED_NO_PORT = /:\//;
 // `.git`, with the three letters the server's case-insensitive `i` takes, at
 // the end of the value or before a line feed that ends it: the server's `$`
 // takes a final line feed too.
@@ -203,19 +208,29 @@ export function readReference(value) {
 /** The parts of a repository reference that has a repository identity, by the
  *  server's rule (`identity_parts` in server/code/domain/index/remote.py):
  *  the value `readReference` reads, lower-cased, with the scheme, the login
- *  of `user@host:path`, the port and `.git` dropped, split at `/`. In a
- *  reduction of three parts or more the host part is read after its last
- *  `@`: a host holds no `@`, so what stands before it is a login. [] for a
- *  reference with no identity: one with an empty host, or with an `@`, a `?`
- *  or a `#` in any part, the first three or one past them. The reader cuts a
- *  user info only where it knows its end, so the text before an `@` that is
- *  left can be a part of one, and a query or a fragment is no part of a
- *  repository's name. tests/fixtures/repo_reference_rows.json holds this
- *  rule, the server's and the Python SDK's to one section of references. */
+ *  of `user@host:path`, a port and `.git` dropped, split at `/`. A port
+ *  stands after the host of a URL with a scheme and of a `host:port/path`
+ *  written with none; in `login@host:path` the digits after the `:` are a
+ *  part of the path, as git reads them. In a reduction of three parts or
+ *  more the host part is read after its last `@`: a host holds no `@`, so
+ *  what stands before it is a login. [] for a reference with no identity:
+ *  one with an empty host, or with an `@`, a `?` or a `#` in any part, the
+ *  first three or one past them. The reader cuts a user info only where it
+ *  knows its end, so the text before an `@` that is left can be a part of
+ *  one, and a query or a fragment is no part of a repository's name.
+ *  tests/fixtures/repo_reference_rows.json holds this rule, the server's and
+ *  the Python SDK's to one section of references. */
 export function identityParts(remoteUrl) {
-  let u = readReference(remoteUrl).replace(REDUCED_SCHEME, "").replace(REDUCED_LOGIN, "");
+  const read = readReference(remoteUrl);
+  const schemed = REDUCED_SCHEME.test(read);
+  let u = read.replace(REDUCED_SCHEME, "");
+  const login = u.match(REDUCED_LOGIN);
+  if (login) u = u.slice(login[0].length);
+  // `login@host:path` has no port number. A `:` before the `@` is a user info
+  // written without its scheme, where a port can follow the host.
+  const scp = !schemed && login !== null && !login[0].includes(":");
   // host:port/ and host:owner both end the host: the first `:` left is a `/`.
-  u = u.replace(REDUCED_PORT, "/").replace(":", "/");
+  u = u.replace(scp ? REDUCED_NO_PORT : REDUCED_PORT, "/").replace(":", "/");
   u = withoutTrailingSlashes(withoutTrailingSlashes(u).replace(REDUCED_SUFFIX, "")).toLowerCase();
   const parts = u.split("/").filter(Boolean);
   if (parts.length >= 3) parts[0] = parts[0].slice(parts[0].lastIndexOf("@") + 1);
