@@ -215,6 +215,17 @@ class SourceBase:
         repositories, and their private rows only where the audience reaches."""
         return self._scope("github_issues", alias=alias).sql + " AND "
 
+    def _reached_ids(self, *tables: str) -> str:
+        """A subquery of the ids among `{ids}` whose rows the namespace reads, each looked up
+        by its key among `{refs}`. A graph read derives its own ends locally: this keeps it
+        from reading the edges of a row outside the scope."""
+        scope = self._item_scope()
+        return " UNION ALL ".join(
+            f"SELECT id FROM {self.db}.{table} FINAL WHERE {scope}"
+            "source_id IN {refs:Array(String)} AND id IN {ids:Array(UUID)}"
+            for table in tables
+        )
+
     def _restricted_scope(self, table: str, *, alias: str = "") -> str:
         """A restricted-only table's clause; a standard namespace is refused first,
         and a table the audience does not reach raises `AudienceRequired`."""

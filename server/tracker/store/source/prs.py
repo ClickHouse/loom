@@ -270,9 +270,10 @@ class PrReads(SourceBase):
         """The PRs whose `fixes` edge points at issue `number`,
         with the flags that tell the trunk fix from its derivatives. One
         statement: the edge range (`rel_type` leads the sort key, our end is
-        derived) feeds a keyed-by-id read of the PR rows; a
-        PR's id is not in its sort key, so the read is a scan of two narrow
-        columns and gets the text budget, not the 300 ms point-read budget."""
+        derived, then read by key under the scope) feeds a keyed-by-id read of
+        the PR rows; a PR's id is not in its sort key, so the read is a scan of
+        two narrow columns and gets the text budget, not the 300 ms point-read
+        budget."""
         from server.tracker.domain.namespaces import doc_id, item_kinds, ref_of
 
         repos = self.repos()
@@ -281,14 +282,15 @@ class PrReads(SourceBase):
             return []
         assert self.cfg is not None
         issue_kind = item_kinds(bool(self.cfg.is_private))[0]
-        ids = sorted(doc_id(issue_kind, ref_of(repo, n)) for repo in repos)
+        refs = [ref_of(repo, n) for repo in repos]
+        ids = sorted(doc_id(issue_kind, ref) for ref in refs)
         sql = f"""
             SELECT source_id, pr_number, title, url, base_branch, minor_version, is_merged,
                    is_backport_pr, is_cherrypick_pr, closed_at
             FROM {self.db}.github_prs FINAL
             WHERE {self._item_scope()}id IN (
                 SELECT from_id FROM {self.db}.edges
-                WHERE rel_type = 'fixes' AND to_id IN {{ids:Array(UUID)}}
+                WHERE rel_type = 'fixes' AND to_id IN ({self._reached_ids("github_issues")})
             )
             ORDER BY is_merged DESC, is_backport_pr, pr_number DESC
             LIMIT 32
@@ -296,7 +298,7 @@ class PrReads(SourceBase):
         rows = await self._rows(
             "issue_fixes",
             sql,
-            {"ids": ids},
+            {"ids": ids, "refs": refs},
             cache_key=ids,
             budget_ms=self._text_budget(),
         )
@@ -326,7 +328,7 @@ class PrReads(SourceBase):
         in one statement. `issues` are (repo, number); a repo the namespace
         does not index is dropped. The edge's issue end (`to_id`) comes back
         with each PR row so the rows map to their issue: the ids are derived
-        locally, never looked up."""
+        locally, then read by key under the scope."""
         from server.tracker.domain.namespaces import doc_id, item_kinds, ref_of
 
         repos = set(self.repos())
@@ -340,23 +342,22 @@ class PrReads(SourceBase):
         if not by_id:
             return {}
         ids = sorted(by_id)
+        # the join's issue side, and the keys of the PR read
+        fixes = (
+            f"SELECT from_id, to_id FROM {self.db}.edges WHERE rel_type = 'fixes'"
+            f" AND to_id IN ({self._reached_ids('github_issues')})"
+        )
         sql = f"""
             SELECT toString(e.to_id) AS issue_id, p.pr_number AS pr_number, p.title AS title,
                    p.state AS state, p.base_branch AS base_branch,
                    p.minor_version AS minor_version, p.is_merged AS is_merged,
                    p.is_backport_pr AS is_backport_pr, p.closed_at AS merged_at
-            FROM (
-                SELECT from_id, to_id FROM {self.db}.edges
-                WHERE rel_type = 'fixes' AND to_id IN {{ids:Array(UUID)}}
-            ) AS e
+            FROM ({fixes}) AS e
             INNER JOIN (
                 SELECT id, pr_number, title, state, base_branch, minor_version, is_merged,
                        is_backport_pr, closed_at
                 FROM {self.db}.github_prs FINAL
-                WHERE {self._item_scope()}id IN (
-                    SELECT from_id FROM {self.db}.edges
-                    WHERE rel_type = 'fixes' AND to_id IN {{ids:Array(UUID)}}
-                )
+                WHERE {self._item_scope()}id IN (SELECT from_id FROM ({fixes}))
             ) AS p ON p.id = e.from_id
             ORDER BY p.is_merged DESC, p.is_backport_pr, p.pr_number DESC
             LIMIT 256
@@ -364,7 +365,7 @@ class PrReads(SourceBase):
         rows = await self._rows(
             "issues_fixes",
             sql,
-            {"ids": ids},
+            {"ids": ids, "refs": sorted(ref_of(repo, n) for repo, n in by_id.values())},
             cache_key=ids,
             budget_ms=self._text_budget(),
         )

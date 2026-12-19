@@ -272,8 +272,9 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
     ]
     assert edges[0]["src_kind"] == "github_pr" and edges[0]["dst_kind"] == "github_issue"
     assert len(calls) == 2 and "rel_type IN {rels:Array(String)}" in calls[0]
-    assert "from_id IN {ids:Array(UUID)} OR to_id IN {ids:Array(UUID)}" in calls[0]
-    assert "FROM qa_intelligence.github_issues" not in calls[0]  # no lookup of our own end
+    # our own ends are derived, then read by key under the scope before their edges
+    assert "FROM qa_intelligence.github_issues FINAL WHERE is_private = 0" in calls[0]
+    assert "source_id IN {refs:Array(String)} AND id IN {ids:Array(UUID)}" in calls[0]
     # the other ends resolve in the tables their types name, with the privacy predicate
     assert (
         "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} "

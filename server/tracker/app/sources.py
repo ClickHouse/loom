@@ -16,7 +16,7 @@ import dataclasses
 import logging
 import re
 import time
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
@@ -1144,14 +1144,7 @@ async def handle_tracker_source_set_audience(
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
     report = await _report_within(name, src.database, deadline)
     check = await audience_check(
-        name,
-        src.database,
-        report,
-        ns,
-        spec.get("repos") or (),
-        input.audience,
-        admin=True,
-        deadline=deadline,
+        name, src.database, report, ns, input.audience, admin=True, deadline=deadline
     )
     if not input.dry_run:
         kept = {k: v for k, v in spec.items() if k != "audience"}
@@ -1200,71 +1193,18 @@ async def audience_check(
     database: str,
     report: Any,
     namespace: str,
-    repos: Sequence[str],
     audience: Audience | None,
     *,
     admin: bool,
     deadline: float,
-    stored: bool = True,
 ) -> AudienceCheck:
     """Whether a restricted namespace of source `name` serves under `audience`, and what
     each restricted table the source provides is admitted by. It fails only without an
     audience; declared containers no row carries are a count, and their names for an
-    `admin` of the namespace. A read that fails or runs past `deadline` leaves a note, as
-    does a source not `stored` yet (an add's dry run): there is no credential to read the
-    containers with."""
-    if audience is None:
-        return AudienceCheck(
-            namespace=namespace, declared=False, ok=False, problem=_NO_AUDIENCE.format(ns=namespace)
-        )
-    out = AudienceCheck(
-        namespace=namespace,
-        declared=True,
-        ok=True,
-        containers=len(audience.containers),
-        values=len(audience.values),
-    )
-    if report is None:
-        out.notes.append("containers unchecked: the source did not answer")
-        return out
-    cfg = TrackerNamespace(
-        org="",
-        namespace=namespace,
-        repos=tuple(repos),
-        restricted=True,
-        source=name,
-        audience_declared=True,
-        aud_containers=tuple(audience.containers),
-        aud_values=tuple(audience.values),
-    )
-    for table in sorted(t for t in RESTRICTED_ONLY if report.provides(t)):
-        column = report.has_column(table, "audience")
-        out.tables[table] = scope_sql(cfg, table, audience_column=column).basis
-        if audience.values and not column:
-            out.notes.append(f"values match nothing in {table}: it has no audience column")
-    if not stored:
-        out.notes.append("containers unchecked: the source is not added yet")
-        return out
-    try:
-        present = await asyncio.wait_for(
-            source_health.containers_present(
-                name,
-                database,
-                report,
-                audience.containers,
-                max_execution_s=_remaining(deadline),
-            ),
-            _remaining(deadline),
-        )
-    except Exception as e:  # noqa: BLE001 — the check reports what it could not read
-        out.notes.append(f"containers unchecked: {type(e).__name__}")
-        return out
-    if report.provides("slack_incidents") and restricted_repo("incident"):
-        present.add(restricted_repo("incident"))  # it admits the incident lifecycle table
-    unmatched = sorted(set(audience.containers) - present)
-    out.unmatched_count = len(unmatched)
-    out.unmatched_containers = unmatched if admin else []
-    return out
+    `admin` of the namespace. A read that fails or runs past `deadline` leaves a note."""
+    containers = audience.containers if audience is not None else []
+    present = await _containers_found(name, database, report, containers, deadline=deadline)
+    return _audience_verdict(name, report, namespace, audience, admin=admin, present=present)
 
 
 async def audience_checks(
@@ -1278,28 +1218,99 @@ async def audience_checks(
     stored: bool = True,
 ) -> list[AudienceCheck]:
     """`audience_check` for every restricted namespace of `entries` that reads source
-    `name`, side by side; `admin` names those whose unmatched containers are listed."""
+    `name`, with one read of the containers they declare; `admin` names those whose
+    unmatched containers are listed. A source not `stored` yet (an add's dry run) has no
+    credential to read the containers with: they are left unchecked."""
     restricted = sorted(
         (e for e in entries if e.source == name and e.restricted), key=lambda e: e.namespace
     )
-    return list(
-        await asyncio.gather(
-            *(
-                audience_check(
-                    name,
-                    database,
-                    report,
-                    e.namespace,
-                    e.repos,
-                    e.audience,
-                    admin=e.namespace in admin,
-                    deadline=deadline,
-                    stored=stored,
-                )
-                for e in restricted
-            )
-        )
+    containers = sorted({c for e in restricted if e.audience for c in e.audience.containers})
+    present = await _containers_found(
+        name, database, report, containers, deadline=deadline, stored=stored
     )
+    return [
+        _audience_verdict(
+            name, report, e.namespace, e.audience, admin=e.namespace in admin, present=present
+        )
+        for e in restricted
+    ]
+
+
+async def _containers_found(
+    name: str,
+    database: str,
+    report: Any,
+    containers: list[str],
+    *,
+    deadline: float,
+    stored: bool = True,
+) -> set[str] | str:
+    """Which of `containers` the source's rows carry, or the note that says why they were
+    not read."""
+    if report is None:
+        return "containers unchecked: the source did not answer"
+    if not stored:
+        return "containers unchecked: the source is not added yet"
+    if not containers:
+        return set()
+    try:
+        present = await asyncio.wait_for(
+            source_health.containers_present(
+                name, database, report, containers, max_execution_s=_remaining(deadline)
+            ),
+            _remaining(deadline),
+        )
+    except Exception as e:  # noqa: BLE001 — the check reports what it could not read
+        return f"containers unchecked: {type(e).__name__}"
+    if report.provides("slack_incidents") and restricted_repo("incident"):
+        present.add(restricted_repo("incident"))  # it admits the incident lifecycle table
+    return present
+
+
+def _audience_verdict(
+    name: str,
+    report: Any,
+    namespace: str,
+    audience: Audience | None,
+    *,
+    admin: bool,
+    present: set[str] | str,
+) -> AudienceCheck:
+    """One namespace's check, from the source's report and the containers its rows carry
+    (`present`, or the note that says why they were not read)."""
+    if audience is None:
+        return AudienceCheck(
+            namespace=namespace, declared=False, ok=False, problem=_NO_AUDIENCE.format(ns=namespace)
+        )
+    out = AudienceCheck(
+        namespace=namespace,
+        declared=True,
+        ok=True,
+        containers=len(audience.containers),
+        values=len(audience.values),
+    )
+    if report is not None:
+        cfg = TrackerNamespace(
+            org="",
+            namespace=namespace,
+            restricted=True,
+            source=name,
+            audience_declared=True,
+            aud_containers=tuple(audience.containers),
+            aud_values=tuple(audience.values),
+        )
+        for table in sorted(t for t in RESTRICTED_ONLY if report.provides(t)):
+            column = report.has_column(table, "audience")
+            out.tables[table] = scope_sql(cfg, table, audience_column=column).basis
+            if audience.values and not column:
+                out.notes.append(f"values match nothing in {table}: it has no audience column")
+    if isinstance(present, str):
+        out.notes.append(present)
+        return out
+    unmatched = sorted(set(audience.containers) - present)
+    out.unmatched_count = len(unmatched)
+    out.unmatched_containers = unmatched if admin else []
+    return out
 
 
 async def _administered(org: str, namespaces: Iterable[str]) -> set[str]:

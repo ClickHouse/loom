@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.tracker.domain.contract import ContractReport
-from server.tracker.domain.scope import AUDIENCE_MAX, CONTAINER_TABLES, ITEM_TABLES
+from server.tracker.domain.scope import CONTAINER_TABLES, ITEM_TABLES
 from server.tracker.store.source import qa_intel
 
 
@@ -38,15 +38,11 @@ async def containers_present(
     *,
     max_execution_s: float,
 ) -> set[str]:
-    """Which of `containers` hold a private item row or a restricted row in the
-    source: one statement over every table that can hold one, in the source's own
-    spelling (`report.rewrite`). Raises what the client raises."""
-    if not containers:
-        return set()
-    sql = report.rewrite(
-        f"SELECT c FROM ({' UNION DISTINCT '.join(_legs(report, database))}) LIMIT {AUDIENCE_MAX}",
-        database,
-    )
+    """Which of `containers` (not empty) hold a private item row or a restricted row in
+    the source: one statement over every table that can hold one, in the source's own
+    spelling (`report.rewrite`), at most one row per container. Raises what the client
+    raises."""
+    sql = report.rewrite(" UNION DISTINCT ".join(_legs(report, database)), database)
     rows: list[dict[str, Any]] = await qa_intel.query_rows(
         sql,
         {"containers": list(containers)},

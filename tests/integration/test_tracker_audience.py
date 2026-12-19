@@ -1,10 +1,10 @@
 """Restricted tracker namespaces with disjoint audiences read disjoint rows of one live
-tracker database, a namespace without an audience reads nothing, an edge to a row out of
-reach changes nothing an answer says, and a declared audience applies on the next read."""
+tracker database, a namespace without an audience reads nothing, an edge to or from a row
+out of reach changes nothing an answer says, and a declared audience applies on the next
+read."""
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import time
 from typing import Any
@@ -30,6 +30,15 @@ def _source(db: TrackerContractDb, ns: str) -> Any:
     from server.tracker.store.source import TrackerSource
 
     return TrackerSource(db.org, ns)
+
+
+def _declare(monkeypatch: pytest.MonkeyPatch, ns: str, audience: dict[str, Any]) -> None:
+    """`ns` declares `audience` in the sources JSON from the next read on."""
+    from server.settings import settings
+
+    raw = json.loads(settings.tracker_sources_json)
+    raw["namespaces"][ns]["audience"] = audience
+    monkeypatch.setattr(settings, "tracker_sources_json", json.dumps(raw))
 
 
 async def _ids(db: TrackerContractDb, ns: str) -> set[str]:
@@ -97,7 +106,7 @@ async def test_a_namespace_without_an_audience_serves_nothing_and_fails_its_chec
 
 
 async def test_an_edge_to_a_row_out_of_reach_changes_nothing_the_item_says(
-    tracker_contract_db, ch_client
+    tracker_contract_db, ch_client, monkeypatch
 ) -> None:
     from server.tracker.api.models import TrackerItemInput
     from server.tracker.app import handlers
@@ -111,9 +120,12 @@ async def test_an_edge_to_a_row_out_of_reach_changes_nothing_the_item_says(
         )
         return out.model_dump(mode="json")
 
-    # the edge is there: an audience that reaches the case resolves it as a cause
-    reached = await _source(db, db.billing).edges_from(db.org, db.billing, ["acme/widgets#2"])
+    # the edge is there: an audience that reaches both of its ends reads it
+    _declare(monkeypatch, db.none, {"containers": ["acme/widgets", CASES]})
+    reached = await _source(db, db.none).edges_from(db.org, db.none, ["acme/widgets#2"])
     assert [(e["rel_type"], e["dst_ref"]) for e in reached] == [("caused_by", f"{CASES}#5")]
+    # one that reaches the case but not the issue reads no edge of the issue
+    assert await _source(db, db.billing).edges_from(db.org, db.billing, ["acme/widgets#2"]) == []
     with_edge = await item(db.widgets, 2)
     (fact,) = [i["tracker"] for i in with_edge["items"]]
     assert "caused_by" not in fact
@@ -133,7 +145,6 @@ async def test_an_edge_to_a_row_out_of_reach_changes_nothing_the_item_says(
 async def test_each_audience_reads_its_own_context_and_no_other(
     tracker_contract_db, monkeypatch
 ) -> None:
-    from server.settings import settings
     from server.tracker.domain.errors import AudienceRequired
 
     db = tracker_contract_db
@@ -149,9 +160,7 @@ async def test_each_audience_reads_its_own_context_and_no_other(
     assert await widgets.escalation_context(db.org, db.widgets, number=5) == {}
     # containers only, without the incident repository: the lifecycle table is refused,
     # so an incident the audience does not reach is not provided, never an empty one
-    raw = json.loads(settings.tracker_sources_json)
-    raw["namespaces"][db.billing]["audience"] = {"containers": ["acme/billing", CASES]}
-    monkeypatch.setattr(settings, "tracker_sources_json", json.dumps(raw))
+    _declare(monkeypatch, db.billing, {"containers": ["acme/billing", CASES]})
     with pytest.raises(AudienceRequired) as refused:
         await _source(db, db.billing).incident_context(db.org, db.billing, number=7)
     assert refused.value.lacking == ["audience:slack_incidents"]
@@ -174,6 +183,24 @@ async def test_an_item_of_another_audience_reads_as_a_missing_one(tracker_contra
     assert {k: v for k, v in theirs.items() if k != "unknown"} == {
         k: v for k, v in nobodys.items() if k != "unknown"
     }
+
+
+async def test_the_links_of_an_issue_out_of_reach_read_as_those_of_a_missing_one(
+    tracker_contract_db, monkeypatch
+) -> None:
+    from server.tracker.app.handlers import links_record
+
+    db = tracker_contract_db
+
+    async def record(number: int) -> dict[str, Any]:
+        src = _source(db, db.billing)
+        return await links_record(src, db.org, db.billing, issue=number, pr=0)
+
+    # the audience reaches the private issue: the public PR that fixes it is linked
+    assert await record(22) == {"status": "served", "numbers": [31]}
+    # values only: the private issue is out of reach, and so are its links
+    _declare(monkeypatch, db.billing, {"values": ["billing"]})
+    assert await record(22) == await record(999) == {"status": "empty", "numbers": []}
 
 
 async def _registered(db: TrackerContractDb) -> str:
@@ -250,7 +277,11 @@ async def test_tracker_source_set_audience_out_of_reach_answers_as_missing(
     db = tracker_contract_db
     name = await _registered(db)
     ns = f"{db.widgets}-r"
-    stored = dataclasses.replace(registry_sources.find(db.org, name)).namespaces
+
+    def stored() -> str:
+        return json.dumps(registry_sources.find(db.org, name).namespaces, sort_keys=True)
+
+    before = stored()
 
     async def refusal(source: str) -> LoomServerError:
         with pytest.raises(LoomServerError) as e:
@@ -285,7 +316,7 @@ async def test_tracker_source_set_audience_out_of_reach_answers_as_missing(
         )
         assert isinstance(await refusal(name), AuthInsufficientError)
         await registry_sources.refresh_db_sources(force=True)
-        assert registry_sources.find(db.org, name).namespaces == stored
+        assert stored() == before
     finally:
         set_current_auth(None)
         await registry_sources.deactivate_source(db.org, name)

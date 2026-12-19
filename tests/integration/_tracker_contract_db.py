@@ -10,8 +10,9 @@ through a read-only user by four tracker namespaces of one source:
 
 Each repository has a public and a private issue; `core_incidents` holds an incident in
 `acme/incidents`, `support_cases` (with an `audience` column) a case in `acme/cases`, the
-instances table (with one too) an instance of the `billing` audience, and a `caused_by`
-edge runs from the private widgets issue to the billing case."""
+instances table (with one too) an instance of the `billing` audience. A `caused_by` edge
+runs from the private widgets issue to the billing case, and a `fixes` edge from the
+public billing PR to the private billing issue."""
 
 from __future__ import annotations
 
@@ -50,9 +51,9 @@ class TrackerContractDb:
     none: str
     public: str
 
-    def namespaces(self, **audiences: Any) -> dict[str, dict[str, Any]]:
-        """The four namespaces' entries; `audiences` replaces one's audience by its key."""
-        out: dict[str, dict[str, Any]] = {
+    def namespaces(self) -> dict[str, dict[str, Any]]:
+        """The four namespaces' entries."""
+        return {
             self.widgets: {
                 "repos": ["acme/widgets"],
                 "restricted": True,
@@ -66,9 +67,6 @@ class TrackerContractDb:
             self.none: {"repos": ["acme/widgets", "acme/billing"], "restricted": True},
             self.public: {"repos": ["acme/widgets"]},
         }
-        for key, audience in audiences.items():
-            out[getattr(self, key)]["audience"] = audience
-        return out
 
 
 def doc_id(kind: str, source_id: str) -> uuid.UUID:
@@ -136,6 +134,37 @@ def _fill(ch_client: Any, database: str) -> None:
         ],
     )
     ch_client.insert(
+        f"{database}.github_prs",
+        [
+            [
+                doc_id("github_pr", "acme/billing#31"),
+                "acme/billing#31",
+                31,
+                31,
+                "https://example.com/pulls/31",
+                "Fix the billing canary",
+                0,
+                1,
+                now,
+                now,
+                now,
+            ]
+        ],
+        column_names=[
+            "id",
+            "source_id",
+            "number",
+            "pr_number",
+            "url",
+            "title",
+            "is_private",
+            "is_merged",
+            "created_at",
+            "updated_at",
+            "closed_at",
+        ],
+    )
+    ch_client.insert(
         f"{database}.core_incidents",
         [
             [
@@ -186,7 +215,15 @@ def _fill(ch_client: Any, database: str) -> None:
                 doc_id("github_issue_private", "acme/widgets#2"),
                 doc_id("support_case", f"{CASES}#5"),
                 now,
-            ]
+            ],
+            [
+                "fixes",
+                "github_pr",
+                "github_issue_private",
+                doc_id("github_pr", "acme/billing#31"),
+                doc_id("github_issue_private", "acme/billing#22"),
+                now,
+            ],
         ],
         column_names=["rel_type", "from_type", "to_type", "from_id", "to_id", "created_at"],
     )

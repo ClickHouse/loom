@@ -165,8 +165,8 @@ class ItemReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """The graph around `refs` (`repo#number`): edges asserted FROM them
         (`direction = out`) and TO them (`direction = in`), the other end
-        resolved to its `repo#number`. An end the credential cannot see is
-        dropped with its edge."""
+        resolved to its `repo#number`. A ref outside the namespace's scope has
+        no edges, and an end outside it is dropped with its edge."""
         wanted = sorted({str(r) for r in refs if r})[:64]
         if not wanted:
             return []
@@ -175,12 +175,13 @@ class ItemReads(SourceBase):
         assert self.cfg is not None
         ours = ids_of(wanted, bool(self.cfg.is_private))
         ids = sorted(ours)
-        # our ends are derived, not looked up: one keyed read of
+        # our ends are derived, then read by key under the scope: one read of
         # the edges table on both sides, then the other ends resolved
+        reached = self._reached_ids("github_issues", "github_prs")
         sql = f"""
             SELECT rel_type, from_type, to_type, from_id, to_id, created_at
             FROM {self.db}.edges
-            WHERE (from_id IN {{ids:Array(UUID)}} OR to_id IN {{ids:Array(UUID)}}){rel_pred}
+            WHERE (from_id IN ({reached}) OR to_id IN ({reached})){rel_pred}
             LIMIT 2000
         """
         # `edges` is keyed (rel_type, from_id, to_id) but a read by our ids is a
@@ -192,7 +193,7 @@ class ItemReads(SourceBase):
         raw = await self._rows(
             "edges",
             sql,
-            {"ids": ids, "rels": rels},
+            {"ids": ids, "refs": wanted, "rels": rels},
             cache_key=[ids, rels],
             budget_ms=budget_ms or self._text_budget(),
         )
@@ -260,15 +261,16 @@ class ItemReads(SourceBase):
         priv = self._item_scope()
         assert self.cfg is not None
         ids = sorted(ids_of(refs, bool(self.cfg.is_private)))
-        # `me` is derived, not looked up; `reproduces` edges do
-        # not exist upstream (verified live) and cost nothing to keep
+        reached = self._reached_ids("github_issues", "github_prs")
+        # `me` is derived, then read by key under the scope; `reproduces` edges
+        # do not exist upstream (verified live) and cost nothing to keep
         sql = f"""
             WITH linked AS (
                 SELECT rel_type, if(from_id IN {{ids:Array(UUID)}}, 'out', 'in') AS direction,
                        if(from_id IN {{ids:Array(UUID)}}, to_id, from_id) AS other_id
                 FROM {self.db}.edges
                 WHERE rel_type IN ('duplicate_of', 'related_to', 'reproduces')
-                  AND (from_id IN {{ids:Array(UUID)}} OR to_id IN {{ids:Array(UUID)}})
+                  AND (from_id IN ({reached}) OR to_id IN ({reached}))
             )
             SELECT l.rel_type AS rel_type, l.direction AS direction, i.source_id AS source_id,
                    i.url AS url, i.title AS title, i.severity_level AS severity_level,
@@ -284,7 +286,10 @@ class ItemReads(SourceBase):
         """
         lim = max(1, min(int(limit), 50))
         rows = await self._rows(
-            "duplicates", sql, {"ids": ids, "limit": lim}, cache_key=["dups", refs, lim]
+            "duplicates",
+            sql,
+            {"ids": ids, "refs": refs, "limit": lim},
+            cache_key=["dups", refs, lim],
         )
         return [
             {

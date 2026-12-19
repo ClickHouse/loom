@@ -149,6 +149,35 @@ async def test_a_restricted_namespace_without_an_audience_sends_nothing(
     assert "tracker.source" not in str(error) and "Edit audience" in str(error)
 
 
+@pytest.mark.parametrize(
+    "reader", ["duplicates_of", "edges_from", "fix_prs_of_issue", "fix_prs_of_issues"]
+)
+async def test_a_graph_read_looks_up_its_own_ends_under_the_scope(monkeypatch, reader) -> None:
+    """A graph read derives the ids of the items it starts from, and reads them by key
+    under the scope before their edges: a row out of reach has none."""
+    statements, _ = await capture(monkeypatch, PRIV, reader, restricted=RESTRICTED)
+    (s,) = [s for s in statements if ".edges" in s.sql]
+    assert "source_id IN {refs:Array(String)} AND id IN {ids:Array(UUID)}" in s.sql
+    assert s.params["refs"] == [f"{REPO}#7"]
+    assert s.params["scope_containers"] == sorted([CONTAINER, INCIDENTS])
+
+
+async def test_a_refusal_names_where_a_person_declares_the_audience_never_an_op(
+    monkeypatch,
+) -> None:
+    # values only, and no audience column for them to match: no restricted table is reached
+    reports.reset_for_tests()
+    refusals = []
+    for reader, call in CALLS:
+        _, error = await capture(monkeypatch, VALUES, reader, restricted=RESTRICTED, call=call)
+        if isinstance(error, AudienceRequired):
+            refusals.append((reader, str(error)))
+    assert len(refusals) >= 9
+    for reader, text in refusals:
+        assert VALUES in text, reader
+        assert "set_audience" not in text and "tracker.source" not in text, reader
+
+
 async def test_a_restricted_leg_the_audience_does_not_reach_is_not_read(monkeypatch) -> None:
     # values only, and no audience column for them to match: no restricted table is reached
     reports.reset_for_tests()

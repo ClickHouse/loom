@@ -1914,11 +1914,11 @@ def test_a_viewer_adds_no_repository(control_plane_url, seed, tokens) -> None:
 
 
 def test_a_viewer_writes_no_tracker_source(control_plane_url, seed, tokens) -> None:
-    """The tracker source writes name no namespace, so the token's own role decides.
-    Tenant B's viewer and a principal of another org get the gate's 403 for each of
-    them. A writer of the org passes the gate and is answered by the handler, which
-    refuses a deployment that takes no registrations, an org that is not the tracker
-    org, or a source nobody registered, none of them as a missing role."""
+    """The tracker source writes are not authorized on a namespace, so the token's own
+    role decides. Tenant B's viewer and a principal of another org get the gate's 403
+    for each of them. A writer of the org passes the gate and is answered by the
+    handler, which refuses a deployment that takes no registrations, an org that is not
+    the tracker org, or a source nobody registered, none of them as a missing role."""
     source = {"org": seed.org, "name": "no-such-source"}
     writes = {
         "tracker.source.add": {
@@ -1930,6 +1930,7 @@ def test_a_viewer_writes_no_tracker_source(control_plane_url, seed, tokens) -> N
             "namespaces": [{"namespace": "tracker-none"}],
         },
         "tracker.source.set_mapping": {**source, "mapping": None},
+        "tracker.source.set_audience": {**source, "namespace": "tracker-none", "audience": None},
         "tracker.source.rotate": {**source, "user": "reader", "password": "not-a-credential"},
         "tracker.source.remove": {**source, "confirm": "no-such-source"},
     }

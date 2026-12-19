@@ -78,12 +78,12 @@ def _namespaces_of(raw: Any, *, org: str, name: str) -> dict[str, dict[str, Any]
             "repos": [str(r) for r in (spec.get("repos") or []) if str(r).strip()],
             "restricted": bool(spec.get("restricted", False)),
             "join_policy": str(spec.get("join_policy") or ""),
-            **_audience_of(spec.get("audience"), org=org, name=name, ns=str(ns)),
+            **_stored_audience(spec.get("audience"), org=org, name=name, ns=str(ns)),
         }
     return out
 
 
-def _audience_of(raw: Any, *, org: str, name: str, ns: str) -> dict[str, Any]:
+def _stored_audience(raw: Any, *, org: str, name: str, ns: str) -> dict[str, Any]:
     """`{"audience": ...}` for a stored audience that validates, else `{}`: a restricted
     namespace without one serves nothing. A dropped one is warned once per process, by its
     type, never its values: every sources refresh parses it again."""

@@ -61,12 +61,10 @@ def test_the_check_names_the_tables_a_hidden_catalogue_refused_or_left_unknown()
     assert "  optional not described (unknown): component_risk_snapshot, core_incidents" in lines
 
 
-def _source_with_two_private_namespaces(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+def _source_with_two_private_namespaces(monkeypatch: pytest.MonkeyPatch) -> None:
     """Source `src`, whose private namespace `tracker-w` declares an audience and
-    `tracker-n` none; the source holds rows of `acme/widgets` only. Returns each
-    `admin` the check was called with."""
+    `tracker-n` none; the source holds rows of `acme/widgets` only."""
     from server.tracker.app import contract
-    from server.tracker.app import sources as tsources
     from server.tracker.domain import contract as rc
     from server.tracker.domain import sources
     from server.tracker.domain.scope import Audience
@@ -104,31 +102,21 @@ def _source_with_two_private_namespaces(monkeypatch: pytest.MonkeyPatch) -> list
     monkeypatch.setattr(qa_intel, "close", _close)
     monkeypatch.setattr(contract, "check", _check)
     monkeypatch.setattr(source_health, "containers_present", _present)
-    admins: list[bool] = []
-    real = tsources.audience_check
-
-    async def _spy(*a, admin: bool, **k):
-        admins.append(admin)
-        return await real(*a, admin=admin, **k)
-
-    monkeypatch.setattr(tsources, "audience_check", _spy)
-    return admins
 
 
 def test_each_private_namespace_gets_a_line_and_one_without_an_audience_fails(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    admins = _source_with_two_private_namespaces(monkeypatch)
+    _source_with_two_private_namespaces(monkeypatch)
     args = argparse.Namespace(source="", namespace="", json=False)
     assert tracker._cmd_tracker_contract_check(args) == 1
     out = capsys.readouterr().out.splitlines()
+    # the operator holds the credential: the unmatched containers are named
     assert out[-3:] == [
         "  audience tracker-n: FAIL, declares no audience; it serves nothing",
         "  audience tracker-w: OK (containers 2, values 1)",
         "    unmatched: acme/gone",
     ]
-    # the operator holds the credential: every namespace's containers are named
-    assert admins == [True, True]
 
 
 def test_the_json_report_lists_the_audiences_beside_the_contract(

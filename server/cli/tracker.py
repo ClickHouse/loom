@@ -310,7 +310,8 @@ def register_tracker_contract_check(sub: Any) -> None:
         "tracker-contract-check",
         help="Read-only: does each tracker source's schema meet the record contract "
         "(docs/features/tracker/record-contract.md)? Names missing tables / columns, "
-        "optional tables present, feature columns. Exit 0 when every checked source meets it.",
+        "optional tables present, feature columns. Exit 0 when every checked source meets it "
+        "and every restricted namespace declares an audience.",
     )
     p.add_argument("--source", default="", help="check one source by name")
     p.add_argument("--namespace", default="", help="check the source of one tracker namespace")

@@ -69786,7 +69786,7 @@
     },
     {
      "dest": "tracker-contract-check",
-     "help": "Read-only: does each tracker source's schema meet the record contract (docs/features/tracker/record-contract.md)? Names missing tables / columns, optional tables present, feature columns. Exit 0 when every checked source meets it.",
+     "help": "Read-only: does each tracker source's schema meet the record contract (docs/features/tracker/record-contract.md)? Names missing tables / columns, optional tables present, feature columns. Exit 0 when every checked source meets it and every restricted namespace declares an audience.",
      "metavar": "tracker-contract-check"
     },
     {

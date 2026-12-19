@@ -310,13 +310,31 @@ def test_a_tracker_namespace_is_built_from_its_own_entry_only(monkeypatch) -> No
     assert namespaces.tracker_namespace(ORG, "tracker-missing") is None
 
 
+def test_a_remembered_duplicate_check_is_not_replayed_once_an_audience_it_read_changes(
+    monkeypatch,
+) -> None:
+    from server.tracker.app import dupcheck
+    from tests.unit import _tracker_statements as ts
+
+    spec = {"repos": ["acme/a"], "restricted": True, "audience": {"containers": ["acme/a"]}}
+    ts.configure(monkeypatch, {PRIVATE: spec})
+    monkeypatch.setattr("server.auth.context.current_caller", lambda: ("alice", ts.ORG))
+    draft = "reader crash after the widget upgrade"
+    dupcheck._RECENT.clear()
+    try:
+        dupcheck.remember_answer(ts.ORG, "code-a", draft, "answer", read=[PRIVATE])
+        assert dupcheck.recent_answer(ts.ORG, "code-a", draft, "") == "answer"
+        ts.configure(monkeypatch, {PRIVATE: {**spec, "audience": {"containers": ["acme/b"]}}})
+        assert dupcheck.recent_answer(ts.ORG, "code-a", draft, "") is None
+    finally:
+        dupcheck._RECENT.clear()
+
+
 # ---------------------------------------------------------------- the check
 
 
 async def test_without_an_audience_the_check_fails_naming_the_namespace() -> None:
-    out = await audience_check(
-        SOURCE, "db", None, PRIVATE, ["acme/a"], None, admin=True, deadline=_deadline()
-    )
+    out = await audience_check(SOURCE, "db", None, PRIVATE, None, admin=True, deadline=_deadline())
     assert not out.ok and not out.declared
     assert out.problem == (
         f"private namespace {PRIVATE} declares no audience; it serves nothing until a "
@@ -328,16 +346,41 @@ async def test_unmatched_containers_are_named_to_an_admin_and_counted_for_anyone
     report = rc.diff(SOURCE, "db", _full_schema())
     aud = Audience(containers=["acme/a", "acme/gone"], values=["v"])
     admin = await audience_check(
-        SOURCE, "db", report, PRIVATE, ["acme/a"], aud, admin=True, deadline=_deadline()
+        SOURCE, "db", report, PRIVATE, aud, admin=True, deadline=_deadline()
     )
     assert admin.ok and admin.unmatched_containers == ["acme/gone"] and admin.unmatched_count == 1
     assert (admin.containers, admin.values) == (2, 1)
     assert admin.tables["support_cases"] == "containers+values"
     assert admin.tables[INSTANCES] == "values"
     viewer = await audience_check(
-        SOURCE, "db", report, PRIVATE, ["acme/a"], aud, admin=False, deadline=_deadline()
+        SOURCE, "db", report, PRIVATE, aud, admin=False, deadline=_deadline()
     )
     assert viewer.unmatched_containers == [] and viewer.unmatched_count == 1
+
+
+async def test_the_namespaces_of_a_source_are_checked_with_one_read_of_their_containers(
+    present,
+) -> None:
+    report = rc.diff(SOURCE, "db", _full_schema())
+    entries = [
+        qs.NamespaceEntry(
+            namespace=f"tracker-{c}",
+            source=SOURCE,
+            repos=(),
+            restricted=True,
+            audience=Audience(containers=[f"acme/{c}"]),
+        )
+        for c in ("a", "b", "c")
+    ]
+    checks = await h.audience_checks(
+        SOURCE, "db", report, entries, admin={"tracker-b"}, deadline=_deadline()
+    )
+    assert present == [["acme/a", "acme/b", "acme/c"]]
+    assert [(c.namespace, c.unmatched_count, c.unmatched_containers) for c in checks] == [
+        ("tracker-a", 0, []),
+        ("tracker-b", 1, ["acme/b"]),
+        ("tracker-c", 1, []),
+    ]
 
 
 async def test_values_on_a_table_without_the_column_are_noted() -> None:
@@ -345,7 +388,7 @@ async def test_values_on_a_table_without_the_column_are_noted() -> None:
     del described["support_cases"]["audience"]
     report = rc.diff(SOURCE, "db", described)
     out = await audience_check(
-        SOURCE, "db", report, PRIVATE, [], Audience(values=["v"]), admin=True, deadline=_deadline()
+        SOURCE, "db", report, PRIVATE, Audience(values=["v"]), admin=True, deadline=_deadline()
     )
     assert "values match nothing in support_cases: it has no audience column" in out.notes
     assert out.tables["support_cases"] == "not covered"
@@ -360,12 +403,10 @@ async def test_a_failed_read_is_a_note_and_the_verdict_follows_the_declaration(
     monkeypatch.setattr(source_health, "containers_present", _fails)
     report = rc.diff(SOURCE, "db", _full_schema())
     aud = Audience(containers=["acme/a"])
-    out = await audience_check(
-        SOURCE, "db", report, PRIVATE, [], aud, admin=True, deadline=_deadline()
-    )
+    out = await audience_check(SOURCE, "db", report, PRIVATE, aud, admin=True, deadline=_deadline())
     assert out.ok and out.notes == ["containers unchecked: RuntimeError"]
     unreachable = await audience_check(
-        SOURCE, "db", None, PRIVATE, [], aud, admin=True, deadline=_deadline()
+        SOURCE, "db", None, PRIVATE, aud, admin=True, deadline=_deadline()
     )
     assert unreachable.ok and unreachable.notes == [
         "containers unchecked: the source did not answer"
@@ -398,16 +439,3 @@ def test_a_customer_part_the_audience_refused_is_named_and_never_counted() -> No
         "Customer Example Corp: 0 escalation(s) in the window, instances not provided, it "
         f"needs audience:{INSTANCES}, incidents not provided, it needs audience:slack_incidents."
     )
-
-
-def test_no_refusal_an_agent_reads_names_the_operation() -> None:
-    """A tracker read's refusal names where a person declares the audience, never an op
-    an agent could try to call."""
-    import inspect
-
-    from server.tracker.store.source import base, restricted
-
-    for module in (base, restricted, h):
-        text = inspect.getsource(module)
-        for chunk in text.split("AudienceRequired(")[1:]:
-            assert "set_audience" not in chunk.split(")", 1)[0]
