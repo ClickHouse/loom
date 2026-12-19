@@ -20,6 +20,7 @@ from pydantic import (
     PrivateAttr,
     SerializerFunctionWrapHandler,
     StrictBool,
+    StrictInt,
     ValidatorFunctionWrapHandler,
     WrapValidator,
     field_validator,
@@ -28,7 +29,7 @@ from pydantic import (
 )
 from typing_extensions import TypedDict
 
-from server.core.read_envelope import Coverage, CoverageView
+from server.core.read_envelope import Applied, Coverage, CoverageView
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.domain.use_guidance import UseGuidance
 
@@ -93,6 +94,9 @@ class SearchInput(BaseModel):
     # Search the asker's connected sources without storing their results; off by default.
     # Not run with tags, `since`, `until`, `reviewed_only` or a page.
     live: StrictBool = False
+    # Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`,
+    # clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped.
+    live_deadline_ms: StrictInt | None = Field(default=None, ge=1, le=600_000)
     # Keep only memory rows that a person other than their writer attested at their current
     # content. Only the memory section answers; `knowledge`, `profile` and `conversations`
     # answer `{"results": [], "skipped": "reviewed_only"}`, and the tracker section and live
@@ -152,7 +156,7 @@ class LiveSearchResults(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     live: Literal[True] = True
-    results: list[LiveSearchHit] = Field(default_factory=list, max_length=10)
+    results: list[LiveSearchHit] = Field(default_factory=list)
 
 
 def _preserve_section_order(value: Any, handler: ValidatorFunctionWrapHandler) -> dict[str, Any]:
@@ -197,6 +201,8 @@ class SearchOutput(BaseModel):
         for key in ("tracker", "live"):
             if data.get(key) is None:
                 data.pop(key, None)
+        if not data.get("applied"):
+            data.pop("applied", None)
         return data
 
     # What the answer covers: each section's leg (searched, partly searched past a
@@ -214,6 +220,9 @@ class SearchOutput(BaseModel):
     tracker: dict[str, Any] | None = None
     # Ephemeral connected-source hits; absent unless the optional live leg answered.
     live: LiveSearchResults | None = None
+    # Request options served differently from how they were asked, such as a
+    # `live_deadline_ms` past its ceiling; absent when every option was served as sent.
+    applied: list[Applied] = Field(default_factory=list)
     # The `memory.search` result plus the scoped repository's decisions, rendered as a
     # reader block, without the hits the calibration flagged below its threshold
     # (unless every hit is flagged).

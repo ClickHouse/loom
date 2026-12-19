@@ -55,8 +55,9 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
 
     selected = set(SNAPSHOT_COLUMNS)
     assert ATTESTATION <= selected, sorted(ATTESTATION - selected)
-    # capture provenance is never restored: it holds only for a write this deployment verified
-    capture = {"capture_origin", "capture_sha256"}
+    # capture provenance is never restored: it holds only for a write this deployment
+    # verified; neither is the idempotency key of the write that made a version
+    capture = {"capture_origin", "capture_sha256", "client_op_id"}
     assert selected == set(MEMORY_PERSISTED_COLS) - {"org", "namespace", "memory_id"} - capture
     # a snapshot reads live rows only, so the payload has no tombstoned_at
     payload_fields = set(_SnapshotMemoryRow.model_fields) | {"tombstoned_at"}

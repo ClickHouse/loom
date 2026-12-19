@@ -125,10 +125,15 @@ _embed_reuse: Any = None
 _embed_calls_saved: Any = None
 _listing_tokens: Any = None
 _knowledge_windows: Any = None
+_live_legs: Any = None
+_live_leg_duration: Any = None
+_live_breaker_transitions: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
 _LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
+# The buckets of `loom.live.leg_duration`, from 50 ms to the longest live deadline.
+_LIVE_LEG_BOUNDS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 600.0)
 
 _initialized = False
 
@@ -203,6 +208,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_org_identity_instruments(meter)
         _init_task_instruments(meter)
         _init_read_batch_instruments(meter)
+        _init_live_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -863,6 +869,32 @@ def _init_egress_instruments(meter: Any) -> None:
     )
 
 
+def _init_live_instruments(meter: Any) -> None:
+    """The live broker's instruments. `kind` is the engine (or a re-read leg's source
+    kind), `state` the leg's or breaker's state, `reason` the leg's from a closed set:
+    never a registration, a source name or an org. A leg or transition under private
+    work, such as a connected source's search, is not counted (`public_only`)."""
+    global _live_legs, _live_leg_duration, _live_breaker_transitions
+    _live_legs = meter.create_counter(
+        name="loom.live.legs",
+        description="Live legs the broker ran, by kind, final state and reason",
+        unit="1",
+    )
+    _live_leg_duration = meter.create_histogram(
+        name="loom.live.leg_duration",
+        description="Seconds from a live run's start to each leg's end, by kind and state",
+        unit="s",
+        explicit_bucket_boundaries_advisory=_LIVE_LEG_BOUNDS,
+    )
+    # A registration that keeps failing opens its breaker again after each cooldown, so a
+    # rising count of `open` names an upstream that stays down.
+    _live_breaker_transitions = meter.create_counter(
+        name="loom.live.breaker_transitions",
+        description="Live breaker transitions in a process, by kind and the state entered",
+        unit="1",
+    )
+
+
 def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
     global _assistant_refusals
@@ -1471,6 +1503,30 @@ def record_worker_pass(name: str, *, success: bool, duration_ms: float) -> None:
             )
         if _worker_pass_duration is not None:
             _worker_pass_duration.record(float(duration_ms), attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_leg(*, kind: str, state: str, reason: str, seconds: float) -> None:
+    """One live leg's end: `loom.live.legs` and `loom.live.leg_duration`. `reason` is
+    already bounded. Never raises."""
+    try:
+        if _live_legs is not None:
+            _live_legs.add(1, attributes={"kind": kind, "state": state, "reason": reason})
+        if _live_leg_duration is not None:
+            _live_leg_duration.record(seconds, attributes={"kind": kind, "state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_breaker_transition(*, kind: str, state: str) -> None:
+    """One tick of `loom.live.breaker_transitions`. Never raises."""
+    if _live_breaker_transitions is None:
+        return
+    try:
+        _live_breaker_transitions.add(1, attributes={"kind": kind, "state": state})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

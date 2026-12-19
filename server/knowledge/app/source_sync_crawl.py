@@ -59,7 +59,7 @@ async def observe(
             token,
             source.items,
             source.config.get("include", []),
-            fields=gdrive.LISTED_WITH_PERMISSIONS + ",owners(me,emailAddress)",
+            fields=gdrive.CRAWL_LISTED,
             out_of_time=run.budget.exhausted,
             limit=maximum_files,
         )

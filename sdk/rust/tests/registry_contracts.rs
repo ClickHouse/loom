@@ -2663,6 +2663,11 @@ fn memory_update() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.update:duplicate_of"
     );
+    assert_eq!(
+        encoded["idempotent_replay"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.update:idempotent_replay"
+    );
 }
 #[test]
 fn memory_update_by_id() {
@@ -2698,6 +2703,11 @@ fn memory_update_by_id() {
         encoded["duplicate_of"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.update_by_id:duplicate_of"
+    );
+    assert_eq!(
+        encoded["idempotent_replay"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.update_by_id:idempotent_replay"
     );
 }
 #[test]
@@ -5832,6 +5842,16 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:repo"
     );
     assert_eq!(
+        encoded["kind_options"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:kind_options"
+    );
+    assert_eq!(
+        encoded["author_tag_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:author_tag_types"
+    );
+    assert_eq!(
         encoded["worker"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:worker"
@@ -5982,6 +6002,11 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:card"
     );
+    assert_eq!(
+        encoded["archive_imports"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.inspect:archive_imports"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -6031,6 +6056,16 @@ fn knowledge_source_add() {
         encoded["repo"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.add:repo"
+    );
+    assert_eq!(
+        encoded["kind_options"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:kind_options"
+    );
+    assert_eq!(
+        encoded["author_tag_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:author_tag_types"
     );
     assert_eq!(
         encoded["channels"],
@@ -6103,6 +6138,16 @@ fn knowledge_source_update() {
         encoded["repo"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.update:repo"
+    );
+    assert_eq!(
+        encoded["kind_options"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:kind_options"
+    );
+    assert_eq!(
+        encoded["author_tag_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:author_tag_types"
     );
     assert_eq!(encoded["probe"], serde_json::from_str::<serde_json::Value>("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\"}").unwrap(), "knowledge.source.update:probe");
     assert_eq!(
@@ -6457,6 +6502,25 @@ fn knowledge_source_set_rules() {
         encoded["removed"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.set_rules:removed"
+    );
+}
+#[test]
+fn knowledge_source_import_archive() {
+    let value: clickhouse_loom::KnowledgeSourceImportArchiveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceImportArchiveOutput = serde_json::from_str(
+        "{\"name\":\"sample\",\"job\":{\"job_id\":\"sample\",\"state\":\"sample\"}}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["starts_after"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.import_archive:starts_after"
     );
 }
 #[test]
@@ -12864,6 +12928,11 @@ fn search_query() {
         encoded["live"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "search.query:live"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "search.query:applied"
     );
     assert_eq!(
         encoded["memory"],

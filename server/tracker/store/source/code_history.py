@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from server.settings import settings
+from server.tracker.domain.contract import REL_CAUSED_BY, REL_REVERTS
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.conventions import code_path_sql, code_prefixes_for
 from server.tracker.store.source.rows import ch_datetime, split_source, str_list, upstream_dt
@@ -40,6 +41,18 @@ def _scan_scope(dirs: bool, scope_pats: bool, code_prefixes: list[str] | None = 
 
 # the titles the pattern leg never admits
 _SCAN_META_TITLE_RE = r"(?i)changelog|version_date|\bcontributors\b|\bbump\b"
+
+
+def _edge_target(db: str, param: str, spellings: list[str], from_ids: str) -> str:
+    """Whether the row is the to-end of an edge spelt one of `spellings` (bound as
+    `param`) from a row of `from_ids`, a subquery; false when the registry spells
+    none of the relation."""
+    if not spellings:
+        return "0"
+    return (
+        f"id IN (SELECT to_id FROM {db}.edges WHERE rel_type IN {{{param}:Array(String)}}"
+        f" AND from_id IN ({from_ids}))"
+    )
 
 
 class CodeHistoryReads(SourceBase):
@@ -484,12 +497,15 @@ class CodeHistoryReads(SourceBase):
             return []
         span = max(1, min(int(months), 36))
         lim = max(100, min(int(limit), 50000))
+        reverts = await self._spellings(REL_REVERTS)
+        caused_by = await self._spellings(REL_CAUSED_BY)
+        revert_edge = _edge_target(self.db, "reverts", reverts, self._readable_ids("github_prs"))
+        caused_edge = _edge_target(
+            self.db, "caused_by", caused_by, self._readable_ids("github_issues")
+        )
         sql = f"""
             SELECT pr_number, author, additions, changed_files_count, closed_at, is_reverted,
-                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'reverts'
-                          AND from_id IN ({self._readable_ids("github_prs")})) AS revert_edge,
-                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'caused_by'
-                          AND from_id IN ({self._readable_ids("github_issues")})) AS caused_edge
+                   {revert_edge} AS revert_edge, {caused_edge} AS caused_edge
             FROM {self.db}.github_prs FINAL
             WHERE {self._item_scope()}is_merged = 1 AND {ORIGINAL_PR_PRED}
               AND closed_at >= now() - INTERVAL {{months:UInt32}} MONTH
@@ -499,8 +515,8 @@ class CodeHistoryReads(SourceBase):
         rows = await self._rows(
             "pr_outcomes",
             sql,
-            {"months": span, "limit": lim},
-            cache_key=[span, repos, lim],
+            {"months": span, "limit": lim, "reverts": reverts, "caused_by": caused_by},
+            cache_key=[span, repos, lim, reverts, caused_by],
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
             ttl_s=3600.0,
         )

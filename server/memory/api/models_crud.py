@@ -1480,6 +1480,10 @@ class MemoryUpdateByIdOutput(BaseModel):
     # Set when the new value restates or near-duplicates another row: that
     # row's memory_id (mirrors MemorySetOutput.duplicate_of).
     duplicate_of: str = ""
+    # "committed" when a call resent with its idempotency key answers the revision an
+    # earlier send wrote, whose answer was lost: nothing is written again, and the
+    # conflict fields are not recomputed. "" otherwise.
+    idempotent_replay: str = ""
 
 
 class MemoryApplyEverywhereInput(BaseModel):
@@ -1635,6 +1639,8 @@ class MemoryUpdateOutput(BaseModel):
     conflict_peers: int = 0
     # memory_id of the row the new value restates, when the check found one.
     duplicate_of: str = ""
+    # See MemoryUpdateByIdOutput.
+    idempotent_replay: str = ""
 
 
 class MemoryAmendInput(BaseModel):

@@ -85,18 +85,22 @@ async def test_drive_search_quotes_query_and_refuses_a_hit_moved_out_of_its_filt
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         monkeypatch.setattr(live, "get_client", lambda: client)
-        hits = await live.search(
+        page = await live.search(
             source, access, "a' or trashed = true", top_k=3, deadline=access.deadline
         )
-        assert hits == [
-            live.LiveProviderHit(
-                "file12345678",
-                "Plan",
-                "https://docs.google.com/document/d/file12345678/edit",
-                "gdrive",
-            )
-        ]
-        assert not await live.revalidate(source, access, hits[0], deadline=access.deadline)
+        # The file outside the folder is not served, and is counted as unplaceable.
+        assert page == live.ProviderPage(
+            [
+                live.LiveProviderHit(
+                    "file12345678",
+                    "Plan",
+                    "https://docs.google.com/document/d/file12345678/edit",
+                    "gdrive",
+                )
+            ],
+            unplaceable=1,
+        )
+        assert not await live.revalidate(source, access, page.hits[0], deadline=access.deadline)
     assert len(calls) == 2
 
 
@@ -181,7 +185,10 @@ async def test_notion_search_filters_native_pages_and_rechecks_database_membersh
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         monkeypatch.setattr(live, "get_client", lambda: client)
-        hits = await live.search(source, access, "title", top_k=2, deadline=access.deadline)
+        found = await live.search(source, access, "title", top_k=2, deadline=access.deadline)
+        # The second row is in scope, and its unsafe link drops it without a count.
+        assert found.unplaceable == 0
+        hits = found.hits
         assert len(hits) == 1 and hits[0].id == _PAGE and hits[0].title == "Private title"
         assert not await live.revalidate(source, access, hits[0], deadline=access.deadline)
     assert len(calls) == 2

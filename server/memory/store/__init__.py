@@ -91,6 +91,7 @@ from server.memory.store.history import (
     fetch_version_rows,
     find_history_target,
     list_history,
+    revision_by_client_op,
     rollback_change_rows,
     status_before,
 )
@@ -375,6 +376,7 @@ __all__ = [
     "list_by_namespace",
     "memory_id_where",
     "list_history",
+    "revision_by_client_op",
     "overlay_usage_totals_many",
     "usage_totals_by_id",
     "live_embedding_rows_for_key",

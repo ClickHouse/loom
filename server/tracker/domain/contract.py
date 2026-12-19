@@ -750,16 +750,24 @@ def default_expr(family: str) -> str:
 
 # --- the contract as a person reads it ---------------------------
 
-# The `edges.rel_type` values the contract page names, an open list; a backport
-# edge runs from the backport PR to the PR it repeats.
-REL_BACKPORTS = "backports"
-REL_TYPES: tuple[str, ...] = (
-    "fixes",
-    "related_to",
-    "duplicate_of",
-    "caused_by",
-    REL_BACKPORTS,
-    "reverts",
+# The relations the contract page names for `edges.rel_type`: relation registry names. A
+# view may write any spelling the namespace's registry maps to one of them (an alias), and
+# the readers answer the name (`relation_names`); a spelling the registry does not map is
+# not served.
+REL_FIXES = "fixes"
+REL_REFERENCES = "references"
+REL_DUPLICATE_OF = "duplicate_of"
+REL_CAUSED_BY = "caused_by"
+# from the backport PR to the PR it repeats
+REL_BACKPORT_OF = "backport_of"
+REL_REVERTS = "reverts"
+CONTRACT_RELATIONS: tuple[str, ...] = (
+    REL_FIXES,
+    REL_REFERENCES,
+    REL_DUPLICATE_OF,
+    REL_CAUSED_BY,
+    REL_BACKPORT_OF,
+    REL_REVERTS,
 )
 
 # What a column holds, in the words of docs/features/tracker/record-contract.md — shown
@@ -801,7 +809,7 @@ COLUMN_NOTES: dict[str, str] = {
     "to_id": "the item an edge ends at — derived the same way",
     "from_type": "github_issue / github_pr / core_incident / support_case (+ _private)",
     "to_type": "as from_type",
-    "rel_type": " / ".join(REL_TYPES) + " …",
+    "rel_type": " / ".join(CONTRACT_RELATIONS) + ", or an alias the namespace registers",
 }
 TABLE_NOTES: dict[str, str] = {
     "github_issues": "one row per issue",

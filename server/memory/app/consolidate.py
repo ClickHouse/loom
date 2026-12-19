@@ -293,9 +293,11 @@ def _consolidation_canonical_row(
         # Expiry post-action: a merged row takes the default.
         "on_expire": "",
         "expire_reason": "",
-        # A merged row is derived content: no integration captured it.
+        # A merged row is derived content: no integration captured it, and no
+        # idempotency key wrote it.
         "capture_origin": "",
         "capture_sha256": "",
+        "client_op_id": "",
     }
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]
     if missing:  # pragma: no cover — schema drift guard

@@ -305,4 +305,35 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "never more than 200,000."
         ),
     ),
+    DefaultChange(
+        version="1.5.0",
+        name="knowledge_live_search_max_sources",
+        old=3,
+        new=16,
+        why=(
+            "Live legs now run in parallel, each under the broker's per-leg deadline, so "
+            "searching more connected sources no longer adds their times together, up to "
+            "the org's in-flight share of live legs in each process (at least 4 at once)."
+        ),
+    ),
+    DefaultChange(
+        version="1.5.0",
+        name="knowledge_live_search_max_hits",
+        old=10,
+        new=100,
+        why=(
+            "Parallel legs under the broker's per-leg deadline return more hits in the same "
+            "time; a request still asks fewer with top_k."
+        ),
+    ),
+    DefaultChange(
+        version="1.5.0",
+        name="knowledge_live_search_response_max_bytes",
+        old=262144,
+        new=1048576,
+        why=(
+            "Parallel legs under the broker's per-leg deadline read up to 1 MiB from each "
+            "provider response, room for the larger hit count."
+        ),
+    ),
 )

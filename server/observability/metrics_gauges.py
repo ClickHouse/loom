@@ -540,6 +540,27 @@ def _register_process_gauges(meter: Any) -> None:
         unit="1",
     )
 
+    # Idempotency key outcomes by op (server/core/idempotency.py), cumulative.
+    def _replays_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.idempotency import outcomes
+
+        return [
+            Observation(n, attributes={"loom.operation": op, "result": result})
+            for (op, result), n in outcomes().items()
+        ]
+
+    meter.create_observable_gauge(
+        name="loom.idempotent.replays_total",
+        callbacks=[_replays_cb],
+        description="Calls sent with an idempotency key, by op and result: replayed (the "
+        "stored answer served), committed (an answer rebuilt from what an earlier send "
+        "committed), conflict, in_progress, refused (the store did not answer) or "
+        "store_failed (an answer not kept, so a resend runs again); cumulative",
+        unit="1",
+    )
+
     def _unlanded_cb(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 

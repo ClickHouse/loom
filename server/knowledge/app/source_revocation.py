@@ -24,6 +24,7 @@ from typing import Any, Final
 from server.auth import machines
 from server.core import ch
 from server.core.ch import sequential_reads
+from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import document_removals
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
@@ -61,7 +62,7 @@ def note_turn(
     if refused_code not in REVOKED_CODES:
         return domain.revoked_clock_cleared(detail)
     since = str(detail.get("revoked_since") or "")
-    if slack_domain.aware(since) is None:
+    if parse_iso_aware(since) is None:
         since = slack_domain.iso_second(now)
     return {"revoked_since": since}
 
@@ -69,7 +70,7 @@ def note_turn(
 def status_of(keys: Mapping[str, Any], now: datetime) -> str:
     """`credential_revoked` once the clock in `keys` has run `REVOKED_AFTER`, else
     `credential_invalid`."""
-    since = slack_domain.aware(keys.get("revoked_since"))
+    since = parse_iso_aware(keys.get("revoked_since"))
     return STATUS if since is not None and now - since >= REVOKED_AFTER else "credential_invalid"
 
 
@@ -89,7 +90,7 @@ async def purge_if_due(
     keys) has run `days`, unheld ones first, until the pass bound, with the counts added
     to `result`; nothing before every process knows the cause. A turn that finds none
     left, but those a hold deferred, writes the receipt once."""
-    since = slack_domain.aware(detail.get("revoked_since"))
+    since = parse_iso_aware(detail.get("revoked_since"))
     if since is None:
         return
     due = since + timedelta(days=days)
@@ -146,7 +147,7 @@ async def _running(
         )
     state = states.get(fresh.name) or {}
     started = domain.json_object(state.get("detail", "")).get("revoked_since")
-    return (fresh, state) if slack_domain.aware(started) == since else None
+    return (fresh, state) if parse_iso_aware(started) == since else None
 
 
 async def _remove_slice(

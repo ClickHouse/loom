@@ -18,6 +18,7 @@ import logging
 from typing import TYPE_CHECKING, Final, Literal, get_args
 
 from server.code.app.repo_scope import repo_namespace_in_scope
+from server.core.read_envelope import Applied
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import repo_docs
 from server.knowledge.app.source_access import ReadPlan, prepare
@@ -26,6 +27,7 @@ from server.memory.app.loom_search.sections import SearchPlan
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, prepare_tracker_search
 from server.memory.app.search import date_window
 from server.observability import degradations
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -88,6 +90,9 @@ async def build_plan(input: SearchInput) -> SearchPlan:
         if "knowledge" in sections and not input.reviewed_only
         else None
     )
+    live_deadline_s, live_applied = _live_deadline(
+        input.live_deadline_ms if "live" in sections else None
+    )
     return SearchPlan(
         input=input,
         org=input.org,
@@ -104,7 +109,26 @@ async def build_plan(input: SearchInput) -> SearchPlan:
         narrowed=narrowed,
         view=input.coverage,
         knowledge=knowledge,
+        live_deadline_s=live_deadline_s,
+        live_applied=live_applied,
     )
+
+
+def _live_deadline(requested: int | None) -> tuple[float, Applied | None]:
+    """The live section's seconds for `live_deadline_ms`: the default when unset, the
+    ceiling when past it, which `applied` then names."""
+    if requested is None:
+        return settings.knowledge_live_search_timeout_s, None
+    max_s = settings.knowledge_live_search_timeout_max_s
+    if requested / 1000 <= max_s:
+        return requested / 1000, None
+    applied = Applied(
+        field="live_deadline_ms",
+        requested=requested,
+        served=int(max_s * 1000),
+        setting="knowledge_live_search_timeout_max_s",
+    )
+    return max_s, applied
 
 
 async def _tracker(input: SearchInput) -> TrackerSearchPlan | Exception | None:
