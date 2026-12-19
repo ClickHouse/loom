@@ -1616,6 +1616,19 @@ async def _receipts_from(ch: Any, commands_stopped: datetime | None) -> datetime
     return max(beat, applied, commands_stopped or UNIX_EPOCH)
 
 
+def _older_commands_unnamed() -> int:
+    """The export's refusal when `_receipts_from` needs told when the last command of an
+    older build stopped."""
+    print(
+        "loom restore-carry: refused: a process of a build before the erasure receipts' "
+        "migration beat into the store, and a `loom` command of such a build, which beats "
+        "into no row, may have resumed an erasure since and written its receipt best "
+        "effort: pass --older-commands-stopped with when the last one stopped",
+        file=sys.stderr,
+    )
+    return 2
+
+
 def _start_line(r: dict[str, Any]) -> str:
     """The export's refusal's line for one open session start, its org's state with it,
     and from when a receipt of its session closes it."""
@@ -1718,15 +1731,7 @@ async def export(
         sessions_from = bound + run_on
         # Read last, as the bounds above: a beat that lands meanwhile counts.
         if (receipts_from := await _receipts_from(ch, commands_stopped)) is None:
-            print(
-                "loom restore-carry: refused: a process of a build before the erasure "
-                "receipts' migration beat into the store, and a `loom` command of such a "
-                "build, which beats into no row, may have resumed an erasure since and "
-                "written its receipt best effort: pass --older-commands-stopped with when "
-                "the last one stopped",
-                file=sys.stderr,
-            )
-            return 2
+            return _older_commands_unnamed()
         header = {
             "format": FORMAT,
             "version": VERSION,
@@ -3034,7 +3039,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     )
     completed = trusted is not None and trusted["status"] == "completed"
     during = _run_in_backup(run, e)
-    if completed and _last_run_in_copy(run, e, trusted):
+    if trusted is not None and completed and _last_run_in_copy(run, e, trusted):
         return "skipped: completed in the copy"
     # The live ledger leaves out a request older than its window, an apply's rows too.
     applied = {"id": erasure_id, "org": org, "actor": run.actor}
