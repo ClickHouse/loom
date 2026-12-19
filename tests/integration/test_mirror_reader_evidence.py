@@ -1,4 +1,4 @@
-"""Verified reader evidence follows real account writes and link versions."""
+"""Verified reader evidence follows real account and link writes."""
 
 from __future__ import annotations
 
@@ -8,6 +8,23 @@ from datetime import UTC, datetime
 import pytest
 
 from tests.integration._resources import register_rows, unique_org
+
+_LINK = "email, org, namespace, linked, linked_by, linked_at, hosted_domain, issuer"
+
+
+async def _links(ch, org: str, email: str) -> list[dict]:
+    """The org's links of `email`, read where the server keeps them."""
+    from server.core import pg
+
+    if pg.enabled():
+        return await pg.fetch_rows(
+            f"SELECT {_LINK} FROM loom.sso_links WHERE org = $1 AND email = $2", org, email
+        )
+    return await ch.query_all(
+        f"SELECT {_LINK} FROM loom.sso_links FINAL"
+        " WHERE org = {org:String} AND email = {email:String}",
+        {"org": org, "email": email},
+    )
 
 
 async def test_reader_evidence_follows_account_and_link_lifecycle(monkeypatch) -> None:
@@ -71,23 +88,9 @@ async def test_reader_evidence_follows_account_and_link_lifecycle(monkeypatch) -
         await sso_links.attest_domain(
             "signed@example.com", org, owner, {"iss": "https://idp.example", "hd": "Example.COM"}
         )
-        rows = await ch.query_all(
-            "SELECT * FROM loom.sso_links FINAL WHERE org = {org:String} AND email = 'signed@example.com'",
-            {"org": org},
-        )
+        rows = await _links(ch, org, "signed@example.com")
         assert len(rows) == 1
         row = rows[0]
-        assert set(row) == {
-            "email",
-            "org",
-            "namespace",
-            "linked",
-            "linked_by",
-            "linked_at",
-            "version",
-            "hosted_domain",
-            "issuer",
-        }
         assert row == {
             "email": "signed@example.com",
             "org": org,
@@ -95,11 +98,10 @@ async def test_reader_evidence_follows_account_and_link_lifecycle(monkeypatch) -
             "linked": 1,
             "linked_by": owner,
             "linked_at": row["linked_at"],
-            "version": row["version"],
             "hosted_domain": "example.com",
             "issuer": "https://idp.example",
         }
-        assert isinstance(row["linked_at"], datetime) and int(row["version"]) > 0
+        assert isinstance(row["linked_at"], datetime)
         assert (await reader_identity.resolve_reader(org, owner, ch=ch)).domains == frozenset(
             {"example.com"}
         )
@@ -204,13 +206,11 @@ async def test_missing_domain_clears_every_account_before_reader_count_shrinks(m
         reader = await reader_identity.resolve_reader(org, owner, ch=ch)
         assert reader.emails == frozenset({email})
         assert not reader.domains
-        saved = await ch.query_all(
-            "SELECT hosted_domain, issuer, linked FROM loom.sso_links FINAL WHERE org = {org:String}",
-            {"org": org},
-        )
+        saved = await _links(ch, org, email)
         assert len(saved) == 129
         assert all(
-            r == {"hosted_domain": "", "issuer": "https://idp.example", "linked": 1} for r in saved
+            (r["hosted_domain"], r["issuer"], r["linked"]) == ("", "https://idp.example", 1)
+            for r in saved
         )
     finally:
         await ch.disconnect()
