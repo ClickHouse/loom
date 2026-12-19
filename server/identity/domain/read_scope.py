@@ -548,8 +548,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "memory.delete": "a write: its cleanup by key reaches the rows every user derived from "
     "the key (summaries, records, run ledgers, shared chunks)",
     "memory.delete_version": "a write: it reads the version it ends under the read scope, "
-    "and puts back a removed chunk only for a row inside the scope (the deleter's own "
-    "user's when the worker finishes it); its other cleanup by key is memory.delete's",
+    "and puts back a removed chunk only for a row inside the scope (of the user the delete "
+    "named when the worker finishes it); its other cleanup by key is memory.delete's",
     "memory.touch": "a write",
     "memory.lock": "a write",
     "memory.unlock": "a write",

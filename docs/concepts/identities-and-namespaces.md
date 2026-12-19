@@ -407,7 +407,7 @@ than `namespace`:
   `memory.set_from_messages` for an imported transcript, which deletes each row at the
   version it read, put back a removed chunk only when a row inside the scope serves it; when
   the `delete_version_check` worker finishes a `memory.delete_version`, only a row of the
-  deleter's own user counts.
+  user the delete named counts.
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,

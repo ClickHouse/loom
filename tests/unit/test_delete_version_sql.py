@@ -1486,7 +1486,7 @@ async def test_a_passage_another_row_of_the_key_serves_stays_live(
     ],
     ids=["other agent", "other session", "other user", "no user"],
 )
-async def test_a_check_the_worker_finishes_counts_the_deleters_user_and_a_retry_its_scope(
+async def test_a_check_the_worker_finishes_counts_the_named_user_and_a_retry_its_scope(
     ch: KeptCH,
     monkeypatch: pytest.MonkeyPatch,
     other: dict[str, Any],
@@ -1494,7 +1494,7 @@ async def test_a_check_the_worker_finishes_counts_the_deleters_user_and_a_retry_
     finisher: str,
 ) -> None:
     # The worker does not know the bound of the token that deleted, so the restore it runs
-    # counts only rows of the deleter's own user, which every such token may read, as a
+    # counts only rows of the user the delete named, which every such token may read, as a
     # request names the session it reads; a retry counts the rows its own token reads: under
     # a token bounded to that user the same rows, under one reading the whole namespace all
     # of them.
@@ -1522,7 +1522,7 @@ async def test_a_check_the_worker_finishes_counts_the_deleters_user_and_a_retry_
         scope = _OWN_USER if finisher == "retry" else WHOLE_NAMESPACE
         with read_filters_bound(None, scope):
             assert (await hm.handle_memory_delete_version(delete)).tombstoned is True
-    # A row of the deleter's own user counts for every finisher, any other row only for a
+    # A row of the user the delete named counts for every finisher, any other row only for a
     # retry whose token reads the whole namespace.
     served = same_user or finisher == "namespace retry"
     expected = kept if served else [c for c in kept if c not in shared]
@@ -1533,9 +1533,9 @@ async def test_a_check_the_worker_finishes_counts_the_deleters_user_and_a_retry_
 async def test_the_read_after_the_restore_counts_only_rows_inside_the_scope(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The restore puts back a passage another session's row of the deleter's user serves;
-    # that row is deleted before the read after the restore, which then retires the passage
-    # again, though another user's row, outside the scope, still serves it.
+    # The restore puts back a passage another session's row of the user the delete named
+    # serves; that row is deleted before the read after the restore, which then retires the
+    # passage again, though another user's row, outside the scope, still serves it.
     head, kept, shared = await _seed_beside_another_row(ch, {"session_id": "s2"})
     row = {**_row(_head_with_opening(), head + 1_000_000_000), **_DELETER}
     row["memory_type"] = "semantic"
@@ -1604,7 +1604,7 @@ async def test_a_check_the_worker_runs_again_retires_what_the_request_put_back(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The request puts back a passage another user's row serves, but its check is not marked
-    # done: the worker's run of it counts only the deleter's user, so it retires that
+    # done: the worker's run of it counts only the user the delete named, so it retires that
     # passage again, as `memory.delete` leaves it.
     from server.memory.workers import delete_version_check
     from server.settings import settings

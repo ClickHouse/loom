@@ -445,7 +445,7 @@ async def test_a_pass_claims_one_job_at_a_time_and_runs_each_under_its_lease(
 
     monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
     assert await delete_version_check.run_pass() == 2
-    # The deleting token's bound is not kept: the restore counts the deleter's user.
+    # The deleting token's bound is not kept: the restore counts the user the delete named.
     assert scopes == [
         ReadFilters(scope="own_user", user_id="u1", session_id=None),
         ReadFilters(scope="own_user", user_id="u2", session_id=None),
@@ -563,7 +563,7 @@ async def test_clickhouse_only_reads_its_table_and_claims_no_job(
     ]
 
 
-async def test_clickhouse_only_runs_each_owed_check_under_its_own_deleters_user(
+async def test_clickhouse_only_runs_each_owed_check_under_the_user_it_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owed = [_check(), _check(memory_key="k2", user_id="u2")]
@@ -583,7 +583,7 @@ async def test_clickhouse_only_runs_each_owed_check_under_its_own_deleters_user(
     monkeypatch.setattr(key_write_lock.key_write_locks, "hold", hold)
     monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
     assert await delete_version_check.run_pass() == 2
-    # One pass holds checks of two deleters: each restore counts its own deleter's user.
+    # One pass holds the checks of deletes naming two users: each restore counts its own.
     assert scopes == [
         ReadFilters(scope="own_user", user_id="u1", session_id=None),
         ReadFilters(scope="own_user", user_id="u2", session_id=None),
