@@ -116,6 +116,13 @@ that was refused, skipped, cut off or unavailable read nothing and leaves none. 
 calls of one operation with different parameters are two rows; one call made twice is
 one. A locator past 1,024 characters is stored as `sha256:` and its digest.
 
+A leg the live broker answered from its cache, or from the call an identical leg made,
+leaves the same rows as the leg whose call read the upstream, so a `live` row can stand
+for an answer up to the leg's serve bound old, the lowest of the operation's cache time,
+the registration's `permission_lag_s` and `live_cache_ttl_max_s`
+([the broker's cache](live-broker.md#cache)). The leg's `live.leg` audit row reads
+`from_cache: true` for a cached answer.
+
 No row holds a parameter or a returned value. The digest of a short parameter set can
 be matched by guessing the parameters; no op answers a row's `op_digest`. A connected
 source's search marks its request as reading a mirror, so those rows go to the private
@@ -371,7 +378,7 @@ indexed; they are read whole until retention drops them.
 | `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                                                                                                                                          |
 | `receipt_id`                        | The row's id: a random UUID, or for a row an older build wrote, a hash of its identity columns, which reads the same each time.                                                                                                                                                                              |
 | `bot`, `person`, `audience`         | The service account a read ran as, the person it was made for, and who its answer was for (`user:<id>` entries). This build writes `person` only for [an unmapped person](#an-unmapped-person) (`unmapped:<id>`) and leaves `bot` and `audience` empty; erasure matches all three. Empty: none.              |
-| `source_id`, `leg`                  | The source an item came from (a source's copy, a live leg's registration; empty for a namespace's own item), and where it was read: `indexed` (Loom's stored copy) or `live` (the source itself, at read time).                                                                                              |
+| `source_id`, `leg`                  | The source an item came from (a source's copy, a live leg's registration; empty for a namespace's own item), and where it was read: `indexed` (Loom's stored copy) or `live` (the source itself, at read time; a cached or shared answer can be up to the leg's serve bound old: [live legs](#live-legs)).   |
 | `credential_mode`, `op_digest`      | For a live leg or hit: the credential the leg used, and a digest of its operation and parameters, which keeps apart two calls of one operation by one request. Empty: an indexed read.                                                                                                                       |
 | `rows`, `bytes`                     | What a live leg returned (on its `live_op` row). 0: any other row.                                                                                                                                                                                                                                           |
 

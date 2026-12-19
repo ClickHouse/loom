@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
@@ -38,12 +39,15 @@ from server.live.api.models_sources import (
     LiveSourceRotateInput,
     LiveSourceRow,
 )
-from server.live.app import checklist, engines, registrations
+from server.live.app import broker, checklist, engines, registrations
 from server.live.app import sources as handlers
 from server.live.domain import checks
 from server.live.domain.model import LegFailure, Limits, SourceRow
 from server.live.store import remote_clickhouse, sources
 from server.settings import settings
+from tests.fixtures.live.engine import Hang, ScriptedEngine
+from tests.fixtures.live.registrations import leg, operation, reach
+from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
 PURPOSE = remote_clickhouse.CREDENTIAL_PURPOSE
@@ -893,6 +897,39 @@ async def test_readd_keeps_golden_item(store: Store) -> None:
     out = await handlers.handle_add(_first())
     assert out.check_state == "pending"
     assert "golden" not in store.rows[-1]["check_items"]
+
+
+async def test_a_leg_takes_its_limits_from_the_stored_row(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limits an add stores bound the legs of the registration its row rebuilds
+    (`SourceRow.registration`): its `max_in_flight` caps the legs one process runs at once,
+    and its `permission_lag_s` the age of a cached answer."""
+    store.seed(active_spec="d1", check_items=_GOLDEN, check_state="ready")
+    await handlers.handle_add(_add(limits={"max_in_flight": 1, "permission_lag_s": 5}))
+    reg = await registrations.head("acme", "team", "events")
+    assert reg is not None and reg.state == "ready"
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(broker, "_cache_clock", clock.monotonic)
+    engine = ScriptedEngine()
+    recent = leg(reg, engine, leg_id="recent", op=operation(cache_ttl_s=60))
+    # Read at once, 4 s after the first read (within the stored lag), then 6 s after it.
+    froms: list[bool] = []
+    for wait_s in (0, 4, 2):
+        clock.advance(wait_s)
+        [result] = await broker.run([recent], time.monotonic() + 2, reach())
+        froms.append(result.from_cache)
+    assert froms == [False, True, False]
+    assert engine.calls["recent"] == 2
+    hung = [leg(reg, engine, leg_id=f"search-{n}") for n in (1, 2)]
+    for one in hung:
+        engine.script(one.id, Hang())
+    results = await broker.run(hung, time.monotonic() + 0.5, reach())
+    assert [(r.state, r.reason) for r in results] == [
+        ("cut_off", "deadline"),
+        ("skipped", "budget"),
+    ]
+    assert engine.calls["search-2"] == 0
 
 
 @pytest.mark.parametrize(
