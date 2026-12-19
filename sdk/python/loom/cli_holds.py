@@ -38,7 +38,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
-from loom import cli_output
+from loom import _checkout, cli_output
 from loom.cli_curator import _line, _session, _session_options
 from loom.errors import LoomError
 
@@ -131,8 +131,9 @@ def cause_by(cause: str, kind: str = "") -> str:
 
 
 class _Given(argparse.Action):
-    """Store the value as `append` or `store` would, and record the flag and its value in
-    the order typed: a dry run prints the command that applies it, as given."""
+    """Store the value as `append` or `store` would, and record the flag and the value
+    its `type` returned in the order typed: a dry run prints the command that applies
+    it from this record."""
 
     def __call__(
         self,
@@ -206,6 +207,7 @@ def add_parser(sub: Any) -> None:
         "--repository",
         metavar="REPO",
         default=[],
+        type=_checkout.without_user_info,
         help=f"hold every document of this repository's document set, {_BY_REPO} (repeatable)",
     )
     _flag(
@@ -228,8 +230,9 @@ def add_parser(sub: Any) -> None:
         ("--add-document", f"add this document, {_BY_LINK} (repeatable)"),
         ("--remove-document", f"remove this document, {_BY_LINK} (repeatable)"),
     ):
-        metavar = _METAVARS[flag.rsplit("-", 1)[1]]
-        _flag(update, flag, metavar=metavar, default=[], help=what)
+        kind = flag.rsplit("-", 1)[1]
+        read = _checkout.without_user_info if kind == "repository" else None
+        _flag(update, flag, metavar=_METAVARS[kind], default=[], type=read, help=what)
     _flag(update, "--reason", help="the new matter, 1-500 characters")
     _flag(update, "--dry-run", switch=True, help="print what the change lets run; change nothing")
     _confirm_flags(update, "a removal lets deletions or erasures run")
@@ -262,6 +265,7 @@ def add_parser(sub: Any) -> None:
         "--if-removed-repository",
         metavar="REPO",
         default=[],
+        type=_checkout.without_user_info,
         help="list what removing this repository's document set from the hold lets go (repeatable)",
     )
     _flag(
@@ -291,11 +295,11 @@ def add_parser(sub: Any) -> None:
 
 
 def apply_command(args: argparse.Namespace, would_run: Mapping[str, Any] | None = None) -> str:
-    """The command that applies a dry run: the arguments as given, in the order given,
-    without --dry-run (and without a confirm or hash sent with it); with
-    `--confirm H-N --preview-sha256 <hash>` when the preview lets something run. A
-    typed value is printed as typed, so the command sends what the dry run previewed;
-    the hash is the answer's text, which the printer quotes and escapes."""
+    """The command that applies a dry run: the words of `_typed`, without --dry-run (and
+    without a confirm or hash sent with it); with `--confirm H-N --preview-sha256 <hash>`
+    when the preview lets something run. A recorded value is printed with no escape, so
+    the command sends what the dry run previewed; the hash is the answer's text, which
+    the printer quotes and escapes."""
     words = _typed(args, leave_out=("--dry-run", "--confirm", "--preview-sha256"))
     digest = str((would_run or {}).get("preview_sha256") or "")
     after: list[str] = []
@@ -306,16 +310,18 @@ def apply_command(args: argparse.Namespace, would_run: Mapping[str, Any] | None 
 
 
 def _next_page(args: argparse.Namespace, cursor: object) -> str:
-    """The command that prints the next page: the arguments as given, with `cursor`,
-    the answer's text, quoted and escaped."""
+    """The command that prints the next page: the words of `_typed`, with `cursor`, the
+    answer's text, quoted and escaped."""
     words = _typed(args, leave_out=("--cursor",))
     after = cli_output.option("--cursor", str(cursor))
     return cli_output.typed_command(words, cli_output.session_words(args), after)
 
 
 def _typed(args: argparse.Namespace, *, leave_out: Sequence[str]) -> list[str]:
-    """The words of the command as typed, in the order typed, without the flags of
-    `leave_out` and the session options, which the printer adds."""
+    """The words of the command in the order typed, without the flags of `leave_out`
+    and the session options, which the printer adds. Each value is the one `_Given`
+    recorded, which is what the command sends: a repository option is recorded and
+    printed as read (`_checkout.without_user_info`)."""
     words = ["loom", "holds", args.holds_cmd]
     if getattr(args, "hold_id", None):
         words.append(args.hold_id)

@@ -767,7 +767,15 @@ user info as read, with a scheme at its start or without one. The second refusal
 and neither holds a part of the value. An operation answers it as a 422
 `VALIDATION_FAILED`, and `loom decisions extract --repo` exits 2 before it connects. A
 `loom` command the Python SDK serves that sends the value as it read it shows the
-refusal of the operation it calls. `loom why`, `loom catch-up`, `loom runs` with no
+refusal of the operation it calls.
+The repository options of `loom holds` (`--repository`, `--add-repository`,
+`--remove-repository`, `--if-removed-repository`) read their value by the same steps
+before they send it (characters that render as nothing removed, the white space around
+the value stripped, then the user info of a URL with a scheme cut); a hold's repository
+target is a `repo:<id>` tag, an id or a git remote, and the legal hold operations refuse
+a value that names no repository with their own texts
+([what a hold covers](../../architecture/legal-holds.md#what-a-hold-covers)).
+`loom why`, `loom catch-up`, `loom runs` with no
 action, every `loom docs` command and `loom skill save` read a reference, given as
 `--repo` (`--source-repo` of `loom skill save`) or read from the checkout's origin, by
 one rule. One that names a `host/owner/name` is sent and printed as its host and path
