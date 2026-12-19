@@ -1033,9 +1033,9 @@ The metrics are described in [monitoring](../operations/monitoring.md).
   one, and the next request checks again. A duplicate of an idempotency key while the
   first runs, or for up to 60 s after its process died, gets a 503
   `IDEMPOTENT_IN_PROGRESS`. A claim store that cannot answer is a 503 for a sign-up; a
-  request for a personal namespace goes on without one; an idempotency key runs as a
-  plain miss, or gets a 503 under the Postgres authority. An OAuth code or refresh token
-  needs no claim: it is spent by a compare-and-set of one key of
+  request for a personal namespace goes on without one; a call with an idempotency key
+  and no stored answer gets a 503 `BACKEND_UNAVAILABLE` and runs nothing. An OAuth code
+  or refresh token needs no claim: it is spent by a compare-and-set of one key of
   `loom.oauth_signin_state` (a KeeperMap, or the Postgres table of that name under the
   Postgres authority), the code's own or the session's, which names its current refresh
   token, and of two requests spending one exactly one wins.
