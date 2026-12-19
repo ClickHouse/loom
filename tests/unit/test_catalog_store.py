@@ -1,9 +1,10 @@
 """The statements of `loom.knowledge_source_cards`: the one row builder, which starts from
-the stored row of the same source id and changes only what it is asked to, the columns
+the stored row of its key and changes only what it is asked to, the columns and the key
 the dump declares, and the reads and deletes, every value bound as a parameter."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -19,7 +20,7 @@ from server.knowledge.store.catalog import (
     card_row,
 )
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.schema_ddl import column_names
+from tests.unit.schema_ddl import column_names, ddl
 
 # The card table's own statements run, not the unit default's drop.
 pytestmark = pytest.mark.source_controls
@@ -48,7 +49,14 @@ def _stored(**over: Any) -> CardRow:
 def test_the_row_has_exactly_the_tables_columns_and_carries_them() -> None:
     assert set(_stored()) == set(CARD_COLUMNS)
     assert rmt_carry.carries(TABLE_CARDS)
-    assert rmt_carry.key(TABLE_CARDS) == ("org", "namespace", "card_key")
+
+
+def test_the_carry_key_is_the_tables_key_with_the_source_id() -> None:
+    """An older build's write carries a later column from the newest row of its key: with
+    the source id in it, never from an earlier source of the same name."""
+    (order_by,) = re.findall(r"ORDER BY \(([^)]*)\)", ddl("knowledge_source_cards"))
+    assert rmt_carry.key(TABLE_CARDS) == tuple(order_by.split(", "))
+    assert rmt_carry.key(TABLE_CARDS) == ("org", "namespace", "card_key", "source_id")
 
 
 def test_the_dumps_columns_are_the_row_and_the_registered_card_columns() -> None:
@@ -83,9 +91,9 @@ def test_a_write_starts_from_the_stored_row_and_changes_only_its_keys() -> None:
     assert row["version"] == 2
 
 
-def test_a_row_of_another_source_id_is_not_a_start() -> None:
+def test_a_first_write_starts_from_the_defaults() -> None:
     row = card_row(
-        _stored(),
+        None,
         "acme",
         "support",
         "help-center",
@@ -128,25 +136,38 @@ def test_the_row_shares_no_list_or_map_with_its_inputs() -> None:
     assert CARD_DEFAULTS["tags"] == []
 
 
-async def test_read_cards_binds_every_value(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_write_read_binds_every_key_across_namespaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     ch = RecordingCH().on(f"FROM {TABLE_CARDS} FINAL", [dict(_stored())]).install(monkeypatch)
-    rows = await store.read_cards("acme", "support", ["help-center", "help-center", "b"])
-    assert list(rows) == ["help-center"]
+    help_center = ("support", "help-center", "s_1")
+    rows = await store.read_cards("acme", [help_center, ("archive", "repo:r1", ""), help_center])
+    assert list(rows) == [help_center]
     (read,) = ch.statements(TABLE_CARDS)
-    assert read.params == {"org": "acme", "ns": "support", "keys": ["b", "help-center"], "limit": 2}
+    assert (
+        "(namespace, card_key, source_id) IN {keys:Array(Tuple(String, String, String))}"
+        in read.sql
+    )
+    assert read.params == {
+        "org": "acme",
+        "keys": [("archive", "repo:r1", ""), help_center],
+        "limit": 2,
+    }
     assert "acme" not in read.sql and "help-center" not in read.sql
 
 
-async def test_a_read_across_namespaces_binds_every_pair(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_shown_read_picks_each_card_by_its_name_and_source_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     ch = RecordingCH().on(f"FROM {TABLE_CARDS} FINAL", [dict(_stored())]).install(monkeypatch)
-    pairs = [("support", "help-center"), ("archive", "repo:r1"), ("support", "help-center")]
-    rows = await store.read_cards_across("acme", pairs)
-    assert list(rows) == [("support", "help-center")]
+    rows = await store.read_shown_cards("acme", "support", [("help-center", "s_1"), ("b", "s_2")])
+    assert list(rows) == [("help-center", "s_1")]
     (read,) = ch.statements(TABLE_CARDS)
-    assert "(namespace, card_key) IN {keys:Array(Tuple(String, String))}" in read.sql
+    assert "(card_key, source_id) IN {keys:Array(Tuple(String, String))}" in read.sql
     assert read.params == {
         "org": "acme",
-        "keys": [("archive", "repo:r1"), ("support", "help-center")],
+        "ns": "support",
+        "keys": [("b", "s_2"), ("help-center", "s_1")],
         "limit": 2,
     }
 
@@ -155,14 +176,24 @@ async def test_a_shown_read_takes_only_the_item_maps_asked_for(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = RecordingCH().on(f"FROM {TABLE_CARDS} FINAL", []).install(monkeypatch)
-    await store.read_shown_cards("acme", "support", ["a"])
-    await store.read_shown_cards("acme", "support", ["a"], maps=("item_descriptions",))
+    await store.read_shown_cards("acme", "support", [("a", "s_1")])
+    await store.read_shown_cards("acme", "support", [("a", "s_1")], maps=("item_descriptions",))
     plain, described = (s.sql for s in ch.statements(TABLE_CARDS))
     assert "item_descriptions" not in plain and "item_tags" not in plain
     assert "item_descriptions" in described and "item_tags" not in described
     for sql in (plain, described):
         for column in ("card_key", "source_id", "description", "tags", "authority"):
             assert f" {column}," in sql or f" {column} FROM" in sql, (column, sql)
+
+
+async def test_the_next_version_is_of_the_cards_whole_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = RecordingCH().on("max(version)", [{"v": 7}]).install(monkeypatch)
+    assert await store.card_next_version("acme", "support", "help-center", "s_1") == 7
+    (read,) = ch.statements("max(version)")
+    assert read.params == {"k0": "acme", "k1": "support", "k2": "help-center", "k3": "s_1"}
+    assert "source_id = {k3:String}" in read.sql
 
 
 async def test_a_namespace_delete_is_a_lightweight_delete(monkeypatch: pytest.MonkeyPatch) -> None:

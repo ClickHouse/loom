@@ -1838,6 +1838,38 @@ def test_add_tag_and_remove_tag_change_the_stored_tags(
 
 
 @pytest.mark.parametrize(
+    ("inspected", "why"),
+    [
+        (
+            {"card": None, "degraded": ["knowledge.source.inspect: cards_unread (down)"]},
+            "The source's card could not be read; try again.",
+        ),
+        ({}, "The server that answered keeps no source card."),
+    ],
+)
+def test_add_tag_over_a_card_that_was_not_read_names_why_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    inspected: dict[str, Any],
+    why: str,
+) -> None:
+    """Fails when a card the server could not read is reported as a server that keeps
+    none, or when the tags are sent without the stored list."""
+    sent: list[str] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append(op)
+        return 200, {"name": body["name"], **inspected}
+
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    assert _run([*UPDATE, "--add-tag", "team:c"]) == 1
+    assert sent == ["knowledge.source.inspect"]
+    assert capsys.readouterr().err.splitlines()[-1] == why
+
+
+@pytest.mark.parametrize(
     ("flags", "why"),
     [
         (["--tag", "team:x", "--add-tag", "team:y"], "--tag replaces the list"),

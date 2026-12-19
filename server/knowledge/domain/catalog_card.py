@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Literal, NamedTuple, get_args
 from urllib.parse import urlsplit
 
-from server.core.invisible_chars import FORMAT, HIDDEN, strip_invisible
+from server.core.invisible_chars import HIDDEN, INVISIBLE, strip_invisible
 
 DESCRIPTION_MAX = 500  # not a setting: the card wire contract
 ITEM_DESCRIPTION_MAX = 300  # not a setting: the card wire contract
@@ -122,17 +122,19 @@ class LintFinding:
 
 
 def check_tags(tags: Sequence[str], *, field: str) -> list[LintFinding]:
-    """Per tag `tag_syntax` when TAG_RE does not match, else `reserved_prefix` when its
-    prefix is reserved (the detail is the prefix with its colon). Each tag's field is
-    `<field>[<i>]`. How many tags a list holds is the input model's bound."""
+    """Per tag `tag_syntax` when it holds a character no reader sees (the detail is its
+    `U+XXXX`, as `hidden_char` names it in an identifier) or TAG_RE does not match (the
+    detail is the tag), else `reserved_prefix` when its prefix is reserved (the detail is
+    the prefix with its colon). Each tag's field is `<field>[<i>]`. How many tags a list
+    holds is the input model's bound."""
     found = []
     for i, tag in enumerate(tags):
-        at = f"{field}[{i}]"
-        if not TAG_RE.fullmatch(tag):
+        at, prefix = f"{field}[{i}]", tag.split(":", 1)[0] + ":"
+        if hidden := hidden_char(tag, prose=False):
+            found.append(LintFinding("tag_syntax", "refuse", at, hidden))
+        elif not TAG_RE.fullmatch(tag):
             found.append(LintFinding("tag_syntax", "refuse", at, tag[:TAG_CHARS_MAX]))
-            continue
-        prefix = tag.split(":", 1)[0] + ":"
-        if prefix in RESERVED_PREFIXES or prefix.startswith(RESERVED_PREFIX_START):
+        elif prefix in RESERVED_PREFIXES or prefix.startswith(RESERVED_PREFIX_START):
             found.append(LintFinding("reserved_prefix", "refuse", at, prefix))
     return found
 
@@ -183,10 +185,14 @@ def _allowed(host: str, origins: Sequence[str]) -> bool:
 def hidden_char(text: str, *, prose: bool = True) -> str | None:
     """`U+XXXX` of a character of `text` no reader sees: a control other than a line break,
     a character that hides or reorders text (HIDDEN), or a zero-width one no script needs;
-    with `prose` False, as in an identifier, any format character. None for none."""
+    with `prose` False, as in a tag or an item key, any character that renders as nothing,
+    so two names that look the same are the same name. None for none."""
     found = _CONTROL_RE.search(text)
     if found is None and not text.isascii():
-        found = HIDDEN.search(text) or (_ZERO_WIDTH_RE if prose else FORMAT).search(text)
+        if prose:
+            found = HIDDEN.search(text) or _ZERO_WIDTH_RE.search(text)
+        else:
+            found = INVISIBLE.search(text)
     return f"U+{ord(found.group()[0]):04X}" if found else None
 
 

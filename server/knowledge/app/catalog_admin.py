@@ -65,7 +65,7 @@ _TAG_REASONS = frozenset({"reserved_prefix", "tag_syntax"})
 class CardContext:
     # The live registration, read under the sources lease; None for a repository set.
     src: KnowledgeSource | None
-    stored: CardRow | None  # the newest row written for the card's source id, else None
+    stored: CardRow | None  # the card's stored row, else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,7 +261,8 @@ def _refusal(findings: list[LintFinding]) -> ValidationError:
         message = (
             f"{first.field}: a tag is <prefix>:<value>: the prefix 1-{card.TAG_PREFIX_MAX} "
             "of a-z, 0-9, ., _ and -, starting with a letter or digit, the value "
-            f"1-{card.TAG_VALUE_MAX} characters with no space or comma"
+            f"1-{card.TAG_VALUE_MAX} characters with no space, comma, control character or "
+            "character that renders as nothing"
         )
     else:
         why = _WHY.get(first.rule, _INSTRUCTS)
@@ -343,27 +344,22 @@ async def cards_of(
     parameter carries. `admin`, the caller's role check, runs first, so the item maps, a
     card's largest columns, are read only where an admin is shown them (`items`): a list
     reads no map, and its `card_lint` names the description's findings alone. A source
-    with no card of its own (none, or a row written for another source id) answers the
-    blank card. {} when the cards could not be read."""
+    with no card answers the blank card. {} when the cards could not be read."""
     if not srcs:
         return {}
     shown = await admin()
     maps = catalog_store.ITEM_MAPS if shown and items else ()
     try:
         rows = await catalog_store.read_shown_cards(
-            srcs[0].org, srcs[0].namespace, [s.name for s in srcs], maps=maps
+            srcs[0].org, srcs[0].namespace, [(s.name, s.source_id) for s in srcs], maps=maps
         )
     except Exception as e:  # noqa: BLE001 — the cards must not fail the sources' answer
         degradations.partial(op, "cards_unread", e)
         return {}
-    own = {
-        s.name: row
-        for s in srcs
-        if (row := rows.get(s.name)) is not None and row["source_id"] == s.source_id
-    }
+    own = {s.name: rows.get((s.name, s.source_id)) for s in srcs}
     return {
-        s.name: summary_for(_fields(own.get(s.name)), admin=shown and s.name in own, items=items)
-        for s in srcs
+        name: summary_for(_fields(row), admin=shown and row is not None, items=items)
+        for name, row in own.items()
     }
 
 
@@ -381,7 +377,7 @@ async def _write_card(
     base: Mapping[str, Any] = stored or CARD_DEFAULTS
     if all(base[column] == value for column, value in changes.items()):
         return None
-    version = await catalog_store.card_next_version(org, namespace, key)
+    version = await catalog_store.card_next_version(org, namespace, key, source_id)
     row = catalog_store.card_row(
         stored,
         org,
@@ -415,10 +411,10 @@ def _changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def _stored_card(org: str, namespace: str, key: str, source_id: str) -> CardRow | None:
-    """The stored row of `key` when it was written for `source_id`, read sequentially."""
+    """The stored row of `key` written for `source_id`, read sequentially."""
+    card = (namespace, key, source_id)
     with sequential_reads():
-        row = (await catalog_store.read_cards(org, namespace, [key])).get(key)
-    return row if row is not None and row["source_id"] == source_id else None
+        return (await catalog_store.read_cards(org, [card])).get(card)
 
 
 async def update_card(
@@ -460,8 +456,8 @@ async def check_add_card(kind: str, sent: Mapping[str, Any], *, dry_run: bool) -
 
 
 async def insert_add_card(src: KnowledgeSource, sent: Mapping[str, Any]) -> None:
-    """An add's card, under the add's sources lease before the source row goes active; a
-    row an earlier source of the name left is another source's and starts nothing."""
+    """An add's card, under the add's sources lease before the source row goes active: the
+    first row of the new source id's card, whatever an earlier source of the name left."""
     await write_changes(src, None, _changes(CardContext(src, None), sent))
 
 
@@ -503,20 +499,16 @@ async def move_card(org: str, card_key: str, from_ns: str, to_ns: str) -> None:
         return
     await require_cards_fleet()
     first, second = sorted((from_ns, to_ns))
+    here, there = (from_ns, card_key, ""), (to_ns, card_key, "")  # a set holds no source id
     async with sources_lease(org, first), sources_lease(org, second):
         with sequential_reads():
-            held = await catalog_store.read_cards_across(
-                org, [(from_ns, card_key), (to_ns, card_key)]
-            )
-        moved = held.get((from_ns, card_key))
+            held = await catalog_store.read_cards(org, [here, there])
+        moved = held.get(here)
         if moved is None:
             return
-        source_id = moved["source_id"]
-        there = held.get((to_ns, card_key))
-        stored = there if there is not None and there["source_id"] == source_id else None
         changes = {column: value for column, value in moved.items() if column in CARD_DEFAULTS}
-        await _write_card(org, to_ns, card_key, source_id, stored, changes)
-        await _write_card(org, from_ns, card_key, source_id, moved, catalog_store.blank_changes())
+        await _write_card(org, to_ns, card_key, "", held.get(there), changes)
+        await _write_card(org, from_ns, card_key, "", moved, catalog_store.blank_changes())
 
 
 async def blank_card(src: KnowledgeSource) -> None:

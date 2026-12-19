@@ -29,7 +29,10 @@ def _key(key: str, shape: re.Pattern[str], form: str) -> str:
     if not shape.fullmatch(key):
         raise ValueError(f"an item key is {form}, its id holding no space")
     if hidden := hidden_char(key, prose=False):
-        raise ValueError(f"an item key holds no hidden, format or control character ({hidden})")
+        raise ValueError(
+            f"an item key holds no control character or character that renders as nothing "
+            f"({hidden})"
+        )
     return key
 
 

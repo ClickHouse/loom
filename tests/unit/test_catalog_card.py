@@ -198,9 +198,12 @@ def test_the_rules_read_through_a_format_character() -> None:
     assert _rules("you mu\u3164st read") == ["agent_phrase"]
 
 
-def test_an_identifier_holds_no_format_character_at_all() -> None:
+def test_an_identifier_holds_no_character_that_renders_as_nothing() -> None:
     assert card.hidden_char("channel:C\u200d1") is None
     assert card.hidden_char("channel:C\u200d1", prose=False) == "U+200D"
+    # The combining grapheme joiner and a Hangul filler are no format characters.
+    assert card.hidden_char("channel:C\u034f1", prose=False) == "U+034F"
+    assert card.hidden_char("channel:C1\u3164", prose=False) == "U+3164"
     assert card.hidden_char("channel:C1", prose=False) is None
 
 
@@ -226,6 +229,22 @@ def test_a_page_property_prefix_and_an_author_prefix_are_reserved() -> None:
 )
 def test_a_tag_not_of_the_shape_is_refused(tag: str) -> None:
     assert [f.rule for f in check_tags([tag], field="tags")] == ["tag_syntax"]
+
+
+@pytest.mark.parametrize(
+    ("tag", "hidden"),
+    [
+        ("team:sup\u202eport", "U+202E"),
+        ("team:a\u200b", "U+200B"),
+        ("team:a\u3164", "U+3164"),
+        ("team:a\x07", "U+0007"),
+    ],
+)
+def test_a_tag_with_a_character_no_reader_sees_is_refused_with_its_code_point(
+    tag: str, hidden: str
+) -> None:
+    found = check_tags(["team:a", tag], field="tags")
+    assert [(f.rule, f.field, f.detail) for f in found] == [("tag_syntax", "tags[1]", hidden)]
 
 
 def test_the_prefix_and_value_bounds_are_the_patterns() -> None:

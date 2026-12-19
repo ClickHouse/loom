@@ -2,11 +2,12 @@
 document source or a repository document set, with its item descriptions and tags
 (docs/features/knowledge.md, Source cards).
 
-A source's card is keyed by its name and holds the source id it was written for; a
-repository set's by `repo:<repository>`, with no source id. Every write runs under the
-namespace's sources lease and goes through `card_row`, which starts from the row read
-under that lease and overlays only the columns the write changes, so a write never
-resets a column it does not name, a later build's included (rmt_carry)."""
+A source's card is keyed by its name and the source id it was written for, so a source
+re-added under the same name starts with a card of its own; a repository set's by
+`repo:<repository>`, with no source id. Every write runs under the namespace's sources
+lease and goes through `card_row`, which starts from the row read under that lease and
+overlays only the columns the write changes, so a write never resets a column it does not
+name, a later build's included (rmt_carry, within the one key)."""
 
 from __future__ import annotations
 
@@ -47,7 +48,7 @@ ROW_COLUMNS = (
     "version",
 )
 CARD_COLUMNS = (*ROW_COLUMNS, *CARD_DEFAULTS)
-register(TABLE_CARDS, key=("org", "namespace", "card_key"), columns=CARD_COLUMNS)
+register(TABLE_CARDS, key=("org", "namespace", "card_key", "source_id"), columns=CARD_COLUMNS)
 ITEM_MAPS = ("item_descriptions", "item_tags")  # a card's largest columns
 
 
@@ -82,16 +83,13 @@ def card_row(
     actor: str,
     version: int,
 ) -> CardRow:
-    """The one row builder of the table. It starts from `stored` when that row was
-    written for `source_id`, else from CARD_DEFAULTS (a row of another id is another
-    source's card), and overlays `changes` (column -> value; a column outside
-    CARD_DEFAULTS raises ValueError). The writer actor is `actor` and `updated_by`, the
-    class `asserted` (an admin wrote it)."""
+    """The one row builder of the table. It starts from `stored`, the row of the same key
+    read under the sources lease, else from CARD_DEFAULTS, and overlays `changes` (column
+    -> value; a column outside CARD_DEFAULTS raises ValueError). The writer actor is
+    `actor` and `updated_by`, the class `asserted` (an admin wrote it)."""
     if unknown := sorted(set(changes) - set(CARD_DEFAULTS)):
         raise ValueError(f"not a card column: {', '.join(unknown)}")
-    base: Mapping[str, Any] = (
-        stored if stored is not None and stored["source_id"] == source_id else CARD_DEFAULTS
-    )
+    base: Mapping[str, Any] = stored or CARD_DEFAULTS
     columns = {c: copy.deepcopy(changes[c] if c in changes else base[c]) for c in CARD_DEFAULTS}
     row = {
         "org": org,
@@ -117,11 +115,11 @@ def blank_changes() -> dict[str, Any]:
     return copy.deepcopy(CARD_DEFAULTS)
 
 
-async def _select[K: (str, tuple[str, str])](
+async def _select(
     columns: Sequence[str],
     where: str,
     params: Mapping[str, Any],
-    keys: Sequence[K],
+    keys: Sequence[tuple[str, ...]],
     ch: _CHClient | None,
 ) -> list[dict[str, Any]]:
     """`columns` of the cards `where` picks among `keys`, bound as `{keys:...}`: one
@@ -137,65 +135,55 @@ async def _select[K: (str, tuple[str, str])](
     return rows
 
 
-async def _read(
-    org: str, namespace: str, keys: Sequence[str], columns: Sequence[str], ch: _CHClient | None
-) -> dict[str, dict[str, Any]]:
-    """{card_key: `columns`} of the cards among `keys`."""
-    rows = await _select(
-        columns,
-        "org = {org:String} AND namespace = {ns:String} AND card_key IN {keys:Array(String)}",
-        {"org": org, "ns": namespace},
-        keys,
-        ch,
-    )
-    return {str(r["card_key"]): dict(r) for r in rows}
-
-
 async def read_cards(
-    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, CardRow]:
-    """{card_key: row} of the cards among `keys`, every column: the row a write starts
-    from."""
-    return cast("dict[str, CardRow]", await _read(org, namespace, keys, CARD_COLUMNS, ch))
-
-
-async def read_cards_across(
-    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], CardRow]:
-    """{(namespace, card_key): row} of the cards among `keys`, every column, read across
-    the org's namespaces."""
+    org: str, keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], CardRow]:
+    """{(namespace, card_key, source_id): row} of the cards among `keys`, every column,
+    read across the org's namespaces: the row a write starts from."""
     rows = await _select(
         CARD_COLUMNS,
-        "org = {org:String} AND (namespace, card_key) IN {keys:Array(Tuple(String, String))}",
+        "org = {org:String} AND (namespace, card_key, source_id) "
+        "IN {keys:Array(Tuple(String, String, String))}",
         {"org": org},
         keys,
         ch,
     )
-    return {(str(r["namespace"]), str(r["card_key"])): cast("CardRow", dict(r)) for r in rows}
+    return {
+        (str(r["namespace"]), str(r["card_key"]), str(r["source_id"])): cast("CardRow", dict(r))
+        for r in rows
+    }
 
 
 async def read_shown_cards(
     org: str,
     namespace: str,
-    keys: Sequence[str],
+    keys: Sequence[tuple[str, str]],
     *,
     maps: Sequence[str] = (),
     ch: _CHClient | None = None,
-) -> dict[str, dict[str, Any]]:
-    """{card_key: what an answer shows} of the cards among `keys`: the source id and every
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """{(card_key, source_id): what an answer shows} of the cards among `keys`: every
     card column but the item maps, and the maps in `maps`. Never a write's start: a map
     left out is not empty."""
-    columns = ("card_key", "source_id", *(c for c in CARD_DEFAULTS if c not in ITEM_MAPS))
-    return await _read(org, namespace, keys, (*columns, *maps), ch)
+    shown = (c for c in CARD_DEFAULTS if c not in ITEM_MAPS)
+    rows = await _select(
+        ("card_key", "source_id", *shown, *maps),
+        "org = {org:String} AND namespace = {ns:String} "
+        "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))}",
+        {"org": org, "ns": namespace},
+        keys,
+        ch,
+    )
+    return {(str(r["card_key"]), str(r["source_id"])): dict(r) for r in rows}
 
 
 async def card_next_version(
-    org: str, namespace: str, card_key: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
 ) -> int:
     return await next_version(
         ch or _default_client(),
         TABLE_CARDS,
-        {"org": org, "namespace": namespace, "card_key": card_key},
+        {"org": org, "namespace": namespace, "card_key": card_key, "source_id": source_id},
     )
 
 

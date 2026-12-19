@@ -10572,7 +10572,9 @@ in ClickHouse as before.
      fields by naming them in `ignored_args`, and its answers carry no `card`, so a client
      raises not-applied. A card row keeps the columns a later build adds: every write
      starts from the stored row (`catalog_store.card_row`), and `rmt_carry` covers an older
-     build's write. A rollback leaves rows nothing reads; erasing a namespace on the older
+     build's write. The source id is in the table's key and the carry's, so an older
+     build's write carries a later column only within one source's card, never into the
+     first row of a source re-added under the same name. A rollback leaves rows nothing reads; erasing a namespace on the older
      build leaves its cards, which the next N erasure of the name deletes.
      `tests/unit/test_catalog_admin.py` checks the gate; the mixed-version gate does not
      check this rule.

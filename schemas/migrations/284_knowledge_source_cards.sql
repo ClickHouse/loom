@@ -12,8 +12,9 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     -- A source name, or 'repo:<repository>' for a repository document set; a source name
     -- holds no colon, so the two never collide.
     `card_key` String,
-    -- The source id the row was written for ('' for a repository set): a row of another id
-    -- is ignored, so a source re-added under the same name starts with no card.
+    -- The source id the row was written for ('' for a repository set), in the key: a source
+    -- re-added under the same name starts with a card of its own, into which no older
+    -- build's write carries a column of the earlier source's card.
     `source_id` String DEFAULT '',
     `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
@@ -32,5 +33,5 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
 )
 ENGINE = ReplacingMergeTree(version)
-ORDER BY (org, namespace, card_key)
+ORDER BY (org, namespace, card_key, source_id)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;

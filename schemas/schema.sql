@@ -3561,7 +3561,7 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
 )
 ENGINE = ReplacingMergeTree(version)
-ORDER BY (org, namespace, card_key)
+ORDER BY (org, namespace, card_key, source_id)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.knowledge_source_changes

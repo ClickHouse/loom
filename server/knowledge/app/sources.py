@@ -3158,6 +3158,17 @@ async def _wait_until_free(lease_name: str, deadline: float, busy: str) -> None:
         await asyncio.sleep(0.5)
 
 
+def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> dict[str, Any]:
+    """The card fields a call sent and the grade it set; the texts are on the card."""
+    card = catalog_admin.card_fields_sent(input)
+    if not card:
+        return {}
+    sent: dict[str, Any] = {"card": sorted(card)}
+    if "authority" in card:
+        sent["authority"] = card["authority"]
+    return sent
+
+
 def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> dict[str, Any]:
     """What an add's audit row records: the source as stored, never the
     credential. `loom.audit_log` outlives the source and must hold no secret."""
@@ -3190,6 +3201,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "config": response["config"],
         "mine_decisions": input.mine_decisions,
         "dry_run": input.dry_run,
+        **_card_audit(input),
     }
     if input.retention is not None:
         subject["retention"] = {
@@ -3223,13 +3235,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             "items_added": len(response.get("added") or []),
             "items_removed": len(response.get("removed") or []),
         }
-    card = catalog_admin.card_fields_sent(input)
-    if card:
-        # The card fields sent and the grade; the texts are on the card.
-        changed: dict[str, Any] = {"card": sorted(card)}
-        if "authority" in card:
-            changed["authority"] = card["authority"]
-        return {"org": input.org, "namespace": input.namespace, "name": response["name"], **changed}
+    if card := _card_audit(input):
+        return {"org": input.org, "namespace": input.namespace, "name": response["name"], **card}
     # `paused` is a flag, not content: a marked request's row names it too.
     paused = {} if input.paused is None else {"paused": input.paused}
     if request_work.mirror_marked():

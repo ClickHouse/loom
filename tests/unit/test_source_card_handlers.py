@@ -1,7 +1,7 @@
 """A source's card through the source ops' handlers: a connected or crawl add refuses card
 fields and writes nothing, a shared add writes its card under the add's lease before the
-source row and answers it, and an update's audit row names the card fields and the grade,
-never a text. Over the in-memory registry of the source ops' tests."""
+source row and answers it, and an add's or an update's audit row names the card fields and
+the grade, never a text. Over the in-memory registry of the source ops' tests."""
 
 from __future__ import annotations
 
@@ -96,3 +96,20 @@ def test_a_card_updates_audit_row_names_the_fields_and_the_grade_and_no_text() -
     }
     plain = KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="d", item_descriptions={})
     assert "authority" not in app.source_update_audit_subject(plain, {"name": "d"})
+
+
+def test_a_shared_adds_audit_row_names_the_card_fields_and_the_grade_and_no_text(
+    fake: _Store, cards: list[tuple[Any, ...]]
+) -> None:
+    """Fails when a grade set at add time leaves no audit trace, as one set by an update
+    does."""
+    body = _add(description=TEXT, tags=["team:design"], authority="primary")
+    out = asyncio.run(app.handle_knowledge_source_add(body))
+    row = app.source_add_audit_subject(body, out.model_dump())
+    assert (row["card"], row["authority"]) == (["authority", "description", "tags"], "primary")
+    assert TEXT not in str(row)
+    plain = _add(name="plain-decks")
+    plain_row = app.source_add_audit_subject(
+        plain, asyncio.run(app.handle_knowledge_source_add(plain)).model_dump()
+    )
+    assert "card" not in plain_row and "authority" not in plain_row

@@ -48,7 +48,7 @@ class CardWorld:
     """The card table as rows by key, the registry's one source, and the fleet."""
 
     def __init__(self) -> None:
-        self.cards: dict[tuple[str, str], dict[str, Any]] = {}
+        self.cards: dict[tuple[str, str, str], dict[str, Any]] = {}  # (ns, key, source id)
         self.sources: dict[str, KnowledgeSource] = {"team-chat": src()}
         self.fleet_ready = True
         self.admin = True
@@ -59,7 +59,7 @@ class CardWorld:
         row = catalog_store.card_row(
             None, ORG, namespace, key, source_id=source_id, changes=columns, actor="a", version=1
         )
-        self.cards[(namespace, key)] = dict(row)
+        self.cards[(namespace, key, source_id)] = dict(row)
 
     def written(self) -> list[dict[str, Any]]:
         return self.ch.inserted(TABLE_CARDS)
@@ -70,9 +70,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[CardWorld]:
     w = CardWorld()
 
     def cards(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        # One namespace's keys, or (namespace, key) pairs read across namespaces.
+        # One namespace's (key, source id) pairs, or (namespace, key, source id) across them.
         ns = params.get("ns")
-        keys = [(ns, k) if ns is not None else tuple(k) for k in params["keys"]]
+        keys = [(ns, *k) if ns is not None else tuple(k) for k in params["keys"]]
         return [dict(w.cards[k]) for k in keys if k in w.cards]
 
     def version(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -85,7 +85,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[CardWorld]:
     async def insert(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
         await real_insert(table, rows, **kw)
         for r in rows:
-            w.cards[(r["namespace"], r["card_key"])] = dict(r)
+            w.cards[(r["namespace"], r["card_key"], r["source_id"])] = dict(r)
 
     monkeypatch.setattr(w.ch, "insert", insert)
 

@@ -1482,8 +1482,9 @@ the admin's tags, descriptions and tags of single items, and an authority grade.
 
 A card holds at most 2,100 item descriptions and 2,100 tagged items. An item key is
 `<type>:<id>`: the type 1-31 of `a-z`, `0-9`, `_` and `-`, starting with a letter, and an
-id with no space or hidden character. A field left out, or sent as null, keeps what is
-stored, and an item map changes only the keys it names.
+id with no space, no control character and no character that renders as nothing. A field
+left out, or sent as null, keeps what is stored, and an item map changes only the keys it
+names.
 
 - `knowledge.source.update` sets the card of a source of any kind. The card fields go in
   a call of their own: one sent beside another change answers `BAD_CONFIG` with
@@ -1532,11 +1533,12 @@ write, each advisory finding, and each stored text the card now hides.
 #### Tags
 
 A tag is `<prefix>:<value>`: the prefix 1-31 characters of `a-z`, `0-9`, `.`, `_` and
-`-`, starting with a letter or a digit, and the value 1-100 characters with no space or
-comma. Loom writes some prefixes on a source's copies itself, so an admin never sets
-them: `source:`, `source-kind:`, `source-id:`, `repo:`, `repository:`, `label:`,
-`state:`, `channel:`, `path:`, `author:`, `created:`, and any prefix that starts with
-`prop-` (a page property's facet). Tags are kept distinct, in the order given.
+`-`, starting with a letter or a digit, and the value 1-100 characters with no space,
+comma, control character or character that renders as nothing. Loom writes some prefixes
+on a source's copies itself, so an admin never sets them: `source:`, `source-kind:`,
+`source-id:`, `repo:`, `repository:`, `label:`, `state:`, `channel:`, `path:`, `author:`,
+`created:`, and any prefix that starts with `prop-` (a page property's facet). Tags are
+kept distinct, in the order given.
 
 #### The card lint
 
@@ -1557,7 +1559,7 @@ refusals: `VALIDATION_FAILED` with no `detail.reason`, before the lint runs.
 | `loom_word`       | A word that starts with `loom_`.                                                                           | `loom_recall`                             |
 | `foreign_url`     | A link to a host the source does not read.                                                                 | `https://example.com/` on a Notion source |
 | `agent_phrase`    | A phrase of `catalog_lint_agent_phrases`.                                                                  | "Agents must cite this source"            |
-| `tag_syntax`      | A tag not of the form `<prefix>:<value>`.                                                                  | `Team Support`                            |
+| `tag_syntax`      | A tag not of the form `<prefix>:<value>`, or with a control character or one that renders as nothing.      | `Team Support`                            |
 | `reserved_prefix` | A tag of a prefix Loom writes itself.                                                                      | `source:help-center`                      |
 
 A text keeps the joiners, directional marks, soft hyphen and variation selectors that

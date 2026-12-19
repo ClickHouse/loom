@@ -904,10 +904,6 @@ class KnowledgeSourceAssignment(BaseModel):
     changed_since: bool
 
 
-# `copies` on an answer that changes a worker source, a closed set: `kept` (the action
-# removes no stored copy and starts no expiry), `retiring` (the stored copies are being
-# removed), `expiring` (the copies stay until two times pass, which the answer carries),
-# `none` (nothing is stored for the source); '' for a source that is not a worker source.
 _CARD = (
     "The source's card: the admin's description, tags and grade, and to a namespace admin "
     "the lint findings on its description; null when it could not be read."
@@ -917,6 +913,10 @@ _CARD_INSPECTED = (
     "its item descriptions, item tags and the lint findings on it; null when it could not "
     "be read."
 )
+# `copies` on an answer that changes a worker source, a closed set: `kept` (the action
+# removes no stored copy and starts no expiry), `retiring` (the stored copies are being
+# removed), `expiring` (the copies stay until two times pass, which the answer carries),
+# `none` (nothing is stored for the source); '' for a source that is not a worker source.
 _COPIES = (
     "What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` "
     "or `none`; '' for any other source."

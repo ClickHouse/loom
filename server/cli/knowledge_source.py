@@ -1683,10 +1683,13 @@ def _stored_card(args: argparse.Namespace) -> dict[str, Any] | None:
         print(f"knowledge.source.inspect → {line}", file=sys.stderr)
         return None
     card = out.get("card")
-    if not isinstance(card, dict):
+    if isinstance(card, dict):
+        return card
+    if "card" in out:  # null: the server keeps cards but could not read them (cards_unread)
+        print("The source's card could not be read; try again.", file=sys.stderr)
+    else:
         print("The server that answered keeps no source card.", file=sys.stderr)
-        return None
-    return card
+    return None
 
 
 def _card_misuse(args: argparse.Namespace) -> str:

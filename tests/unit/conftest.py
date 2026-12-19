@@ -587,7 +587,6 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
         },
         cards: {
             "read_cards": _no_map,
-            "read_cards_across": _no_map,
             "read_shown_cards": _no_map,
             "card_next_version": _first,
             "write_card": _none,
