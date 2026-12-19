@@ -824,6 +824,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
+    # Before the task copy, which reads from this head the spellings of the users of
+    # unfinished erasures.
+    COPY_NAMESPACES: _copy_namespaces,
     # The live tasks, then the lease KeeperMap emptied and the task stamps moved past
     # ClickHouse's.
     "tasks_copied": _tasks_copied,
@@ -849,7 +852,6 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:machine_identities": _copy_machine_identities,
     # The invitations the ClickHouse TTL still keeps, a week past their expiry.
     "table_copied:namespace_invites": _copy_namespace_invites,
-    COPY_NAMESPACES: _copy_namespaces,
     COPY_CODE_REPOS: _copy_code_repos,
     # The live conflict-allowlist pairs; the ClickHouse table is kept.
     "heads_copied:conflict_allowlist": _conflict_allowlist,

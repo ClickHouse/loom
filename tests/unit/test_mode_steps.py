@@ -395,6 +395,16 @@ def test_the_lifespan_runs_the_steps_before_it_serves_or_starts_workers() -> Non
     assert [c for c in lifespan_calls() if c in wanted] == wanted
 
 
+def test_the_registry_head_is_copied_before_the_task_copy() -> None:
+    """The task copy reads from the registry head the spellings of the users of unfinished
+    erasures, and names the step it requires as the map does."""
+    from server.tasks.app import tasks_boot
+
+    order = list(boot.MODE_STEPS)
+    assert order.index(boot.COPY_NAMESPACES) < order.index(tasks_boot.STEP)
+    assert tasks_boot.REGISTRY_COPIED == boot.COPY_NAMESPACES
+
+
 # --- the CLI ------------------------------------------------------------------------------
 
 

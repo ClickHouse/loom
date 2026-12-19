@@ -6577,7 +6577,11 @@ in ClickHouse as before.
      the start runs them first. N names these thirty-nine steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
-     (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
+     (rule 343), `head_copied:namespaces`, which copies the namespace registry into its
+     Postgres head and keeps the ClickHouse table as the head's mirror (rule 445), and runs
+     before `tasks_copied` because the task copy reads from that head the spellings of the
+     users of unfinished erasures, `tasks_copied`, which copies the live tasks and empties
+     the lease KeeperMap
      (rule 428), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
      356), `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
@@ -6593,9 +6597,8 @@ in ClickHouse as before.
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
-     the invitations the ClickHouse TTL still keeps, `head_copied:namespaces`, which copies
-     the namespace registry into its Postgres head and keeps the ClickHouse table as the
-     head's mirror (rule 445), `head_copied:code_repos`, which copies the repository
+     the invitations the ClickHouse TTL still keeps, `head_copied:code_repos`, which copies
+     the repository
      registry into its Postgres head and rebuilds the ClickHouse table as the head's mirror
      without the sealed fetch tokens, `heads_copied:conflict_allowlist`, which copies the
      live conflict allowlist pairs and keeps the ClickHouse table (rule 440),

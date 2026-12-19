@@ -3,10 +3,11 @@ chunked run in server/core/mode_steps.py `run_split`): every live task is copied
 its lease, chunks are taken by the processes booting together and a stopped one goes on from
 its cursor, a duplicate key stays on the first task, unstorable text is replaced or its
 inbox skipped, ended and escalated times come from the row, a question's `q_` columns from
-its brief, the retention and the unfinished erasures leave tasks out, and the finish
-truncates the lease KeeperMap and moves the task stamps past ClickHouse's before the pass,
-after which a boot reads nothing. The 16 chunks of a large inbox split random uuid4 ids in
-ClickHouse's own order (clickhouse-local)."""
+its brief, the retention and the unfinished erasures leave tasks out, a user's spellings
+are read from the registry head, which a page requires copied, and the finish truncates the
+lease KeeperMap and moves the task stamps past ClickHouse's before the pass, after which a
+boot reads nothing. The 16 chunks of a large inbox split random uuid4 ids in ClickHouse's
+own order (clickhouse-local)."""
 
 from __future__ import annotations
 
@@ -139,8 +140,8 @@ class _ClickHouse:
 
 
 class _Postgres:
-    """The step and chunk records, the session advisory locks and loom.tasks; a statement
-    inside a transaction lands at its commit."""
+    """The step and chunk records, the session advisory locks, loom.tasks and the registry
+    head's accounts; a statement inside a transaction lands at its commit."""
 
     def __init__(self) -> None:
         self.records: dict[str, dict[str, Any]] = {}
@@ -148,6 +149,26 @@ class _Postgres:
         self.holders: dict[str, Any] = {}
         self.freed = asyncio.Condition()
         self.seq_floor: list[int] = []
+        # The other steps that passed: the registry copy, as a boot runs it first.
+        self.passed = {tasks_boot.REGISTRY_COPIED}
+        # The accounts ClickHouse's registry holds, which the head holds once copied.
+        self.accounts: list[dict[str, str]] = []
+
+    async def fetch(self, sql: str, steps: list[str]) -> list[dict[str, str]]:
+        assert sql == mode_steps._PASSED
+        return [{"step": s} for s in steps if s in self.passed]
+
+    async def fetch_rows(self, sql: str, org: str, subject: str) -> list[dict[str, str]]:
+        """The directory's read of the registry head (`aliases._rows_in_postgres`)."""
+        assert "FROM loom.namespaces" in sql
+        if tasks_boot.REGISTRY_COPIED not in self.passed:
+            return []
+        return [
+            a
+            for a in self.accounts
+            if a["org"] == org
+            and subject.lower() in (a["owner_email"].lower(), a["contact_email"].lower())
+        ]
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[_Conn]:
@@ -259,6 +280,8 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
     db = _Postgres()
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "migration_session", db.session)
+    monkeypatch.setattr(pg, "fetch", db.fetch)
+    monkeypatch.setattr(pg, "fetch_rows", db.fetch_rows)
 
     async def raise_seq(floor: int) -> None:
         db.seq_floor.append(floor)
@@ -416,6 +439,25 @@ async def test_the_retention_leaves_out_tasks_ended_before_it(
     assert db.tasks[recent["task_id"]]["ended_at"] is not None
 
 
+def _reminder(*accounts: str, **over: Any) -> dict[str, Any]:
+    brief = json.dumps({"accounts": list(accounts)})
+    return _task(kind=REMINDER_KIND, from_subject=REMINDER_SUBJECT, brief=brief, **over)
+
+
+def _question(addressed_to: str, **over: Any) -> dict[str, Any]:
+    brief = json.dumps({"addressed_to": addressed_to, "run_id": "r1"})
+    return _task(kind=QUESTION_KIND, inbox="questions-team", brief=brief, **over)
+
+
+def _naming_maya() -> list[dict[str, Any]]:
+    """A reminder and two questions that name a user under the address maya@x.test."""
+    return [
+        _reminder("bob@x.test", "maya@x.test"),
+        _question("human:maya@x.test"),
+        _question("", from_subject="Maya@x.test"),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_an_unfinished_erasures_scope_is_left_out(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
@@ -437,33 +479,57 @@ async def test_an_unfinished_erasures_scope_is_left_out(
 
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
     erased_ns = _task(namespace="gone")
-
-    def reminder(*accounts: str, **over: Any) -> dict[str, Any]:
-        brief = json.dumps({"accounts": list(accounts)})
-        return _task(kind=REMINDER_KIND, from_subject=REMINDER_SUBJECT, brief=brief, **over)
-
-    def question(addressed_to: str, **over: Any) -> dict[str, Any]:
-        brief = json.dumps({"addressed_to": addressed_to, "run_id": "r1"})
-        return _task(kind=QUESTION_KIND, inbox="questions-team", brief=brief, **over)
-
-    gone = [
-        reminder("bob@x.test", "maya@x.test"),
-        question("human:maya@x.test"),
-        question("", from_subject="Maya@x.test"),
-    ]
+    gone = _naming_maya()
     kept = [
-        reminder("bob@x.test"),
-        question("human:bob@x.test"),
-        question(""),
+        _reminder("bob@x.test"),
+        _question("human:bob@x.test"),
+        _question(""),
         # A task of another kind is never a user's: its poster is no match.
         _task(from_subject="maya@x.test"),
-        reminder("maya@x.test", org="beta"),
+        _reminder("maya@x.test", org="beta"),
     ]
     _source(monkeypatch, _ClickHouse([erased_ns, *gone, *kept]))
     assert await _boot(left_out) == len(kept)
     assert set(db.tasks) == {r["task_id"] for r in kept}
     # The directory is read once for the org that has a user erasure, never for the others.
     assert asked == [("acme", "u-1")]
+
+
+# The account that ties the user id u-1 to an address, and u-1's unfinished erasure.
+_ACCOUNT = {"org": "acme", "owner_email": "u-1", "contact_email": "maya@x.test"}
+_ERASURE = {"org": "acme", "scope_type": "user_id", "scope_value": "u-1"}
+
+
+@pytest.mark.asyncio
+async def test_a_users_spellings_are_read_from_the_copied_registry_head(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The directory's own read (`aliases.spellings`): the head ties the erased user id to
+    an address, and the tasks that name the user under it are left out."""
+    db.accounts = [_ACCOUNT]
+    kept = [_reminder("bob@x.test"), _question("human:bob@x.test")]
+    _source(monkeypatch, _ClickHouse([*_naming_maya(), *kept]))
+    assert await _boot(unfinished([_ERASURE])) == len(kept)
+    assert set(db.tasks) == {r["task_id"] for r in kept}
+
+
+@pytest.mark.asyncio
+async def test_a_page_copies_nothing_until_the_registry_copy_has_passed(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty head ties no spelling to a user, so a page raises before it reads a task."""
+    db.passed.clear()
+    db.accounts = [_ACCOUNT]
+    ch = _ClickHouse([*_naming_maya(), _task()])
+    _source(monkeypatch, ch)
+    with pytest.raises(mode_steps.StepOpen, match=tasks_boot.REGISTRY_COPIED):
+        await _boot(unfinished([_ERASURE]))
+    assert db.tasks == {} and "page" not in ch.reads
+    assert db.records[STEP]["passed_at"] is None and ch.truncates == 0
+    # Once the registry copy has passed, the boot goes on and leaves the user's tasks out.
+    db.passed.add(tasks_boot.REGISTRY_COPIED)
+    assert await _boot(unfinished([_ERASURE])) == 1
+    assert len(db.tasks) == 1 and ch.truncates == 1
 
 
 _BRIEF = '{"addressed_to": "human:maya@x.test", "run_id": "r1", "run_namespace": "team"}'

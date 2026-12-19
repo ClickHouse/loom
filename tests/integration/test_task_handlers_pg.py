@@ -7,12 +7,16 @@ processes booting together copy every live task once with its lease, then move t
 past ClickHouse's stamps, the question reads answer from the `q_` columns a create writes,
 and an inbox count splits off the open questions for another person
 (server/tasks/app/transitions.py, server/tasks/app/tasks_boot.py,
-server/tasks/store/questions.py, server/tasks/store/pg_tasks.py)."""
+server/tasks/store/questions.py, server/tasks/store/pg_tasks.py). On the test's ClickHouse
+(LOOM_CH_HOST), a boot copies the registry head before the tasks, so the copy leaves out a
+reminder and a question that name the user of an unfinished erasure under an address the
+directory ties to them."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -21,14 +25,21 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import mode_steps, pg
+from server import boot
+from server.core import mode_steps, pg, pg_mirrors, pg_registry
+from server.erasure.app import saga_steps
 from server.erasure.domain.scopes import Unfinished
+from server.erasure.store import mutations, pg_ledger
 from server.settings import settings
 from server.tasks.api import models_task as wire
 from server.tasks.app import tasks_boot, transitions
+from server.tasks.domain.questions import QUESTION_KIND
+from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.store import pg_tasks, repo, tasks_copy
 from server.tasks.store import questions as question_store
+from tests.integration._in_process import stores
 from tests.integration._pg_database import own_database
+from tests.integration._resources import unique_org
 from tests.unit.test_task_inbox import _caller, _post, _register, patch_handlers
 from tests.unit.test_tasks_boot import NOW, _ClickHouse, _task
 from tests.unit.test_tasks_pg_mode import PgRepo
@@ -204,11 +215,13 @@ async def test_processes_booting_together_copy_every_live_task_once(
     monkeypatch.setattr(tasks_boot, "PAGE", 3)
     monkeypatch.setattr(mode_steps, "POLL_S", 0.05)
     monkeypatch.setattr(settings, "retention_ended_tasks_days", 0)
+    # The registry head's copy passed first, as a boot runs it.
+    await pg.execute(mode_steps._PASS, tasks_boot.REGISTRY_COPIED)
 
-    async def boot() -> int:
+    async def copy() -> int:
         return await mode_steps.run_split(tasks_boot.STEP, tasks_boot.mode_step(None, Unfinished()))
 
-    copied = await asyncio.gather(boot(), boot(), boot())
+    copied = await asyncio.gather(copy(), copy(), copy())
     live = [r for r in rows if not r["is_deleted"]]
     assert sum(copied) == len(live)
     stored = {str(r["task_id"]): r for r in await pg.fetch("SELECT * FROM loom.tasks")}
@@ -226,13 +239,97 @@ async def test_processes_booting_together_copy_every_live_task_once(
     # The key stays on the task a create answers with; the other copies without it.
     assert stored[first["task_id"]]["idempotency_key"] == "k"
     assert stored[second["task_id"]]["idempotency_key"] == ""
-    passes = await pg.fetch("SELECT step, cursor, passed_at FROM loom.mode_step_passes")
+    passes = await pg.fetch(
+        "SELECT step, cursor, passed_at FROM loom.mode_step_passes WHERE step <> $1",
+        tasks_boot.REGISTRY_COPIED,
+    )
     assert [(p["step"], p["cursor"]) for p in passes] == [(tasks_boot.STEP, None)]
     assert passes[0]["passed_at"] is not None and ch.truncates == 1
     assert await pg.fetchval("SELECT loom.task_stamp()") > high
     reads = len(ch.reads)
-    assert await boot() == 0
+    assert await copy() == 0
     assert len(ch.reads) == reads
+
+
+@pytest.fixture
+async def first_boot(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """The Postgres authority on a database of the test's own and the test's ClickHouse,
+    with no mirror registered while the test writes ClickHouse's rows. The boot runs the
+    registry copy and the task copy alone, in the order `boot.MODE_STEPS` gives them: the
+    other steps read ClickHouse in tests of their own."""
+    if not os.environ.get("LOOM_CH_HOST"):
+        pytest.skip("LOOM_CH_HOST not set")
+    async with own_database() as target:
+        await pg.close_pool()
+        monkeypatch.setattr(settings, "pg_dsn", target)
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(pg, "_expected", None)
+        monkeypatch.setattr(pg_mirrors, "_mirrors", {})
+        both = (boot.COPY_NAMESPACES, tasks_boot.STEP)
+        steps = {name: step for name, step in boot.MODE_STEPS.items() if name in both}
+        monkeypatch.setattr(boot, "MODE_STEPS", steps)
+        try:
+            async with stores() as ch:
+                yield ch
+        finally:
+            await pg.close_pool()
+
+
+async def test_a_first_boot_leaves_out_the_tasks_that_name_a_user_under_a_tied_address(
+    first_boot: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a user erasure the ledger has not completed, the boot copies the registry head
+    before the tasks, so the task copy reads the address the directory ties to the user: the
+    reminder and the question that name the user under it stay out of Postgres, the task
+    that names nobody is copied, and the erasure's `pg_tasks.delete` step, run as its saga
+    runs it, finds no task to delete."""
+    ch = first_boot
+    org = unique_org("task-first-boot")
+    user, address = "maya", "maya@x.test"
+    account = {"org": org, "namespace": "home-maya", "owner_email": user, "contact_email": address}
+    await ch.insert("loom.namespaces", [account], settings={"async_insert": 0})
+    reminder = _task(
+        org=org,
+        kind=REMINDER_KIND,
+        from_subject=REMINDER_SUBJECT,
+        brief=json.dumps({"accounts": [address]}),
+    )
+    question = _task(
+        org=org,
+        kind=QUESTION_KIND,
+        inbox="questions-team",
+        brief=json.dumps({"addressed_to": f"human:{address}", "run_id": "r1"}),
+    )
+    plain = _task(org=org)
+    await ch.insert("loom.tasks", [reminder, question, plain], settings={"async_insert": 0})
+    erasure_id = str(uuid.uuid4())
+    await pg_ledger.record(
+        {
+            "org": org,
+            "id": erasure_id,
+            "scope_type": "user_id",
+            "scope_value": user,
+            "requested_at": datetime.now(UTC),
+        }
+    )
+    # As a booting process has: the registry copy owes the mirror each row it cleaned.
+    pg_registry.register_mirror()
+    every_inbox = tasks_copy.inbox_sizes
+
+    async def own_inboxes(ch: Any) -> list[Any]:
+        """The copy's plan, of the test's org alone: other tests' tasks stay where they are."""
+        return [row for row in await every_inbox(ch) if row["org"] == org]
+
+    monkeypatch.setattr(tasks_copy, "inbox_sizes", own_inboxes)
+
+    ran = await boot.carry_moved_queues(ch)
+
+    copied = await pg.fetch("SELECT task_id FROM loom.tasks WHERE org = $1", org)
+    assert {str(r["task_id"]) for r in copied} == {plain["task_id"]}
+    assert ran == [boot.COPY_NAMESPACES, tasks_boot.STEP]
+    with mutations.saga_scope(erasure_id), mutations.step_scope("pg_tasks.delete"):
+        assert await saga_steps._step_delete_pg_tasks_by_user(org, user) == 0
+    assert "pg_tasks.delete" in await pg_ledger.pg_steps(org, erasure_id)
 
 
 MAYA, SAM = "human:maya@loom.test", "human:sam@loom.test"

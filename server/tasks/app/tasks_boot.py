@@ -19,7 +19,8 @@ out, and the chunk's cursor counts:
 
 - a task in the scope of an erasure the ledger has not completed: of its namespace or org,
   or a reminder or question that names its user under a spelling the directory ties to them,
-  as the saga's `pg_tasks.delete` matches it;
+  as the saga's `pg_tasks.delete` matches it. The directory reads the registry head, so a
+  page raises `mode_steps.StepOpen` until the head's copy has passed;
 - with `retention_ended_tasks_days` above 0, an ended task past it;
 - a task whose namespace Postgres cannot store.
 
@@ -52,6 +53,8 @@ from server.tasks.store.rows import TaskRow
 log = logging.getLogger(__name__)
 
 STEP = "tasks_copied"
+# The step that fills the registry head (`server.boot.COPY_NAMESPACES`).
+REGISTRY_COPIED = "head_copied:namespaces"
 # Tasks a page reads.
 PAGE = 10_000
 # Row versions above which an inbox is copied in 16 chunks.
@@ -111,6 +114,8 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Split:
         if (org, inbox) not in keepers:
             keepers[org, inbox] = await tasks_copy.duplicate_keys(ch, org, inbox)
         if org not in erased:
+            # An empty registry head ties no spelling to a user.
+            await mode_steps.require_passed(REGISTRY_COPIED)
             erased[org] = await names_the_users(org, [u for o, u in unfinished.users if o == org])
         rows = await tasks_copy.page(
             ch, org, inbox, lo=cursor["lo"], hi=cursor["hi"], after=cursor["last"], limit=PAGE
