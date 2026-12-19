@@ -43,6 +43,15 @@ corpus's model, a provider's, and every leg's searches spend on it:
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full \\
         --leg permissioned --corpus encyclopedia-1536 --corpus-dir <dir>
+
+The `analyst-isolation` leg (`bench/documents_scale_analyst.py`) measures the semantic
+search while `insights.query` saturates a separate analyst compute: it needs a server
+with `LOOM_CH_ANALYST_HOST` set, and a URL of each compute, which reaches every replica of
+its cluster `default` (a server with no such cluster takes one URL per node):
+
+    PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full \\
+        --leg analyst-isolation --serving-ch-url https://loom:<password>@<serving>:8443 \\
+        --analyst-ch-url https://loom:<password>@<analyst>:8443
 """
 
 from __future__ import annotations
@@ -515,6 +524,10 @@ class Run:
     load: dict[str, Any]
     tokens: Tokens = field(default_factory=Tokens)
     permissioned: Permissioned = field(default_factory=Permissioned)
+    # Clients of the serving compute and of the analyst compute (`--serving-ch-url`,
+    # `--analyst-ch-url`), whose replicas' query logs the analyst leg reads.
+    serving_ch: tuple[Any, ...] = ()
+    analyst_ch: tuple[Any, ...] = ()
 
 
 Reads = dict[str, Any]
@@ -651,6 +664,7 @@ def measure_case(run: Run, case: Case, rate: float) -> dict[str, Any]:
         "failed": dict(errors),
         "p50_ms": round(_pct(lat, 0.50), 1),
         "p95_ms": round(_pct(lat, 0.95), 1),
+        "p99_ms": round(_pct(lat, 0.99), 1),
         "clickhouse": op_reads(run.ch, SEARCH, t0, t1, len(bodies)),
         "statement": statement_reads(run.ch, case.statement, t0, t1),
         "host_load_1m": round(os.getloadavg()[0], 1),
@@ -746,20 +760,23 @@ def auth_on(base_url: str) -> bool:
     return httpx.post(f"{base_url}/v1/{SEARCH}", json=body, timeout=120).status_code == 401
 
 
+def bearer(org: str, role: str) -> dict[str, str]:
+    """The header of a `role` of `org` over every namespace, signed with the key
+    `bench_tokens` loaded."""
+    from server.auth.jwt import mint_token
+
+    token = mint_token(f"bench-{role}", org, ["*"], [role], ttl_seconds=TOKEN_TTL_S)
+    return {"Authorization": f"Bearer {token}"}
+
+
 def bench_tokens(base_url: str) -> Tokens:
     """The run's tokens: none with auth off, else an admin of the org and a platform
     admin, signed with the key of this checkout's `.env`."""
     if not auth_on(base_url):
         return Tokens()
     from server.auth import keyring
-    from server.auth.jwt import mint_token
 
     keyring.load_for_offline_mint()
-
-    def bearer(org: str, role: str) -> dict[str, str]:
-        token = mint_token(f"bench-{role}", org, ["*"], [role], ttl_seconds=TOKEN_TTL_S)
-        return {"Authorization": f"Bearer {token}"}
-
     return Tokens(ops=bearer(ORG, "admin"), admin=bearer("*", "platform_admin"))
 
 
@@ -1121,10 +1138,19 @@ def permissioned(run: Run, keep: Keep) -> dict[str, Any]:
     return permissioned_leg(run, keep)
 
 
+def analyst_isolation(run: Run, keep: Keep) -> dict[str, Any]:
+    """Search with insights.query saturating a separate analyst compute
+    (`bench/documents_scale_analyst.py`)."""
+    from bench.documents_scale_analyst import analyst_isolation as leg
+
+    return leg(run, keep)
+
+
 SPECIAL: dict[str, Callable[[Run, Keep], dict[str, Any]]] = {
     "upload": upload,
     "backfill": backfill,
     "permissioned": permissioned,
+    "analyst-isolation": analyst_isolation,
 }
 LEGS = (
     "semantic",
@@ -1140,6 +1166,7 @@ LEGS = (
     "purge",
     "backfill",
     "permissioned",
+    "analyst-isolation",
 )
 
 
@@ -1243,6 +1270,13 @@ def _permissioned(args: argparse.Namespace, corpus: CorpusSpec | None) -> Permis
     )
 
 
+def _ch_at(url: str) -> Any:
+    """A client of the ClickHouse replica `url` names."""
+    import clickhouse_connect
+
+    return clickhouse_connect.get_client(dsn=url, settings={"max_execution_time": 0})
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     p.add_argument("--size", choices=tuple(SIZES), required=True)
@@ -1251,6 +1285,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--base-url", help="the server under test; default: LOOM_BASE_URL")
     p.add_argument("--seconds", type=float, default=300, help="seconds at each rate")
     p.add_argument("--out", help="default: bench/out/documents_scale/<size>.json")
+    g = p.add_argument_group("the analyst-isolation leg")
+    g.add_argument(
+        "--serving-ch-url",
+        action="append",
+        default=[],
+        help="the serving compute, as http(s)://user:password@host:port; it reaches every "
+        "replica of its cluster `default`: repeat it for each node of a server with none",
+    )
+    g.add_argument(
+        "--analyst-ch-url",
+        action="append",
+        default=[],
+        help="the analyst compute (LOOM_CH_ANALYST_HOST), as above",
+    )
     _permissioned_args(p)
     args = p.parse_args(argv)
     env = _env(args.env)
@@ -1299,6 +1347,8 @@ def main(argv: list[str] | None = None) -> int:
         result.setdefault("load", {}),
         tokens,
         options,
+        tuple(_ch_at(url) for url in args.serving_ch_url),
+        tuple(_ch_at(url) for url in args.analyst_ch_url),
     )
     missed = run_legs(run, legs, out, result)
     print(f"--size {shape.name}: {missed} rows missed a bar; wrote {out}")

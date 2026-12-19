@@ -584,12 +584,14 @@ class PreconditionFailedError(LoomServerError):
     `erasure.request` with a `speaker` scope answers it with `reason: "preview_stale"` and
     `documents` (each `{namespace, source_uri}`) when the person's words in a selected
     document changed since the preview: show the person's documents again and preview
-    again; and with `reason: "suppressions_full"` when a namespace already keeps 10,000
-    erased people out of later syncs: remove entries no longer needed, then erase again.
+    again; and with `reason: "suppressions_full"`, `namespace` and `setting` when a
+    namespace already keeps `erasure_keep_out_max_entries` erased people out of later
+    syncs: remove entries no longer needed, or have a platform admin raise the setting,
+    then erase again.
     `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
     for a value that waits for every live process to run the release that applies it
-    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000): set it
-    once the rollout ends.
+    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
+    `erasure_keep_out_max_entries` above 10,000): set it once the rollout ends.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

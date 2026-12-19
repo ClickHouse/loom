@@ -233,7 +233,8 @@ def knowledge_leg(
 def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Coverage:
     """The coverage (`input.coverage`) of a knowledge.search answer, read once its every
     read ended: its documents leg (`knowledge_leg`), the sources of the namespaces it
-    read, and the copies its reads left out for their state (`coverage_tally`)."""
+    read, the copies its reads left out for their state (`coverage_tally`) and the notes
+    its producers added to the output."""
     leg = knowledge_leg(
         output._lexical,
         output.namespaces_skipped,
@@ -247,6 +248,7 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
         withheld=coverage_tally.withheld(),
         empty=not output.results and not live,
         view=input.coverage,
+        notes=output._coverage_notes,
     )
 
 

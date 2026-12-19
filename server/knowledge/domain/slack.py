@@ -836,7 +836,13 @@ def render(
         if key not in index:
             index[key] = len(participants)
             participants.append(
-                Participant(who.name, who.email, who.store_id, non_human=who.non_human)
+                Participant(
+                    who.name,
+                    who.email,
+                    who.store_id,
+                    non_human=who.non_human,
+                    store_kind="slack" if who.store_id else "",
+                )
             )
         parts = _parts(m, people)
         kept = _distinct(parts)

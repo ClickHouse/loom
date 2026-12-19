@@ -89,6 +89,18 @@ def test_a_relisted_item_cancels_its_deferral(
     )
 
 
+def test_a_relisted_item_keeps_the_deferral_its_keep_out_wrote(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    """Fails when a complete listing that names a kept-out document at its own address
+    cancels the deferral the keep-out wrote: the store still has the document, and that is
+    no reason to keep its copy past the hold."""
+    _listing(monkeypatch, Deletes(set()))
+    records.add(HELD, "store_retired", mechanism="erasure")
+    _absent({"f-held": HELD, "f-free": FREE}, [])
+    assert [r.state for r in records.rows] == ["deferred"]
+
+
 def test_a_moved_held_document_is_deferred_without_a_lookup(
     sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
 ) -> None:

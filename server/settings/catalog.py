@@ -918,6 +918,28 @@ class AuthSettings(BaseModel):
 _DATABASE_NAME = r"^[A-Za-z_][A-Za-z0-9_-]*$"
 # Databases a ClickHouse server or other applications on it own.
 _SHARED_DATABASES = frozenset({"default", "system", "information_schema"})
+# The settings profiles Loom writes itself: the analyst's two and the SQL surface's two
+# (server.insights.domain.analysis and .sql_surface, which settings may not import).
+LOOM_PROFILES = frozenset(
+    {"loom_analyst", "loom_analyst_caps", "loom_sql_surface", "loom_sql_surface_views"}
+)
+
+
+def _operator_profile(v: str, info: ValidationInfo) -> str:
+    """An operator profile Loom also writes would inherit itself or Loom's pins."""
+    if v in LOOM_PROFILES:
+        raise ValueError(
+            f"{info.field_name} names a settings profile Loom writes; name the operator's own "
+            "profile"
+        )
+    return v
+
+
+# An operator's ClickHouse settings profile, which Loom writes into SQL as a string
+# literal: a plain identifier, never one of Loom's own.
+OperatorProfile = Annotated[
+    str, Field(pattern=r"^[A-Za-z0-9_]{0,64}$"), AfterValidator(_operator_profile)
+]
 
 
 class ClickHouseSettings(BaseModel):
@@ -1074,7 +1096,9 @@ class ClickHouseSettings(BaseModel):
     ch_analysis_max_result_rows: int = Field(default=500, ge=1, le=10_000)
     # Bytes of result one statement may return; past it the statement fails (422).
     ch_analysis_max_result_bytes: int = Field(default=4_000_000, ge=1)
-    # Statements the analyst user runs at once across every org and replica.
+    # Statements the analyst user runs at once across every org and replica; a replica
+    # running that many, or one fewer while its probe waits for a slot, answers another call
+    # RATE_LIMITED.
     ch_analysis_max_concurrent: int = Field(default=8, ge=1, le=256)
     # Threads one statement may use (pinned as a MAX, so a statement cannot take the host).
     ch_analysis_max_threads: int = Field(default=4, ge=1, le=64)
@@ -1083,6 +1107,12 @@ class ClickHouseSettings(BaseModel):
     # Seconds between two probes of the analyst user in each web process; a problem
     # an admin fixes, or a repair a write makes, shows within one interval.
     ch_analysis_probe_interval_s: Annotated[float, LIVE] = Field(default=60.0, ge=5, le=3600)
+    # The operator's settings profile that insights.query's and the SQL surface's profiles
+    # inherit first, under Loom's pins and caps, which win. Empty = none.
+    ch_profile_analyst: OperatorProfile = ""
+    # Host of a second compute, on the same storage and access entities, for every statement
+    # run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST.
+    ch_analyst_host: str = ""
 
     # --- traffic classes ---
     # JSON map {traffic class: ClickHouse settings} applied by
@@ -2606,6 +2636,9 @@ class ErasureSettings(BaseModel):
     # ledger reads). An unfinished one (running or abandoned) is kept 90 days, as long as
     # ClickHouse's ledger keeps it: the erasure fences hold on it.
     erasure_ledger_days: Annotated[int, LIVE] = Field(default=89, ge=1, le=89)
+    # People one namespace keeps out at most (erasures refused at it, writes stopped past it);
+    # each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000.
+    erasure_keep_out_max_entries: Annotated[int, LIVE] = Field(default=10_000, ge=1_000, le=50_000)
 
     # ---- org deletion ----
     # Days after an org's suspension before org.delete may delete it; `immediate` with a
@@ -3120,6 +3153,15 @@ class KnowledgeSettings(BaseModel):
     # Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as
     # low confidence beside the text; marks are made when the transcript is stored.
     knowledge_transcript_low_confidence: Annotated[float, LIVE] = Field(default=0.6, ge=0.0, le=1.0)
+    # Days a mail reply and the message it answers may lie apart, in either order, and
+    # still share a thread; a reply further apart starts a thread of its own. A thread whose
+    # messages span more continues in a further document from the first message past it.
+    knowledge_mail_thread_window_days: Annotated[int, LIVE] = Field(default=30, ge=1, le=365)
+    # Messages one mail thread document holds; a longer thread continues in a further
+    # document that names the one before it.
+    knowledge_mail_messages_per_thread_max: Annotated[int, LIVE] = Field(
+        default=1_000, ge=10, le=10_000
+    )
 
     # ---- timeouts, budgets and caches ----
     # Seconds the repository-docs read for a brief may take.
@@ -3562,6 +3604,9 @@ class LiveSettings(BaseModel):
     # read unavailable: registration_refused and live.source.list shows it stale. At least
     # live_registration_recheck_s.
     live_registration_check_max_age_s: Annotated[int, LIVE] = Field(default=7200, ge=60)
+    # The operator's settings profile a live ClickHouse registration's user must have
+    # enabled, else its checklist refuses it. Empty = none.
+    ch_profile_live: OperatorProfile = ""
 
     def live_private_host_set(self) -> frozenset[str]:
         return ascii_host_set(self.live_private_hosts)
@@ -7342,10 +7387,8 @@ class StorageSettings(BaseModel):
     # document source write's lock, on a session kept idle up to 5 minutes; a regression
     # suite write; the capacity read) and a CLI command's work at once; more wait.
     pg_dedicated_max_sessions: int = Field(default=4, ge=1)
-    # Postgres sessions a process opens outside the pool for work with no statement
-    # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy
-    # and its census count, the boot migration, a pre-copy pass's lock) at once; more
-    # wait.
+    # Postgres sessions a process opens outside the pool for work the pool's statement
+    # timeout would cut short (docs/operations/postgres.md lists them) at once; more wait.
     pg_dedicated_long_max_sessions: int = Field(default=1, ge=1)
     # pg_pool_max_size of the workers child this process starts (server/workers/child.py):
     # 0 = this process's own, else at least 2.
@@ -7719,10 +7762,7 @@ class TrackerSettings(BaseModel):
     tracker_circuit_failure_threshold: int = 3
     # Seconds an open breaker stays open before one probe read (at least 1 s).
     tracker_circuit_cooldown_s: float = Field(default=120.0, ge=1.0)
-    # --- tracker org and code-namespace bindings ------------------------------
-    # The loom org the tracker namespaces belong to; empty (default) = none, so no
-    # tracker namespace serves and self-service sources are refused until it is set.
-    tracker_org: str = ""
+    # --- tracker code-namespace bindings --------------------------------------
     # Which tracker namespace a code namespace reads its facts from: glob keys over the
     # operator's repositories' namespaces → namespace, e.g. {"code-myrepo*": "tracker-myrepo"};
     # a code.repo.add_branch branch of one reads that repository's links. '' = no QA facts.
@@ -7731,10 +7771,12 @@ class TrackerSettings(BaseModel):
     # Every tracker source and the namespaces that read them:
     # {"sources": {"<name>": {"host": "x.clickhouse.cloud", "port": 8443,
     #   "secure": true, "database": "loom_tracker"}},
-    #  "namespaces": {"qa-<team>": {"source": "<name>", "repos": ["Org/repo"],
-    #   "restricted": false}}}. A restricted namespace adds "audience": {"containers":
-    # ["Org/repo"], "values": ["<value>"]}, the restricted rows it reads, and serves nothing
-    # without one. A namespace naming an unknown source does not serve (one error line,
+    #  "namespaces": {"qa-<team>": {"org": "<org>", "source": "<name>",
+    #   "repos": ["Org/repo"], "restricted": false}}}. Each namespace belongs to its "org",
+    # and a source serves the one org its namespaces name. A restricted namespace adds
+    # "audience": {"containers": ["Org/repo"], "values": ["<value>"]}, the restricted rows
+    # it reads, and serves nothing without one. A namespace naming no org or an unknown
+    # source, and a source named by namespaces of two orgs, do not serve (one error line,
     # never a guess).
     tracker_sources_json: Annotated[str, JsonObject] = ""
     # Seconds tracker.source_check waits for a source's contract check.

@@ -28,7 +28,7 @@ from server.erasure.domain.person_hash import (
     text_names_person,
 )
 from server.erasure.domain.scopes import SpeakerScope
-from server.knowledge.domain.discussion import Turn, TurnMap, speaker_key
+from server.knowledge.domain.discussion import Participant, Turn, TurnMap, speaker_key
 from server.memory.domain import refusals
 
 QUOTE_RUN = refusals.ANCHOR  # consecutive words that make a decision a quote
@@ -37,6 +37,9 @@ MAX_SUGGESTIONS = 20  # not a setting: per namespace
 SIMILAR_RATIO = 0.85  # not a setting: difflib ratio of a similar spelling
 _MIN_SIMILAR_CHARS = 5  # not a setting: a shorter name is never "similar"
 _TURN_HASH_VERSION = "loom-turn:v1"
+# What a match names the person by, strongest first, before a name alone: an email, an
+# upstream id, a chat member id.
+STRONG_BASES = ("email", "uid", "slack_id")
 
 
 class PersonKeys(Protocol):
@@ -47,6 +50,10 @@ class PersonKeys(Protocol):
     def has_slack(self, slack_id: str) -> bool: ...
 
     def has_name(self, label: str) -> bool: ...
+
+    def has_uid(self, kind: str, ident: str) -> bool:
+        """Whether `ident` is one of the person's upstream ids in source kind `kind`."""
+        ...
 
     def selection_key(self, label: str) -> str:
         """The key a selection names `label` by; '' for a blank label."""
@@ -66,6 +73,7 @@ class ClearPerson:
     emails: frozenset[str]
     slack_ids: frozenset[str]
     names: frozenset[str]
+    uids: frozenset[str] = frozenset()  # upstream ids, each `<kind>:<id>`
 
     @classmethod
     def of(
@@ -80,7 +88,7 @@ class ClearPerson:
     def with_slack(self, slack_ids: Iterable[str]) -> ClearPerson:
         """The person with more Slack member ids (found from an email)."""
         return ClearPerson(
-            self.emails, self.slack_ids | _normalized("slack_id", slack_ids), self.names
+            self.emails, self.slack_ids | _normalized("slack_id", slack_ids), self.names, self.uids
         )
 
     def has_email(self, email: str) -> bool:
@@ -92,6 +100,9 @@ class ClearPerson:
     def has_name(self, label: str) -> bool:
         return normalize_name(label) in self.names
 
+    def has_uid(self, kind: str, ident: str) -> bool:
+        return normalize_identifier("uid", f"{kind}:{ident}") in self.uids
+
     def selection_key(self, label: str) -> str:
         return normalize_name(label)
 
@@ -100,6 +111,7 @@ class ClearPerson:
         keys = {speaker_key("email", v) for v in self.emails}
         keys |= {speaker_key("slack_id", v) for v in self.slack_ids}
         keys |= {speaker_key("name", v) for v in self.names}
+        keys |= {speaker_key("uid", v) for v in self.uids}
         keys.discard("")
         return sorted(keys)
 
@@ -114,6 +126,7 @@ class HashedPerson:
     slack_ids: frozenset[str]
     names: frozenset[str]
     title_tokens: frozenset[str] = frozenset()
+    uids: frozenset[str] = frozenset()  # person_hash of each upstream id, `<kind>:<id>`
 
     @classmethod
     def of_scope(cls, org: str, scope: SpeakerScope) -> HashedPerson:
@@ -137,6 +150,7 @@ class HashedPerson:
             _hash_set(row.get("slack_id_sha256")),
             _hash_set(row.get("name_sha256")),
             _hash_set(row.get("title_token_sha256")),
+            _hash_set(row.get("uid_sha256", ())),
         )
 
     @property
@@ -152,6 +166,9 @@ class HashedPerson:
 
     def has_name(self, label: str) -> bool:
         return _hashed(self.org, "name", label) in self.names
+
+    def has_uid(self, kind: str, ident: str) -> bool:
+        return _hashed(self.org, "uid", f"{kind}:{ident}") in self.uids
 
     def selection_key(self, label: str) -> str:
         return _hashed(self.org, "name", label)
@@ -199,17 +216,21 @@ class DocMatch:
     # Matched labels before the selection: turn labels, then the names of matched
     # participants not among them, each in its first spelling.
     labels: tuple[str, ...]
-    basis: str  # "email" | "slack_id" | "name_only" | ""
+    basis: str  # "email" | "uid" | "slack_id" | "name_only" | ""
     participants: tuple[int, ...]  # participant indexes to remove, after the selection
     turn_hashes: tuple[str, ...]  # turn_sha256 of turn_ids, sorted, distinct
 
 
 def _basis(found: Collection[str]) -> str:
-    if "email" in found:
-        return "email"
-    if "slack_id" in found:
-        return "slack_id"
+    for strong in STRONG_BASES:
+        if strong in found:
+            return strong
     return "name_only" if "name" in found else ""
+
+
+def _uid_match(person: PersonKeys, p: Participant | None) -> bool:
+    """Whether `p`'s upstream id (`Participant.upstream_id`) is one of the person's."""
+    return p is not None and bool(p.upstream_id) and person.has_uid(p.store_kind, p.store_id)
 
 
 def _ties(turn_map: TurnMap) -> dict[str, set[str]]:
@@ -224,12 +245,15 @@ def _ties(turn_map: TurnMap) -> dict[str, set[str]]:
 def _participant_basis(
     person: PersonKeys, turn_map: TurnMap, ties: Mapping[str, set[str]]
 ) -> list[str]:
-    """Per participant: how it matches the person ('email', 'slack_id', 'name') or ''."""
+    """Per participant: how it matches the person ('email', 'uid', 'slack_id', 'name') or
+    ''."""
     slack = turn_map.slack_keyed()
     out: list[str] = []
     for q in turn_map.participants:
         if q.email and person.has_email(q.email):
             out.append("email")
+        elif _uid_match(person, q):
+            out.append("uid")
         elif slack and q.store_id and person.has_slack(q.store_id):
             out.append("slack_id")
         elif (
@@ -255,6 +279,8 @@ def _turn_basis(
     p = parts[turn.speaker_ref] if 0 <= turn.speaker_ref < len(parts) else None
     if p is not None and p.email and person.has_email(p.email):
         return "email"
+    if _uid_match(person, p):
+        return "uid"
     if turn_map.slack_keyed() and p is not None and p.store_id and person.has_slack(p.store_id):
         return "slack_id"
     tied_elsewhere = (p is not None and bool(p.email)) or _foreign(
@@ -304,12 +330,16 @@ def match_turn_map(
 
 def key_basis(person: PersonKeys, keys: Iterable[str]) -> str:
     """How a map's speaker keys name the person, as S1 and S6 judge it in SQL: "email",
-    "slack_id", "name_only" or ''. The kind is read from the key's prefix."""
+    "uid", "slack_id", "name_only" or ''. The kind is read from the key's prefix."""
     found: set[str] = set()
     for key in keys:
         kind, _, value = key.partition(":")
         if kind == "email" and person.has_email(value):
             found.add("email")
+        elif kind == "uid":
+            source, _, ident = value.partition(":")
+            if person.has_uid(source, ident):
+                found.add("uid")
         elif kind == "slack_id" and person.has_slack(value):
             found.add("slack_id")
         elif kind == "name" and person.has_name(value):
@@ -434,6 +464,15 @@ class SuppressionEntry:
     decision_reach: tuple[str, ...] | None  # ("*",): every namespace; None: not read
     include_naming_decisions: bool | None  # None as decision_reach
     state: str  # active | removed
+    # address_sha256 of the synced documents erased whole: a later version at one of them
+    # is kept out while its title or text holds one of `forms` (`keep_out.version_held`).
+    added: frozenset[str] = frozenset()
+    forms: frozenset[str] = frozenset()  # keep_out.form_sha256 of the person's forms
+    # address_sha256 of the person's items in a namespace the erasure did not search.
+    units: frozenset[str] = frozenset()
+    # Applies only at `added` and `units`: written for a namespace the preview did not
+    # search, so a turn of the person elsewhere there is stored.
+    limited: bool = False
 
     def reaches(self, namespace: str) -> bool:
         """Whether the erasure purges the decisions of `namespace`."""
@@ -589,6 +628,7 @@ __all__ = [
     "QUOTE_RUN",
     "SAMPLE_CHARS",
     "SIMILAR_RATIO",
+    "STRONG_BASES",
     "ChangeDoc",
     "ClearPerson",
     "DocMatch",

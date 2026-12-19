@@ -2748,18 +2748,28 @@ in ClickHouse as before.
 
 140. **The authority mover's tables** (`loom.authority_mover_scopes` and
      `loom.authority_mover_copy`, Postgres migration `018_authority_mover.sql`, and
-     `loom.authority_copy`, migration `162_authority_copy.sql`): N-1's erasure saga and
-     redaction do not reach a `loom authority migrate` pre-copy. So `--precopy` refuses
-     while a live process of any deployment sharing the database reports a schema
-     version below 162, every replica runs N with `LOOM_PG_DSN` set to the mover's
-     Postgres before the first pass, and every other CLI command runs from N until the
-     move ends ([authority migration](authority-migration.md)). Apart from any move,
-     N-1's `loom cell` scan refuses a Postgres N migrated, whose
-     `loom.authority_mover_scopes` has an `org` column its classification lacks, so
-     `loom cell` runs from N from then on; the ClickHouse marker has no `org` column,
-     which the scan does not list. N-1 reads neither table.
-     `tests/unit/test_authority_copy.py` checks the erasure step and
-     `tests/unit/test_authority_mover.py` the refusal; the mixed-version gate does not.
+     `loom.authority_copy`, migration `162_authority_copy.sql`, and the gate
+     `297_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
+     release of a held document and erasure of a user's name in another writer's document do
+     not reach a `loom authority migrate` pre-copy, and no removal of a build before 162
+     reaches it. So `--precopy` refuses while a live process of any deployment sharing the
+     database reports a schema version below 297, every replica runs N with `LOOM_PG_DSN`
+     set to the mover's Postgres before the first pass, and every other CLI command runs
+     from N until the move ends ([authority migration](authority-migration.md)). The gate's
+     file takes the number one above the highest on `origin/main` when it merges, as rule
+     295's does. Apart from any move, N-1's `loom cell` scan refuses a Postgres N migrated,
+     whose `loom.authority_mover_scopes` has an `org` column its classification lacks, so
+     `loom cell` runs from N from then on; the ClickHouse marker has no `org` column, which
+     the scan does not list. N-1 reads neither table. A document head the mover copies
+     records no chunks (`chunks_revision` and `chunks_version` NULL) until its next write
+     that inserts chunks, a state that lasts: every later build serves such a head by its
+     revision alone (`server/knowledge/domain/serving.py`).
+     `tests/unit/test_authority_copy.py` checks the erasure step and the org's removal,
+     `tests/unit/test_document_purge_store.py` the purge's,
+     `tests/unit/test_hold_waits_release.py` the release's,
+     `tests/unit/test_authority_mover.py` the refusal and
+     `tests/unit/test_authority_mover_knowledge.py` the migrated head; the mixed-version
+     gate does not.
 
 141. **A namespace's document vector search method** (`knowledge.vector_search_set` and
      `knowledge.vector_search_status`, the `method` rows of `loom.chunk_vector_state`,
@@ -5032,16 +5042,13 @@ in ClickHouse as before.
      process runs N. The rest N-1 rewrites without them: N-1's
      `code.repo.set_documents` stores the anchor switches at their defaults, which N's
      reconcile applies on its next cycle, and N-1's update of a source drops its `repo`,
-     so N's sync retags its documents without one. A sync turn N-1 serves writes the
-     documents it adds or changes with the trunk's tag alone and keeps the `repo_applied`
-     an N turn recorded, so N leaves them without the source's `repo:<id>` until their
-     text changes again: an operator sets a source's `repo` only once every process runs
-     N, and clears one set before then (`repo: ""`) once they do, then sets it again
-     after the source's next sync turn. An erasure N-1 runs leaves the
-     `loom.document_rules` rows in its scope, which hold no document text, and a user's
-     name where a repository's documents options record them as a setter, until N's
-     `living_documents.delete` step runs for that scope again. A rollback leaves the
-     table and the column, which N-1 ignores.
+     so N retags its documents without one. A sync turn N-1 serves writes the documents
+     it adds or changes with the trunk's tag alone, which N's catalogue leg replaces with
+     the source's `repo:<id>` at the source's next full check (rule 534). An erasure N-1
+     runs leaves the `loom.document_rules` rows in its scope, which hold no document
+     text, and a user's name where a repository's documents options record them as a
+     setter, until N's `living_documents.delete` step runs for that scope again. A
+     rollback leaves the table and the column, which N-1 ignores.
 
 256. **Memory deletions gate their scope; writes take one stripe of each scope** (no
      migration, no setting). A memory deletion (a forget, an erasure's drain) takes a gate
@@ -6629,9 +6636,11 @@ in ClickHouse as before.
      of the other steps), `table_copied:org_model_calls`, which copies each org's
      model-call switch but those of orgs deleting or deleted,
      `table_copied:namespace_types`, which copies the namespaces' memory types but those of
-     orgs deleting or deleted and keeps the ClickHouse table,
-     `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
-     `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 454),
+     orgs deleting or deleted and keeps the ClickHouse table, `table_copied:org_retention`,
+     which copies each org's default retention but those of orgs deleting or deleted and
+     keeps the ClickHouse table, `heads_copied:knowledge_sources`,
+     `heads_copied:knowledge_source_push` and `heads_copied:knowledge_mirrors`, the
+     document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
@@ -9221,14 +9230,15 @@ in ClickHouse as before.
      count per tab. N takes a new input, `fresh`, which reads the count with sequential
      consistency; the dashboard sends it on the first count it reads after a decision
      taken in the Review queue, a draft review or a skill's page. That read leaves the
-     suggestions out: the page counts them with `memory.suggestions` and `count_only`
-     each time a worklist answer arrives, sending that op's `fresh` on the first count
-     after a decision. While both builds serve:
+     suggestions out: the page counts them in a second `count_only` `namespace.worklist`
+     read, of the `link_suggestion` kind alone, each time a worklist answer arrives,
+     sending `fresh` on the first count after a decision. While both builds serve:
      - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
        a decision can miss that decision until the next read.
-     - N-1 does not serve `memory.suggestions` (rule 358) and answers its count 404, which
-       N's page reads as 0: the Suggestions tab shows only when its address names it, and
-       then says the server does not serve suggestions.
+     - N-1 does not know the `link_suggestion` kind (rule 531) and names it in
+       `unknown_kinds`, which N's page reads as 0: the Suggestions tab shows only when its
+       address names it. Where N-1 does not serve `memory.suggestions` either (rule 358),
+       the tab then says the server does not serve suggestions.
      - A dashboard bundle of N-1 reads the counts it read before, which N still serves.
      - Where N-1 predates rule 443, N's dashboard answered by it shows the Duplicates,
        Meetings and chat and Learnings queues with no count, leaves duplicates, meeting
@@ -9339,10 +9349,9 @@ in ClickHouse as before.
 
 455. **An HTTP call that leaves out a required `org` runs in the org a `"-"` names** (no
      migration, no stored form): N fills an `org` the body leaves out, on an op that
-     requires one, as it fills a blank or `"-"` one: the token's own org, a tracker op's
+     requires one, as it fills a blank or `"-"` one: the token's own org, a code op's
      plane org, or an org host's. MCP fills a missing org from the caller's defaults on
-     both builds. For a tracker op called with a token that default is the caller's own
-     org, while HTTP takes the tracker org; both builds already treat `"-"` this way. N-1
+     both builds; both builds already treat `"-"` this way. N-1
      answers a call that leaves out a required `org` 422 `VALIDATION_FAILED` naming `org`
      and runs nothing. A body with another key that has a word starting `org` gets no org
      filled on N, over HTTP, on a single-user server and over MCP, so an op that requires
@@ -9724,8 +9733,8 @@ in ClickHouse as before.
      namespace of its own. A `*` or org-less token whose run names no org acts in the org
      the route answers whatever namespace the run names, in these commands, in
      `loom copy-rule` and in the commands that share the session of `loom proposals` and
-     `loom curator`. A code op, and a tracker op whose org is optional, is sent with no org
-     for such a token, so the server takes the code plane's (`LOOM_CODE_ORG`), as over MCP;
+     `loom curator`. A code op is sent with no org for such a token, so the server takes
+     the code plane's (`LOOM_CODE_ORG`), as over MCP;
      `loom pointers`, `loom catch-up`, `loom why`, `loom docs from-code` and the repository
      listing of `loom docs` (`code.repos`) do the same, and `loom docs` reads a repository's
      documents in the org of the repository's row. With no token these calls name `dev`. N-1
@@ -10970,6 +10979,141 @@ in ClickHouse as before.
      `tests/unit/test_upstream_state_changes.py` and `tests/integration/test_kind_notes.py`
      check N's side; the mixed-version gate does not check this rule.
 
+533. **Tracker bindings belong to each org** (no migration, no stored form): N reads the
+     org of each `LOOM_TRACKER_SOURCES_JSON` namespace from its `org` key, serves the
+     self-service sources (`loom.qa_sources`) of every org, and has no `LOOM_TRACKER_ORG`,
+     which it logs as an unknown setting and otherwise ignores. N-1 ignores `org` and
+     serves every entry, and only the self-service rows, of its `LOOM_TRACKER_ORG`. A
+     tracker op that leaves out `org` runs in the caller's org on N and in the tracker org
+     on N-1, so a client names `org` until every replica runs N; the SDKs, the CLI and the
+     dashboard already do. While both builds serve, `tracker.source.add` in another org
+     answers `BAD_ORG` from an N-1 replica, and a source registered there on N answers as
+     an unknown name from one. A cell's configured orgs count the orgs of the operator's
+     entries on N and `LOOM_TRACKER_ORG` on N-1, so where no entry or other setting names
+     the former tracker org, N's configuration fingerprint differs from N-1's, and an N
+     replica that matches neither value of the cell's own row answers 503 to every
+     request but its health probes. The operator adds `org` to every entry and reserves
+     N's fingerprint as the cell's next value (`loom cell update --config`) before the
+     rollout (a later cell, whose configured orgs are fixed, keeps the org named by an
+     operator entry instead), removes `LOOM_TRACKER_ORG` and finishes the update after
+     it, and adds entries of other orgs only once no N-1 replica runs
+     ([upgrades](../operations/upgrades.md#tracker-bindings-per-org)). A rollback needs
+     `LOOM_TRACKER_ORG` set again, N-1's fingerprint reserved the same way before it, and
+     leaves the registry rows of other orgs, which N-1 does not serve.
+     `tests/unit/test_tracker_sources_per_org.py`, `tests/unit/test_tracker_org_removed.py`
+     and `tests/unit/test_cell_update_target.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+534. **Card tags reach every copy** (no migration; `loom.code_index_state` rows keyed
+     `catalog_tags:`, and `source_catalog_tags` in a copy's metadata): nothing is gated. N
+     stamps a source's or a repository set's card tags and facet tags on every write and
+     lists the admin and item tags among them under `source_catalog_tags`, and its
+     governance worker's catalogue leg (a mirrored source's sync turn) rewrites the copies
+     already stored ([card tags](source-governance.md#card-tags)). N-1 reads neither the
+     key nor the rows. The list never holds a facet tag, so a speaker erasure N-1 runs,
+     which takes `source_author` and the `author:` tag off a copy and keeps the list as it
+     is, leaves the person's name in no metadata value. A copy N-1 writes carries no card
+     tag and no stamp until N writes it again or checks its owner in full
+     (`knowledge_source_sync_full_interval_seconds`), when the leg gives it them. N-1's
+     served sync turns still bring their documents' `repo:` tags to the `repo` setting and
+     record `repo_applied`, which N reads nowhere: both builds compute the same tag and
+     write under the source's turn lease, so they never rewrite one copy at once and agree
+     on it. N-1 answers no `card.tags_pending`, so a client reads it absent. Rolled back
+     to N-1, stored copies keep the tags N gave them until N-1 writes them again, which
+     drops their card tags and every facet tag but `repo:`; a card edit reaches no copy
+     until N runs. N's first scan of each owner
+     rewrites, once, every stored copy that lacks a facet tag N computes: each Slack copy
+     (`channel:<name>`), each native copy with a `source_created_at` (`created:<YYYY-MM>`)
+     and each of an item type `author_tags` covers (`author:<name>`), beside the copies of
+     a card that has tags. A rewrite copies the copy's chunks, vectors included, to a new
+     version, so the leg writes for four owners at a time in the time a governance pass
+     has left after its other legs, up to 95% of its 600 s deadline, with passes 30 s
+     apart while an owner is behind, and a mirrored source's turn rewrites 1,000 copies at
+     most. Chunk storage grows by the copied versions until `knowledge_retired_purge`
+     deletes the replaced ones, after `knowledge_retired_version_purge_seconds` (a week by
+     default). `tests/unit/test_catalog_leg.py` checks the leg; the mixed-version gate
+     does not check this rule.
+
+535. **A keep-out entry's upstream ids, documents and forms** (migration
+     `296_keep_out_upstream_ids.sql`: `uid_sha256`, `added_sha256`, `form_sha256`,
+     `unit_sha256` and `limited` on `loom.speaker_suppressions`, empty by default; the
+     setting `erasure_keep_out_max_entries`): N reads the columns and writes none, so
+     every entry applies alike on both builds. Every N writer that applies the keep-out
+     reads them (a sync write of any kind, a source worker's put, a move, an upload and
+     the GitHub change-history pass), so a rollback from the release that writes them to N
+     still keeps a wholly erased document out; the direct knowledge write ops apply no
+     keep-out on either build. On N, a sync write of any kind and the change-history pass
+     read the whole list and stop past the setting, while the content test of a put, a
+     move and an upload reads only the entries that erased its address. A held put is
+     answered `unchanged`, which every worker handles, and its copy's retirement row
+     carries the reason `kept_out`, which N-1's deleted list reads by its other facts. N-1
+     reads entries by column name and ignores the new ones, and fails a namespace's
+     discussion writes closed past its own 10,000 entries, so `settings.set` of
+     `erasure_keep_out_max_entries` above 10,000 answers 409 `fleet_not_ready` until every
+     live replica runs the migration (`KEEP_OUT_UIDS_MIGRATION`,
+     `setting_gates.FLEET_GATED`). N-1's `erasure.suppressions_remove` writes the columns
+     it lists, leaving the new ones empty on the removed version, which no entry sets yet.
+     N keeps the source kind of a participant's store id as `store_kind` in
+     `discussion_turns.participants`, a key N-1 ignores. A rollback leaves the columns at
+     their defaults, and first brings every namespace to 10,000 active entries or fewer
+     (`erasure.suppressions_remove`): once the setting was raised past 10,000, N-1 reads a
+     longer list as unreadable, which stops that namespace's discussion writes and every
+     gated sync turn there until entries are removed. `tests/unit/test_setting_gates.py`
+     checks the gate and `test_keep_out_entries.py` the constant against the migration's
+     file name, and the mixed-version gate does not check this rule
+     ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
+
+536. **Analyst and live reads under the operator's settings profiles** (no migration; the
+     settings `ch_profile_analyst`, `ch_analyst_host` and `ch_profile_live`; the live
+     checklist's item `profile`): with `ch_profile_analyst` set, N's analyst main profile
+     and both SQL-surface profiles start with `INHERIT` of the operator's profile. The
+     main profile's text changes, so the analyst entity version is 11, and N-1, at
+     version 10, never writes its own profile over N's (rule 108). While both builds
+     serve:
+     - N-1 reads neither analyst setting, so its `insights.query` statements run on the
+       serving compute under the inherited profile N wrote, until it is replaced.
+     - `loom sql-access grant` from an N-1 CLI writes both SQL-surface profiles without
+       the inheritance, and N's next `grant` puts it back; run grants from N during the
+       roll.
+     - N's checklist runs item 11, `profile`, when `ch_profile_live` is set, and moves
+       the golden item from 11 to 12. N-1 runs no item 11, so a registration N-1 checks
+       again holds no `profile` result, and one refused for it alone becomes ready on
+       N-1 until N checks it again. Both builds keep only the stored golden result when
+       they merge, and N reads a stored known item by its own number, so a golden result
+       N-1 stored as item 11 sorts as 12.
+
+     A rollback leaves the entities at version 11, the operator's profile inherited, and
+     N-1 answering on them; a stored `profile` result stays in `check_items` until N-1
+     checks the registration again.
+     `tests/unit/test_analysis_boundary.py`, `tests/unit/test_sql_surface.py`,
+     `tests/unit/test_live_checklist_unit.py` and `tests/integration/test_analyst_profile.py`
+     check N's side; the mixed-version gate does not check this rule.
+537. **Decision people tags carry through every write** (migration
+     `298_decision_lineage.sql`, `DECISION_LINEAGE_MIGRATION` in
+     `server/memory/domain/decision_schema.py`): the migration adds the
+     `loom.decision_sources` columns `said_at`, `speaker`, `speaker_keys`, `record_ids`,
+     `scope` and `stance`, each with a default, and the table `loom.decision_proposals`;
+     N-1 inserts the defaults and reads past them, and no writer of N sets a column or
+     writes a proposal. N's `SCHEMA_FIELDS` holds the decision record's people and version
+     keys as optional fields, which N's next decision write adds to a namespace's schema
+     and writes `absent`. From this build on, N keeps a head's tags under
+     `decision:owner:` and `decision:maker:` in exact case through every write that sets
+     tags (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.bulk_set`,
+     `memory.append_batch`, `memory.import`) and drops a caller's tag under one of them in
+     any case: a lowercase tag a client stored there on an older build stays on its row,
+     and the people read of N reads it as the row's people tag; a mixed-case one is
+     dropped at the row's next write that sets its tags. A decision holding one is a
+     decision holding a reserved tag, which `memory.consolidate` of N leaves unmerged. A
+     writer of the new columns, the proposals, the record keys or the people tags waits
+     for `fleet_at(ch, DECISION_LINEAGE_MIGRATION)`, since N-1's edge rewrites copy a fixed
+     column list and its record writes keep only the keys its schema names. The erasure
+     stamp of N empties `speaker` and `speaker_keys` with the quotes, and the census of N
+     counts an edge holding either, and the proposals of a namespace and of a user's
+     documents; N-1 writes neither, so it leaves none behind. **Rollback**: the columns
+     and the table stay and are ignored; an older build serves the people tags as plain
+     tags, and its write with tags replaces the whole list. The mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -11100,7 +11244,9 @@ The CI job runs the gate twice, each on its own empty ClickHouse:
 
 - The first run takes `HEAD~1` as the base build and boots in the order above. It also
   checks that the base build creates its schema on an empty ClickHouse and restarts on
-  this build's schema.
+  this build's schema. A pull request's run checks its change against its base. On
+  `main` a push whose run is replaced by a newer push is not checked against its parent,
+  so two changes that each pass beside their own base are not checked together.
 - The second run takes a published release as the base build and passes
   `--schema-from-head`: this build boots first on the empty ClickHouse and applies its
   migrations, and the published build starts once, on that schema. It checks that the

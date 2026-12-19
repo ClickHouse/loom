@@ -432,6 +432,72 @@ declares the audience (`tracker.source.set_audience`) once every replica runs th
 release: an older replica that rewrites the source's row (a rotate or a mapping change)
 drops the audience, and the namespace then serves nothing until it is declared again.
 
+## Tracker bindings per org
+
+Each tracker namespace of `LOOM_TRACKER_SOURCES_JSON` names the org it belongs to
+(`"org"`), and `LOOM_TRACKER_ORG` is gone ([configuration](../features/tracker/record-contract.md#configuration)).
+A namespace entry without `org` serves nothing and is logged once. No migration is
+involved. Upgrade in this order:
+
+1. Before the upgrade, add `"org": "<the current LOOM_TRACKER_ORG>"` to every namespace
+   entry. An older replica ignores the key.
+2. On a cell, stage the new configuration fingerprint before the rollout. A cell's
+   configured orgs count the orgs operator namespace entries name in place of
+   `LOOM_TRACKER_ORG`, so the fingerprint changes when no entry or other setting names
+   the former tracker org, as with self-service sources alone. Run the new release's
+   `loom doctor` with the new configuration. When it reports a changed fingerprint,
+   reserve it as the cell's next value with that release's `loom cell update --config`
+   ([update a cell's configuration](cell-update.md)): a replica whose fingerprint
+   matches neither of the cell's values answers 503 to every request but its health
+   probes. A later cell's configured orgs are fixed at registration, so there keep the
+   former tracker org named by an operator namespace entry, which may read that org's
+   self-service source by its name.
+3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
+   release logs it as an unknown setting.
+4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 reserved
+   a fingerprint, run `loom cell update --finish` once every replica runs the new
+   release.
+5. Add namespace entries of other orgs only once no older replica runs: an older replica
+   serves every entry under its `LOOM_TRACKER_ORG` and registers its directory rows
+   there.
+
+A rollback stages the reverse: set `LOOM_TRACKER_ORG` again, reserve the older release's
+fingerprint with its `loom cell update --config` before the rollback when it differs, and
+run `loom cell update --finish` once no replica of the new release runs.
+
+During the rollout an older replica serves only its former tracker org's self-service
+sources; a call for another org's source that lands on it answers as for an unknown name.
+`loom tracker-*` and `loom tracker-feed` commands take `--org`, which defaults to the one
+org the tracker sources name, the operator's and the self-service ones. They read the
+self-service sources from the deployment's ClickHouse, `loom tracker-contract-check`
+included, which checks them with the operator's.
+
+## Tracker item ids
+
+An issue's or pull request's id follows the source's `upstream_id`, else its `source_id`,
+with no visibility in it ([item ids](../features/tracker/record-contract.md#item-ids)): a
+mapped source and the tracker feeds derive it so, and an edge end is the id over the end's
+`source_id`. No migration is involved. Upgrade in this order:
+
+1. Run a release whose `tracker.source.check` reports `id_basis` on every replica first.
+   Such a replica reads an item's edges under every form of its id, the `source_id` form
+   included; an older one reads them under the earlier formula alone and drops the links
+   of a mapped source or an upgraded feed record.
+2. Roll out this release. During the rollout each replica derives a mapped source's ids
+   in its own process, so a replica of either release reads a mapped source whole.
+3. For each [feed record](../features/tracker/github-feed.md#item-ids), once every
+   scheduled feed job runs this release, grant the writer `DROP VIEW` and
+   `ALTER ADD COLUMN` on the record's database, then run `loom tracker-feed init` once
+   with the record's usual flags. A feed job of the earlier release refuses a writer that
+   holds either grant, as it refuses the upgraded record, and its repositories drop out of
+   the record's views once their visibility observation expires. Until `init` runs,
+   `sync` writes items without their upstream id, and their ids keep the earlier
+   `source_id` form.
+4. A team whose own views write the earlier id formula may move them to the templates
+   `tracker.contract` returns only once every replica runs this release: an earlier
+   replica resolves an edge's far end by row id, and drops it when the row's id follows
+   `upstream_id`.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor

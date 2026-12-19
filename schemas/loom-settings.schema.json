@@ -438,7 +438,7 @@
           "maximum": 256,
           "minimum": 1,
           "type": "integer",
-          "description": "Statements the analyst user runs at once across every org and replica."
+          "description": "Statements the analyst user runs at once across every org and replica; a replica running that many, or one fewer while its probe waits for a slot, answers another call RATE_LIMITED."
         },
         "ch_analysis_max_concurrent_per_org": {
           "default": 2,
@@ -492,6 +492,11 @@
           "minimum": 5,
           "type": "number",
           "description": "Seconds between two probes of the analyst user in each web process; a problem an admin fixes, or a repair a write makes, shows within one interval."
+        },
+        "ch_analyst_host": {
+          "default": "",
+          "type": "string",
+          "description": "Host of a second compute, on the same storage and access entities, for every statement run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST."
         },
         "ch_backup_interval_minutes": {
           "default": 1440,
@@ -591,6 +596,18 @@
           "default": 8123,
           "type": "integer",
           "description": "ClickHouse HTTP port; 8443 (the Cloud HTTPS port) turns TLS on when `ch_secure` is unset."
+        },
+        "ch_profile_analyst": {
+          "default": "",
+          "pattern": "^[A-Za-z0-9_]{0,64}$",
+          "type": "string",
+          "description": "The operator's settings profile that insights.query's and the SQL surface's profiles inherit first, under Loom's pins and caps, which win. Empty = none."
+        },
+        "ch_profile_live": {
+          "default": "",
+          "pattern": "^[A-Za-z0-9_]{0,64}$",
+          "type": "string",
+          "description": "The operator's settings profile a live ClickHouse registration's user must have enabled, else its checklist refuses it. Empty = none."
         },
         "ch_read_your_writes": {
           "default": true,
@@ -3430,6 +3447,13 @@
           "type": "integer",
           "description": "Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it."
         },
+        "erasure_keep_out_max_entries": {
+          "default": 10000,
+          "maximum": 50000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "People one namespace keeps out at most (erasures refused at it, writes stopped past it); each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000."
+        },
         "erasure_ledger_days": {
           "default": 89,
           "maximum": 89,
@@ -4114,6 +4138,20 @@
           "maximum": 600,
           "type": "number",
           "description": "Seconds for the whole optional live search, final membership checks included, when a request names no deadline (`search.query` `live_deadline_ms`). At most knowledge_live_search_timeout_max_s; provider credential deadlines may shorten it, and under `search.query` the search's section deadline does too. An admin limit: raise it only after every replica runs a build without the old bound of 5."
+        },
+        "knowledge_mail_messages_per_thread_max": {
+          "default": 1000,
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Messages one mail thread document holds; a longer thread continues in a further document that names the one before it."
+        },
+        "knowledge_mail_thread_window_days": {
+          "default": 30,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it."
         },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
@@ -7465,7 +7503,7 @@
           "default": 1,
           "minimum": 1,
           "type": "integer",
-          "description": "Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock) at once; more wait."
+          "description": "Postgres sessions a process opens outside the pool for work the pool's statement timeout would cut short (docs/operations/postgres.md lists them) at once; more wait."
         },
         "pg_dedicated_max_sessions": {
           "default": 4,
@@ -8851,11 +8889,6 @@
           "type": "number",
           "description": "`max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s."
         },
-        "tracker_org": {
-          "default": "",
-          "type": "string",
-          "description": "The loom org the tracker namespaces belong to; empty (default) = none, so no tracker namespace serves and self-service sources are refused until it is set."
-        },
         "tracker_patch_line_timeout_s": {
           "default": 3.0,
           "exclusiveMinimum": 0,
@@ -8928,7 +8961,7 @@
         "tracker_sources_json": {
           "default": "",
           "type": "string",
-          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. A restricted namespace adds \"audience\": {\"containers\": [\"Org/repo\"], \"values\": [\"<value>\"]}, the restricted rows it reads, and serves nothing without one. A namespace naming an unknown source does not serve (one error line, never a guess)."
+          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"org\": \"<org>\", \"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. Each namespace belongs to its \"org\", and a source serves the one org its namespaces name. A restricted namespace adds \"audience\": {\"containers\": [\"Org/repo\"], \"values\": [\"<value>\"]}, the restricted rows it reads, and serves nothing without one. A namespace naming no org or an unknown source, and a source named by namespaces of two orgs, do not serve (one error line, never a guess)."
         },
         "tracker_sources_refresh_seconds": {
           "default": 60.0,

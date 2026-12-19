@@ -7,14 +7,12 @@ so a missing row and a missing service both degrade to the same path.
 
 from __future__ import annotations
 
-import json
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
-from server.core import mode_steps, pg, pg_namespace_types
+from server.core import pg, pg_namespace_types
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -163,39 +161,3 @@ async def list_type_configs(
         }
         for r in rows
     ]
-
-
-_COPY_PAGE = 1000  # not a setting: types a page of the one-time copy reads and inserts
-
-
-def copy_step(ch: Any, retired: Callable[[list[str]], Awaitable[list[str]]]) -> mode_steps.Step:
-    """Under the Postgres authority, the upgrade's one-time step that copies the types into
-    the Postgres table a page at a time in key order, leaving a row already copied as it is
-    (`pg_namespace_types.copy_rows`). It leaves out the orgs `retired` names among a page's,
-    those deleting or deleted: their names are never used again, and their deletion takes
-    the ClickHouse rows. No erasure saga reaches the table, which holds no memory content,
-    so no saga's scope is left out. The ClickHouse table is left as it was, read by nothing
-    under Postgres."""
-
-    async def page(after: str | None) -> mode_steps.Page:
-        # The cursor holds the key as JSON text, escaped: a jsonb value holds no NUL, and a
-        # memory type ClickHouse-only stored may.
-        org, namespace, memory_type = json.loads(after) if after else ("", "", "")
-        found = await ch.query_all(
-            f"SELECT {', '.join(pg_namespace_types.COLUMNS)} FROM loom.namespace_types FINAL "
-            "WHERE (org, namespace, memory_type) > ({o:String}, {ns:String}, {mt:String}) "
-            "ORDER BY org, namespace, memory_type LIMIT {n:UInt32}",
-            params={"o": org, "ns": namespace, "mt": memory_type, "n": _COPY_PAGE},
-        )
-        if not found:
-            return mode_steps.Page(None, None)
-        gone = set(await retired(sorted({str(r["org"]) for r in found})))
-        kept = [r for r in found if str(r["org"]) not in gone]
-
-        async def insert(conn: Any) -> int:
-            return await pg_namespace_types.copy_rows(conn, kept)
-
-        last = json.dumps([str(found[-1][k]) for k in ("org", "namespace", "memory_type")])
-        return mode_steps.Page(insert, last if len(found) == _COPY_PAGE else None)
-
-    return mode_steps.Step(page)

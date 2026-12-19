@@ -262,7 +262,7 @@ def chat(w: GovWorld, monkeypatch: pytest.MonkeyPatch) -> Chat:
 def _pass() -> tuple[gov.Tally, pass_context.PassContext]:
     ctx = pass_context.begin(gov.WORKER)
     try:
-        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + 300))
+        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + 300, reads=gov.PassReads()))
     finally:
         pass_context.clear()
     return tally, ctx

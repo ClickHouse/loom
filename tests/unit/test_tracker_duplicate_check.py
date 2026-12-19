@@ -53,11 +53,10 @@ def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
     hd.reset_fit_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG, raising=False)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json(f'{{"{REPO}": "{NS}"}}'),
+        tracker_sources_json(f'{{"{REPO}": "{NS}"}}', org=ORG),
         raising=False,
     )
     monkeypatch.setattr(
@@ -890,13 +889,16 @@ async def test_gold_and_negative_statements_carry_the_predicate_the_period_and_t
     assert await s.duplicate_negatives(ORG, NS, since=since, until=until, limit=7, seed=5) == []
     sql, params = up.calls[-1]
     assert "state_reason IN ('completed', 'not planned')" in sql
-    assert sql.count("NOT IN (SELECT") == 1 and "rel_type IN {linked:Array(String)}" in sql
+    assert "rel_type IN {linked:Array(String)}" in sql
     # an edge excludes a negative only when its other end is a row the namespace reads: the
-    # negative is one, so both ends are, and both ends of such an edge are excluded
+    # negative is one, so both ends are, and both ends of such an edge are excluded; a row
+    # is matched under its id and its source_id form, the two an edge end may name it by.
+    # Each set is one `IN`, so the linked ends and the readable ids are each built once
     flat = " ".join(sql.split())
-    assert "NOT IN (SELECT arrayJoin([from_id, to_id])" in flat
-    assert flat.count(f"FINAL WHERE {SCOPE}1") == 4
-    assert "AND from_id IN (SELECT id" in flat and "AND to_id IN (SELECT id" in flat
+    assert "AND NOT (arrayExists(form -> form IN (SELECT arrayJoin([from_id, to_id])" in flat
+    assert flat.count("IN (SELECT arrayJoin([from_id, to_id])") == 1
+    assert flat.count(f"AS f WHERE {SCOPE}1") == 2
+    assert "AND arrayAll(e -> e IN (SELECT f FROM" in flat and ", [from_id, to_id])" in flat
     assert "cityHash64(source_id, {seed:UInt64})" in sql and "is_private = 0" in sql
     assert params == {
         "scope_repos": [REPO],
@@ -1701,7 +1703,9 @@ async def test_a_restricted_namespace_borrows_the_standard_fit(monkeypatch) -> N
         "tracker-y": _NS(ORG, "tracker-y", False),
         "tracker-other": _NS("other", "tracker-other", False),
     }
-    monkeypatch.setattr(qn, "configured_namespaces", lambda: dict(table))
+    monkeypatch.setattr(
+        qn, "org_namespaces", lambda org: {k: v for k, v in table.items() if v.org == org}
+    )
     monkeypatch.setattr(
         qn,
         "tracker_namespace",

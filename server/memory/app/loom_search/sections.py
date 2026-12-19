@@ -32,6 +32,7 @@ from server.core.background import retrieve_task
 from server.core.errors import LoomServerError, caller_text, error_code
 from server.core.read_envelope import (
     Applied,
+    CoverageNotes,
     CoverageView,
     LegCoverage,
     LegState,
@@ -159,6 +160,8 @@ class SectionResult:
     legs: list[LegCoverage] = field(default_factory=list)
     # What those live legs served, for the answer's read receipts.
     live_legs: tuple[LegResult, ...] = ()
+    # The coverage notes of what the section serves; a producer extends them with `add`.
+    notes: CoverageNotes = field(default_factory=CoverageNotes)
 
 
 class Section(Protocol):
