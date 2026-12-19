@@ -31,6 +31,10 @@ _REVIEWED: dict[str, dict[str, str]] = {
     "loom.org_model_calls": {"reason": "the org admin's note on switching model calls off"},
     "loom.runtime_overrides": {"value": "a rate limit or latency budget as JSON numbers"},
     "loom.frontend_assets": {"body": "the dashboard's own built JS, CSS and fonts"},
+    "loom.governance_outbox": {
+        "body": "canonical JSON of ids, org-salted person hashes, offsets and replay values; "
+        "`governance_journal.canonical` refuses a content key at any depth"
+    },
     "loom.categories": {"summary": "operator-authored taxonomy text"},
     "loom.code_backport_gaps": {"reason": "a backport verdict over public PRs"},
     "loom.deployment_config": {
