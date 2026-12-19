@@ -525,6 +525,22 @@ async def plan_text(
     )
 
 
+def rewrite_plan(
+    body: KnowledgeAddInput, head: DocumentRow, turn_map: TurnMap | None, counter: TokenCounter
+) -> list[Chunk]:
+    """The windows a write of `body`, `head`'s own text sent again (`loom rechunk`), cuts,
+    as `prepare_text` plans them: with the media type and file name of `head`'s original,
+    the hidden passages the same text keeps (`_marks`), and `turn_map`, the map
+    `discussion_writes.carried_maps` carries. A plan equal to the live chunks' embedding
+    inputs means the write would change nothing. CPU work, as `chunk_text`."""
+    return chunk_text(
+        body.content,
+        marks=_marks(None, head, body.content),
+        shape=shape_of(body, head, turn_map),
+        counter=counter,
+    )
+
+
 async def _storable_and_admitted(
     input: KnowledgeUpsertInput | KnowledgeAddInput, author: dict[str, str]
 ) -> DocumentAdmission:

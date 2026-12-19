@@ -360,7 +360,7 @@ def _ingest(request: pytest.FixtureRequest, org: str, count: int) -> Send:
 def _send(request: pytest.FixtureRequest, path: str, org: str, count: int) -> tuple[str, str, Send]:
     """The org, the namespace and a send of `count` documents through `path`; its
     argument is the send's number, a new revision for the paths that carry one."""
-    from server.cli.ops import rechunk_namespace
+    from server.cli.ops import rechunk_documents
 
     docs = _docs(count)
 
@@ -371,8 +371,8 @@ def _send(request: pytest.FixtureRequest, path: str, org: str, count: int) -> tu
             await _bulk_add(org, NS, docs)
         elif path == "rechunk":
             with as_person(PERSON, org, NS):
-                done = await rechunk_namespace(org, NS)
-            assert (done["rechunked"], done["failed"]) == (count, []), done
+                done = await rechunk_documents(org, NS, dry_run=False)
+            assert (done.unchanged, done.failed) == (count, []), done
         else:
             talk = path == "discussion"
             sent = [(u, _discussion(i) if talk else t) for i, (u, t) in enumerate(docs)]
@@ -392,7 +392,8 @@ async def test_reuse_every_path(
     path: str,
 ) -> None:
     """Fails when a write path's re-send of unchanged documents from another replica
-    calls the embedder, reuses fewer windows than they hold, or writes no new version."""
+    calls the embedder, reuses fewer windows than they hold, or writes no new version; a
+    re-chunk leaves them as they are, with no lookup and no version."""
     if path == "worker_put":
         org, ns, send = await _worker_put(request, DOCS)
     else:
@@ -404,8 +405,11 @@ async def test_reuse_every_path(
     await _another_replica(ch, embedder, reuse)
     await send(2)
     assert embedder.calls == []
-    assert reuse.added == {(path, "hit"): windows}
     again = await _held(ch, org, ns)
+    if path == "rechunk":
+        assert (reuse.added, again) == ({}, first)
+        return
+    assert reuse.added == {(path, "hit"): windows}
     assert {u: n for u, (_, n, _) in again.items()} == {u: n for u, (_, n, _) in first.items()}
     assert all(again[u][0] > v for u, (v, _, _) in first.items()), "a write was skipped"
 

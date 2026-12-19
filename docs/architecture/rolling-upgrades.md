@@ -10814,7 +10814,27 @@ in ClickHouse as before.
      and `tests/unit/test_source_exclusions.py` check N's side; the mixed-version gate
      does not check this rule.
 
-523. **In `login@host:path` the digits after the `:` are a part of the path** (no
+523. **`memory.search` takes `tags_every` and `exclude_tags`** (no migration; a parked
+     page's `tag_filter` key): N applies both on `memory.search` and `memory.search_trace`.
+     N-1 answers as though neither were sent and names them in `ignored_args`, on which the
+     Python, TypeScript, Go, Ruby and Rust SDKs raise their not-applied error
+     (`APPLIED_FIELDS`); the Java and .NET SDKs, which read no `ignored_args`, return the
+     rows as served. A page N parks records its hard tag filter under `tag_filter`, null
+     without one, and an N page call refuses a page whose filter differs from the hard
+     filter the call sends; a call that sends none reads the page as parked. N-1 neither
+     reads nor writes the key, so an N-1 page call that sends `exclude_tags` gets those five
+     SDKs' not-applied error, whether or not the first page filtered the tail. A page N-1
+     parked carries no key and was kept by a hard `tags` as any one of them, which tags N
+     cannot tell: N serves it to a call with any plain `tags`, as N-1 does, until the page
+     expires, and refuses one that sends `exclude_tags`, or `tags_every` over two tags or
+     more. A plain hard `tags` search answers differently on the two builds: N serves no
+     entity summary or `derived_aggregate` under it and reads a current-state value or a
+     date difference only from rows carrying the tags, where N-1 serves both and reads every
+     row. Nothing is stored but the page, which expires, so a rollback leaves nothing
+     behind. `tests/unit/test_search_date_window.py` and `tests/unit/test_applied_fields.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+524. **In `login@host:path` the digits after the `:` are a part of the path** (no
      migration, no stored form): N reduces a remote or a reference written
      `login@host:path`, with no scheme and no `:` in its login, without reading a port,
      so `git@host:1234/name.git` names `host/1234/name` and the id of that text, as

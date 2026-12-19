@@ -94,6 +94,10 @@ class SearchQuery:
     # cross-namespace fan-out, so multi-workspace search honors the
     # filter uniformly across every namespace the search reads.
     tags: list[str] = field(default_factory=list)
+    # Under a hard `tags` filter, a row must carry every one of them, not any one.
+    tags_every: bool = False
+    # Rows carrying any of these tags are not eligible, whatever `tags_soft` says.
+    exclude_tags: list[str] = field(default_factory=list)
     # Soft-metadata ranking. When *_soft is set, the corresponding filter
     # (tags / category) is dropped from WHERE and instead contributes an
     # additive rank boost (scaled by *_boost), so relevant rows keep surfacing

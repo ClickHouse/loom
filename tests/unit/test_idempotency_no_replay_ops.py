@@ -43,6 +43,7 @@ NO_REPLAY_WRITES = {
     "knowledge.source.worker.put": "work a source worker holds, kept out of every store",
     "grants.invite": "an invite link",
     "assistant.ask": "a read under the caller's access now",
+    "knowledge.source.worker_assign_preview": "a read under the caller's access now",
     "instance.export": "other orgs' rows",
     "instance.import": "other orgs' rows",
     "knowledge.source.worker_enroll": "a status that asks for a retry",

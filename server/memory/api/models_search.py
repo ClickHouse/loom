@@ -94,9 +94,23 @@ class MemorySearchInput(BaseModel):
         ]
         | None
     ) = None
-    # OR-filter on tags (set semantics). Empty = no tag filter. Prefer tags over
-    # memory_type for any discrimination finer than the coarse type enum.
+    # Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost
+    # under `tags_soft`. Empty = no tag filter. Prefer tags over memory_type for any
+    # discrimination finer than the coarse type enum.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Refused with `tags_soft`, which makes `tags` a rank boost.
+    tags_every: bool = Field(
+        default=False,
+        description="True keeps only rows carrying every one of `tags`, not any one; "
+        "default false.",
+    )
+    # A hard filter whatever `tags_soft` says: the window fills from the other rows. A
+    # shared copy carries no tags, so none is left out.
+    exclude_tags: list[str] = Field(
+        default_factory=list,
+        max_length=64,
+        description="Rows carrying any of these tags are left out of the results; default none.",
+    )
     # Which rows to read: "private" = the namespace's rows as their writers stored them,
     # every writer's unless `agent` names one (the rows' stored scope, not a read limit);
     # "shared" = rows promoted to the namespace's shared scope. Under either, a governed
@@ -546,6 +560,15 @@ class MemorySearchInput(BaseModel):
     # `TAKEN_UP_HITS`. None (every other search) answers every hit, labelled.
     _serve_line: ServeLine | None = None
 
+    @model_validator(mode="after")
+    def _tags_every_needs_a_hard_filter(self) -> Self:
+        if self.tags_every and self.tags_soft:
+            raise ValueError(
+                "tags_every requires every tag of a hard filter, and tags_soft makes "
+                "`tags` a rank boost: send one of them"
+            )
+        return self
+
 
 # The hit fields that ride only under `include_usage`.
 _USAGE_FIELDS: tuple[str, ...] = (
@@ -646,7 +669,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     _elide: frozenset[str] = frozenset()
     # The stored row's tags as the leg that produced this hit
     # read them (every fact-table leg selects `tags`), private and never on
-    # the wire. The post-fusion belt checks a hard `tags` filter against it
+    # the wire. The post-fusion belt checks the hard tag filter against it
     # without a second read; None = the leg did not read them (point-read
     # only then). `tags` above stays the opt-in wire field.
     _row_tags: tuple[str, ...] | None = None
