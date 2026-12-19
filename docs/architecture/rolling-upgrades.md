@@ -10699,9 +10699,8 @@ in ClickHouse as before.
      `SuiteCase.pins` inside `cases` of `loom.knowledge_suites` and
      `loom.suite_revisions`, `drifted` on the suite reads): N-1 parses a case without
      `pins` and drops the key when it copies a case, so `knowledge.suites.publish` with
-     a pin answers 503 `OVERLOADED` with `retry_after_s: 30` and the reason
-     `rollout_incomplete` until every live replica of every deployment on the store runs
-     the migration (`PINS_MIGRATION`, `machines.fleet_at`), and while the fleet cannot be
+     a pin answers 503 `OVERLOADED` with `retry_after_s: 30` until every live replica of
+     every deployment on the store runs the migration (`PINS_MIGRATION`, `machines.fleet_at`), and while the fleet cannot be
      read. A publish without pins lands on either build with the same stored text,
      because N stores no empty `pins`. N-1 answers `knowledge.suites.get` and
      `knowledge.suites.results`, a proposal's `checks` and a held write's entries without

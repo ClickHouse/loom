@@ -31,6 +31,10 @@ export const PIN_CURRENT = "Pin current evidence";
 export const REPINNED = "Re-pinned";
 /** The Publish dialog's group of the cases whose pins are pinned again. */
 export const EVIDENCE_REPINNED = "Evidence re-pinned";
+/** After the server's words when a re-pinned item is gone (`pin_not_found`), which a
+ *  re-pin cannot clear. */
+export const PIN_GONE =
+  "A pinned item that is gone cannot be pinned again: remove the case, or remove its pin in the suite file and publish it with `loom suites publish`.";
 /** A case's list of pins. */
 export const EVIDENCE = "Evidence";
 /** A case with no pin, then the link to the page section that says how to add one. */

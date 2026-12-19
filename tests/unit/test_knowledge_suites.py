@@ -1649,7 +1649,6 @@ def test_a_case_with_a_pin_waits_for_the_fleet_and_one_without_does_not(
     with pytest.raises(OverloadedError) as refused:
         _publish(0, [_case(pins=[_pin()])])
     assert refused.value.extra["retry_after_s"] == 30
-    assert refused.value.extra["reason"] == "rollout_incomplete"
     assert "stores a case's evidence pins" in str(refused.value)
     assert (stored.rows, items.asked) == ([], [])
     if fleet == "one below":

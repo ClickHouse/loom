@@ -42,7 +42,7 @@ import { PageContainer } from "../../layout/PageContainer";
 import { useSharedCollections } from "../../lib/collectionPlaces";
 import { distinctTitle, repeatedTitles } from "../../lib/collections";
 import { docsUrl } from "../../lib/docsLinks";
-import { errorLine } from "../../lib/errorWords";
+import { asSentence, errorLine } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -70,7 +70,15 @@ import { useLeaveGuard } from "../../lib/useLeaveGuard";
 import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { NewSuiteDialog, NOT_SERVED } from "./NewSuiteDialog";
-import { DRIFTED, EVIDENCE_REPINNED, KINDS, kindLabel, PIN_CURRENT, REPINNED } from "../../lib/suiteCaseWords";
+import {
+  DRIFTED,
+  EVIDENCE_REPINNED,
+  KINDS,
+  kindLabel,
+  PIN_CURRENT,
+  PIN_GONE,
+  REPINNED,
+} from "../../lib/suiteCaseWords";
 import {
   BACK_TO_CURRENT,
   currentRevision,
@@ -767,8 +775,10 @@ function SuitePage({ name }: { name: string }) {
       }
     } catch (e) {
       // The server's words (the case and the field, the key and the other suite, or to
-      // retry), with the changes kept.
-      setRefusal(isOpAbsent(e) ? NOT_SERVED : errorLine(e));
+      // retry), with the changes kept. Only a re-pin resolves a pin here, so a pin that
+      // names no item is a re-pinned item that is gone: the words say what clears it.
+      const gone = e instanceof ApiError && e.detail.reason === "pin_not_found";
+      setRefusal(isOpAbsent(e) ? NOT_SERVED : gone ? `${asSentence(errorLine(e))} ${PIN_GONE}` : errorLine(e));
     } finally {
       setBusy(false);
       setConfirming(false);

@@ -989,8 +989,9 @@ def test_a_memory_pin_drifts_when_the_key_changes_until_a_publish_pins_it_again(
     url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when a pin is stored without the item's version and digest, when a changed
-    or deleted key does not drift the case, when a drifted outcome still counts, or when
-    a republish of what `get` served clears the drift without pinning again."""
+    or deleted key does not drift the case, when a drifted outcome still counts, when a
+    republish of what `get` served clears the drift without pinning again, or when a
+    re-pin of a deleted key is stored."""
     org, ns = unique_org("suite-pins"), "support"
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="maintainer")
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="writer-bot")
@@ -1059,9 +1060,20 @@ def test_a_memory_pin_drifts_when_the_key_changes_until_a_publish_pins_it_again(
     assert _drifted(url, admin, base, [])["revision"] == 2
     assert _rows(ch_client, org, ns) == [(1, 1), (2, 1)]
 
-    # A deleted key drifts the case as a changed one does.
+    # A deleted key drifts the case as a changed one does. A re-pin cannot clear it: the
+    # key is gone, so the publish names the pin, and one without the pin clears it.
     _ok(url, writer, "memory.delete", wrote)
     _drifted(url, admin, base, ["refund-window"])
+    file["expected_revision"] = 2
+    r = _post(url, admin, "knowledge.suites.publish", {**base, **file})
+    assert r.status_code == 422, r.text[:300]
+    assert (r.json()["detail"]["reason"], r.json()["detail"]["field"]) == (
+        "pin_not_found",
+        "pins[0].key",
+    )
+    file["cases"] = [{**case, "pins": []} for case in file["cases"]]
+    assert _ok(url, admin, "knowledge.suites.publish", {**base, **file})["revision"] == 3
+    assert _drifted(url, admin, base, [])["revision"] == 3
 
 
 def test_a_document_pin_drifts_when_the_document_is_rewritten(

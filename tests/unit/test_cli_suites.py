@@ -652,8 +652,8 @@ def test_publish_dry_run_compares_pins_and_repin_empties_them(
     server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a dry run calls a file that keeps every pin a change, misses a pin
-    added or a drifted case re-pinned, or when `--repin` leaves a revision or a digest
-    in the body."""
+    added or a case re-pinned, or when `--repin` leaves a revision or a digest in the
+    body."""
     server.suites["finance"] = _suite(cases=[PINNED, OLD], drifted=["refund-window"])
     # what `show --out` wrote: every pin as stored
     path = _written(tmp_path, _file(cases=[PINNED, OLD]))
@@ -665,7 +665,7 @@ def test_publish_dry_run_compares_pins_and_repin_empties_them(
     code, out, _ = _run(capsys, "publish", path, "--repin")
     assert code == 0 and out.split("\n")[5:8] == [
         "  cases              2 -> 2: 0 added, 0 removed, 1 changed",
-        "    ~ refund-window (drifted)",
+        "    ~ refund-window (drifted, re-pinned)",
         "  required           kept (the file does not name it)",
     ]
     # a pin added to a case that holds none is a change
@@ -678,10 +678,19 @@ def test_publish_dry_run_compares_pins_and_repin_empties_them(
     ((op, sent),) = server.calls
     emptied = {**PIN, "revision": "", "digest": ""}
     assert op == PUBLISH and sent["cases"] == [{**PINNED, "pins": [emptied]}, OLD]
-    # an empty revision on a case that did not drift pins what is stored
+    # A case that did not drift is a change too: its item may be at a new revision with
+    # the same digest, which the publish stores and the dry run does not read.
     server.suites["finance"] = _suite(cases=[PINNED, OLD])
     code, out, _ = _run(capsys, "publish", path, "--repin")
-    assert code == 0 and "already" in out
+    assert code == 0 and out.split("\n")[:7] == [
+        "would publish finance: revision 5 -> 6",
+        "  memory keys        no change",
+        "  key prefixes       no change",
+        "  documents          kept (the file does not name them)",
+        "  document prefixes  kept (the file does not name them)",
+        "  cases              2 -> 2: 0 added, 0 removed, 1 changed",
+        "    ~ refund-window (re-pinned)",
+    ]
 
 
 def test_publish_dry_run_of_a_new_suite(

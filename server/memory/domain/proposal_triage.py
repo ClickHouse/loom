@@ -75,10 +75,11 @@ def checks_reason(
         what = "its results are for other content or an earlier revision"
     elif drifted:
         what = (
-            f"{cases(drifted)} drifted: their pinned evidence changed. Pin the current "
-            "evidence on the Regression suites page (Pin current evidence), or run "
+            f"{cases(drifted)} drifted: their pinned evidence changed or is gone. Pin the "
+            "current evidence on the Regression suites page (Pin current evidence), or run "
             f"`loom suites show {suite} --namespace <namespace> --out suite.json`, then "
-            "`loom suites publish suite.json --namespace <namespace> --repin --apply`"
+            "`loom suites publish suite.json --namespace <namespace> --repin --apply`; "
+            "for evidence that is gone, remove its pin or its case from suite.json first"
         )
     elif unavailable:
         what = f"{cases(unavailable)} could not run for this content"

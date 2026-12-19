@@ -286,6 +286,41 @@ async def test_a_document_pin_reads_the_served_heads_of_the_namespace_alone(
 
 
 @pytest.mark.asyncio
+async def test_a_file_pin_stores_the_indexed_commit_and_drifts_when_the_blob_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `commit` pin stores the blob as its revision or the commit as its
+    digest, reads a file the index does not hold as current, or drifts on a re-index at
+    a new commit with the same blob, or not on a new blob."""
+    indexed = {
+        "src/billing.py": {"lang": "python", "indexed_commit": _COMMIT, "blob_sha": "d" * 40}
+    }
+    asked: list[tuple[str, str, list[str]]] = []
+
+    class _Repo:
+        async def file_rows_for_paths(
+            self, org: str, ns: str, paths: list[str]
+        ) -> dict[str, dict[str, Any]]:
+            asked.append((org, ns, paths))
+            return {path: indexed[path] for path in paths if path in indexed}
+
+    monkeypatch.setattr(pin_reads.memory_links, "CodeRepo", _Repo)
+    paths = ["src/billing.py", "src/gone.py"]
+    assert await pin_reads._files("acme", "team", paths) == {
+        "src/billing.py": Current(_COMMIT, "d" * 40)
+    }
+    assert asked == [("acme", "team", paths)]
+
+    (case,) = await pin_reads.resolve("acme", "team", [_case("a", _pin(*_FILE))], [])
+    assert case["pins"] == [_pin(*_FILE, revision=_COMMIT, digest="d" * 40)]
+    assert await pin_reads.drifted_ids("acme", "team", [case]) == []
+    indexed["src/billing.py"] = {**indexed["src/billing.py"], "indexed_commit": "e" * 40}
+    assert await pin_reads.drifted_ids("acme", "team", [case]) == []
+    indexed["src/billing.py"] = {**indexed["src/billing.py"], "blob_sha": "f" * 40}
+    assert await pin_reads.drifted_ids("acme", "team", [case]) == ["a"]
+
+
+@pytest.mark.asyncio
 async def test_items_are_read_in_bounded_batches_one_at_a_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

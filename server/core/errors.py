@@ -1254,8 +1254,8 @@ class OverloadedError(LoomServerError):
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
-    requirement, a case's pin) (`reason: "rollout_incomplete"`, `retry_after_s` 30;
-    nothing was written); a write
+    requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
+    30; nothing was written); a write
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
     source rule or control, a source card, a legal hold on a mirrored source or a

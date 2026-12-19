@@ -129,7 +129,11 @@ leave it out of `passed`, `failed` and `unavailable` and count it in `drifted`, 
 with a drifted case is never `satisfied`. A new revision of an item with the same digest
 is no drift. A drifted case stays drifted until a publish pins the current evidence: send
 its pins with an empty `revision` (`loom suites publish --repin`, or **Pin current
-evidence** in the dashboard), and record results for the new revision.
+evidence** in the dashboard), and record results for the new revision. A pin whose item
+is gone cannot be pinned again: the publish answers `pin_not_found`. Remove that pin from
+the suite file (`loom suites show <suite> --namespace <namespace> --out suite.json`, edit
+the case's `pins`, then `loom suites publish suite.json --namespace <namespace> --apply`),
+or remove the case.
 
 A pin is refused with 422 and the case and the field named, before anything is stored:
 
@@ -358,8 +362,10 @@ suite file, not in the page.
 A case whose pinned evidence drifted is marked **Drifted**, and the Cases heading counts
 them. **Pin current evidence** in such a case's menu adds the re-pin to the unpublished
 changes and opens the Publish confirmation, which lists the case under **Evidence
-re-pinned**; the publish sends the case's pins with an empty revision. A past revision
-marks its drifted cases and offers no action.
+re-pinned**; the publish sends the case's pins with an empty revision. When a pinned
+item is gone, that publish is refused with `pin_not_found` and the page says to remove
+the case, or to remove the pin in the suite file, as [evidence pins](#evidence-pins)
+describes. A past revision marks its drifted cases and offers no action.
 
 The suite's page lists its pending drafts under **Draft cases**: each draft's prompt,
 its kind, who drafted it and when, and the origin runs and reports the server served.
@@ -677,19 +683,21 @@ the suite's current revision. Otherwise the key answers the code `checks_require
 stays pending, the other keys of the call are decided, and `reason` names the suite, its
 revision and what the results say:
 
-| State                           | `reason` ends with                                                 |
-| ------------------------------- | ------------------------------------------------------------------ |
-| `failed`                        | `1 case failed for this content`, or `2 cases failed …`            |
-| `outdated`                      | `its results are for other content or an earlier revision`         |
-| `missing`, a case drifted       | `1 case drifted: their pinned evidence changed. …`, or `2 cases …` |
-| `missing`, a case could not run | `1 case could not run for this content`, or `2 cases …`            |
-| `missing`, no set               | `no results for this content`                                      |
+| State                           | `reason` ends with                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------- |
+| `failed`                        | `1 case failed for this content`, or `2 cases failed …`                       |
+| `outdated`                      | `its results are for other content or an earlier revision`                    |
+| `missing`, a case drifted       | `1 case drifted: their pinned evidence changed or is gone. …`, or `2 cases …` |
+| `missing`, a case could not run | `1 case could not run for this content`, or `2 cases …`                       |
+| `missing`, no set               | `no results for this content`                                                 |
 
 A drifted case is named before a case that could not run: the sentence says to pin the
 current evidence on the Regression suites page (**Pin current evidence**), or to run
 `loom suites show <suite> --namespace <namespace> --out suite.json`, then
-`loom suites publish suite.json --namespace <namespace> --repin --apply`. The next
-refusal names what still needs results.
+`loom suites publish suite.json --namespace <namespace> --repin --apply`. For evidence
+that is gone it says to remove the pin or its case from `suite.json` first, since a
+re-pin of an item that is gone answers `pin_not_found`. The next refusal names what
+still needs results.
 
 The check comes after the other refusals of an acceptance, so a key answers
 `checks_required` only when nothing else holds it. When the checks cannot be read the

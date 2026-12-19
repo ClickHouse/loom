@@ -508,10 +508,11 @@ def test_a_drifted_case_refuses_the_accept_until_a_publish_pins_its_evidence_aga
         sha,
         _required(
             1,
-            "1 case drifted: their pinned evidence changed. Pin the current evidence on the "
-            "Regression suites page (Pin current evidence), or run `loom suites show "
-            f"{SUITE} --namespace <namespace> --out suite.json`, then `loom suites publish "
-            "suite.json --namespace <namespace> --repin --apply`",
+            "1 case drifted: their pinned evidence changed or is gone. Pin the current "
+            "evidence on the Regression suites page (Pin current evidence), or run `loom "
+            f"suites show {SUITE} --namespace <namespace> --out suite.json`, then `loom "
+            "suites publish suite.json --namespace <namespace> --repin --apply`; for "
+            "evidence that is gone, remove its pin or its case from suite.json first",
         ),
     )
 

@@ -1481,7 +1481,10 @@ action needs the admin role on the namespace.
 `show` marks a case whose [pinned evidence](../features/regression-suites.md#evidence-pins)
 changed since it was published `drifted` and prints each pin, and `results` counts the
 drifted cases apart. `publish --repin` sends every pin with an empty revision and digest,
-so the publish pins the current evidence and clears the drift.
+so the publish pins the current evidence and clears the drift. Its dry run marks each
+such case `re-pinned` without reading the items, so `--apply` may still find nothing to
+publish. A pin whose item is gone cannot be pinned again: remove it from the file, or
+remove its case.
 
 The same calls through `loom call`, for a script:
 

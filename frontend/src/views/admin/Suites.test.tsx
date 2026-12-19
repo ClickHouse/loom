@@ -3115,6 +3115,44 @@ describe("Suites", () => {
     );
   });
 
+  // Fails if a re-pin of an item that is gone shows only the server's words, which name
+  // the pin but not what clears the drift, or if the remedy is offered for another refusal.
+  it("a re-pin refused because the pinned item is gone says to remove the case or its pin", async () => {
+    vi.mocked(getSuite).mockResolvedValue(PINNED);
+    const user = userEvent.setup();
+    at(`${HOME}?suite=finance`);
+    page();
+    await screen.findByRole("heading", { level: 1, name: "finance" });
+    vi.mocked(publishSuite).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "case 'refund-window': `pins[0].key` names no document of this namespace",
+        detail: { reason: "pin_not_found", field: "pins[0].key", case_id: "refund-window" },
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "Actions for refund-window" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Pin current evidence" }));
+    const dialog = await screen.findByRole("dialog", { name: "Publish finance?" });
+    await user.click(within(dialog).getByRole("button", { name: "Publish" }));
+    const refused = await screen.findByRole("alert");
+    expect(refused).toHaveTextContent(
+      "case 'refund-window': `pins[0].key` names no document of this namespace. A pinned item that is gone cannot be pinned again: remove the case, or remove its pin in the suite file and publish it with `loom suites publish`.",
+    );
+
+    vi.mocked(publishSuite).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "case 'refund-window': `pins[0].revision` '4' is not the current revision '5'",
+        detail: { reason: "pin_not_current", field: "pins[0].revision", case_id: "refund-window" },
+      }),
+    );
+    await publishNow(user, "Publish (1)");
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("is not the current revision"));
+    expect(screen.getByRole("alert")).not.toHaveTextContent("cannot be pinned again");
+  });
+
   // Fails if a published case's dialog hides the evidence it pins, or a case with none
   // does not say how to pin some.
   it("the case dialog lists a published case's evidence, and says how to add some", async () => {

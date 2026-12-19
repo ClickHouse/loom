@@ -21,8 +21,7 @@ from typing import Any
 from server.core import pg
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient
-from server.knowledge.domain import suites
-from server.knowledge.domain.suites import PG_TABLES
+from server.knowledge.domain.suites import PG_TABLES, Case, parse_case
 from server.knowledge.store import pg_suites, suite_drafts, suite_results
 from server.knowledge.store import suites as suites_repo
 
@@ -95,7 +94,7 @@ async def head(
 
 async def pinned_cases(
     org: str, namespace: str, revisions: dict[str, int], *, ch: _CHClient | None = None
-) -> dict[str, list[suites.Case]]:
+) -> dict[str, list[Case]]:
     """`suites.pinned_cases` in the store that holds the suites, each case parsed: its
     `case_id` and `pins` alone. No read when no revision is named."""
     if not revisions:
@@ -104,7 +103,7 @@ async def pinned_cases(
         held = await pg_suites.pinned_cases(org, namespace, revisions)
     else:
         held = await suites_repo.pinned_cases(org, namespace, revisions, ch=ch)
-    return {suite: [suites.parse_case(c) for c in cases] for suite, cases in held.items()}
+    return {suite: [parse_case(c) for c in cases] for suite, cases in held.items()}
 
 
 # --- result sets ----------------------------------------------------------------------

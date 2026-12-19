@@ -50,10 +50,11 @@ def _accept_refusal(row: Any, reviewer: Reviewer, sent: str, checks: Any) -> str
 
 # What a refusal for drifted cases tells the reviewer to do, for the suite `finance`.
 _REPIN = (
-    "their pinned evidence changed. Pin the current evidence on the Regression suites page "
-    "(Pin current evidence), or run `loom suites show finance --namespace <namespace> "
-    "--out suite.json`, then `loom suites publish suite.json --namespace <namespace> --repin "
-    "--apply`"
+    "their pinned evidence changed or is gone. Pin the current evidence on the Regression "
+    "suites page (Pin current evidence), or run `loom suites show finance --namespace "
+    "<namespace> --out suite.json`, then `loom suites publish suite.json --namespace "
+    "<namespace> --repin --apply`; for evidence that is gone, remove its pin or its case "
+    "from suite.json first"
 )
 
 

@@ -119,7 +119,6 @@ async def handle_knowledge_suites_publish(
         raise OverloadedError(
             f"not every replica {serves} yet; retry once the rollout is done",
             retry_after_s=30,
-            reason="rollout_incomplete",
         )
     cases = await _with_pins(input, cases)
     publish = _publish(input, keys, prefixes, cases)

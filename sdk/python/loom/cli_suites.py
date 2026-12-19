@@ -43,7 +43,11 @@ memory key (`key`) or an indexed file (`path`), each of the suite's namespace. A
 with an empty `revision` is stored at the item's current revision; one with the
 revision the suite stores is kept as stored. `--repin` empties every pin's `revision`
 and `digest` before the dry run or the send, so the publish pins the current
-evidence of every case and clears what drifted.
+evidence of every case and clears what drifted. A dry run counts a case whose stored
+pins the file sends with an empty revision as changed and marks it `re-pinned`: it does
+not read the items, and `--apply` publishes nothing when each is still at its stored
+revision and nothing else changed. A pin whose item is gone cannot be pinned again:
+remove it from the file, or remove its case.
 
 Without `--apply`, `publish` reads the suite and prints what the file adds to, removes
 from and changes in its current revision, and whether `--apply` would be refused. With
@@ -118,7 +122,7 @@ _SELECTIONS = (
 )
 # The two selections a suite file may leave out: the suite then keeps its own.
 _DOCUMENT_LISTS = ("source_uris", "source_uri_prefixes")
-# The fields that make two cases differ, beside their pins (`_same_pins`). The origin is
+# The fields that make two cases differ, beside their pins (`_pins`). The origin is
 # not one: the server keeps the stored one.
 _COMPARED = ("kind", "prompt", "expectation", "withdrawn")
 # The drafts one `knowledge.suites.dismiss_drafts` call takes.
@@ -476,21 +480,19 @@ def _pins(case: Mapping[str, Any]) -> dict[tuple[str, str, str], str]:
     }
 
 
-def _same_pins(held: Mapping[str, Any], sent: Mapping[str, Any], *, drifted: bool) -> bool:
-    """Whether a publish keeps a case's pins: the same items, each at the revision
-    stored. An empty revision pins the item's current one, the stored one unless the
-    case drifted."""
-    before, after = _pins(held), _pins(sent)
-    if before.keys() != after.keys():
-        return False
-    return all(after[item] == before[item] or not (after[item] or drifted) for item in after)
+def _repinned(held: Mapping[str, Any], sent: Mapping[str, Any]) -> bool:
+    """Whether the file sends a pin the case stores with an empty revision: the publish
+    stores the item's current revision, which a dry run does not read."""
+    before = _pins(held)
+    return any(not revision and before.get(item) for item, revision in _pins(sent).items())
 
 
-def _same_case(a: Mapping[str, Any], b: Mapping[str, Any], *, drifted: bool = False) -> bool:
+def _same_case(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     """Whether two cases ask and expect the same, a field one lacks reading as empty,
-    and pin the same evidence."""
+    and pin the same items at the same revisions. A pin sent with an empty revision is
+    a change: the item may have a new revision with the same digest, which is no drift."""
     same = all((a.get(name) or "") == (b.get(name) or "") for name in _COMPARED)
-    return same and _same_pins(a, b, drifted=drifted)
+    return same and _pins(a) == _pins(b)
 
 
 def _cases_diff(
@@ -501,15 +503,13 @@ def _cases_diff(
 ) -> tuple[list[str], bool]:
     """The block of the cases, by id, and whether the file changes them. An added case
     under the id of one of `drafts` takes that waiting draft; a changed case of
-    `drifted` (the cases whose pinned evidence changed) is marked."""
+    `drifted` (the cases whose pinned evidence changed) is marked, and so is one whose
+    stored pins the file sends with an empty revision."""
     before = {str(case.get("case_id")): case for case in held}
     after = {str(case.get("case_id")): case for case in sent}
     added, removed = after.keys() - before.keys(), before.keys() - after.keys()
-    changed = {
-        i
-        for i in after.keys() & before.keys()
-        if not _same_case(before[i], after[i], drifted=i in drifted)
-    }
+    changed = {i for i in after.keys() & before.keys() if not _same_case(before[i], after[i])}
+    repinned = {i for i in changed if _repinned(before[i], after[i])}
     if not (added or removed or changed):
         return [_field("cases", f"{len(before)}, no change")], False
     marks = {
@@ -524,6 +524,8 @@ def _cases_diff(
             marks,
             {
                 **dict.fromkeys(changed & drifted, " (drifted)"),
+                **dict.fromkeys(repinned - drifted, " (re-pinned)"),
+                **dict.fromkeys(repinned & drifted, " (drifted, re-pinned)"),
                 **dict.fromkeys(added & drafts, " (a waiting draft)"),
             },
         ),
