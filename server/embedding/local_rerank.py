@@ -161,8 +161,10 @@ class _Turns:
         and that one's wait ends as Busy; when the slot is free but the caller's cut is due;
         when `deadline` or the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again
         every _RECHECK_S) passes during the wait; or when a search that finds the slot taken
-        has less time left, before its wait or after it, than `alias`'s last inference here
-        took for as much text."""
+        has less time left, before its wait or after it, than `alias`'s last finished
+        inference here took for as much text. Before the wait that is the inference before
+        the running one, whose rate is not known until it ends, so a search the running
+        inference's rate would have let start can still be refused."""
         loop = asyncio.get_running_loop()
 
         def wait_left() -> float:
@@ -170,7 +172,7 @@ class _Turns:
 
         # A waiter is contention with the slot free too: between its slice's end and its next
         # acquire, a search taking the slot would put it behind that inference as well.
-        if not (self.slot.locked() or self.seat):
+        if not self.slot.locked() and self.seat is None:
             # A task whose cut is due is cut at its caller's next check: an inference started
             # now would hold the slot while its scores are thrown away, and the kept order
             # may still answer before that check.
@@ -179,9 +181,11 @@ class _Turns:
             await self.slot.acquire()  # free: returns without suspending
             self.holder = org
             return
-        # The time left never rises (`BudgetDeadline`), so a search with none left to wait, or
-        # with less than `alias`'s last inference here took for as much text, gets none by
-        # waiting, and takes no seat from another search.
+        # The time left never rises (`BudgetDeadline`), so a search with none left to wait
+        # gets none by waiting, and takes no seat from another search. Nor does one with less
+        # than `alias`'s last finished inference here took for as much text: the running
+        # inference may end at a lower rate that would let it start, but seated it would keep
+        # other searches out on that chance.
         if wait_left() <= 0 or self._too_slow(alias, deadline, chars):
             raise Busy(alias)
         if (seated := self.seat) is not None:

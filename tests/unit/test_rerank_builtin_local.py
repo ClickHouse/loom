@@ -1091,6 +1091,43 @@ async def test_a_search_its_estimate_rules_out_takes_no_seat(
 
 
 @pytest.mark.asyncio
+async def test_a_search_is_judged_on_arrival_by_the_last_finished_inference_not_the_running_one(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """A search that finds the slot taken is judged at once by the rate of the alias's last
+    finished inference here: the running one's is not known until it ends. So a search the
+    running inference's rate would have let start after its wait still keeps its order as
+    busy and takes no seat; the same search arriving once that rate is in waits and runs."""
+    await _loaded()
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    long = "h" * 2000 + " 1"  # a long pair, so its inference's rate is low
+    stub_model.hold = threading.Event()
+    try:
+        held = asyncio.create_task(reranker.scores("q", [long], 30, org="a"))
+        await _until(lambda: len(stub_model.calls) == 1)
+        turns.rate[alias] = 0.01  # the inference before: "o 1" against "q" takes about 1 s
+        with pytest.raises(local_rerank.Busy):
+            await asyncio.wait_for(reranker.scores("q", ["o 1"], 0.5, org="b"), 0.1)
+        assert turns.seat is None
+    finally:
+        stub_model.hold.set()
+    assert await held == [1.0]
+    assert turns.rate[alias] * (len("q") + len("o 1") + local_rerank.PAIR_CHARS) < 0.5
+    stub_model.hold = threading.Event()
+    try:
+        held = asyncio.create_task(reranker.scores("q", [long], 30, org="a"))
+        await _until(lambda: len(stub_model.calls) == 2)
+        waiting = asyncio.create_task(reranker.scores("q", ["o 1"], 0.5, org="b"))
+        await _until(lambda: turns.seat is not None)
+    finally:
+        stub_model.hold.set()
+    assert await held == [1.0]
+    assert await waiting == [1.0]
+
+
+@pytest.mark.asyncio
 async def test_a_seat_taken_as_its_waiters_slice_ends_still_leaves_that_waiter_busy(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:

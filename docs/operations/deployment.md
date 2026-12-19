@@ -1011,9 +1011,12 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
   finds both taken, whose rerank timeout passes while it waits, or whose `search.query`
   section deadline comes within 500 ms meanwhile, keeps its fused order and names `busy`
-  in `degraded`, which counts no provider failure. So does one that waited and has less
-  time left than the alias's last inference took for as much text: it starts none, which
-  would end past its deadline and hold the slot from the next search. The wait goes to
+  in `degraded`, which counts no provider failure. So does one that finds the slot taken,
+  before its wait or after it, with less time left than the alias's last finished inference
+  took for as much text: it starts none, which would end past its deadline and hold the
+  slot from the next search. Before its wait that is the inference before the running one,
+  so a search that would fit at the running inference's speed can still keep its order;
+  waiting on that chance, it would keep other searches from the wait. The wait goes to
   another org than the running inference's when one asks: a search of another org takes
   it from a waiting search of the inference's org (a `search.query` section waiting for
   its other section's inference included), and the search it displaced keeps its fused
