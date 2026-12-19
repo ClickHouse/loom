@@ -12,7 +12,11 @@ nothing. Loom owns the data plane, not the model.
 
 Built-in rerankers (no separate service to run): `builtin:openai` (or
 `builtin:openai:gpt-4o-mini`) routes through Loom's LLM client;
-`builtin:cohere` (or `builtin:cohere:rerank-english-v3.0`) calls Cohere.
+`builtin:cohere` (or `builtin:cohere:rerank-english-v3.0`) calls Cohere;
+`builtin:local` (or `builtin:local:minilm-l12`) scores the first 30 candidates
+(`LOCAL_RERANK_TOP`), the rest after them in input order, with a pinned cross-encoder
+in this process (`server.embedding.local_rerank`), with no key and no call out once its
+files are on disk.
 
 Contract — request body:
 {
@@ -40,8 +44,9 @@ entry naming it takes that key's next candidate in input order.
 
 If the endpoint times out / errors / returns malformed JSON, the
 candidate pool is returned in its original order — fail-open. Rerank
-is a quality knob, not a correctness gate. A call held for a plain-HTTP or keyless
-endpoint (`ModelEndpointInsecure`) also keeps the input order: nothing was sent.
+is a quality knob, not a correctness gate. The built-in rerankers fail open the same
+way. A call held for a plain-HTTP or keyless endpoint (`ModelEndpointInsecure`) also keeps
+the input order: nothing was sent.
 """
 
 from __future__ import annotations
@@ -55,16 +60,26 @@ import httpx
 
 from server.clients import _http
 from server.core import pg, pg_registry, request_work
-from server.core.errors import ModelEndpointInsecure
+from server.core.errors import EgressRefused, ModelEndpointInsecure
 from server.core.llm_free import reads_llm_free
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
 from server.memory.app.log_once import LogOnce
-from server.memory.domain.rerank_names import BUILTIN_OPENAI, is_rerank_choice
+from server.memory.domain.rerank_names import (
+    BUILTIN_OPENAI,
+    LOCAL_RERANK_TOP,
+    is_rerank_choice,
+)
 from server.observability import degradations as _degradations
 from server.observability import provider_health
 from server.observability.genai import llm_stage
-from server.settings import BUILTIN_COHERE, is_builtin_cohere, settings
+from server.settings import (
+    BUILTIN_COHERE,
+    is_builtin_cohere,
+    local_rerank_alias,
+    local_rerank_unserved,
+    settings,
+)
 
 log = logging.getLogger(__name__)
 
@@ -159,12 +174,16 @@ async def rerank(
     candidates: list[RerankCandidate],
     excerpt_chars: int = 300,
     timeout_s: float | None = None,
+    own_deadline: bool = False,
 ) -> list[RerankCandidate]:
     """Call the operator's reranker. Fail-open on every error path.
 
     Returns the candidates re-ordered by the reranker's response; entries
     missing from the response are appended in input order. `timeout_s` bounds the
-    provider call; past it the call fails like any other.
+    provider call; past it the call fails like any other, unless `own_deadline` says
+    it is the caller's own deadline (knowledge.search's): builtin:local, which that
+    caller lets bound itself, then keeps the order with no provider failure, as the
+    caller's own cut of any other reranker does.
     """
     if not endpoint or endpoint == "none" or not candidates:
         return candidates
@@ -182,6 +201,17 @@ async def rerank(
 
     if endpoint.startswith(BUILTIN_COHERE):
         return await _rerank_with_builtin_cohere(endpoint, query, candidates, timeout_s)
+
+    if (alias := local_rerank_alias(endpoint)) is not None:
+        # A cross-encoder, not an LLM: LLM-free reads keep it.
+        return await _rerank_with_builtin_local(
+            alias,
+            query,
+            candidates,
+            excerpt_chars=excerpt_chars,
+            timeout_s=timeout_s,
+            own_deadline=own_deadline,
+        )
 
     url = settings.rerank_endpoint_map().get(endpoint)
     if not url:
@@ -312,6 +342,102 @@ async def _rerank_with_builtin_cohere(
     return _in_index_order(candidates, [ix for ix in picked if isinstance(ix, int)])
 
 
+# (alias, failure) pairs of a local reranker load already logged
+_LOCAL_LOAD_FAILED_LOGGED = LogOnce()
+# Aliases a search named that this install does not serve (`local_rerankers` does not list
+# them, or fastembed is missing), logged once per process.
+_LOCAL_UNSERVED_LOGGED = LogOnce()
+# (org, namespace) pairs whose stored builtin:local alias this install does not serve,
+# logged once per process so an operator can find the rows to change.
+_LOCAL_UNSERVED_ROW_LOGGED = LogOnce()
+
+
+async def _rerank_with_builtin_local(
+    alias: str,
+    query: str,
+    candidates: list[RerankCandidate],
+    *,
+    excerpt_chars: int = 300,
+    timeout_s: float | None = None,
+    own_deadline: bool = False,
+) -> list[RerankCandidate]:
+    """The pinned cross-encoder `alias` names (`LocalReranker.scores`) over the first
+    `LOCAL_RERANK_TOP` candidates: those by score, highest first, ties in input order,
+    then the rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
+    builtin:openai does. `timeout_s` None takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an
+    HTTP reranker's read does; with `own_deadline` it is the caller's, and an inference it
+    cuts counts no provider failure. Fail-open: an alias this install does not serve
+    (`local_rerankers` does not list it, or fastembed is missing), a model still loading
+    or that failed to load, a busy slot, a timeout or an inference error keeps the input
+    order."""
+    from server.embedding import local_rerank
+    from server.observability.otel import traced
+
+    if unserved := local_rerank_unserved(alias, settings.local_reranker_aliases()):
+        if _LOCAL_UNSERVED_LOGGED.first(alias):
+            log.warning("%s; searches naming it keep their input order", unserved)
+        _degradations.partial("rerank:local", "input_order_kept", unserved)
+        return candidates
+    # Checked as a provider is, though nothing is sent: a switched-off org gets no rerank
+    # here either. Outside the fail-open: a refusal is an error, not a kept order.
+    await customer.require()
+    head, tail = candidates[:LOCAL_RERANK_TOP], candidates[LOCAL_RERANK_TOP:]
+    passages = [c.content_excerpt[:excerpt_chars] for c in head]
+    budget = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
+    try:
+        with traced("rerank.local", model=alias, candidates=len(head)):
+            # not provider_health.recording: it would count a loading model as a failure
+            try:
+                scores = await local_rerank.reranker(alias).scores(query, passages, budget)
+            # caught inside the span: a loading model, a busy slot (a deadline passed while
+            # waiting for it included) or an inference the caller's own deadline cut is a
+            # kept order, not a failed span or call
+            except local_rerank.Unready as unready:
+                _note_unready(alias, unready.cause)
+                return candidates
+            except local_rerank.Busy:
+                _degradations.partial("rerank:local", "input_order_kept", "busy")
+                return candidates
+            except TimeoutError as cut:
+                if not own_deadline:
+                    raise
+                _degradations.partial("rerank:local", "input_order_kept", cut)
+                log.info("builtin:local rerank cut at the caller's %ss deadline", budget)
+                return candidates
+        if len(scores) != len(head):
+            raise ValueError(f"{len(scores)} scores for {len(head)} candidates")
+    except Exception as e:  # noqa: BLE001 — a failed local rerank keeps the input order
+        log.warning("builtin:local rerank failed (%r); falling back to input order", e)
+        _degradations.note("rerank:local", "input_order_kept", e)
+        return candidates
+    provider_health.record_success("rerank:local")
+    order = sorted(range(len(head)), key=lambda i: -scores[i])  # stable: ties keep order
+    return [head[i] for i in order] + tail
+
+
+def _note_unready(alias: str, cause: BaseException | None) -> None:
+    """The kept order of a local reranker that cannot score: no provider failure while it
+    loads; a failed load counts as one, and is logged once per alias and cause. A download
+    the outbound host check refused (`EgressRefused`) is a setting to fix and counts none."""
+    from server.embedding.local_rerank import LOAD_RETRY_S
+
+    if cause is None:
+        _degradations.partial("rerank:local", "input_order_kept", "model loading")
+        return
+    if _LOCAL_LOAD_FAILED_LOGGED.first((alias, type(cause).__name__, str(cause)[:200])):
+        log.warning(
+            "builtin:local:%s failed to load (%r); searches keep their input order and the "
+            "load is tried again after %.0f s",
+            alias,
+            cause,
+            LOAD_RETRY_S,
+        )
+    if isinstance(cause, EgressRefused):
+        _degradations.partial("rerank:local", "input_order_kept", cause)
+        return
+    _degradations.note("rerank:local", "input_order_kept", cause)
+
+
 async def _rerank_with_builtin_openai(
     endpoint: str,
     query: str,
@@ -422,7 +548,7 @@ async def get_namespace_rerank_config(
 ) -> tuple[str, str]:
     """Look up (rerank_endpoint, rerank_prompt_template) for a namespace.
 
-    Returns ("", "") when not configured.
+    Returns ("", "") when none is set or the stored one cannot run here.
     """
     try:
         if pg.enabled():
@@ -466,5 +592,20 @@ async def get_namespace_rerank_config(
                 namespace,
                 settings.gateway_required_by(),
             )
+        return "", ""
+    if (alias := local_rerank_alias(endpoint)) is not None and (
+        unserved := local_rerank_unserved(alias, settings.local_reranker_aliases())
+    ):
+        # Stored before its alias left `local_rerankers`, or on an install without
+        # fastembed: the search plans as with no reranker, so it takes no reranker's wider
+        # pool or unmatched rows that nothing would order, and says why in `degraded`.
+        if _LOCAL_UNSERVED_ROW_LOGGED.first((org, namespace)):
+            log.warning(
+                "%s/%s stores a reranker this install cannot run (%s): not reranked",
+                org,
+                namespace,
+                unserved,
+            )
+        _degradations.partial("rerank:local", "input_order_kept", unserved)
         return "", ""
     return (endpoint, row.get("rerank_prompt_template") or "")

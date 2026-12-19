@@ -291,15 +291,16 @@ async def test_the_repository_is_taken_only_while_the_run_has_none(
 
 
 @pytest.mark.asyncio
-async def test_a_report_stores_no_name_for_a_reference_with_an_at_sign_in_its_name(
+async def test_a_report_stores_no_id_and_no_name_for_a_reference_that_names_no_repository(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a report whose reference holds an `@` in its name stores a name with
-    it: the run takes the id the reference derives, with no name."""
+    """Fails when a report whose reference reduces with an `@` in a part stores an id or
+    a name taken from it: with no repository of that name in the registry the run keeps
+    none."""
     ch = _install(monkeypatch, ledger=_ledger(), state=_state())
     await _report(repo="https:/made-up@git.example/acme/api")
     (row,) = ch.inserted("run_state")
-    assert (row["repo_id"], row["repo_name"]) == ("1ffd455c2a", "")
+    assert (row["repo_id"], row["repo_name"]) == ("", "")
 
 
 @pytest.mark.asyncio

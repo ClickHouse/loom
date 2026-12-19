@@ -2021,7 +2021,7 @@ What that costs this family:
 | `erasure_reversals`     | RMT(version) `(org, erasure_id, memory_id)`, TTL            | stays  | Log     | no content                                   | —    | evidence of restored rows, append-only with a 5-year TTL; read only joined with `erasure_requests`, so it stays beside it; named in `server/memory/app/restore.py`, `server/erasure/store/ledger.py`                                                                                                                                                                                                                                                                                                                                            |
 | `erasure_hold_waits`    | RMT(version) `(org, namespace, erasure_id, source_uri)`     | stays  | Coord   | step `erasure_hold_waits.record`             | —    | the documents an erasure skipped because a [legal hold](legal-holds.md#erasures-and-legal-holds) covered them, one row per erasure and address, `waiting` until the release leg runs the erasure's document steps for them and then `done`; deleted with every version 90 days after they finished, never by TTL, which would leave an older `waiting` version for `FINAL`; it extends the erasure record beside it; named in `server/erasure/store/hold_waits.py`, `server/knowledge/store/legal_holds.py`                                     |
 | `speaker_suppressions`  | RMT(version) `(org, namespace, entry_id)`                   | stays  | SoR     | census, `speaker_suppressions.delete`        | —    | the hashed identifiers of each person a [speaker erasure](speaker-erasure.md) erased in a namespace, which every later discussion write of the namespace applies; no clear identifier and no text; kept until a namespace erasure or the org's deletion, never by TTL, since a re-sync would bring the person back; named in `server/erasure/store/speaker_suppressions.py`                                                                                                                                                                     |
-| `speaker_erasure_items` | RMT(version) `(org, erasure_id, kind, namespace, key)`, TTL | stays  | Coord   | no content                                   | —    | a speaker erasure's write-ahead lists (addresses, revisions read, decision keys), each written before the write it guards, which its resume and a restore's replay read; Postgres keeps a copy, so a restore of either store finds them in the other; 90-day TTL, as its `erasure_requests` rows; named in `server/erasure/store/speaker_items.py`                                                                                                                                                                                              |
+| `speaker_erasure_items` | RMT(version) `(org, erasure_id, kind, namespace, key)`, TTL | stays  | Coord   | no content                                   | —    | a speaker erasure's write-ahead lists (addresses, revisions read, decision keys), each written before the write it guards, which its resume and a restore's replay read, and a person preview's record (hashes, no text), which the saga copies; Postgres keeps a copy of the saga's lists, so a restore of either store finds them in the other; 90-day TTL, as its `erasure_requests` rows; named in `server/erasure/store/speaker_items.py`                                                                                                  |
 | `governance_outbox`     | MT `(committed_at, record_id)`, by `toDate(committed_at)`   | stays  | Log     | no content                                   | —    | one record per removal, written as a quorum insert before the removal's first write ([governance journal](governance-journal.md)): ids, offsets, filters and org-salted person hashes, never memory content; append-only, with no TTL and no mutation, so rows leave only as whole day partitions, which nothing drops yet; under the Postgres authority no request writes it: Postgres `governance_outbox` takes the records, in the removal's own transaction where its head commits there; named in `server/core/store/governance_outbox.py` |
 | `retention_restamps`    | RMT(updated_at) `(org, namespace, table_name)`              | stays  | Coord   | no content                                   | —    | per namespace or org default and table, the change the table's last restamp applied, the lowering its last TTL recalculation covered, and the one of each in flight; it tracks ClickHouse mutations and patch parts, so it stays beside the tables they run on; named in `server/erasure/store/retention_recalc.py`, `server/erasure/store/retention_restamp.py`                                                                                                                                                                                |
 | `retention_backfills`   | RMT(updated_at) `(table_name, stamp)`                       | stays  | Coord   | no content                                   | —    | per managed table and stamp, how far the backfill of the stamps got and when it finished, which switches the table's TTL to the stamps; it tracks ClickHouse mutations, so it stays beside the tables they run on; named in `server/erasure/store/retention_backfill.py`                                                                                                                                                                                                                                                                        |
@@ -2216,27 +2216,31 @@ revocation are stored with the latest expiry the table holds (`revocation_expiry
 the write's time (`write` in `server/auth/pg_revocation.py`). `namespace_grants` keys by
 `(org, namespace, subject)`, with an index on `(lower(subject), org)` for a principal's
 reach across orgs, which SCIM deprovisioning reads case-folded (`_orgs_beyond` in
-`server/auth/scim.py`); the sign-up check, the grant map and the restricted-grant widening
-read it within one org (`refuse_empowered` in `server/auth/self_signup.py`, `_read` in
-`server/core/grant_cache.py`, `widen_with_restricted_grants` in `server/auth/login.py`).
-`namespaces` keys by `(org, namespace)`, with indexes for the reads of one person's
-accounts, so sign-in, a refresh, the alias and grant-map reads and SCIM's owner checks read
-that person's rows, never the whole org
-(`schemas/pg_migrations/122_namespaces_person_indexes.sql`). Each index keys an email by its
-first 128 characters (`loom.email_key`), which fit an index entry beside the longest org
-name a cell holds (`cell.ORG_MAX_BYTES`, 2,048 bytes), and each read compares the whole
-value beside the key (`equals` in `server/core/pg_registry.py`), since ClickHouse holds an
-email of any length. Without a cell an org name has no such bound: a row whose org is past
-it and whose email key is long in bytes can pass an index entry's limit, and Postgres
-refuses its write and stops the boot copy on it. The indexes:
-`contact_email` and `owner_email` over the active rows, for the deployment IdP's sign-in and
-SCIM's deactivation, which name no org; `owner_email` and `contact_email` folded within an
-org, on the expression the reads compare (`folded`: ASCII letters folded alone, as
-ClickHouse's `lower()` does), each read keeping its exact match beside the folded key where
-ClickHouse-only matches exactly (`exactly`); and a GIN index over the released spellings of
-the rows that keep one. Erasure deletes the org's replay answers in Postgres `idempotency`
-(its `idempotency_revisions` rows cascading) and sets the org's `idempotency_fences` row, as
-`server/erasure/store/steps_pg.py` does today: by org, since the table has no user column.
+`server/auth/scim.py`); the sign-up check and the grant map read it within one org
+(`refuse_empowered` in `server/auth/self_signup.py`, `_read` in
+`server/core/grant_cache.py`). The restricted-grant widening at sign-in reads the person's
+live grants in every org by this index, keeps the org's, then reads each grant's namespace
+by its key (`widen_with_restricted_grants` in `server/auth/login.py`). `namespaces` keys by
+`(org, namespace)`, with indexes for the reads of one person's accounts, so sign-in, a
+refresh, the alias and grant-map reads and SCIM's owner checks read that person's rows
+(`schemas/pg_migrations/122_namespaces_person_indexes.sql`). A cached generic plan takes
+`org = $1` for the average org's few rows, so beside many small orgs a read led by `org` can
+still read the whole of a large one; the widening starts from the person's grants, so no
+plan of it does. Each index keys an email by its first 128 characters (`loom.email_key`),
+which fit an index entry beside the longest org name a cell holds (`cell.ORG_MAX_BYTES`,
+2,048 bytes), and each read compares the whole value beside the key (`equals` in
+`server/core/pg_registry.py`), since ClickHouse holds an email of any length. Without a cell
+an org name has no such bound: a row whose org is past it and whose email key is long in
+bytes can pass an index entry's limit, and Postgres refuses its write and stops the boot
+copy on it. The indexes: `contact_email` and `owner_email` over the active rows, for the
+deployment IdP's sign-in and SCIM's deactivation, which name no org; `owner_email` and
+`contact_email` folded within an org, on the expression the reads compare (`folded`: ASCII
+letters folded alone, as ClickHouse's `lower()` does), each read keeping its exact match
+beside the folded key where ClickHouse-only matches exactly (`exactly`); and a GIN index
+over the released spellings of the rows that keep one. Erasure deletes the org's replay
+answers in Postgres `idempotency` (its `idempotency_revisions` rows cascading) and sets the
+org's `idempotency_fences` row, as `server/erasure/store/steps_pg.py` does today: by org,
+since the table has no user column.
 
 ## Waves
 
@@ -2473,10 +2477,14 @@ a stopped rebuild left.
 No erasure reaches the record, and a saga that ran between a page's read and its insert
 would find its scope's rows written back, so no saga runs while a step is open: no
 process serves before every step passed, and the CLI refuses a command that runs a saga
-until then (`check_mode_steps` in `server/cli/_ch.py`). A write that runs no saga is not
-held back: where one reaches a table a step copies, that step's paragraph says why the copy
-keeps it, and the chart's upgrade hooks write before any process of the new build boots.
-Under the ClickHouse authority the boot runs no step and the tables stay.
+until then (`check_mode_steps` in `server/cli/_ch.py`). So do `loom instance export`, which
+reads many of the tables the steps copy and would leave the rows not yet copied out of its
+bundle, and `loom instance import`, whose plan decides from those tables what to write: a
+revoked grant not yet copied would read as absent and be written live. Any other write that
+runs no saga is not held back: where one reaches a table a step copies, that step's
+paragraph says why the copy keeps it, and the chart's upgrade hooks write before any process
+of the new build boots. Under the ClickHouse authority the boot runs no step and the tables
+stay.
 
 The step that carries the checks `delete_version_checks` still owes
 (`server/memory/app/delete_checks_boot.py`) records no cursor, leaves out no erasure's scope

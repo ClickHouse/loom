@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from loom import cli
 
-from tests.unit.docs_cli import ScriptedServer, Wire, wiring
+from tests.unit.docs_cli import ScriptedServer, Wire, checkout, holds_user_info, wiring
 
 DRAFT_ID = "7f3a9c1e-0000-4000-8000-000000000001"
 RESUME = "c-91e2"
@@ -256,23 +256,113 @@ def test_a_refusal_prints_the_servers_sentence(
     )
 
 
-def test_a_typed_repository_url_is_sent_and_printed_without_its_user_info(
-    wired: Wire, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "https://ci:made-up@git.example/acme/api.git",
+        "ci:made-up@git.example/acme/api",
+        "ci@git.example:acme/api.git",
+    ],
+)
+@pytest.mark.parametrize("named", ["origin", "--repo"])
+def test_a_repository_with_a_login_is_sent_and_printed_as_its_host_owner_and_name(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    typed: str,
+    named: str,
 ) -> None:
-    """Fails when `--repo` sends the user info of a URL as `repo` of `code.draft_doc`, or
-    when the command printed to continue a tree holds a part of it."""
-    typed = "https://ci:made-up@git.example/acme/api.git"
+    """Fails when a `--repo` or an origin that holds a login is sent as `repo` of
+    `code.draft_doc` otherwise than as its `host/owner/name` alone, or when the command
+    printed to continue a tree names the repository otherwise than as it was sent."""
     answer = _answer([_row("code-doc:services/auth", "unchanged")], next_cursor=RESUME, remaining=3)
     server = wired(ScriptedServer(code_draft_doc=[answer]))
-    code, out, err = docs(capsys, "from-code", "services", "--tree", "--repo", typed)
+    if named == "origin":
+        checkout(tmp_path / "api", typed, {"services/a.py": "x = 1\n"})
+        monkeypatch.chdir(tmp_path / "api")
+    given = ("--repo", typed) if named == "--repo" else ()
+    code, out, err = docs(capsys, "from-code", "services", "--tree", *given)
     assert (code, err) == (0, "")
     (sent,) = server.sent("code.draft_doc")
-    assert sent["repo"] == "https://git.example/acme/api.git"
+    assert sent["repo"] == "git.example/acme/api"
     assert out.endswith(
         "3 modules left: loom docs from-code services --tree --repo "
-        "https://git.example/acme/api.git --resume c-91e2\n"
+        "git.example/acme/api --resume c-91e2\n"
     )
-    assert "ci:" not in out and "made-up" not in out
+    assert not holds_user_info(server, out, err)
+
+
+@pytest.mark.parametrize("named", ["origin", "--repo"])
+@pytest.mark.parametrize("option", [(), ("--json",)], ids=("text", "json"))
+def test_a_repository_whose_path_has_more_than_two_parts_is_sent_and_printed_by_every_part(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    named: str,
+    option: tuple[str, ...],
+) -> None:
+    """Fails when a `--repo` or an origin whose path has more than two parts is sent as
+    `repo` of `code.draft_doc`, or printed in the command that continues a tree,
+    without a part of its path (the server matches a name by its last two parts) or
+    with a part of its login, on standard output, on standard error or under `--json`."""
+    typed = "https://ci:made-up@git.example/acme/platform/api.git"
+    answer = _answer([_row("code-doc:services/auth", "unchanged")], next_cursor=RESUME, remaining=3)
+    server = wired(ScriptedServer(code_draft_doc=[answer]))
+    if named == "origin":
+        checkout(tmp_path / "api", typed, {"services/a.py": "x = 1\n"})
+        monkeypatch.chdir(tmp_path / "api")
+    given = ("--repo", typed) if named == "--repo" else ()
+    code, out, err = docs(capsys, "from-code", "services", "--tree", *given, *option)
+    assert (code, err) == (0, "")
+    (sent,) = server.sent("code.draft_doc")
+    assert sent["repo"] == "git.example/acme/platform/api"
+    if not option:
+        assert out.endswith(
+            "3 modules left: loom docs from-code services --tree --repo "
+            "git.example/acme/platform/api --resume c-91e2\n"
+        )
+    assert not holds_user_info(server, out, err)
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "https://made/up@git.example/acme/api.git",
+        "ci:made-up@git.example/api",
+        "https://git.example/acme/api.git?name=made-up",
+        "git.example/acme/api#made-up",
+    ],
+)
+@pytest.mark.parametrize("named", ["origin", "--repo"])
+@pytest.mark.parametrize("option", [(), ("--json",), ("--tree",)], ids=("text", "json", "tree"))
+def test_a_reference_that_names_no_host_owner_and_name_is_not_sent_or_printed(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reference: str,
+    named: str,
+    option: tuple[str, ...],
+) -> None:
+    """Fails when `loom docs from-code`, for a `--repo` or an origin that holds `://`, an
+    `@`, a `?` or a `#` and names no `host/owner/name`, sends a request, prints a part
+    of the value on standard output, on standard error or under `--json`, or ends
+    otherwise than with exit 2 and the line that names what `--repo` takes."""
+    server = wired(ScriptedServer(code_draft_doc=[_answer([])]))
+    if named == "origin":
+        checkout(tmp_path / "api", reference, {"services/a.py": "x = 1\n"})
+        monkeypatch.chdir(tmp_path / "api")
+    given = ("--repo", reference) if named == "--repo" else ()
+    assert docs(capsys, "from-code", "services", *option, *given) == (
+        2,
+        "",
+        "loom docs from-code: --repo, or without it the origin of this checkout, names no "
+        "repository; pass --repo with the host and path of the repository (no @, ? or #), "
+        "its repo:<id> or its code namespace\n",
+    )
+    assert server.bodies == {}
 
 
 def test_no_repository_outside_a_checkout(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:

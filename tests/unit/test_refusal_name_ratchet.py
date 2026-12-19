@@ -106,7 +106,7 @@ BASELINE = {
     "server/erasure/app/backends.py": 3,
     "server/erasure/app/org_delete.py": 1,
     "server/erasure/app/speaker_preview.py": 1,
-    "server/erasure/app/speaker_saga.py": 2,
+    "server/erasure/app/speaker_saga.py": 1,
     "server/erasure/domain/scopes.py": 1,
     "server/erasure/store/org_deletions.py": 1,
     "server/identity/app/account_admin.py": 13,

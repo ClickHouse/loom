@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.core import request_work
+from server.core import cut_deadline, request_work
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.read_envelope import (
     Coverage,
@@ -173,16 +173,16 @@ async def test_a_section_reads_what_is_left_of_its_deadline(
     registry: Callable[..., None],
 ) -> None:
     """A section that bounds a wait of its own reads the deadline `run_sections` runs it
-    under (`time_left`), and nothing outside a section does: fails when a section reads
-    no deadline, another's, or the deadline leaks past the sections."""
+    under (`cut_deadline.left_s`), and nothing outside a section does: fails when a section
+    reads no deadline, another's, or the deadline leaks past the sections."""
 
     async def left() -> float:
-        return sections.time_left()
+        return cut_deadline.left_s()
 
     registry(_Stub("memory", left))
     results = await run_sections(_plan("memory"), _At(5.0))
     assert 4.0 < results[0].value <= 5.0
-    assert sections.time_left() == math.inf
+    assert cut_deadline.left_s() == math.inf
     results = await run_sections(_plan("memory"), NO_DEADLINE)
     assert results[0].value == NO_DEADLINE.left()
 
@@ -521,6 +521,30 @@ async def test_a_finished_mirrored_knowledge_search_outlasts_a_section_cut_at_th
     assert _legs(cov)["memory"] == ("cut_off", "deadline") and cancelled == ["memory"]
     assert _legs(cov)["knowledge"] == ("searched", None)
     assert payload["knowledge"] == {"results": []}
+
+
+async def test_a_last_step_reads_the_section_deadline_as_its_cut() -> None:
+    """Fails when `finish_section` runs its step without the deadline it cuts it at
+    (`cut_deadline`), so a wait in the step that can fail open, the local reranker's for
+    its slot, would run to the cut and lose the section's hits. The knowledge step reaches
+    one when it widens: `fanout._knowledge_section` runs `repo_docs.run_repo_search`, whose
+    base knowledge search keeps its reranker."""
+    seen: list[float] = []
+
+    async def step() -> SectionResult:
+        seen.append(cut_deadline.left_s())
+        return SectionResult(
+            "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+        )
+
+    first = SectionResult(
+        "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+    )
+    deadline = _At(5)
+    finished = await sections.finish_section(first, step, deadline)
+    assert finished.leg.state == "searched"
+    assert len(seen) == 1 and 0 < seen[0] <= 5
+    assert cut_deadline.left_s() == math.inf  # the caller's own context carries none
 
 
 async def test_a_tracker_section_cut_at_the_deadline_claims_no_duplicate_check(

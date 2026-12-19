@@ -105,7 +105,7 @@ SITES = {
     "server/auth/login.py::_refreshed_account": "pg: the heads joined",
     "server/auth/login.py::refreshed_roles": "ch_only: _refreshed_account joins the heads under Postgres",
     "server/auth/login.py::resolve_identity_for_email": "ch_only: pg_sso_links.reaching joins the heads under Postgres",
-    "server/auth/login.py::widen_with_restricted_grants": "ch_only: _PG_RESTRICTED_GRANTS joins the heads under Postgres",
+    "server/auth/login.py::widen_with_restricted_grants": "ch_only: _PG_RESTRICTED_GRANTS reads the heads under Postgres",
     "server/auth/machines.py::active_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/namespace_rows.py::_journalled": (
         "mention: the table its governed write classifies, in the head's transaction"
@@ -235,8 +235,8 @@ SITES = {
     "server/insights/store/admin.py::directory_orgs": "ch_only: the head's reader under Postgres",
     "server/insights/store/adoption_telemetry.py::_reading": "builder: domain_snapshot, window_report",
     "server/insights/store/adoption_telemetry.py::_registered_users": "builder: window_report",
+    "server/insights/store/adoption_telemetry.py::_registered_users_pg": "builder: window_report",
     "server/insights/store/adoption_telemetry.py::domain_snapshot": "patch: the pass runs again; beside agent_events",
-    "server/insights/store/adoption_telemetry.py::pairs": "builder: window_report",
     "server/insights/store/adoption_telemetry.py::window_report": "patch: the pass runs again; beside agent_events",
     "server/insights/store/analytics_export.py::_hashed": "builder: parquet",
     "server/insights/store/analytics_export.py::parquet": "patch: the pass runs again; beside memory",

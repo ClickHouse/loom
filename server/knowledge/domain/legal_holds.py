@@ -295,8 +295,8 @@ def _repository_id(value: str) -> str:
 
 def normalized_targets(raw: Sequence[tuple[str, str]]) -> tuple[Target, ...]:
     """Each (kind, value) once, in the order given: a source's name normalized, an
-    address stripped, a repository taken as its id. ValidationError naming the first
-    entry of an unknown kind, with no value, or naming no repository."""
+    address stripped, a repository taken as its id. ValidationError for the first entry
+    of an unknown kind, with no value, or naming no repository."""
     out: dict[tuple[str, str], Target] = {}
     for kind, value in raw:
         if kind not in TARGET_KINDS:

@@ -139,7 +139,8 @@ allow-list, so a cloud's own endpoint, an IP address or a look-alike name is ref
 provider's API is. The settings refuse to load with no hosts, or with an API root, the
 token endpoint or a rerank endpoint elsewhere, or the Gemini embedder (`gateway_refusal`),
 and with a `builtin:cohere` code-search or knowledge-search default
-(`_check_rerank_defaults_behind_the_gateway`).
+(`_check_rerank_defaults`). `builtin:local` scores candidates in the server process and
+sends no content: it is allowed, and only its pinned model files are fetched.
 Model calls go through their own client, `server/clients/_http.py::get_model_client`,
 whose request hook (`_on_request`) checks every request the client sends and refuses
 every other host, and a redirect to another host is never followed; GitHub and an issuer's
@@ -1469,11 +1470,14 @@ A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namesp
 credential is shown per window. A read files its exposure row under the agent, user and
 session of its validated input (`*` for a search that names no agent), so a leaf keyed by
 one of them is bound, before the handler, to the three of the judged call's validated
-input, and in a handler's ask to the ones the call's ledger row is filed under. A marked
-call files no exposure row, so the leaf's statement also reads whether the trace holds a
-marked call in the window under either label, the validated input's or the ledger row's,
-and in a handler's ask under the ledger row's alone; where it does the leaf is unknown, and
-an enforcing rule refuses the call, a read included
+input, and in a handler's ask to the ones the call's ledger row is filed under. For user
+and session it is bound to the label without the white space around it, `-` when nothing
+is left, which is the label the exposure rows carry. A marked call files no exposure row,
+so the leaf's statement also reads whether the trace holds a marked call in the window
+under either label, the one the call's exposure rows carry or the ledger row's, and in a
+handler's ask under the ledger row's and, for a leaf keyed by user or session, that label
+without the white space around it (`-` when nothing is left); where it does the leaf is
+unknown, and an enforcing rule refuses the call, a read included
 ([the mirror](document-sources.md#the-mirror)). See
 [tokens and grants](../guides/tokens-and-grants.md).
 
@@ -3439,12 +3443,12 @@ instance-metadata one.
 A host that comes from a table and not a setting is not listed implicitly: a webhook
 receiver, a tracker, query-history or live source, a namespace's classifier, an org's issuer, a
 cell's address, a remote `code.repo.add` registered. Neither is a host no endpoint setting
-names: the model hub a local embedding model downloads from and the file host it redirects
-to; the object store's AWS host (`<bucket>.s3.<region>.amazonaws.com`) while
-`document_s3_endpoint_url` is empty (with the setting, a request goes to the endpoint's
-own host); the STS host the analytics export's role assumption reaches; or the metadata or
-token service a cloud provider's credential refresh reaches. Run `report` first and list
-what Health names.
+names: the model hub a local embedding model or a `builtin:local` reranker downloads from
+and the file host it redirects to; the object store's AWS host
+(`<bucket>.s3.<region>.amazonaws.com`) while `document_s3_endpoint_url` is empty (with
+the setting, a request goes to the endpoint's own host); the STS host the analytics
+export's role assumption reaches; or the metadata or token service a cloud provider's
+credential refresh reaches. Run `report` first and list what Health names.
 
 Each call to an unlisted host counts in `loom.egress.refused{host, mode, component}` (the
 first 50 hosts by name, then `other`), and once a minute per host, component and mode a

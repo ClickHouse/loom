@@ -7135,6 +7135,7 @@ type ErasureSpeakerPreviewOutput struct {
 	Mirrored            *bool                     `json:"mirrored,omitempty"`
 	Degraded            *[]string                 `json:"degraded,omitempty"`
 	Namespaces          []SpeakerPreviewNamespace `json:"namespaces"`
+	PreviewID           string                    `json:"preview_id"`
 	PreviewSHA256       string                    `json:"preview_sha256"`
 	LeadsWithUnchecked  bool                      `json:"leads_with_unchecked"`
 	AsOf                string                    `json:"as_of"`
@@ -10496,6 +10497,10 @@ type KnowledgeSourceChannel struct {
 	ReadFloor       *string `json:"read_floor,omitempty"`
 	OldestSeen      *string `json:"oldest_seen,omitempty"`
 	BeyondAPIWindow *int64  `json:"beyond_api_window,omitempty"`
+	Follow          *string `json:"follow,omitempty"`
+	FollowedSince   *string `json:"followed_since,omitempty"`
+	PendingSince    *string `json:"pending_since,omitempty"`
+	ConfirmedAt     *string `json:"confirmed_at,omitempty"`
 }
 
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
@@ -10598,6 +10603,7 @@ type KnowledgeSourceEntry struct {
 	BackfillDays         Optional[int64]                      `json:"backfill_days,omitempty"`
 	ReadFloorDays        Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice               *string                              `json:"notice,omitempty"`
+	Follow               Optional[KnowledgeSourceFollow]      `json:"follow,omitempty"`
 	OnHold               Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds              Optional[[]string]                   `json:"hold_ids,omitempty"`
 	DocumentsOnHold      Optional[int64]                      `json:"documents_on_hold,omitempty"`
@@ -10650,6 +10656,19 @@ type KnowledgeSourceExclusion struct {
 	SourceURI  string  `json:"source_uri"`
 	DocumentID *string `json:"document_id,omitempty"`
 	Title      *string `json:"title,omitempty"`
+}
+
+// KnowledgeSourceFollow is a model used by Loom operations.
+type KnowledgeSourceFollow struct {
+	Include            *[]string `json:"include,omitempty"`
+	Exclude            *[]string `json:"exclude,omitempty"`
+	ResolvedAt         *string   `json:"resolved_at,omitempty"`
+	Read               *string   `json:"read,omitempty"`
+	Pending            *int64    `json:"pending,omitempty"`
+	OldestPendingSince *string   `json:"oldest_pending_since,omitempty"`
+	SkippedCount       *int64    `json:"skipped_count,omitempty"`
+	Skipped            *[]string `json:"skipped,omitempty"`
+	Overlap            *[]string `json:"overlap,omitempty"`
 }
 
 // KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
@@ -10723,6 +10742,7 @@ type KnowledgeSourceInspectOutput struct {
 	BackfillDays         Optional[int64]                      `json:"backfill_days,omitempty"`
 	ReadFloorDays        Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice               *string                              `json:"notice,omitempty"`
+	Follow               Optional[KnowledgeSourceFollow]      `json:"follow,omitempty"`
 	OnHold               Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds              Optional[[]string]                   `json:"hold_ids,omitempty"`
 	DocumentsOnHold      Optional[int64]                      `json:"documents_on_hold,omitempty"`
@@ -11039,30 +11059,32 @@ type KnowledgeSourceSyncNowOutput struct {
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput struct {
-	Org              string                                `json:"org"`
-	Namespace        string                                `json:"namespace"`
-	Name             string                                `json:"name"`
-	AddItems         *[]map[string]json.RawMessage         `json:"add_items,omitempty"`
-	AddLinks         *[]string                             `json:"add_links,omitempty"`
-	RemoveItems      *[]map[string]json.RawMessage         `json:"remove_items,omitempty"`
-	RemoveLinks      *[]string                             `json:"remove_links,omitempty"`
-	CrawlOptions     Optional[KnowledgeSourceCrawlOptions] `json:"crawl_options,omitempty"`
-	Include          Optional[[]string]                    `json:"include,omitempty"`
-	MineDecisions    Optional[bool]                        `json:"mine_decisions,omitempty"`
-	Paused           Optional[bool]                        `json:"paused,omitempty"`
-	Repo             Optional[string]                      `json:"repo,omitempty"`
-	KindOptions      Optional[KnowledgeSourceKindOptions]  `json:"kind_options,omitempty"`
-	MembersNotified  Optional[bool]                        `json:"members_notified,omitempty"`
-	BackfillDays     Optional[int64]                       `json:"backfill_days,omitempty"`
-	ReadAgain        *[]string                             `json:"read_again,omitempty"`
-	OptoutReaction   Optional[string]                      `json:"optout_reaction,omitempty"`
-	RecordingLinks   Optional[bool]                        `json:"recording_links,omitempty"`
-	Confirm          *string                               `json:"confirm,omitempty"`
-	Description      Optional[string]                      `json:"description,omitempty"`
-	Tags             Optional[[]string]                    `json:"tags,omitempty"`
-	ItemDescriptions Optional[map[string]string]           `json:"item_descriptions,omitempty"`
-	ItemTags         Optional[map[string][]string]         `json:"item_tags,omitempty"`
-	Authority        Optional[string]                      `json:"authority,omitempty"`
+	Org                  string                                `json:"org"`
+	Namespace            string                                `json:"namespace"`
+	Name                 string                                `json:"name"`
+	AddItems             *[]map[string]json.RawMessage         `json:"add_items,omitempty"`
+	AddLinks             *[]string                             `json:"add_links,omitempty"`
+	RemoveItems          *[]map[string]json.RawMessage         `json:"remove_items,omitempty"`
+	RemoveLinks          *[]string                             `json:"remove_links,omitempty"`
+	CrawlOptions         Optional[KnowledgeSourceCrawlOptions] `json:"crawl_options,omitempty"`
+	Include              Optional[[]string]                    `json:"include,omitempty"`
+	MineDecisions        Optional[bool]                        `json:"mine_decisions,omitempty"`
+	Paused               Optional[bool]                        `json:"paused,omitempty"`
+	Repo                 Optional[string]                      `json:"repo,omitempty"`
+	KindOptions          Optional[KnowledgeSourceKindOptions]  `json:"kind_options,omitempty"`
+	MembersNotified      Optional[bool]                        `json:"members_notified,omitempty"`
+	BackfillDays         Optional[int64]                       `json:"backfill_days,omitempty"`
+	ReadAgain            *[]string                             `json:"read_again,omitempty"`
+	ConfirmChannels      *[]string                             `json:"confirm_channels,omitempty"`
+	ExpectedNoticeSHA256 *string                               `json:"expected_notice_sha256,omitempty"`
+	OptoutReaction       Optional[string]                      `json:"optout_reaction,omitempty"`
+	RecordingLinks       Optional[bool]                        `json:"recording_links,omitempty"`
+	Confirm              *string                               `json:"confirm,omitempty"`
+	Description          Optional[string]                      `json:"description,omitempty"`
+	Tags                 Optional[[]string]                    `json:"tags,omitempty"`
+	ItemDescriptions     Optional[map[string]string]           `json:"item_descriptions,omitempty"`
+	ItemTags             Optional[map[string][]string]         `json:"item_tags,omitempty"`
+	Authority            Optional[string]                      `json:"authority,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
@@ -11078,6 +11100,7 @@ type KnowledgeSourceUpdateOutput struct {
 	Config           *map[string]json.RawMessage          `json:"config,omitempty"`
 	Added            *[]map[string]json.RawMessage        `json:"added,omitempty"`
 	Removed          *[]map[string]json.RawMessage        `json:"removed,omitempty"`
+	Confirmed        *[]string                            `json:"confirmed,omitempty"`
 	Repo             *string                              `json:"repo,omitempty"`
 	KindOptions      Optional[KnowledgeSourceKindOptions] `json:"kind_options,omitempty"`
 	AuthorTagTypes   Optional[[]string]                   `json:"author_tag_types,omitempty"`

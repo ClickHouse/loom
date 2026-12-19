@@ -776,7 +776,7 @@ def test_a_walk_records_the_oldest_message_slack_returns(
     )
     assert _thread_uri(DESIGN, hidden) not in docs.written()
     [channel] = slack_sources.channels_answer(
-        src, _detail(world), backfill_days=3650, retention_days=0
+        src, _detail(world), backfill_days=3650, retention_days=0, notice=""
     )
     assert channel.oldest_seen == (T0 - timedelta(days=80)).date().isoformat()
     assert channel.read_floor == (T0 - timedelta(days=3650)).date().isoformat()
@@ -1809,7 +1809,8 @@ def test_a_channel_entry_an_older_build_wrote_is_read_whole(
     world.slack.messages[DESIGN] = [_msg(old, "old")]
     result = _turn(world, src, monkeypatch)
     entry = _entry(result)
-    assert result.status == "ok" and set(slack_domain.ENTRY_DEFAULTS) <= set(entry)
+    stored_keys = slack_domain.stored_entry(slack_domain.channel_entry()).keys()
+    assert result.status == "ok" and stored_keys <= entry.keys()
     assert entry["since"] and entry["walked_at"] and not entry["before"]
     assert docs.written() == [_day_uri(DESIGN, old)]
 
