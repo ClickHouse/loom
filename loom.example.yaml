@@ -3158,6 +3158,10 @@ settings:
   # 50,000. [live]
   # erasure_keep_out_max_entries: 10000
 
+  # Namespaces with meetings or chats an org-wide person preview accepts, counted over
+  # the requester's view; more are refused 422 preview_org_too_large. [live]
+  # erasure_preview_org_max_namespaces: 100000
+
   # --- org deletion ---
 
   # Days after an org's suspension before org.delete may delete it; `immediate` with a

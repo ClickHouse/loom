@@ -606,6 +606,7 @@
  "erasure_keep_out_max_entries": 10000,
  "erasure_ledger_days": 89,
  "erasure_mutation_wait_s": 3600,
+ "erasure_preview_org_max_namespaces": 100000,
  "erasure_reclaim_enabled": true,
  "erasure_recovery_enabled": true,
  "erasure_recovery_interval_seconds": 60,

@@ -11191,6 +11191,25 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_source_slack_follow.py` checks the gate; the
      mixed-version gate does not check this rule.
 
+539. **A person erasure names its preview's record** (no migration: the record is rows of
+     `loom.speaker_erasure_items` under a `preview_id`, and a stored speaker scope gains
+     the `preview_id` key): N's `erasure.speaker_preview` writes the record and answers
+     `preview_id`, and N's `erasure.request` reads it. A confirmation on N of a preview
+     N-1 took finds no record and answers 409 `preview_stale`; a request built on N and
+     sent to N-1 names a key N-1 does not know and answers 422. A client older than N (a
+     dashboard tab loaded before the deploy, an earlier CLI or SDK) sends no
+     `preview_id`, and N answers 409 `preview_stale` saying to reload the dashboard or
+     upgrade the client, then preview again. N reads a scope N-1
+     stored, which has no `preview_id` and lists every selected document, as is. N-1
+     reads a scope N stored as unreadable: a saga it resumes fails, and N's
+     `loom erasure-re-verify --resume` finishes it, and its `erasure.status` and
+     `erasure.list` show the erasure only to an org-wide admin, so a namespace admin sees
+     an erasure N started only on N until the rollout ends. Each fails closed and names
+     nothing. A rollback leaves the records to their TTL.
+     `tests/unit/test_speaker_scope.py` and `test_speaker_erasure_request.py` check N's
+     side; the mixed-version gate does not check this rule
+     ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
