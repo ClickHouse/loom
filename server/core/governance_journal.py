@@ -57,7 +57,7 @@ ALL: Final = "*"
 # The migration that created the outbox, from which a build writes records:
 # `machines.fleet_at(ch, OUTBOX_MIGRATION)` holds once every live replica runs it
 # (`instances.schema_version` counts ClickHouse migrations).
-OUTBOX_MIGRATION: Final = 278
+OUTBOX_MIGRATION: Final = 279
 # not a setting: a record is ids, hashes and offsets, so a larger body is a caller's bug
 BODY_MAX_BYTES: Final = 16_384
 # not a setting: as BODY_MAX_BYTES; a long list is paged (`paged`)

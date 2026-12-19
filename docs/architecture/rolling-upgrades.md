@@ -10438,8 +10438,22 @@ in ClickHouse as before.
      held build again. `tests/unit/test_vector_index_worker.py` and
      `tests/unit/test_usage_measures.py` check N's reading of the N-1 row, and the
      mixed-version gate does not check this rule.
-508. **The governance outbox** (`loom.governance_outbox`, ClickHouse migration
-     `278_governance_outbox.sql` and Postgres migration `117_governance_outbox.sql`): N
+
+508. **A client's turn names the prompt it answered** (migration
+     `278_turn_usage_prompt.sql`; `prompt_id` and `reasoning_tokens` on a turn of
+     `cost.record_turns`, `prompt_id` in `cost.agent_summary`'s `group_by`): the migration
+     adds the two columns to `loom.agent_turn_usage` with defaults, so nothing is gated. N
+     stores each turn's prompt id and reasoning tokens. N-1 ignores both nested fields and
+     inserts with its own column list, so its rows read `''` and 0. The Stop hook marks a
+     turn sent before it posts it, so a turn an N-1 replica recorded keeps no prompt id for
+     good: no Stop sends it again, and N reads it under the undeclared prompt `''`. N-1
+     answers `cost.agent_summary` grouped by `prompt_id` with 422, so while both builds
+     serve, the same call answers either way. A rollback leaves the columns and what N
+     wrote in them, which N-1 never reads. `tests/unit/test_agent_turn_usage.py` and
+     `tests/integration/test_agent_turn_usage.py` check N's side; the mixed-version gate
+     checks both builds (`agent_turn_prompts_across`).
+509. **The governance outbox** (`loom.governance_outbox`, ClickHouse migration
+     `279_governance_outbox.sql` and Postgres migration `117_governance_outbox.sql`): N
      writes one row per removal before the removal's first write when a journal store is
      configured, and runs a removal's ClickHouse writes as quorum writes. N-1 neither
      reads nor inserts into either table, so a removal N-1 serves writes no row; a reader
@@ -10455,20 +10469,6 @@ in ClickHouse as before.
      the orgs they remove. `tests/unit/test_governance_journal_record.py` and
      `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
      check this rule.
-
-508. **A client's turn names the prompt it answered** (migration
-     `278_turn_usage_prompt.sql`; `prompt_id` and `reasoning_tokens` on a turn of
-     `cost.record_turns`, `prompt_id` in `cost.agent_summary`'s `group_by`): the migration
-     adds the two columns to `loom.agent_turn_usage` with defaults, so nothing is gated. N
-     stores each turn's prompt id and reasoning tokens. N-1 ignores both nested fields and
-     inserts with its own column list, so its rows read `''` and 0. The Stop hook marks a
-     turn sent before it posts it, so a turn an N-1 replica recorded keeps no prompt id for
-     good: no Stop sends it again, and N reads it under the undeclared prompt `''`. N-1
-     answers `cost.agent_summary` grouped by `prompt_id` with 422, so while both builds
-     serve, the same call answers either way. A rollback leaves the columns and what N
-     wrote in them, which N-1 never reads. `tests/unit/test_agent_turn_usage.py` and
-     `tests/integration/test_agent_turn_usage.py` check N's side; the mixed-version gate
-     checks both builds (`agent_turn_prompts_across`).
 
 ## What checks them
 
