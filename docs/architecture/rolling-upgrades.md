@@ -10579,6 +10579,27 @@ in ClickHouse as before.
      `tests/unit/test_catalog_admin.py` checks the gate; the mixed-version gate does not
      check this rule.
 
+511. **Each turn of a discussion map says who wrote it** (migration
+     `281_discussion_turn_author_kind.sql`; `author_kind` on a `knowledge.get` turn and on
+     a hit's `discussion` turn): the migration adds `turn_author_kind` to
+     `loom.discussion_turns` with the default `[]`, so nothing is gated. N writes each
+     turn's author kind, and `non_human` on a bot participant in the `participants` JSON.
+     N-1 inserts with its own column list, so its rows hold `[]`, which N reads as `''`
+     for every turn; N-1 ignores `non_human` and serves no `author_kind`. A map N-1 writes
+     again, by a same-text rewrite that carries it (a re-index, `loom rechunk`, a move) or
+     by a speaker erasure, holds neither, and its turns read `''` until N writes the
+     document's text again. N's Slack turns render a message's attachments and blocks and
+     N-1's its text alone, so for a channel-day holding a message whose attachments or
+     blocks add a line their listing keys and texts differ: while both run Slack turns,
+     each build writes such a day again at every listing, and a thread holding one takes
+     the render of whichever build fetches it next. Each such write is a versioned write
+     `lost_content` does not flag, since the message ts are equal, and the alternation
+     ends once N-1 is gone. A rollback leaves the column, which N-1 never names; N-1 then
+     writes each such day once more at its next listing, and each such thread at its next
+     fetch, without those lines. `tests/unit/test_discussion_turns_store.py` and
+     `tests/unit/test_knowledge_source_sync_slack.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

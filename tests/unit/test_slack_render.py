@@ -340,6 +340,13 @@ def test_members_named_by_blocks_and_attachments_are_looked_up() -> None:
     # A block under a text is not rendered, so the member it names is not looked up.
     shadowed = {**MESSAGES["rich_text_lists"], "text": "steps"}
     assert slack.mentioned([shadowed]) == {ANA}
+    # A fallback renders only when its attachment shows nothing else, and only then is
+    # the member it alone names looked up.
+    paging = {"fallback": f"<@{BEN}> paged", "color": "danger"}
+    titled = _msg(AT, "", attachments=[{**paging, "title": "Disk usage high"}])
+    assert slack.mentioned([titled]) == slack.listed_ids(titled) == {ANA}
+    alone = _msg(AT, "", attachments=[paging])
+    assert slack.mentioned([alone]) == slack.listed_ids(alone) == {ANA, BEN}
 
 
 APP = "U0123APPS"
@@ -393,6 +400,11 @@ def test_attachments_and_blocks_that_add_no_line_render_and_count_nothing() -> N
         "Ana Lima (14:10 UTC): [no text]"
     )
     assert out.rich_messages == 0 and out.skipped_block_types == {"divider": 1, "image": 1}
+
+
+def test_a_line_that_repeats_the_text_once_names_are_read_is_not_counted() -> None:
+    out = _render([_msg(AT, f"<@{BEN}>", attachments=[{"pretext": "@Ben Ode"}])])
+    assert out.text.endswith("Ana Lima (14:02 UTC): @Ben Ode") and out.rich_messages == 0
 
 
 def test_a_day_without_attachment_or_block_lines_keeps_its_listing_key() -> None:

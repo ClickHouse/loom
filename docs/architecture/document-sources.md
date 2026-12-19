@@ -2873,11 +2873,13 @@ A message renders at most `MAX_MESSAGE_CHARS` (40,000) characters and then
 bot subtype, or whose member `users.info` calls a bot, has author kind `bot`, the others
 `person`. A participant carries `non_human` when it is a bot account: a member
 `users.info` calls a bot, or a bot or webhook message that names no member. A turn
-counts the messages whose attachments or blocks added a line (`slack_rendered_rich`) and
-the block types that rendered nothing (`slack_skipped_block_types`, at most 50 types) in
-the sync state. A thread's first line, which a `title_contains` rule reads, is its first
-message as rendered, so an alert with no text is judged by its attachment's or blocks'
-words, and the members those name are looked up for it.
+writes into the source's sync state row how many messages' attachments or blocks added
+a line (`slack_rendered_rich`) and the block types that rendered nothing
+(`slack_skipped_block_types`, at most 50 types). They are the worker's own figures: no
+op serves them, `knowledge.source.list` and `knowledge.source.inspect` included, and an
+operator reads them from the row. A thread's first line, which a `title_contains` rule
+reads, is its first message as rendered, so an alert with no text is judged by its
+attachment's or blocks' words, and the members those name are looked up for it.
 
 The listing key of a day covers only the lines attachments and blocks add, with each
 member named by id, so a colour, a button or a block that renders nothing never moves
@@ -2886,7 +2888,9 @@ message whose attachments or blocks add a line is written again at its next list
 a thread holding one at its next fetch or reply round;
 `loom knowledge sync --source <name> --full` starts every channel's walk at once. A day
 whose key moved while its text did not is written once more to store the key, so its
-next listing renders nothing.
+next listing renders nothing. A day or thread stored before turns kept their author,
+such as one of plain-text bot messages, keeps its key and serves author kind `''` until
+it is written again.
 
 Both legs compare each completed day with the stored copies of that day: a stored thread
 or channel-day the listing no longer shows is looked up once more (`conversations.replies`

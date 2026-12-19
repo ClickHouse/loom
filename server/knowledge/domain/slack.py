@@ -381,7 +381,7 @@ class Rendered:
     message_ts: tuple[str, ...]
     # The newest `edited.ts` of a written message.
     newest_edit: datetime | None
-    # The written messages that render more than their text (`rich`).
+    # The written messages whose attachments or blocks add a line to their text.
     rich_messages: int
     # Each block type a written message holds that renders nothing, and how many.
     skipped_block_types: dict[str, int]
@@ -433,8 +433,9 @@ def mentioned(messages: Sequence[Mapping[str, Any]]) -> set[str]:
 
 
 def _named(message: Mapping[str, Any]) -> set[str]:
-    """The members a message's paragraph names: `<@U…>` mentions in its text or a rendered
-    attachment, and the members a rendered block names."""
+    """The members a message's paragraph names: `<@U…>` mentions in its text and in the
+    texts its attachments show (`_attachment_texts`), and the members a rendered block
+    names."""
     found = _block_members(_rendered_blocks(message))
     for text in (str(message.get("text") or ""), *_attachment_texts(message)):
         found.update(_MENTION_RE.findall(text))
@@ -458,23 +459,24 @@ def _attachments(message: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 
 def _attachment_texts(message: Mapping[str, Any]) -> list[str]:
-    """Every text of the attachments a message renders, its fields' titles and values too."""
-    keys = ("pretext", "title", "text", "footer", "fallback")
+    """Every text the attachments a message renders show: their pretexts, titles, texts,
+    fields' titles and values and footers, and the fallback of one that shows none of
+    them (`_parts`)."""
     found: list[str] = []
     for a in _attachments(message):
-        found += [_text(a, k) for k in keys]
+        found += [_text(a, k) for k in ("pretext", "title", "text", "footer")]
         found += [_text(f, k) for f in _mappings(a.get("fields")) for k in ("title", "value")]
+        if (fallback := _text(a, "fallback")) and not _attachment_lines(a, {}):
+            found.append(fallback)
     return found
-
-
-def _empty(container: Mapping[str, Any]) -> bool:
-    return not str(container.get("text") or "").strip()
 
 
 def _shown_blocks(container: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The blocks a message or an attachment renders: all of them under an empty text,
     else none. A client's message repeats its text as a block, which is never rendered."""
-    return _mappings(container.get("blocks")) if _empty(container) else []
+    if str(container.get("text") or "").strip():
+        return []
+    return _mappings(container.get("blocks"))
 
 
 def _rendered_blocks(message: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -655,8 +657,8 @@ def _block_lines(block: Mapping[str, Any], people: Mapping[str, Person]) -> list
 
 def _attachment_lines(a: Mapping[str, Any], people: Mapping[str, Person]) -> list[_Line]:
     """An attachment as lines: its pretext, its title (with its link), its text, each field
-    as `title: value` and its footer; its blocks when its text is empty; its fallback only
-    when nothing else renders."""
+    as `title: value` and its footer; its blocks when its text is empty. Its fallback is
+    not among them: it renders only when they are none (`_parts`)."""
     title, link = _words(_text(a, "title"), people), _text(a, "title_link")
     lines = [
         *_lines(_words(_text(a, "pretext"), people)),
@@ -668,7 +670,7 @@ def _attachment_lines(a: Mapping[str, Any], people: Mapping[str, Person]) -> lis
         lines += _lines(": ".join(w for w in named if w))
     lines += _lines(_words(_text(a, "footer"), people))
     lines += [line for b in _shown_blocks(a) for line in _block_lines(b, people)]
-    return lines or _lines(_words(_text(a, "fallback"), people))
+    return lines
 
 
 def _distinct(parts: Iterable[list[_Line]]) -> list[_Line]:
@@ -685,7 +687,7 @@ def _distinct(parts: Iterable[list[_Line]]) -> list[_Line]:
 
 def _bounded(lines: list[_Line]) -> list[str]:
     """The lines up to `MAX_MESSAGE_CHARS`, each counted with its line break; past it the
-    line that does not fit is cut and `_CUT_LINE` follows."""
+    line that does not fit is cut and `_CUT_LINE` follows. `[no text]` stands for none."""
     out: list[str] = []
     room = MAX_MESSAGE_CHARS
     for line in lines:
@@ -694,31 +696,35 @@ def _bounded(lines: list[_Line]) -> list[str]:
             return [*out, head, _CUT_LINE] if head.strip() else [*out, _CUT_LINE]
         out.append(line.text)
         room -= len(line.text) + 1
-    return out
+    return out or ["[no text]"]
 
 
 def _parts(message: Mapping[str, Any], people: Mapping[str, Person]) -> list[list[_Line]]:
     """A message's parts as lines: its text (mentions and links in words, entities read,
-    one ` [file: name]` per file), then each attachment that is not a link preview, then,
-    when the text is empty, each of its blocks."""
+    one ` [file: name]` per file), then each attachment that is not a link preview (its
+    fallback when it renders nothing else), then, when the text is empty, each of its
+    blocks."""
     text = _words(str(message.get("text") or ""), people)
     for f in message.get("files") or []:
         name = (f.get("name") or f.get("title")) if isinstance(f, Mapping) else ""
         text += f" [file: {name}]" if name else " [file]"
-    parts = [_lines(text), *(_attachment_lines(a, people) for a in _attachments(message))]
+    parts = [_lines(text)]
+    for a in _attachments(message):
+        parts.append(_attachment_lines(a, people) or _lines(_words(_text(a, "fallback"), people)))
     return parts + [_block_lines(b, people) for b in _shown_blocks(message)]
 
 
 def _body(message: Mapping[str, Any], people: Mapping[str, Person]) -> list[str]:
     """A message as lines: its parts (`_parts`), less each line an earlier part shows (code
-    never), bounded by `MAX_MESSAGE_CHARS`; `[no text]` stands for none."""
-    return _bounded(_distinct(_parts(message, people))) or ["[no text]"]
+    never), bounded by `MAX_MESSAGE_CHARS`."""
+    return _bounded(_distinct(_parts(message, people)))
 
 
 def _rich_lines(message: Mapping[str, Any]) -> list[_Line]:
     """The lines a message's attachments and blocks add to its text, each member named by
-    id; none for a message that renders only its text. Whether a line is added does not
-    depend on names, so no lookup is needed."""
+    id, so no name is looked up; none for a message that renders only its text. A line
+    that repeats an earlier one only once names are read (a pretext that spells out the
+    name a mention in the text shows) counts as added here, and is not in the render."""
     if not (_attachments(message) or _shown_blocks(message)):
         return []
     text, *rest = _parts(message, {})
@@ -785,6 +791,7 @@ def render(
     index: dict[tuple[str, str], int] = {}
     day: date | None = None
     first_line = ""
+    rich_messages = 0
     for n, m in enumerate(written, start=1):
         ts = _ts(m)
         said_at = parse_ts(ts) or datetime.min.replace(tzinfo=UTC)  # readable() parsed it
@@ -798,7 +805,11 @@ def render(
             participants.append(
                 Participant(who.name, who.email, who.store_id, non_human=who.non_human)
             )
-        lines = _body(m, people)
+        parts = _parts(m, people)
+        kept = _distinct(parts)
+        # Every line of the text stays, so any more were added by attachments or blocks.
+        rich_messages += len(kept) > len(parts[0])
+        lines = _bounded(kept)
         if n == 1:
             first_line = lines[0][:_FIRST_LINE]
         lines[0] = paragraph_prefix(who.name, said_at) + lines[0]
@@ -850,7 +861,7 @@ def render(
         last_at=times[-1],
         message_ts=tuple(_ts(m) for m in written),
         newest_edit=max(edits, default=None),
-        rich_messages=sum(bool(_rich_lines(m)) for m in written),
+        rich_messages=rich_messages,
         skipped_block_types=dict(skipped),
     )
 

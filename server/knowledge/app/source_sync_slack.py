@@ -124,8 +124,9 @@ CHECKED_KEY = {
     OLDER: "slack_old_reply_edits_reflected_at",
 }
 _SKEW = timedelta(seconds=60)  # as `sync.capped`: Slack's own indexing delay
-# A turn's figures in the sync state: the messages whose attachments or blocks added a
-# line to a render, and each block type that rendered nothing, with a count.
+# A turn's own figures in the sync state, which no op serves: the messages whose
+# attachments or blocks added a line to a render, and each block type that rendered
+# nothing, with a count.
 RENDERED_RICH = "slack_rendered_rich"
 SKIPPED_BLOCK_TYPES = "slack_skipped_block_types"
 _ROUND_KEYS: dict[str, Any] = {
