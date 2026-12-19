@@ -53,6 +53,7 @@ SITES = {
     "server/auth/agents.py::_made": "ch_only: the head's writer or reader under Postgres",
     "server/auth/agents.py::ensure_namespace": "ch_only: the head's writer or reader under Postgres",
     "server/auth/aliases.py::_rows": "orgs: 503; beside sso_links (the verified-email clause)",
+    "server/auth/aliases.py::held_by_loom_principal": "orgs: the erasure step fails and the recovery worker runs it again; beside sso_links (the verified-email clause) and agent_events",
     "server/auth/default_namespace.py::_warn_on_stranded_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/default_namespace.py::ensure_default_namespace_cached": "ch_only: the head's writer or reader under Postgres",
     "server/auth/delegation.py::_clickhouse_account": "ch_only: _PG_ACCOUNT joins the heads under Postgres",
@@ -264,6 +265,7 @@ SITES = {
 GRANTS = "loom.namespace_grants"
 GRANT_SITES = {
     "server/auth/agents.py::_granted": "ch_only: the head under Postgres",
+    "server/auth/aliases.py::held_by_loom_principal": "ch_only: the grant leg (_CH_GRANT_HELD), left out under Postgres, where pg_grants.subject_held reads the head",
     "server/auth/authz.py::read_grant_role": "ch_only: the head under Postgres",
     "server/auth/context.py::_granted_namespaces": "ch_only: the head under Postgres",
     "server/auth/delegation.py::_clickhouse_account": "ch_only: _PG_ACCOUNT reads the heads under Postgres",
@@ -298,6 +300,7 @@ GRANT_SITES = {
     "server/core/pg_grants.py::granted_namespaces": "pg: the head's own statements",
     "server/core/pg_grants.py::page": "copy: the boot copy",
     "server/core/pg_grants.py::put": "pg: the head's own statements",
+    "server/core/pg_grants.py::subject_held": "pg: the head's own statements",
     "server/erasure/app/ledger_reads.py::pg_answered_tables": "mention: PG_IN_USE_FROZEN, the legs in_use leaves out under Postgres",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
@@ -374,6 +377,7 @@ GROUP_SITES = {
     "server/core/pg_groups.py::groups_copy_step": "copy: the boot copy",
     "server/core/pg_groups.py::groups_with_members": "pg: the head's own statements",
     "server/core/pg_groups.py::member_groups": "pg: the head's own statements",
+    "server/core/pg_groups.py::memberships": "pg: the head's own statements",
     "server/core/pg_groups.py::remove_member": "pg: the head's own statements",
     "server/core/pg_groups.py::write_group": "pg: the head's own statements",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
@@ -391,6 +395,7 @@ GROUP_SITES = {
     "server/identity/app/scim_groups.py::_write": "ch_only: the head under Postgres",
     "server/identity/app/scim_groups.py::fetch_group": "ch_only: the head under Postgres",
     "server/identity/app/scim_groups.py::list_groups": "ch_only: the head under Postgres",
+    "server/insights/store/cost.py::scan_source": "ch_only: the head's memberships, sent beside the statement under Postgres (scan_tables)",
 }
 MEMBERS = "loom.principal_group_members"
 MEMBER_SITES = {
@@ -400,6 +405,7 @@ MEMBER_SITES = {
     "server/core/pg_groups.py::group_page": "pg: the head's own statements",
     "server/core/pg_groups.py::groups_with_members": "pg: the head's own statements",
     "server/core/pg_groups.py::member_groups": "pg: the head's own statements",
+    "server/core/pg_groups.py::memberships": "pg: the head's own statements",
     "server/core/pg_groups.py::remove_member": "pg: the head's own statements",
     "server/core/pg_groups.py::write_group": "pg: the head's own statements",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",

@@ -164,23 +164,23 @@ SETTINGS optimize_aggregation_in_order = 1
 
 
 async def on_every_replica(
-    ch: _CHClient, sql: str, table: str, params: dict[str, Any]
+    ch: _CHClient, sql: str, table: str, params: dict[str, Any], **tables: Any
 ) -> list[dict[str, Any]]:
     """`sql` over `table` on every replica of LOOM_CH_CLUSTER (`clusterAllReplicas`), or
     on the connected server alone when no cluster is set or the server does not know it.
-    A replica that does not answer fails the read: an hour read without it would be
-    short."""
+    A replica that does not answer fails the read: an hour read without it would be short.
+    `tables` go to the read as they are (`cost.scan_tables`)."""
     cluster = settings.ch_cluster
     if cluster:
         source = f"clusterAllReplicas({{cluster:String}}, {table})"
         try:
             return await ch.query_all(
-                sql.replace("{source}", source), {**params, "cluster": cluster}
+                sql.replace("{source}", source), {**params, "cluster": cluster}, **tables
             )
         except Exception as e:
             if error_code(e) != CLUSTER_DOESNT_EXIST:
                 raise
-    return await ch.query_all(sql.replace("{source}", table), params)
+    return await ch.query_all(sql.replace("{source}", table), params, **tables)
 
 
 async def read_log(

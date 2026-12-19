@@ -1,24 +1,26 @@
 """cost.summary groups the ledger by `bot`, by `source` (the registered source a row's
 `args['source_id']` names, with its name) and by `idp_group` (each identity-provider group
 the caller is in now). A call counts in each of its caller's groups, so those rows
-overlap and the totals count it once. The statements run on clickhouse-local against the
-production table definitions."""
+overlap and the totals count it once; under the Postgres authority the groups are the
+head's. The statements run on clickhouse-local against the production table definitions."""
 
 from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.auth.context import OrgScopeFilter
+from server.core import pg, pg_groups
 from server.insights.api.models_cost import CostSummaryInput, CostSummaryOutput
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
 from server.knowledge.app import source_names
 from tests.fixtures.ledger_rows import event_row, insert_sql
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 NOW = datetime.now(UTC)
 TODAY = NOW.date()
@@ -40,7 +42,7 @@ def _group(group_id: str, members: list[str], **kw: Any) -> dict[str, Any]:
     }
 
 
-def _client() -> LocalCH:
+def _setup() -> list[str]:
     """Alice (in eng and ops) and Bob (in eng) ask through a bot, Carol (in no live group)
     asks directly, and a source's sync turn and a call that proved another source run with
     no caller."""
@@ -69,17 +71,19 @@ def _client() -> LocalCH:
         _group("old", [CAROL], deleted=True, version=2),
         _group("other", [CAROL], org="globex"),
     ]
-    return LocalCH(
+    return [
         ddl("agent_events"),
         ddl("agent_events_private"),
         ddl("principal_groups"),
         *(insert_sql("loom.agent_events", [r]) for r in rows),
         *(insert_sql("loom.principal_groups", [g]) for g in groups),
-    )
+    ]
 
 
-def _summary(monkeypatch: pytest.MonkeyPatch, group_by: list[str]) -> CostSummaryOutput:
-    monkeypatch.setattr(h, "get_client", _client)
+def _summary(
+    monkeypatch: pytest.MonkeyPatch, group_by: list[str], ch: Any = None
+) -> CostSummaryOutput:
+    monkeypatch.setattr(h, "get_client", lambda: ch or LocalCH(*_setup()))
     inp = CostSummaryInput(
         org="acme", namespace="team-a", from_date=TODAY, to_date=TODAY, group_by=group_by
     )
@@ -137,6 +141,30 @@ def test_by_group_a_call_counts_in_each_group_and_once_in_the_totals(
         "": (3, 0.5625),
     }
     assert sum(r.ops for r in out.rows) == 6
+    assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
+
+
+@sql_test
+def test_by_group_under_postgres_the_groups_are_the_heads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The head holds the groups and the ClickHouse rows stopped at its copy: Bob left eng
+    and Carol joined sre after it, in the head alone."""
+
+    async def memberships(org: str) -> list[tuple[str, str]]:
+        assert org == "acme"
+        return [(ALICE, "eng"), (CAROL, "sre")]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_groups, "memberships", memberships)
+    out = _summary(monkeypatch, ["idp_group"], KeptCH(tmp_path, *_setup()))
+    by_group = {r.idp_group: (r.ops, r.cost_usd) for r in out.rows}
+    assert by_group == {
+        "group:eng": (1, 0.25),
+        "group:sre": (1, 0.0625),
+        # Bob, the sync turn and the call with no caller.
+        "": (3, 0.625),
+    }
     assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
 
 

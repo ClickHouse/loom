@@ -10,6 +10,7 @@ definitions."""
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +20,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
+from server.core import pg, pg_groups
 from server.core.ch_params import FIELD_BYTES
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as index_build
@@ -523,6 +525,51 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
     # Every tuple, as text, in order, each in one parameter the statement reads.
     assert [k for value in bound.values() for k in value] == [[str(v) for v in k] for k in keys]
     assert all(f"{{{name}:Array(Array(String))}}" in sql for name in bound)
+
+
+def test_compute_by_group_under_postgres_sends_the_heads_memberships(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The head holds the groups and the ClickHouse rows stopped at its copy: the read joins
+    the head's memberships, sent beside the statement, and not the frozen table."""
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, params: dict[str, Any], **tables: Any
+    ) -> list[Any]:
+        seen.append((sql, tables))
+        return []
+
+    async def memberships(org: str) -> list[tuple[str, str]]:
+        assert org == "acme"
+        return [(ALICE, "eng"), (CAROL, "sre")]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_groups, "memberships", memberships)
+    monkeypatch.setattr(usage_measures, "on_every_replica", on_every_replica)
+    asyncio.run(
+        usage_measures.compute_rows(
+            "",
+            {"org": "acme", "from_d": TODAY, "to_d": TODAY},
+            dims=["idp_group"],
+            of_rows=[{"idp_group": "group:eng"}],
+            include_marked=False,
+            ch=None,  # type: ignore[arg-type]
+        )
+    )
+    ((sql, tables),) = seen
+    assert "principal_groups" not in sql
+    assert "FROM memberships" in sql
+    (file,) = tables["external_data"].files
+    assert (file.name, file.fmt, file.structure) == (
+        "memberships",
+        "JSONEachRow",
+        "member String,group_id String",
+    )
+    assert [json.loads(line) for line in file.data.decode().splitlines()] == [
+        {"member": ALICE, "group_id": "eng"},
+        {"member": CAROL, "group_id": "sre"},
+    ]
 
 
 def test_compute_reads_every_replica_with_the_orgs_quota_key(

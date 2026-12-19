@@ -188,6 +188,17 @@ async def groups_with_members(org: str) -> list[str]:
     return [str(r["group_id"]) for r in found]
 
 
+async def memberships(org: str) -> list[tuple[str, str]]:
+    """Each (member, group id) of the live groups of `org`."""
+    found = await pg.fetch_rows(
+        "SELECT m.member, m.group_id FROM loom.principal_group_members m"
+        " JOIN loom.principal_groups g ON g.org = m.org AND g.group_id = m.group_id"
+        " WHERE m.org = $1 AND NOT g.deleted",
+        org,
+    )
+    return [(str(r["member"]), str(r["group_id"])) for r in found]
+
+
 _UPSERT_GROUP = (
     f"INSERT INTO loom.principal_groups AS g ({', '.join(_GROUP_WRITTEN)}, version) "
     f"VALUES ({_params(len(_GROUP_WRITTEN))}, {_NOW_NS}) "
