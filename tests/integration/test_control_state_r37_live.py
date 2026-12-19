@@ -1,5 +1,5 @@
-"""R37 live: a redirect that would repeat a fenced write as a GET fails the write as not done
-(4988411463, 4988419112); a key the two stores treat differently is refused alike before
+"""R37 live: a fenced write follows no redirect (301, 302, 303, and a 307 or 308 whose Location
+lost the query) and fails as not done (4988411463, 4988419112, 4988821050); a key the two stores treat differently is refused alike before
 either is reached (4988411465); a document past ClickHouse's 128 KiB form field limit is
 written whole on both stores (4988427136, 4988545859)."""
 
@@ -30,8 +30,11 @@ class _Hop:
     or 303. `/second` forwards the POST to ClickHouse as it came (method, query, body); the root
     answers 200 to any method, as ClickHouse's root does."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, key: str, status: int) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, key: str, status: int, bare: bool = False
+    ) -> None:
         self.status = status
+        self.bare = bare
         self.second: list[str] = []
         self.root: list[str] = []
         self._target: tuple[str, dict[str, str]] = ("", {})
@@ -69,6 +72,8 @@ class _Hop:
         where = f"/second?{request.rel_url.raw_query_string}"
         if self.status in (301, 302, 303):
             where = "/"  # the root of the server, without the query
+        elif self.bare:
+            where = "/second"  # a 307 or 308 whose Location lost the query that holds the statement
         return web.Response(status=self.status, headers={"Location": where})
 
     async def _root(self, request: web.Request) -> web.Response:
@@ -77,6 +82,9 @@ class _Hop:
 
     async def _second(self, request: web.Request) -> web.Response:
         self.second.append(request.method)
+        if not request.rel_url.raw_query_string:  # no statement came: the server root answers 200
+            await request.read()
+            return web.Response(status=200, text="Ok.\n")
         url, headers = self._target
         if "Content-Type" in request.headers:  # the multipart boundary of a document's file
             headers = {**headers, "Content-Type": request.headers["Content-Type"]}
@@ -96,79 +104,56 @@ async def _connected(ch_client: Any) -> Any:
     return client
 
 
-async def _new(cur: Any) -> Change[str]:
-    return write({"n": "a"}, "w") if cur is None else keep("w")
+_REDIRECTS = [
+    (301, False),
+    (302, False),
+    (303, False),
+    (307, True),
+    (307, False),
+    (308, True),
+    (308, False),
+]
 
 
-async def _next(cur: Any) -> Change[str]:
-    return write({"n": "b"}, "w")
-
-
-@pytest.mark.parametrize("status", [301, 302, 303])
+@pytest.mark.parametrize("size", [10, 200_000], ids=["small", "200000-chars"])
 @pytest.mark.parametrize("what", ["create", "cas"])
-async def test_a_redirect_that_turns_a_write_into_a_get_fails_the_write_as_not_done(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, status: int, what: str
+@pytest.mark.parametrize(
+    ("status", "bare"), _REDIRECTS, ids=[f"{s}-{'bare' if b else 'full'}" for s, b in _REDIRECTS]
+)
+async def test_a_fenced_write_follows_no_redirect_and_fails_as_not_done(
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    bare: bool,
+    what: str,
+    size: int,
 ) -> None:
+    """A 301, 302 or 303 turns the write into a GET; a 307 or 308 whose Location lost the query
+    keeps the POST and the file part of a document and loses the statement. Neither is followed:
+    `create` does not answer a revision for a row nobody wrote, and the target is never reached."""
     client = await _connected(ch_client)
     try:
         state = KeeperControlState()
         key = _key()
+        before = {"n": "a"}
         if what == "cas":
-            assert await state.create(key, {"n": "a"}) == 1
-        async with _Hop(monkeypatch, key, status) as hop:
+            assert await state.create(key, before) == 1
+        doc = {"x": "a" * size}
+
+        async def decide(cur: Any) -> Change[str]:
+            return write(doc, "w") if cur is None or what == "cas" else keep("w")
+
+        async with _Hop(monkeypatch, key, status, bare) as hop:
             try:
-                done = await mutate(state, key, _new if what == "create" else _next)
+                done = await mutate(state, key, decide)
             except BackendUnavailableError as e:
                 assert f"HTTP {status}" in str(e) and "not done" in str(e)
             else:
                 got = await state.read(key)
                 pytest.fail(f"mutate reported revision {done.rev}, read(key) is {got}")
-            assert hop.second == hop.root == [], "the redirect was not followed"
+            assert hop.second == hop.root == [], "the redirect was followed"
         got = await state.read(key)
-        assert got is None if what == "create" else (got is not None and got.rev == 1)
-    finally:
-        await client.disconnect()
-
-
-@pytest.mark.parametrize("status", [307, 308])
-@pytest.mark.parametrize("what", ["create", "cas"])
-async def test_a_redirect_that_repeats_the_method_and_body_is_followed_and_the_write_lands(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, status: int, what: str
-) -> None:
-    client = await _connected(ch_client)
-    try:
-        state = KeeperControlState()
-        key = _key()
-        if what == "cas":
-            assert await state.create(key, {"n": "a"}) == 1
-        async with _Hop(monkeypatch, key, status) as hop:
-            done = await mutate(state, key, _new if what == "create" else _next)
-            assert hop.second == ["POST"]
-        got = await state.read(key)
-        assert got is not None and got.rev == done.rev == (1 if what == "create" else 2)
-    finally:
-        await client.disconnect()
-
-
-@pytest.mark.parametrize("status", [302, 307])
-async def test_a_document_sent_as_a_table_follows_the_same_rule_with_its_file(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, status: int
-) -> None:
-    client = await _connected(ch_client)
-    try:
-        state = KeeperControlState()
-        key = _key()
-        body = {"x": "a" * 200_000}
-        async with _Hop(monkeypatch, key, status) as hop:
-            if status == 307:
-                assert await state.create(key, body) == 1
-                assert hop.second == ["POST"]
-            else:
-                with pytest.raises(BackendUnavailableError):
-                    await state.create(key, body)
-                assert hop.second == hop.root == []
-        got = await state.read(key)
-        assert (got is not None and got.body == body) if status == 307 else got is None
+        assert got is None if what == "create" else (got is not None and got.body == before)
     finally:
         await client.disconnect()
 
