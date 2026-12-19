@@ -2566,6 +2566,10 @@ CREATE TABLE IF NOT EXISTS loom.document_removals
     `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
     `changed_at` DateTime64(3, 'UTC') DEFAULT now64(3),
     `version` UInt64,
+    `mechanism` LowCardinality(String) DEFAULT '',
+    `listing_count` UInt64 DEFAULT 0,
+    `listing_digest` String DEFAULT '',
+    `profile_digest` String DEFAULT '',
     INDEX state_set state TYPE set(8) GRANULARITY 4,
     INDEX changed_minmax changed_at TYPE minmax GRANULARITY 4
 )

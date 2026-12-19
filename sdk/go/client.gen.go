@@ -1415,6 +1415,9 @@ type CuratorStewardship = wire.CuratorStewardship
 // CuratorWithheldOpinion is a model used by Loom operations.
 type CuratorWithheldOpinion = wire.CuratorWithheldOpinion
 
+// DanglingEdges is a model used by Loom operations.
+type DanglingEdges = wire.DanglingEdges
+
 // DatasetClarificationOut is a model used by Loom operations.
 type DatasetClarificationOut = wire.DatasetClarificationOut
 
@@ -2908,6 +2911,9 @@ type LinkedRequirement = wire.LinkedRequirement
 
 // LinkedRun is a model used by Loom operations.
 type LinkedRun = wire.LinkedRun
+
+// ListingDecision is a model used by Loom operations.
+type ListingDecision = wire.ListingDecision
 
 // LiveCheckItem is a model used by Loom operations.
 type LiveCheckItem = wire.LiveCheckItem
@@ -4721,6 +4727,9 @@ type RetentionByType = wire.RetentionByType
 // RetentionValues is a model used by Loom operations.
 type RetentionValues = wire.RetentionValues
 
+// RetirementCount is a model used by Loom operations.
+type RetirementCount = wire.RetirementCount
+
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry = wire.ReviewEntry
 
@@ -5185,6 +5194,9 @@ type SourceRef = wire.SourceRef
 
 // SourceRetentionInput is a model used by Loom operations.
 type SourceRetentionInput = wire.SourceRetentionInput
+
+// SourceRetirements is a model used by Loom operations.
+type SourceRetirements = wire.SourceRetirements
 
 // SourceWithoutReader is a model used by Loom operations.
 type SourceWithoutReader = wire.SourceWithoutReader

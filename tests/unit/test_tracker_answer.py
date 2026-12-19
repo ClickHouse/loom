@@ -19,7 +19,6 @@ import pytest
 import server.identity.app.namespace_classification as ncls
 import server.tracker.app.ask_route as ask
 import server.tracker.app.router as router
-import server.tracker.domain.namespaces as qn
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
 from server.operations.base import Role
@@ -31,6 +30,7 @@ from server.tracker.app import source as tsrc
 from server.tracker.domain import catalogue as cat
 from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.item_ids import legacy_id
 from server.tracker.store.source import contract_reports as reports
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
@@ -315,8 +315,9 @@ async def test_release_blockers_changelog_and_person_shapes(monkeypatch) -> None
     assert "status = 'Blockers' AND issue_state = 'OPEN'" in sql and params["v"] == "26.3"
     assert len(up.calls) == 1  # no blockers: nothing else is read
 
-    # blockers → derived ids → issue rows and fixes edges side by side → fixing PRs by id
-    issue_id = qn.doc_id("github_issue", f"{REPO}#5")
+    # blockers → issue rows with the earlier ids of moved items, which give every id an
+    # edge may name each by → fixes edges joined to the fixing PRs by id
+    issue_id = str(legacy_id("github_issue", f"{REPO}#5"))
     calls: list[str] = []
 
     async def _q(sql, params=None, *, credential="qa", **kw):
@@ -326,7 +327,9 @@ async def test_release_blockers_changelog_and_person_shapes(monkeypatch) -> None
         if "FROM qa_intelligence.github_issues" in sql:
             return [
                 {
+                    "id": issue_id,
                     "source_id": f"{REPO}#5",
+                    "upstream_id": "",
                     "url": "u",
                     "title": "t",
                     "severity_level": "critical",
@@ -335,13 +338,17 @@ async def test_release_blockers_changelog_and_person_shapes(monkeypatch) -> None
                 }
             ]
         if "FROM qa_intelligence.edges" in sql:
-            assert params["ids"] == [issue_id]
-            return [{"to_id": issue_id, "from_id": "pr-6"}, {"to_id": issue_id, "from_id": "pr-7"}]
-        if "FROM qa_intelligence.github_prs" in sql:
-            assert sorted(params["ids"]) == ["pr-6", "pr-7"]
+            # every form of the blocker's row: its id, the stable id and the older private form
+            assert issue_id in params["ids"] and len(params["ids"]) == 3
+            assert "FROM qa_intelligence.github_prs" in sql
             return [
-                {"id": "pr-6", "source_id": f"{REPO}#6", "is_merged": 1, "minor_version": "26.3"},
-                {"id": "pr-7", "source_id": f"{REPO}#7", "is_merged": 0, "minor_version": ""},
+                {
+                    "to_id": issue_id,
+                    "source_id": f"{REPO}#6",
+                    "is_merged": 1,
+                    "minor_version": "26.3",
+                },
+                {"to_id": issue_id, "source_id": f"{REPO}#7", "is_merged": 0, "minor_version": ""},
             ]
         return []
 
@@ -361,7 +368,7 @@ async def test_release_blockers_changelog_and_person_shapes(monkeypatch) -> None
             "fix_releases": ["26.3"],
         }
     ]
-    assert len(calls) == 4
+    assert len(calls) == 3 and "item_aliases" in calls[1]
     assert "DISTINCT to_id, from_id" in calls[2]
     assert "rel_type IN {fixes:Array(String)} AND to_id IN {ids:Array(UUID)}" in calls[2]
     monkeypatch.setattr(qi, "query_rows", up)
@@ -794,7 +801,12 @@ async def test_release_blockers_order_by_severity_rank_not_alphabet(monkeypatch)
             return [{"sid": f"{REPO}#{n}"} for n in sev]
         if "FROM qa_intelligence.github_issues" in sql:
             return [
-                {"source_id": f"{REPO}#{n}", "severity_level": s, "assignees": []}
+                {
+                    "id": str(legacy_id("github_issue", f"{REPO}#{n}")),
+                    "source_id": f"{REPO}#{n}",
+                    "severity_level": s,
+                    "assignees": [],
+                }
                 for n, s in sev.items()
             ]
         return []

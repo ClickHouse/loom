@@ -2744,11 +2744,11 @@ in ClickHouse as before.
 140. **The authority mover's tables** (`loom.authority_mover_scopes` and
      `loom.authority_mover_copy`, Postgres migration `018_authority_mover.sql`, and
      `loom.authority_copy`, migration `162_authority_copy.sql`, and the gate
-     `291_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
+     `293_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
      release of a held document and erasure of a user's name in another writer's document do
      not reach a `loom authority migrate` pre-copy, and no removal of a build before 162
      reaches it. So `--precopy` refuses while a live process of any deployment sharing the
-     database reports a schema version below 291, every replica runs N with `LOOM_PG_DSN`
+     database reports a schema version below 293, every replica runs N with `LOOM_PG_DSN`
      set to the mover's Postgres before the first pass, and every other CLI command runs
      from N until the move ends ([authority migration](authority-migration.md)). The gate's
      file takes the number one above the highest on `origin/main` when it merges, as rule
@@ -6633,6 +6633,8 @@ in ClickHouse as before.
      or `loom migrate` applies migration files, the migration fence runs it first, ahead
      of the other steps), `table_copied:org_model_calls`, which copies each org's
      model-call switch but those of orgs deleting or deleted,
+     `table_copied:namespace_types`, which copies the namespaces' memory types but those of
+     orgs deleting or deleted and keeps the ClickHouse table,
      `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
      `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
@@ -10830,6 +10832,47 @@ in ClickHouse as before.
      [rollback note](../operations/upgrades.md#rollback)).
      `tests/unit/test_live_sources.py` checks the refusal; the mixed-version gate does
      not check this rule.
+526. **Drive spreadsheets, text files and comments** (`291_gdrive_formats_gate.sql`, no
+     statement; `GDRIVE_FORMATS_MIGRATION`). N's `gdrive` sources take the file kinds
+     `sheets`, `xlsx`, `md`, `txt`, `csv` and `html` (`GDRIVE_FORMATS`) and the option
+     `include_comments`. N-1's listing maps each kind of a source's `include` to its type
+     and fails the turn on one it does not know, and N-1 writes a copy without its
+     comments, at a revision N then skips until the file changes. So an `add` or `update`
+     that names one of those kinds in the config's `include` or a filter's `kinds`, or
+     sends `include_comments`, on the shared, crawl or connected path, answers 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing
+     until `machines.fleet_at` says every live process runs the gate migration
+     (`source_gates.gate_of`, and `OptionSpec.gate` for the option); a call that names
+     only the older kinds is not gated by it. An N-1 replica refuses such a call itself:
+     an unknown `include` value with `BAD_CONFIG`, an unknown key of `kind_options` with a
+     validation error. The answer fields `sync.too_large`, `sync.comments_cut` and
+     `sync.comments_unread` are additive, and N-1 keeps the sync-state keys it does not
+     know. Rolled back to N-1, a source that names a new kind fails its turns and retires
+     nothing until the kind is removed, and N-1 reads `include_comments` as a stored key
+     it does not know and writes copies without comments.
+     `tests/unit/test_knowledge_source_gdrive_gate.py` checks the gate; the mixed-version
+     gate does not.
+527. **How a removal was decided** (`292_document_removal_mechanism.sql`, four columns of
+     `loom.document_removals` with defaults): nothing is gated. N names on every removal
+     record its mechanism, a listing's count and digest and the profile digest, and
+     records each page of a source's retirement as restorable records, `candidate` before
+     the deletes and `removed` or `cancelled` after. N-1 writes its records with the
+     defaults, which N reads as naming no mechanism (`-` in the inspect counts), and a
+     rewrite N makes of such a record takes its cause's mechanism. A rewrite N-1 makes of
+     a record N wrote (the purge's `purged`, a release's `removed`) carries only the
+     columns N-1 knows, so the newest version lands the defaults and the record reads as
+     naming no mechanism from then on; the removal itself is unchanged. N-1 retires a
+     source's documents without a record, as before, and no reader of either build takes
+     a restorable `candidate` for a removal or reads one by cause. A removal request on
+     N reads an address's privacy records alone; on N-1 it reads the newest record of
+     either kind, so while N-1 replicas serve, a request waiting on a privacy record of
+     an address N has retired since can be handed back to its assignee with no action,
+     and the assignee resolves it again. N's purge also deletes a restorable
+     `candidate` 120 days after it was written, which an N-1 purge leaves for the next N
+     leader. The inspect field `retirements` is additive. A rollback leaves the records
+     and their columns, which N-1 ignores. `tests/unit/test_retirement_records.py` and
+     `tests/unit/test_document_removals_sql.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

@@ -26,19 +26,22 @@ still holds its pictures' bytes and that the sync state has not recorded as chec
 this revision. A changed file is fetched, turned into Markdown and written with
 `knowledge.upsert` as `worker:knowledge-source-sync`, `imported`, tagged `source:<name>`
 (and, in a mirror, `source-id:<id>`). A native document is exported as Markdown, a
-presentation converted slide by slide, and a PDF, `.pptx` or `.docx` file sent to the
-extractor service its format is routed to (the server parses no original itself); the
-bytes are kept as the document's original. A file that cannot be stored is counted
-`unconverted` with its reason and not written. One the store or the extractor refuses,
-one over the size bound and one whose write is refused are also given up on their
-revision at once, so later passes skip them without a fetch; one with no https link or a
-format no extractor declares costs no fetch and is counted again each pass. A file whose
-fetch, extraction or write fails in a way that may pass (a 5xx or a timeout on that
-file, its extractor call, the write) waits: the turn stays incomplete for `_WAIT_PASSES`
-passes on the same revision, then the file is given up on. A given-up file is tried
-again when it changes, once after each completed full listing, and on a full sync
-request. What fails for every file stays the turn's: the token exchange, the listing, a
-401, a rate limit, an extractor whose capabilities cannot be read.
+presentation converted slide by slide, a native spreadsheet exported as XLSX (every tab:
+a CSV export holds the first alone) and an uploaded PDF, `.pptx`, `.docx`, `.xlsx`,
+Markdown, text, CSV or HTML file sent to the extractor service its format is routed to
+(the server parses no original itself); an upload's bytes are kept as the document's
+original, an export's are not. With the source's `include_comments`, the text of every
+file but a meeting export ends with the file's comments. A file that cannot be stored is
+counted `unconverted` with its reason and not written. One the store or the extractor
+refuses, one over the size bound and one whose write is refused are also given up on
+their revision at once, so later passes skip them without a fetch; one with no https
+link or a format no extractor declares costs no fetch and is counted again each pass. A
+file whose fetch, extraction or write fails in a way that may pass (a 5xx or a timeout
+on that file, its extractor call, the write) waits: the turn stays incomplete for
+`_WAIT_PASSES` passes on the same revision, then the file is given up on. A given-up
+file is tried again when it changes, once after each completed full listing, and on a
+full sync request. What fails for every file stays the turn's: the token exchange, the
+listing, a 401, a rate limit, an extractor whose capabilities cannot be read.
 
 The source and the address are read again before each write. A source removed or
 replaced during its turn stops the turn, which records nothing. A document another
@@ -108,6 +111,7 @@ import base64
 import contextlib
 import dataclasses
 import functools
+import itertools
 import json
 import logging
 import time
@@ -121,6 +125,7 @@ from collections.abc import (
     Iterable,
     Iterator,
     Mapping,
+    Sequence,
 )
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -168,12 +173,20 @@ from server.knowledge.app import (
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
-from server.knowledge.domain import access_list, convert, hidden_text, source_fields, transcripts
+from server.knowledge.domain import (
+    access_list,
+    convert,
+    hidden_text,
+    kinds,
+    source_fields,
+    transcripts,
+)
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
+from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.source_controls import RULES_UNREADABLE, Change, merge_blocked
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
@@ -262,11 +275,22 @@ SLACK_TOKEN_LANES = 16
 # all end at the pass's start window, so their state writes queue together.
 # not a setting: sized to SLACK_TOKEN_LANES turns queueing on one lease
 SLACK_LANE_LEASE_WAIT_S = 30.0
+# Uploaded files the extractor reads from their bytes, by the store's type.
 _FORMAT_OF_MIME = {
     GDRIVE_MIME_TYPES["pdf"]: "pdf",
     GDRIVE_MIME_TYPES["pptx"]: "pptx",
     GDRIVE_MIME_TYPES["docx"]: "docx",
+    GDRIVE_MIME_TYPES["xlsx"]: "xlsx",
+    GDRIVE_MIME_TYPES["md"]: "markdown",
+    GDRIVE_MIME_TYPES["txt"]: "text",
+    GDRIVE_MIME_TYPES["csv"]: "csv",
+    GDRIVE_MIME_TYPES["html"]: "html",
 }
+# Native files exported to a format the extractor reads, with the media type the export
+# is sent as: a spreadsheet as XLSX, which holds every tab (a CSV export holds the first
+# tab only). The media type picks the extractor route, so the check and the extraction
+# of a format resolve to the same service.
+_EXPORTED = {GDRIVE_MIME_TYPES["sheets"]: ("xlsx", GDRIVE_MIME_TYPES["xlsx"])}
 # Namespaces whose model calls are held, each until its hold ends: the extraction leg
 # leaves their documents pending.
 _HELD: Held[tuple[str, str]] = Held()
@@ -369,6 +393,9 @@ class TurnResult:
     deferred: int = 0
     unconverted: int = 0
     skipped: int = 0
+    # Files written with their comments cut at the bound, or without them unread.
+    comments_cut: int = 0
+    comments_unread: int = 0
     error: str = ""
     # Why the turn stopped short (the pass bound, an incomplete listing, a lost item),
     # each once; they lead the error text.
@@ -1667,13 +1694,19 @@ async def retire_absent(
     item's id to its address. An item missing from the listing is looked up first
     with `gone(id)`: a listing paged while items changed can miss one, so only an
     item the store reports gone counts. `gone` answers False when the lookup fails
-    (nothing is retired) and None when the turn must stop (it records why). A document
-    under legal hold, by any source tag of its head or its address, gets a `deferred`
-    record instead (`store_retired`), which the release leg runs once the hold is
-    released; one already deferred is looked up for nothing. A deferred document the
-    listing names at its own address again has its record cancelled. Unread holds
-    retire nothing. The turn's read of every copy (`turn.copies`) predates its writes,
-    so an address the turn wrote, or retired as an item's old one, is left alone."""
+    (nothing is retired) and None when the turn must stop (it records why), which ends
+    the lookups. A document under legal hold, by any source tag of its head or its
+    address, gets a `deferred` record instead (`store_retired`), which the release leg
+    runs once the hold is released; one already deferred is looked up for nothing. A
+    deferred document the listing names at its own address again has its record
+    cancelled. Unread holds retire nothing. The turn's read of every copy (`turn.copies`)
+    predates its writes, so an address the turn wrote, or retired as an item's old one,
+    is left alone. Each retirement and deferral records how it was decided: an item the
+    listing lacks by the listing (its count and digest), one listed at another address by
+    that lookup. The confirmed ones are retired a page at a time once the lookups end,
+    even when the lookups spent the pass's time: each already counted in the pass's
+    document bound, which bounds them as it bounds the lookups. A stop asked for ends
+    them (`PassStopped`)."""
     docs = turn.copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
@@ -1703,6 +1736,9 @@ async def retire_absent(
     except HoldsUnreadable as e:
         log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
         return
+    listing: Decided | None = None  # computed once, for the first item the listing decides
+    moved = document_removals.decided_for(src, "lookup")
+    doomed: dict[Decided, list[str]] = {}
     for doc in absent:
         uri = doc["source_uri"]
         if uri in kept and uri in waiting:
@@ -1710,20 +1746,29 @@ async def retire_absent(
         address = listed.get(doc["file_id"])
         if bound := run.cut_by():
             turn.mark(TurnMark.PASS_BOUND, bound=bound)
-            return
+            break
         run.left -= 1
+        decided = moved
         if address is None:
             found_gone = await gone(doc["file_id"])
             if found_gone is None:
-                return
+                break
             if not found_gone:
                 continue
+            listing = listing or document_removals.decided_for(src, "listing", listed=listed.keys())
+            decided = listing
         if uri in kept:
-            await _defer_retired(src, {uri: kept[uri]}, run, turn)
+            await _defer_retired(src, {uri: kept[uri]}, decided, run, turn)
             continue
-        await require_current(src)
-        if await retire(src, uri):
-            turn.removed += 1
+        doomed.setdefault(decided, []).append(uri)
+    for decided, uris in doomed.items():
+        for page in itertools.batched(uris, document_removals.MAX_ADDRESSES):
+            pass_context.check_stop()
+            await require_current(src)
+            done = await retire_page(
+                src, page, cause="store_retired", decided=decided, pass_id=run.pass_id
+            )
+            turn.removed += len(done)
 
 
 async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:
@@ -1749,11 +1794,15 @@ async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -
 
 
 async def _defer_retired(
-    src: KnowledgeSource, docs: dict[str, tuple[int, ...]], run: Pass, turn: TurnResult
+    src: KnowledgeSource,
+    docs: dict[str, tuple[int, ...]],
+    decided: Decided,
+    run: Pass,
+    turn: TurnResult,
 ) -> None:
     """The documents of `docs` (address -> the holds covering it) the store reports gone,
     or moved away from, while a legal hold keeps them: a `store_retired` deferral each,
-    which the release leg retires once nothing holds them."""
+    naming how it was decided, which the release leg retires once nothing holds them."""
     turn.deferred += await document_removals.defer_restorable(
         src.org,
         home(src)[0],
@@ -1762,6 +1811,7 @@ async def _defer_retired(
         source_name=src.name,
         pass_id=run.pass_id,
         actor=SYNC_WORKER_ACTOR,
+        decided=decided,
     )
 
 
@@ -1772,16 +1822,19 @@ async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnRes
     release leg judges the record once they read)."""
     turn.addresses_touched.add(uri)
     namespace = home(src)[0]
+    decided = document_removals.decided_for(src, "lookup")
     held = await _turn_holds(src, turn)
     hit = await _held_now(src, namespace, uri, held) if held is not None else {uri: ()}
     if uri not in hit:
-        if await retire(src, uri):
+        if await retire_page(
+            src, [uri], cause="store_retired", decided=decided, pass_id=run.pass_id
+        ):
             turn.removed += 1
             return
         hit = await _held_now(src, namespace, uri, None)  # refused: a hold landed since?
         if uri not in hit:
             return  # no longer the source's
-    await _defer_retired(src, {uri: hit[uri]}, run, turn)
+    await _defer_retired(src, {uri: hit[uri]}, decided, run, turn)
 
 
 async def _held_now(
@@ -2152,7 +2205,7 @@ async def _fetch_and_write(
     `start_waits` says when it is tried again) or `stop` (the turn's own failure: a rate
     limit, a refused credential)."""
     try:
-        fetched = await _fetch(token, f)
+        fetched = await _fetch(token, f, comments=kinds.option(src, "include_comments") is True)
     except gdrive.RateLimited:
         turn.fail("rate_limited", "rate_limited")
         return "stop"
@@ -2163,8 +2216,8 @@ async def _fetch_and_write(
             turn.fail("credential_invalid", client_error(e))
             return "stop"
         if e.refused:
-            # The store refuses this one file (an export over its limit, a download
-            # turned off, an API not enabled): the others go on.
+            # The store refuses this one file (a download turned off, an API not
+            # enabled): the others go on.
             return give_up(f, turn, f"http_{e.status}")
         # A 5xx, a timeout, an answer that is not JSON: this file may fetch next time.
         reason = f"http_{e.status}" if e.status else "unreachable"
@@ -2238,6 +2291,9 @@ async def _fetch_and_write(
         if not mirror_synced(src):
             log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return wait(f, turn, f"write_failed:{type(e).__name__}", type(e).__name__)
+    if written:
+        turn.comments_cut += fetched.comments_cut
+        turn.comments_unread += fetched.comments_unread
     return counted(turn, written)
 
 
@@ -2358,21 +2414,25 @@ class _Fetched:
     # The passages an extracted file hid, and whether the extractor checked it; None for
     # text no extraction checks.
     hidden: hidden_text.HiddenMarks | None = None
+    # The text ends with the file's first COMMENTS_MAX comments, more left out; or the
+    # comments could not be read, and the text holds none.
+    comments_cut: bool = False
+    comments_unread: bool = False
 
 
 async def _servable(f: dict[str, Any], run: Pass) -> bool:
     """Whether the file can be turned into text here: a native document or deck, or
-    an uploaded file whose format an extractor service declares. ExtractorUnavailable
+    an upload or export whose format an extractor service declares. ExtractorUnavailable
     when the service its format is routed to could not be read: down is not the
     same as not serving the format."""
     mime = str(f.get("mimeType") or "")
     if mime in (GDRIVE_MIME_TYPES["docs"], GDRIVE_MIME_TYPES["slides"]):
         return True
-    fmt = _FORMAT_OF_MIME.get(mime)
+    fmt, media_type = _EXPORTED.get(mime) or (_FORMAT_OF_MIME.get(mime), mime)
     if fmt is None:
         return False
     if fmt not in run.formats:
-        url = extractors.endpoint_for(fmt, mime)
+        url = extractors.endpoint_for(fmt, media_type)
         if not url:
             run.formats[fmt] = False
         else:
@@ -2386,8 +2446,29 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
     return supported
 
 
-async def _fetch(token: Credential, f: dict[str, Any]) -> _Fetched:
-    """The file as Markdown, with its bytes when it is an uploaded file (`_servable`)."""
+async def _fetch(token: Credential, f: dict[str, Any], *, comments: bool = False) -> _Fetched:
+    """The file as Markdown, with its bytes when it is an uploaded file (`_servable`).
+    With `comments`, the text of any file but a meeting export ends with the file's
+    comments (`convert.comments_section`), after the converted text so its passages
+    keep their offsets. A rate limit on the comments stops the turn as the file's own
+    would; any other failure leaves them out, and the file is written without them."""
+    fetched = await _converted(token, f)
+    if not comments or fetched.ingested_format == "transcript":
+        return fetched
+    try:
+        found, more = await gdrive.comments(token, str(f["id"]))
+    except gdrive.RateLimited:
+        raise
+    except gdrive.VendorError:
+        return dataclasses.replace(fetched, comments_unread=True)
+    section = convert.comments_section(found, cut=more)
+    return dataclasses.replace(fetched, content=fetched.content + section, comments_cut=more)
+
+
+async def _converted(token: Credential, f: dict[str, Any]) -> _Fetched:
+    """The file's own text: a native document's or deck's, else what the extractor reads
+    of an export (`_EXPORTED`, kept as no original: its type would be the native one) or
+    of an upload's bytes."""
     file_id, mime = str(f["id"]), str(f.get("mimeType") or "")
     max_bytes = int(settings.knowledge_source_sync_max_file_bytes)
     if mime == GDRIVE_MIME_TYPES["docs"]:
@@ -2398,18 +2479,29 @@ async def _fetch(token: Credential, f: dict[str, Any]) -> _Fetched:
     if mime == GDRIVE_MIME_TYPES["slides"]:
         deck = await gdrive.presentation(token, file_id, max_bytes=max_bytes)
         return _Fetched(convert.presentation_markdown(deck), "slides")
-    fmt = _FORMAT_OF_MIME[mime]
+    if exported := _EXPORTED.get(mime):
+        cap = min(max_bytes, gdrive.SHEETS_EXPORT_MAX_BYTES)
+        data = await gdrive.export_xlsx(token, file_id, max_bytes=cap)
+        return await _extracted(f, data, *exported, original=b"")
     data = await gdrive.download(token, file_id, max_bytes=max_bytes)
+    return await _extracted(f, data, _FORMAT_OF_MIME[mime], mime, original=data)
+
+
+async def _extracted(
+    f: dict[str, Any], data: bytes, fmt: str, media_type: str, *, original: bytes
+) -> _Fetched:
+    """The extractor's reading of `data`, a file of format `fmt`, as Markdown with its
+    coverage and hidden passages, `original` kept as its bytes."""
     from server.core.diagnostics import codes_only
 
-    name = f"source.{fmt}" if codes_only() else str(f.get("name") or file_id)
-    artifact = await extractors.extract(data, name=name, media_type=mime, declared_format=fmt)
+    name = f"source.{fmt}" if codes_only() else str(f.get("name") or f["id"])
+    artifact = await extractors.extract(data, name=name, media_type=media_type, declared_format=fmt)
     rendered = convert.artifact_markdown(artifact)
     checked = artifact.attrs.get("hidden_checked") is True
     return _Fetched(
         rendered.content,
         fmt,
-        data,
+        original,
         convert.coverage_of(artifact),
         hidden_text.HiddenMarks(rendered.spans, checked),
     )
@@ -2655,10 +2747,73 @@ async def _turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
     return turn.holds
 
 
-async def retire(src: KnowledgeSource, uri: str) -> bool:
+async def retire_page(
+    src: KnowledgeSource,
+    uris: Sequence[str],
+    *,
+    cause: str,
+    decided: Decided,
+    pass_id: str,
+    guard: Callable[[], contextlib.AbstractAsyncContextManager[None]] | None = None,
+    out_of_time: Callable[[], bool] | None = None,
+) -> set[str]:
+    """Retire `uris`, one page (`document_removals.MAX_ADDRESSES` at most) of the
+    source's documents, with their removal records (`cause`, how it was decided): the
+    records in one insert before the deletes, then each document (`retire`), then the
+    records in one insert, `removed` for each retired and `cancelled` for one no longer
+    the source's or kept by a hold, or left by a stop or by `out_of_time`, asked before
+    each document, ending the page early. `guard` wraps each document's retirement
+    alone, never the record inserts: a lease it takes is held one document at a time.
+    The one way a retirement is made: `retire` alone writes no record. Answers the
+    addresses retired."""
+    rows = await document_removals.record_retiring(
+        src.org,
+        home(src)[0],
+        uris,
+        cause=cause,
+        source_name=src.name,
+        pass_id=pass_id,
+        actor=SYNC_WORKER_ACTOR,
+        decided=decided,
+    )
+    done: set[str] = set()
+    try:
+        for row in rows:
+            if out_of_time is not None and out_of_time():
+                break
+            async with guard() if guard is not None else contextlib.nullcontext():
+                if await retire(src, row["source_uri"], decided=decided):
+                    done.add(row["source_uri"])
+    finally:
+        await document_removals.settle_retiring(rows, done)
+    return done
+
+
+async def retire_within(
+    src: KnowledgeSource, uris: Sequence[str], *, cause: str, decided: Decided, run: Pass
+) -> tuple[int, str]:
+    """Retire `uris` a page at a time (`retire_page`) while the pass's bounds hold and
+    no stop is asked for, each address spending one of its documents. Answers how many
+    were retired and the bound that stopped it, '' when none did."""
+    retired = start = 0
+    while start < len(uris):
+        if bound := run.cut_by():
+            return retired, bound
+        pass_context.check_stop()
+        page = uris[start : start + min(document_removals.MAX_ADDRESSES, run.left)]
+        start += len(page)
+        run.left -= len(page)
+        retired += len(
+            await retire_page(src, page, cause=cause, decided=decided, pass_id=run.pass_id)
+        )
+    return retired, ""
+
+
+async def retire(src: KnowledgeSource, uri: str, *, decided: Decided) -> bool:
     """Retire one of the source's documents, with the audit row the transport would
-    have written for `knowledge.delete` (none in a mirror: the audit log outlives an
-    erasure); False when it is no longer the source's."""
+    have written for `knowledge.delete`, naming how it was decided (none in a mirror:
+    the audit log outlives an erasure); False when it is no longer the source's. It
+    writes no removal record: `retire_page` does."""
     namespace, _ = home(src)
     with sequential_reads():  # a replica behind a person's write would say still ours
         still_ours = await _free(src, uri)  # the list does not decide a retirement
@@ -2681,7 +2836,7 @@ async def retire(src: KnowledgeSource, uri: str) -> bool:
             org=src.org,
             namespace=namespace,
             actor=SYNC_WORKER_ACTOR,
-            subject={"source_uri": uri, "source_name": src.name},
+            subject={"source_uri": uri, "source_name": src.name, **decided.subject()},
         )
     return deleted
 
@@ -2777,6 +2932,8 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         unconverted=turn.unconverted,
         unconverted_reasons=turn.reasons,
         skipped=turn.skipped,
+        comments_cut=turn.comments_cut,
+        comments_unread=turn.comments_unread,
         error=turn.error or turn.state_error,
         paused_until=turn.paused_until,
     )
@@ -2792,6 +2949,8 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         detail.pop("blocked", None)
     if turn.waits_read:
         detail["file_waits"] = turn.waits
+        # The files given up for their size, kept with the waits until each changes.
+        detail["too_large"] = sum(_spent(w) and w[2] == "too_large" for w in turn.waits.values())
         if turn.waits_reset_for:
             detail["waits_reset_for"] = turn.waits_reset_for
         if turn.retry_granted_for is not None:
@@ -2914,18 +3073,22 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
     namespace = home(src)[0]
     docs = await store.source_documents(src.org, *home(src))
     kept: dict[str, tuple[int, ...]] = {}
+    retiring: list[str] = []
     for doc in docs:
         uri = str(doc["source_uri"])
         if not held.empty() and (nos := held.covers(source_names_of(doc["tags"]), uri)):
             kept[uri] = nos  # deferred below: the hold's release retires it
-            continue
-        if bound := run.cut_by():
-            result.cut_on(bound)
-            return
-        run.left -= 1
-        if await retire(src, uri):
-            result.retired += 1
-    if not await _defer_source_retired(src, namespace, kept, run, result):
+        else:
+            retiring.append(uri)
+    decided = document_removals.decided_for(src, "source_removed")
+    retired, bound = await retire_within(
+        src, retiring, cause="source_retired", decided=decided, run=run
+    )
+    result.retired += retired
+    if bound:
+        result.cut_on(bound)
+        return
+    if not await _defer_source_retired(src, namespace, kept, decided, run, result):
         return  # cut: the next pass defers the rest before the request is cleared
     with sequential_reads():
         if await store.count_documents(src.org, *home(src)) > len(kept):
@@ -2942,7 +3105,8 @@ async def _remove_all_for_good(
     deferred record."""
     from server.knowledge.app import source_retirements  # it imports this module
 
-    out = await source_retirements.remove_for_good(src, change, run=run)
+    decided = document_removals.decided_for(src, "source_removed")
+    out = await source_retirements.remove_for_good(src, change, decided=decided, run=run)
     result.retired += out.removed
     if not out.done:
         result.cut_on(run.cut_by())
@@ -2976,6 +3140,7 @@ async def _defer_source_retired(
     src: KnowledgeSource,
     namespace: str,
     kept: dict[str, tuple[int, ...]],
+    decided: Decided,
     run: Pass,
     result: PassResult,
 ) -> bool:
@@ -3003,6 +3168,7 @@ async def _defer_source_retired(
             source_name=src.name,
             pass_id=run.pass_id,
             actor=SYNC_WORKER_ACTOR,
+            decided=decided,
         )
     return True
 

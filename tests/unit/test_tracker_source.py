@@ -24,6 +24,7 @@ from server.identity.domain.relations import RelationDef
 from server.settings import settings
 from server.tracker.domain.contract import REL_BACKPORT_OF, REL_FIXES, REL_REFERENCES
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.item_ids import legacy_id
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 from tests.unit.clock_fake import ManualClock
 
@@ -103,7 +104,7 @@ def _issue_upstream() -> dict[str, Any]:
 def test_namespace_config_inverts_the_allowlist() -> None:
     cfg = qn.configured_namespaces()
     assert cfg[PUB].repos == (REPO,) and not cfg[PUB].restricted and cfg[PUB].credential == "qa"
-    assert cfg[PRIV].restricted and cfg[PRIV].credential == "qa" and cfg[PRIV].is_private == 1
+    assert cfg[PRIV].restricted and cfg[PRIV].credential == "qa"
     assert qn.tracker_namespace(ORG, "nope") is None and qn.tracker_namespace("other", PUB) is None
 
 
@@ -222,20 +223,25 @@ async def test_cache_pays_once_and_empty_results_expire_sooner(monkeypatch) -> N
 async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -> None:
     calls: list[str] = []
 
-    # our end's id is derived locally: uuid5(NAMESPACE_DNS, "github_pr:<ref>")
-    me = qn.doc_id("github_pr", f"{REPO}#200")
+    # our end's row id is the one its row holds; the edges are read under every form of it
+    me = str(legacy_id("github_pr", f"{REPO}#200"))
 
     async def _q(sql, params=None, *, credential="qa", **kw):
         calls.append(" ".join(sql.split()))
+        if "upstream_id" in sql:
+            row = {"id": me, "source_id": f"{REPO}#200", "upstream_id": "", "family": "change"}
+            return [{**row, "earlier": []}]
+        if "{far:Array(UUID)}" in sql:
+            return []  # no item moved
         if "FROM qa_intelligence.edges" in sql:
-            assert me in params["ids"] and qn.doc_id("github_issue", f"{REPO}#200") in params["ids"]
+            private = str(legacy_id("github_pr_private", f"{REPO}#200"))
+            assert me in params["ids"] and private in params["ids"]
             return [
                 {
                     "relation": "fixes",
                     "from_type": "github_pr",
                     "to_type": "github_issue",
                     "from_id": me,
-                    "from_reached": 1,
                     "to_id": "id-100",
                     "created_at": datetime(2026, 9, 3),
                 },
@@ -244,7 +250,6 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
                     "from_type": "github_issue",
                     "to_type": "github_pr",
                     "from_id": "id-300",
-                    "from_reached": 0,
                     "to_id": me,
                     "created_at": datetime(2026, 9, 4),
                 },
@@ -253,7 +258,6 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
                     "from_type": "github_pr",
                     "to_type": "github_issue",
                     "from_id": me,
-                    "from_reached": 1,
                     "to_id": "id-private",
                     "created_at": datetime(2026, 9, 5),
                 },
@@ -262,7 +266,6 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
                     "from_type": "github_pr",
                     "to_type": "github_issue",
                     "from_id": "someone-else",
-                    "from_reached": 0,
                     "to_id": "id-100",
                     "created_at": datetime(2026, 9, 6),
                 },
@@ -281,24 +284,27 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
         ("fixes", f"{REPO}#100", "out"),
     ]
     assert edges[0]["src_kind"] == "github_pr" and edges[0]["dst_kind"] == "github_issue"
-    assert len(calls) == 2 and "rel_type IN {spellings:Array(String)}" in calls[0]
+    # our rows with their earlier ids, their edges, the other ends by id, then the one end
+    # unresolved as an earlier id of a moved item
+    assert len(calls) == 4 and "rel_type IN {spellings:Array(String)}" in calls[1]
     # the limit counts links: rows of one (relation, from, to) are grouped before it
-    assert "GROUP BY relation, from_id, to_id" in calls[0] and "LIMIT 2000" in calls[0]
-    # our own ends are derived, then read by key under the scope before their edges
+    assert "GROUP BY relation, from_id, to_id" in calls[1] and "LIMIT 2000" in calls[1]
+    # our own rows are read by key under the scope before their edges
     assert "FROM qa_intelligence.github_issues FINAL WHERE is_private = 0" in calls[0]
-    assert "source_id IN {refs:Array(String)} AND id IN {ids:Array(UUID)}" in calls[0]
+    assert "source_id IN {refs:Array(String)}" in calls[0]
     # the other ends resolve in the tables their types name, with the privacy predicate
     assert (
         "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} "
         "AND id IN {ids:Array(UUID)}"
-    ) in calls[1]
+    ) in calls[2]
     # every other end here is typed github_issue: one table read, not five
-    assert calls[1].count("UNION ALL") == 0 and "github_prs" not in calls[1]
+    assert calls[2].count("UNION ALL") == 0 and "github_prs" not in calls[2]
+    assert "item_aliases" in calls[0] and "item_aliases" in calls[3]
 
 
 @pytest.mark.asyncio
 async def test_other_ids_resolving_to_one_ref_answer_one_edge_the_newest(monkeypatch) -> None:
-    me = qn.doc_id("github_pr", f"{REPO}#200")
+    me = str(legacy_id("github_pr", f"{REPO}#200"))
 
     def _fixes(to_id: str, day: int) -> dict[str, Any]:
         return {
@@ -306,12 +312,13 @@ async def test_other_ids_resolving_to_one_ref_answer_one_edge_the_newest(monkeyp
             "from_type": "github_pr",
             "to_type": "github_issue",
             "from_id": me,
-            "from_reached": 1,
             "to_id": to_id,
             "created_at": datetime(2026, 9, day),
         }
 
     async def _q(sql, params=None, *, credential="qa", **kw):
+        if "upstream_id" in sql:
+            return [{"id": me, "source_id": f"{REPO}#200", "upstream_id": "", "family": "change"}]
         if "FROM qa_intelligence.edges" in sql:
             # the newest is neither the first row nor the last
             return [_fixes("id-a", 3), _fixes("id-b", 7), _fixes("id-c", 5)]
@@ -417,12 +424,17 @@ async def test_graph_read_runs_under_the_scan_budget(monkeypatch) -> None:
     inside the scan budget is served."""
     monkeypatch.setattr(settings, "tracker_live_budget_ms", 100)
     monkeypatch.setattr(settings, "tracker_live_text_budget_ms", 900)
-    me = qn.doc_id("github_pr", f"{REPO}#200")
+    me = str(legacy_id("github_pr", f"{REPO}#200"))
     seen: list[tuple[str, float | None]] = []
 
     async def _q(sql, params=None, *, credential="qa", max_execution_s=None, **kw):
         seen.append((" ".join(sql.split()), max_execution_s))
         await asyncio.sleep(0.15)  # past the point budget, inside the scan budget
+        if "upstream_id" in sql:
+            row = {"id": me, "source_id": f"{REPO}#200", "upstream_id": "", "family": "change"}
+            return [{**row, "earlier": []}]
+        if "{far:Array(UUID)}" in sql:
+            return []  # no item moved
         if "FROM qa_intelligence.edges" in sql:
             return [
                 {
@@ -430,7 +442,6 @@ async def test_graph_read_runs_under_the_scan_budget(monkeypatch) -> None:
                     "from_type": "github_pr",
                     "to_type": "github_issue",
                     "from_id": me,
-                    "from_reached": 1,
                     "to_id": "id-100",
                     "created_at": datetime(2026, 9, 3),
                 }
@@ -440,8 +451,9 @@ async def test_graph_read_runs_under_the_scan_budget(monkeypatch) -> None:
     monkeypatch.setattr(qi, "query_rows", _q)
     edges = await src.TrackerSource(ORG, PUB).edges_from(ORG, PUB, [f"{REPO}#200"], ["fixes"])
     assert [(e["rel_type"], e["dst_ref"]) for e in edges] == [("fixes", f"{REPO}#100")]
-    assert len(seen) == 2 and all(budget == 0.9 for _, budget in seen)
-    assert "FROM qa_intelligence.edges" in seen[0][0] and "id IN {ids:Array(UUID)}" in seen[1][0]
+    assert len(seen) == 3 and all(budget == 0.9 for _, budget in seen)
+    assert "item_aliases" in seen[0][0] and "FROM qa_intelligence.edges" in seen[1][0]
+    assert "id IN {ids:Array(UUID)}" in seen[2][0]
     # the point reads keep the point budget: a number lookup is not a scan
     src.reset_cache_for_tests()
     seen.clear()
@@ -451,7 +463,7 @@ async def test_graph_read_runs_under_the_scan_budget(monkeypatch) -> None:
     # and the scan budget is a ceiling too
     src.reset_cache_for_tests()
     monkeypatch.setattr(settings, "tracker_live_text_budget_ms", 50)
-    with pytest.raises(TrackerUnavailable, match="edges exceeded 50 ms"):
+    with pytest.raises(TrackerUnavailable, match="our_ids exceeded 50 ms"):
         await src.TrackerSource(ORG, PUB).edges_from(ORG, PUB, [f"{REPO}#200"], ["fixes"])
 
 
@@ -529,7 +541,18 @@ async def test_the_registry_is_read_once_per_source_and_its_spellings_key_the_ca
     monkeypatch,
 ) -> None:
     up = _Upstream([])
-    monkeypatch.setattr(qi, "query_rows", up)
+    item = {
+        "id": str(legacy_id("github_issue", f"{REPO}#1")),
+        "source_id": f"{REPO}#1",
+        "upstream_id": "",
+        "family": "issue",
+    }
+
+    async def _q(sql, params=None, **kw):
+        # our item's row by key, read once and then cached; the link reads are recorded
+        return [item] if "upstream_id" in sql else await up(sql, params, **kw)
+
+    monkeypatch.setattr(qi, "query_rows", _q)
     reads: list[str] = []
     registry = {"index": relations.index(())}
 

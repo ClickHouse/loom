@@ -48111,6 +48111,8 @@ pub struct KnowledgeSourceAccessRule {
 pub struct KnowledgeSourceKindOptions {
     #[serde(default = "default_knowledge_source_kind_options_author_tags")]
     pub author_tags: Option<bool>,
+    #[serde(default = "default_knowledge_source_kind_options_include_comments")]
+    pub include_comments: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48214,6 +48216,12 @@ pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub author_tags: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_comments: Option<Option<bool>>,
 }
 impl Default for KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     fn default() -> Self {
@@ -48222,7 +48230,10 @@ impl Default for KnowledgeSourceAddInputKnowledgeSourceKindOptions {
 }
 impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     pub fn new() -> Self {
-        Self { author_tags: None }
+        Self {
+            author_tags: None,
+            include_comments: None,
+        }
     }
     pub fn author_tags(mut self, author_tags: bool) -> Self {
         self.author_tags = Some(Some(author_tags));
@@ -48230,6 +48241,14 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     }
     pub fn author_tags_null(mut self) -> Self {
         self.author_tags = Some(None);
+        self
+    }
+    pub fn include_comments(mut self, include_comments: bool) -> Self {
+        self.include_comments = Some(Some(include_comments));
+        self
+    }
+    pub fn include_comments_null(mut self) -> Self {
+        self.include_comments = Some(None);
         self
     }
 }
@@ -49224,6 +49243,12 @@ pub struct KnowledgeSourceSync {
     pub unconverted: Integer,
     #[serde(default = "default_knowledge_source_sync_unconverted_reasons")]
     pub unconverted_reasons: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_source_sync_too_large")]
+    pub too_large: Integer,
+    #[serde(default = "default_knowledge_source_sync_comments_cut")]
+    pub comments_cut: Integer,
+    #[serde(default = "default_knowledge_source_sync_comments_unread")]
+    pub comments_unread: Integer,
     #[serde(default = "default_knowledge_source_sync_skipped")]
     pub skipped: Integer,
     #[serde(default = "default_knowledge_source_sync_error")]
@@ -49332,6 +49357,36 @@ pub struct KnowledgeSourceExclusion {
     pub document_id: String,
     #[serde(default = "default_knowledge_source_exclusion_title")]
     pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RetirementCount {
+    pub mechanism: String,
+    pub cause: String,
+    pub count: Integer,
+    pub last_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ListingDecision {
+    pub at: String,
+    pub pass_id: String,
+    pub listing_count: Integer,
+    pub listing_digest: String,
+    pub profile_digest: String,
+    pub retired: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceRetirements {
+    pub days: Integer,
+    #[serde(default = "default_source_retirements_counts")]
+    pub counts: Vec<RetirementCount>,
+    #[serde(default = "default_source_retirements_last_listing")]
+    pub last_listing: Option<ListingDecision>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49545,6 +49600,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_knowledge_source_inspect_output_retirements")]
+    pub retirements: Option<SourceRetirements>,
     #[serde(default = "default_knowledge_source_inspect_output_retention_days")]
     pub retention_days: Integer,
     #[serde(default = "default_knowledge_source_inspect_output_retention_scope")]
@@ -50974,6 +51031,12 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub author_tags: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_comments: Option<Option<bool>>,
 }
 impl Default for KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     fn default() -> Self {
@@ -50982,7 +51045,10 @@ impl Default for KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
 }
 impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     pub fn new() -> Self {
-        Self { author_tags: None }
+        Self {
+            author_tags: None,
+            include_comments: None,
+        }
     }
     pub fn author_tags(mut self, author_tags: bool) -> Self {
         self.author_tags = Some(Some(author_tags));
@@ -50990,6 +51056,14 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     }
     pub fn author_tags_null(mut self) -> Self {
         self.author_tags = Some(None);
+        self
+    }
+    pub fn include_comments(mut self, include_comments: bool) -> Self {
+        self.include_comments = Some(Some(include_comments));
+        self
+    }
+    pub fn include_comments_null(mut self) -> Self {
+        self.include_comments = Some(None);
         self
     }
 }
@@ -102061,6 +102135,30 @@ impl TrackerSourceAddInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceCheckOutputIdBasis {
+    #[serde(rename = "upstream_id")]
+    UpstreamId,
+    #[serde(rename = "source_id")]
+    SourceId,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DanglingEdges {
+    #[serde(default = "default_dangling_edges_sampled")]
+    pub sampled: Integer,
+    #[serde(default = "default_dangling_edges_dangling")]
+    pub dangling: Integer,
+    #[serde(default = "default_dangling_edges_by_reason")]
+    pub by_reason: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_dangling_edges_note")]
+    pub note: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSourceCheckOutput {
@@ -102077,6 +102175,12 @@ pub struct TrackerSourceCheckOutput {
     pub audiences: Vec<AudienceCheck>,
     #[serde(default = "default_tracker_source_check_output_readiness")]
     pub readiness: Vec<TemplateReadiness>,
+    #[serde(default = "default_tracker_source_check_output_id_basis")]
+    pub id_basis: TrackerSourceCheckOutputIdBasis,
+    #[serde(default = "default_tracker_source_check_output_id_note")]
+    pub id_note: String,
+    #[serde(default = "default_tracker_source_check_output_dangling_edges")]
+    pub dangling_edges: Option<DanglingEdges>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112697,6 +112801,9 @@ fn default_knowledge_source_add_output_repo() -> String {
 fn default_knowledge_source_kind_options_author_tags() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_kind_options_include_comments() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_add_output_kind_options() -> Option<KnowledgeSourceKindOptions> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -112976,6 +113083,15 @@ fn default_knowledge_source_sync_unconverted_reasons() -> std::collections::Hash
 {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_knowledge_source_sync_too_large() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_comments_cut() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_sync_comments_unread() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_sync_skipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -113010,7 +113126,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -113150,6 +113266,15 @@ fn default_knowledge_source_inspect_output_documents_on_hold() -> Option<Integer
 }
 fn default_knowledge_source_inspect_output_deferred_deletions(
 ) -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_retirements_counts() -> Vec<RetirementCount> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_source_retirements_last_listing() -> Option<ListingDecision> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_retirements() -> Option<SourceRetirements> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_retention_days() -> Integer {
@@ -113325,7 +113450,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -121011,6 +121136,27 @@ fn default_tracker_source_check_output_audiences() -> Vec<AudienceCheck> {
 }
 fn default_tracker_source_check_output_readiness() -> Vec<TemplateReadiness> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_source_check_output_id_basis() -> TrackerSourceCheckOutputIdBasis {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_tracker_source_check_output_id_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_dangling_edges_sampled() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_dangling_edges_dangling() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_dangling_edges_by_reason() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_dangling_edges_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_tracker_source_check_output_dangling_edges() -> Option<DanglingEdges> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_tracker_source_inspect_output_tables() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")

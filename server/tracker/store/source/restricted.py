@@ -20,6 +20,7 @@ from server.tracker.domain.catalogue import (
 from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.contract import SETTING_INPUT, ContractReport, lacking_in
 from server.tracker.domain.errors import NotProvided
+from server.tracker.domain.item_ids import legacy_id
 from server.tracker.domain.scope import restricted_repo
 from server.tracker.store.source.base import SourceBase, no_rows
 from server.tracker.store.source.rows import doc_row, str_list, upstream_dt
@@ -334,10 +335,7 @@ class RestrictedReads(SourceBase):
         `lacking` are left out and named. An incident carries its recorded root cause
         (about one incident in five has a confidence): the `rca` columns, read with the
         head."""
-        from server.tracker.domain.namespaces import doc_id as _doc_id
-
         kind = next(k for k, t in KIND_TABLES.items() if t == table)
-        doc_id = _doc_id(kind, source_id)
         extra = "".join(f", {_RCA_SELECT.get(c, c)}" for c in rca)
         # The head first, under the audience's clause: the edges and mentions are
         # read by its id only once the namespace may see it
@@ -353,6 +351,9 @@ class RestrictedReads(SourceBase):
         )
         if not head:
             return {}
+        doc = head[0]
+        # the record's row id and the id its writers derive: it has no visibility form
+        ids = sorted({str(doc.get("id") or ""), str(legacy_id(kind, source_id))} - {""})
         # every relation the registry spells, each answered by its name; rows of
         # one relation and other end are one link, so the limit counts links
         spellings, relations = await self._relation_arrays()
@@ -364,9 +365,9 @@ class RestrictedReads(SourceBase):
                 "doc_instances",
                 f"""SELECT spoken_name, instance_id, mention_count
                     FROM {self.db}.rel_instance_mentions
-                    WHERE from_id = {{id:UUID}} ORDER BY mention_count DESC LIMIT 10""",
-                {"id": doc_id},
-                cache_key=["mentions", doc_id],
+                    WHERE from_id IN {{ids:Array(UUID)}} ORDER BY mention_count DESC LIMIT 10""",
+                {"ids": ids},
+                cache_key=["mentions", ids],
             )
             if "instances" not in lacking
             else no_rows()
@@ -376,16 +377,16 @@ class RestrictedReads(SourceBase):
                 "doc_edges",
                 f"""SELECT transform(e.rel_type, {{spellings:Array(String)}},
                                      {{names:Array(String)}}, '') AS relation,
-                           if(e.from_id = {{id:UUID}}, 'out', 'in') AS direction,
-                           if(e.from_id = {{id:UUID}}, e.to_type, e.from_type) AS other_type,
-                           if(e.from_id = {{id:UUID}}, e.to_id, e.from_id) AS other_id
+                           if(e.from_id IN {{ids:Array(UUID)}}, 'out', 'in') AS direction,
+                           if(direction = 'out', e.to_type, e.from_type) AS other_type,
+                           if(direction = 'out', e.to_id, e.from_id) AS other_id
                     FROM {self.db}.edges AS e
-                    WHERE (e.from_id = {{id:UUID}} OR e.to_id = {{id:UUID}})
+                    WHERE (direction = 'out' OR e.to_id IN {{ids:Array(UUID)}})
                       AND e.rel_type IN {{spellings:Array(String)}}
                     GROUP BY relation, direction, other_type, other_id
                     LIMIT {{limit:UInt32}}""",
-                {"id": doc_id, "spellings": spellings, "names": relations, "limit": edge_limit},
-                cache_key=["edges", doc_id, edge_limit, spellings, relations],
+                {"ids": ids, "spellings": spellings, "names": relations, "limit": edge_limit},
+                cache_key=["edges", ids, edge_limit, spellings, relations],
             )
             if spellings
             else no_rows()
@@ -394,29 +395,29 @@ class RestrictedReads(SourceBase):
             edges_read,
             mentions_read,
         )
-        doc = head[0]
-        ids = sorted({str(e.get("other_id")) for e in linked if e.get("other_id")})[:120]
-        kinds = {str(e.get("other_type") or "") for e in linked}
-        rows = await self._resolve_ids(
-            ids, kinds, tag="doc_resolve", cols="id, source_id, url, title"
+        far = {
+            str(e["other_id"]): str(e.get("other_type") or "") for e in linked if e.get("other_id")
+        }
+        resolved = await self._resolve_far(
+            dict(sorted(far.items())[:120]), tag="doc_resolve", cols="id, source_id, url, title"
         )
-        resolved = {str(r["id"]): r for r in rows}
-        links = []
+        # one link held under two forms of an end (the head's two ids, or a moved item's
+        # earlier and current ones) is answered once
+        found: dict[tuple[str, str, str], dict[str, str]] = {}
         for e in linked:
             other = resolved.get(str(e.get("other_id")))
             if not other:
                 continue
-            links.append(
-                {
-                    "rel_type": str(e.get("relation") or ""),
-                    "direction": str(e.get("direction") or ""),
-                    "kind": str(other.get("kind") or e.get("other_type") or ""),
-                    "source_id": str(other.get("source_id") or ""),
-                    "title": str(other.get("title") or "")[:140],
-                    "url": str(other.get("url") or ""),
-                }
-            )
-        links.sort(key=lambda x: (x["rel_type"], x["kind"], x["source_id"]))
+            link = {
+                "rel_type": str(e.get("relation") or ""),
+                "direction": str(e.get("direction") or ""),
+                "kind": str(other.get("kind") or e.get("other_type") or ""),
+                "source_id": str(other.get("source_id") or ""),
+                "title": str(other.get("title") or "")[:140],
+                "url": str(other.get("url") or ""),
+            }
+            found.setdefault((link["rel_type"], link["direction"], link["source_id"]), link)
+        links = sorted(found.values(), key=lambda x: (x["rel_type"], x["kind"], x["source_id"]))
         out: dict[str, Any] = {
             "doc": {
                 "source_id": str(doc.get("source_id") or ""),

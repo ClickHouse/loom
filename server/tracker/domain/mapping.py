@@ -19,9 +19,9 @@ backquoted and literals quoted. Reads still run with the tracker's read-only
 credential.
 
 What loom decides, not the mapping: an item's `id` is always
-`uuid5(NAMESPACE_DNS, "<kind>:<source_id>")` — loom derives it locally to walk
-`edges` — so it is rendered from the mapped `source_id`, and an edge's
-`from_id` / `to_id` from its ends' mapped references.
+`uuid5(NAMESPACE_DNS, "<kind>:<source_id>")`, the form an edge row names its
+ends by, since a far end resolves by row id; so it is rendered from the mapped
+`source_id`, and an edge's `from_id` / `to_id` from its ends' mapped references.
 """
 
 from __future__ import annotations
@@ -253,6 +253,23 @@ def parse(raw: Any) -> SourceMapping | None:
             source=str(spec["source"]), columns=dict(cols), final=bool(spec.get("final"))
         )
     return SourceMapping(tables=tables, version=version)
+
+
+def deferred(mapping: SourceMapping) -> list[str]:
+    """The tables and columns of `mapping` a submitted one may not name
+    (`columns.MAPPING_DEFERRED_TABLES` and `MAPPING_DEFERRED_COLUMNS`), as
+    `table` or `table.column`."""
+    from server.tracker.domain.columns import MAPPING_DEFERRED_COLUMNS, MAPPING_DEFERRED_TABLES
+
+    return sorted(
+        [t for t in mapping.tables if t in MAPPING_DEFERRED_TABLES]
+        + [
+            f"{t}.{c}"
+            for t, tmap in mapping.tables.items()
+            for c in tmap.columns
+            if c in MAPPING_DEFERRED_COLUMNS
+        ]
+    )
 
 
 def final_for_engine(engine: str) -> bool:

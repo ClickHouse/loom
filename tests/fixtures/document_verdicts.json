@@ -636,6 +636,7 @@
             "documents": 2,
             "reason": "legal_hold_released",
             "pass_id": "p_3a8b52e61d04",
+            "mechanism": "retention",
             "address_sha256s": [
               "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
               "c8945dda0f831d06b9f38fea1f24a0f922d9173c922ecb0f2f44693288fc8993"
@@ -1203,6 +1204,7 @@
           "documents": 2,
           "reason": "legal_hold_released",
           "pass_id": "p_3a8b52e61d04",
+          "mechanism": "retention",
           "address_sha256s": [
             "088de0da1f3175c51d5aa980e0331bab4eb9acf9aa101d9533c1ee56cd004e7d",
             "c8945dda0f831d06b9f38fea1f24a0f922d9173c922ecb0f2f44693288fc8993"

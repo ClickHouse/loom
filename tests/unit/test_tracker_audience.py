@@ -217,7 +217,8 @@ async def test_an_admin_view_leaves_no_failed_read_noted(_cfg, monkeypatch) -> N
 
     monkeypatch.setattr(h, "_admits", _unreadable)
     fail_closed.reset()
-    assert await h._administered(ORG, [PRIVATE]) == set()
+    entry = qs.NamespaceEntry(namespace=PRIVATE, source=SOURCE, repos=(), restricted=True)
+    assert await h._administered(ORG, [entry]) == set()
     assert not fail_closed.unreadable()
 
 

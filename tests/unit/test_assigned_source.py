@@ -56,6 +56,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     worker_copied,
 )
+from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.sources import MAX_DOCUMENTS_MIGRATION, KnowledgeSource
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
@@ -74,6 +75,7 @@ HOST = "sa:host-control"
 SERVICE = "sa:docs-sync"
 SHARED = "team-docs"
 DIGEST = "ab" * 32
+REMOVED_BY = Decided("source_removed")
 _MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 
@@ -945,11 +947,14 @@ def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) 
     # The row names who asked: the caller here, the sync worker in a pass.
     [row] = registry.audited
     assert row["event"] == "knowledge.delete" and row["actor"].endswith(f":{HOST}")
+    assert row["subject"].pop("pass_id").startswith("p_")
     assert row["subject"] == {
         "source_id": source_id,
         "source_name": "notes",
         "documents": 2,
         "reason": "removed",
+        "mechanism": "source_removed",
+        "profile_digest": DIGEST,
         "address_sha256s": [address_sha256(uri) for uri in page],
     }
 
@@ -1096,7 +1101,7 @@ def test_a_source_added_again_under_a_name_owns_no_old_copy(registry: _Registry)
     registry.put(first, "page-3")
     assert asyncio.run(registry.count_documents(ORG, HOME, "source:notes")) == 2
     late = retirement_queue.Retirement(ORG, HOME, "notes", first, "mcp", HOME)
-    assert asyncio.run(cleanup.retire_copies(late, lambda: False)) is True
+    assert asyncio.run(cleanup.retire_copies(late, lambda: False, REMOVED_BY)) is True
     # Retiring the first source took its own copy and left the second's.
     assert registry.pages[-1] == [assigned_uri(first, "page-3")]
     assert list(registry.documents) == [assigned_uri(second, "page-1")]
@@ -1177,5 +1182,5 @@ def test_a_members_own_document_at_a_look_alike_address_is_not_retired(
     monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", bulk_delete)
     monkeypatch.setattr(cleanup.audit, "emit", audit_emit)
     entry = retirement_queue.Retirement(ORG, HOME, "notes", mine, "mcp", HOME)
-    assert asyncio.run(cleanup.retire_copies(entry, lambda: False)) is True
+    assert asyncio.run(cleanup.retire_copies(entry, lambda: False, REMOVED_BY)) is True
     assert pages == [copies]

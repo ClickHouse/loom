@@ -3332,11 +3332,42 @@ documents are to be tagged `author:<name>`: `true` every document item type, `fa
 none, unset the kind's default (`kinds.author_types`). Loom stores and answers the
 choice, and no sync writes an `author:` tag.
 
+**Drive spreadsheets, text files and comments.** A `gdrive` source's `include` and a
+filter's `kinds` also take `sheets`, `xlsx`, `md`, `txt`, `csv` and `html`
+(`GDRIVE_MIME_TYPES`; none of them is in the default `include`). A native spreadsheet has
+no Markdown export, so `source_sync` asks the store for its `.xlsx` export
+(`gdrive.export_xlsx`) under a cap of 10 MiB (`gdrive.SHEETS_EXPORT_MAX_BYTES`, or the
+sync's own file bound when lower) and sends the bytes to the extractor as a workbook. The
+extractor makes each worksheet a level-1 heading in tab order, so each tab is a section
+and the chunker keeps tabs apart. The export is not kept as the original: the store can
+make it again. An export the store refuses as too large (`exportSizeLimitExceeded`, a
+document's Markdown export included) or one past the cap is given up on at once as
+`too_large`, the reason a file over the sync's file bound already had, and the sync state
+counts the files given up for size (`sync.too_large`). An uploaded `.xlsx`, Markdown
+(typed `text/markdown` only), text, CSV or HTML file is downloaded and extracted as a PDF
+is, its bytes kept as the original. The export is sent to the extractor with the `.xlsx`
+media type, so a spreadsheet and an uploaded workbook take the same extractor route.
+
+The `gdrive` option `include_comments` (default off) ends each copy with a `# Comments`
+section (`convert.comments_section`), a sibling of the file's own top-level sections. The
+comments are read with the file (`gdrive.comments`, the fields `gdrive.COMMENT_FIELDS`
+name: author display names, times, text, replies; never an email address), deleted ones
+left out, oldest first, at most 500 (`gdrive.COMMENTS_MAX`): the read stops paging once it
+holds that many, and the section then ends with a line saying more are not shown. The
+write happens only when the file's revision changes, and a new comment does not change the
+revision, so a copy takes a change of comments or of the option at the file's next write.
+A comments read the store refuses or fails is not the file's failure: the file is written
+without the section and counted in `sync.comments_unread`, and a rate limit on it stops
+the turn as any rate limit does. A Meet export (`meeting_transcript`) reads no comments.
+
 **The fleet gate.** `source_gates.gate_of` names the highest migration the shapes a
-call would write need: the Slack kind, items the id-list config cannot hold, and each
-sent option (`KIND_OPTIONS_MIGRATION`, and the option's own `OptionSpec.gate`).
+call would write need: the Slack kind, items the id-list config cannot hold, a Drive
+file kind an older build cannot list (`GDRIVE_FORMATS`, named in the config's `include`
+or a filter's `kinds`, `GDRIVE_FORMATS_MIGRATION`), and each sent option
+(`KIND_OPTIONS_MIGRATION`, and the option's own `OptionSpec.gate`).
 `source_gates.require_fleet` answers 503 `rollout_incomplete` until every live process
-runs it ([rolling upgrades](rolling-upgrades.md), rule 518).
+runs it ([rolling upgrades](rolling-upgrades.md), rules 518 and 526). The shared, crawl
+and connected `add` and `update` paths all ask it before they write.
 
 ## Project-tracker issues
 
@@ -3673,6 +3704,12 @@ statements and census keys against these, and its tests pin each one:
   clock keeps running. The status `credential_revoked` needs no gate: an older build
   counts it as failing, shows its default badge, and counts the turn as failed rather
   than refused.
+- **New Drive file kinds and comments wait for N everywhere.** An `add` or `update` that
+  names `sheets`, `xlsx`, `md`, `txt`, `csv` or `html`, or sends `include_comments`,
+  answers 503 `OVERLOADED` until every live process runs `291_gdrive_formats_gate.sql`
+  (`GDRIVE_FORMATS_MIGRATION`, rule 526 of [rolling upgrades](rolling-upgrades.md)): an
+  older build's listing fails on a kind it cannot map, and its writes leave the comments
+  out at a revision the newer build then skips.
 - **The new modes wait for N everywhere.** `add` and `update` answer 503 `OVERLOADED`
   (`retry_after_s`) for a source stored with `kind` empty while any live process of any
   deployment on the ClickHouse service reports a schema version below the migration that

@@ -8726,7 +8726,7 @@
           "maximum": 100000,
           "minimum": 100,
           "type": "integer",
-          "description": "Rows of each feature table a contract check samples to tell real data from empty or all-zero values; the first rows read, in no order, within half the check's budget."
+          "description": "Rows of a table a source check samples, the first read in no order: each feature table, to tell real data from empty or all-zero values within half the contract check's budget, and `edges`, where tracker.source.check counts the edges whose end matches no item row."
         },
         "tracker_freshness_budget_s": {
           "default": 2.0,
