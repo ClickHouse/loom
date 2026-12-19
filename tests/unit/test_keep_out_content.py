@@ -206,7 +206,7 @@ def sync(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
     async def upsert(request: Any, **_: Any) -> None:
         calls["upserts"].append(request.content)
 
-    async def retire(src: Any, uri: str) -> bool:
+    async def retire(src: Any, uri: str, *, decided: Any) -> bool:
         calls["retired"].append(uri)
         return True
 

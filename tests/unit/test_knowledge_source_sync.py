@@ -39,6 +39,7 @@ from server.knowledge.app import (
     source_gdrive_items,
     source_sync,
     source_sync_slack,
+    suppression,
     writes,
 )
 from server.knowledge.app import sources as source_ops
@@ -4788,6 +4789,7 @@ def test_write_document_decides_what_its_fetch_reads_and_records_the_rule_fields
         {},
         rules=rules_domain.RuleSet(tuple(rules), kind="notion"),
         rules_version=1,
+        suppressor=suppression.Suppressor.of(src.org, ()),
     )
 
     def f(n: int) -> dict[str, str]:
@@ -4916,6 +4918,7 @@ def test_a_later_turn_s_write_at_a_noted_address_takes_the_note_away(
             rules=rules_domain.RuleSet((rule,), kind="notion"),
             rules_version=1,
             stale_before=stale_before,
+            suppressor=suppression.Suppressor.of(src.org, ()),
         )
 
     def write(gate: source_gate.Gate, text: str, revision: str) -> bool:

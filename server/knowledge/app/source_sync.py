@@ -2666,7 +2666,7 @@ async def write_document(
     if await suppress.kept_out_by(uri, title, content):
         # Retired as an upstream deletion retires one, so no earlier version reads as
         # current; a legal hold keeps it.
-        await retire(src, uri)
+        await retire(src, uri, decided=document_removals.decided_for(src, "erasure"))
         return False
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
     request = KnowledgeUpsertInput(

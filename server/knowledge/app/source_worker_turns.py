@@ -1000,8 +1000,9 @@ async def _kept_out(turn: Turn, uri: str, title: str, text: str) -> bool:
     item = _retirement(src, retirement_queue.KEPT_OUT)
     if held := await source_retirements.copies_at(item, [uri]):
         await _still_current(turn)
+        decided = source_retirements.decided_of(item, src)
         await source_retirements.retire_listed(
-            item, held, records=source_retirements.Deferrals.of(item)
+            item, held, decided=decided, records=source_retirements.Deferrals.of(item, decided)
         )
     return True
 
