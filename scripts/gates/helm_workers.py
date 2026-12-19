@@ -321,6 +321,41 @@ def check_groups() -> None:
     refused("existingClaim", *CLOUD, *sets("workers.claim.existingClaim=c"), *groups({"name": "a"}))
 
 
+def check_group_env_cannot_override_what_the_chart_counts_or_set() -> None:
+    """A group's env cannot override a connection size the budget counts (beside
+    postgres.host), cannot hold `LOOM_CODE_REPOS_JSON` beside `repos`, replaces rather than
+    repeats the defaults of the same name, and the names the objects render under cannot
+    collide with the workers' or another group's."""
+    budget = sets("postgres.host=pg.example", "postgres.connectionBudget=195", "webWorkers=2")
+    for name in ("LOOM_PG_POOL_MAX_SIZE", "LOOM_PG_DEDICATED_MAX_SESSIONS", "LOOM_PG_DSN"):
+        refused(
+            "through postgres.* and workers.pg*",
+            *CLOUD,
+            *budget,
+            *groups({"name": "heavy", "env": {name: "64"}}),
+        )
+    entry = {"org": "o", "namespace": "code-a", "repo": "o/a"}
+    refused(
+        "sets repos and env.LOOM_CODE_REPOS_JSON",
+        *CLOUD,
+        *groups({"name": "heavy", "repos": [entry], "env": {"LOOM_CODE_REPOS_JSON": "[]"}}),
+    )
+    own = {"LOOM_CODE_SHARD_FORMING_S": "60", "LOOM_CODE_SCIP_CLANG_JOBS": "9"}
+    found = objects(
+        render(*CLOUD, *sets("postgres.host=pg.example"), *groups({"name": "a", "env": own}))
+    )
+    pod = loom_container(found["StatefulSet/loom-workers-a"]["spec"]["template"])
+    seen = [(e["name"], e.get("value")) for e in pod["env"]]
+    for name, value in own.items():
+        assert [v for n, v in seen if n == name] == [value], (name, seen)
+    refused(
+        "renders the name",
+        *CLOUD,
+        *sets(f"fullnameOverride={'z' * 36}-workers"),
+        *groups({"name": "workers", "replicaCount": 2}),
+    )
+
+
 def selects(selector: dict[str, Any], labels: dict[str, str]) -> bool:
     """Whether a label selector (matchLabels and matchExpressions) selects `labels`."""
     if any(labels.get(k) != v for k, v in selector.get("matchLabels", {}).items()):
@@ -459,6 +494,7 @@ def main() -> None:
     check_single_pod_forms_no_cell()
     check_groups()
     check_group_repos_are_stamped()
+    check_group_env_cannot_override_what_the_chart_counts_or_set()
     check_default_alias_is_exact()
     check_main_workers_budget_ignores_group_pods()
     print("workers: a StatefulSet with a claim per pod; web cache unchanged; refusals hold")

@@ -425,6 +425,9 @@ owns. Each group is a StatefulSet of its own beside the workers one. */}}
 {{- $w := .Values.workers | default dict -}}
 {{- $out := list -}}
 {{- $seen := dict -}}
+{{- /* The names the objects render under, as the truncation leaves them: the main workers'
+StatefulSet, Service and budget, then each group's; two of them equal is one object twice. */ -}}
+{{- $finals := dict (include "loom.suffixed" (dict "root" $ "suffix" "workers" "max" 52)) "workers" (printf "%s-workers" (include "loom.fullname" $)) "the workers budget" -}}
 {{- if and $w.groups (not $w.enabled) }}{{ fail "workers.groups needs workers.enabled: true" }}{{ end -}}
 {{- if and $w.groups (($w.claim | default dict).existingClaim) }}{{ fail "workers.groups cannot be used with workers.claim.existingClaim: one claim mounts on one pod" }}{{ end -}}
 {{- range $i, $g := ($w.groups | default list) -}}
@@ -433,6 +436,9 @@ owns. Each group is a StatefulSet of its own beside the workers one. */}}
 {{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$" $name) }}{{ fail (printf "%s.name %q must be 1 to 20 lower-case letters, digits and '-', beginning and ending with a letter or digit" $at $name) }}{{ end -}}
 {{- if hasKey $seen $name }}{{ fail (printf "%s.name %q is used twice" $at $name) }}{{ end -}}
 {{- $_ := set $seen $name true -}}
+{{- $final := include "loom.suffixed" (dict "root" $ "suffix" (printf "workers-%s" $name) "max" 52) -}}
+{{- if hasKey $finals $final }}{{ fail (printf "%s.name %q renders the name %s, which %s has too: rename the group or shorten fullnameOverride" $at $name $final (get $finals $final)) }}{{ end -}}
+{{- $_ := set $finals $final (printf "workers.groups[%d]" $i) -}}
 {{- $served := list -}}
 {{- range ($g.groups | default (list $name)) }}{{ $served = append $served (toString .) }}{{ end -}}
 {{- range $served }}
@@ -442,7 +448,11 @@ owns. Each group is a StatefulSet of its own beside the workers one. */}}
 {{- if lt $replicas 1 }}{{ fail (printf "%s.replicaCount must be at least 1: remove the group to stop it" $at) }}{{ end -}}
 {{- $guarded := include "loom.guardedNames" $ | fromJsonArray -}}
 {{- $own := list "LOOM_SERVES_TRAFFIC" "LOOM_WORKERS_PROCESS" "LOOM_BACKGROUND_WORKERS" "LOOM_WEB_WORKERS" "LOOM_CODE_SHARD_GROUPS" -}}
+{{- $pgOwn := list -}}
+{{- if dig "host" "" ($.Values.postgres | default dict) }}{{ $pgOwn = concat (list "LOOM_STORAGE_AUTHORITY" "LOOM_PG_DSN" "LOOM_PG_DURABILITY" "PGPASSWORD") (include "loom.pgSizeNames" $ | fromJsonArray) }}{{ end -}}
+{{- if and $g.repos (hasKey ($g.env | default dict) "LOOM_CODE_REPOS_JSON") }}{{ fail (printf "%s sets repos and env.LOOM_CODE_REPOS_JSON: the env value would replace the repos list; use one" $at) }}{{ end -}}
 {{- range $k, $_ := ($g.env | default dict) }}
+{{- if has $k $pgOwn }}{{ fail (printf "set %s through postgres.* and workers.pg*, not %s.env, beside postgres.host: the connection budget counts those" $k $at) }}{{ end }}
 {{- if or (has $k $guarded) (has $k $own) }}{{ fail (printf "%s.env.%s is set by the chart: use its own value (groups, repos, image) or the chart's setting" $at $k) }}{{ end }}
 {{- end }}
 {{- $repos := list -}}
@@ -1183,7 +1193,7 @@ the shard groups it serves, its repository list and its env. */}}
     {{- $_ := include "loom.settingsFileMap" (list $ $settingsFile) }}
     {{- $own := or (hasKey $.Values.env $formingName) (hasKey $.Values.secrets.extra $formingName) (hasKey $settingsFile "code_shard_forming_s") }}
     {{- range $.Values.extraEnv }}{{ if eq .name $formingName }}{{ $own = true }}{{ end }}{{ end }}
-    {{- if not $own }}
+    {{- if and (not $own) (not (hasKey $over $formingName)) }}
     - name: {{ $formingName }}
       value: "0"
     {{- end }}
@@ -1212,7 +1222,7 @@ the shard groups it serves, its repository list and its env. */}}
     - name: LOOM_CODE_HISTORY_CLONE_ON_READ
       value: "false"
     {{- end }}
-    {{- if not (hasKey $.Values.env "LOOM_CODE_SCIP_CLANG_JOBS") }}
+    {{- if not (or (hasKey $.Values.env "LOOM_CODE_SCIP_CLANG_JOBS") (hasKey $over "LOOM_CODE_SCIP_CLANG_JOBS")) }}
     # A web pod that leads the workers runs one scip-clang job inside its limits.
     - name: LOOM_CODE_SCIP_CLANG_JOBS
       value: {{ ternary $.Values.workers.scipClangJobs 1 (not $serves) | quote }}
