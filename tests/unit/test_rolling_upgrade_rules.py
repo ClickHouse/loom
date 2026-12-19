@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "docs/architecture/rolling-upgrades.md"
 HEADING = "## The rules"
 
-# The line that starts a rule: a number at the start of a line.
+# The line that starts a rule: its number and a full stop at the start of a line.
 _RULE = re.compile(r"^(\d+)\. .*$", re.MULTILINE)
 # Where a rule's text stops: the next rule or the next section.
 _NEXT = re.compile(r"^(?:\d+\. |## )", re.MULTILINE)
@@ -91,8 +91,9 @@ _CUT = "2. **A second rule** (no migration): the gate does\n"
         (list_faults, _page(_FIRST, _SECOND, after="3. A third rule with no bold title holds.\n")),
         (list_faults, _page(_FIRST, _SECOND, _SECOND)),
         (ending_faults, _page(_FIRST, _CUT, after="It checks each rule.\n")),
+        (ending_faults, _page(_FIRST, _CUT, "3. A third rule with no bold title holds.\n")),
     ],
-    ids=["misplaced", "misplaced-untitled", "repeated", "cut"],
+    ids=["misplaced", "misplaced-untitled", "repeated", "cut", "cut-before-untitled"],
 )
 def test_the_checks_name_a_misplaced_rule_a_repeated_number_and_a_cut_sentence(
     check: Callable[[Path], list[str]], page: str, tmp_path: Path
