@@ -6641,7 +6641,10 @@ in ClickHouse as before.
      `table_copied:namespace_types`, which copies the namespaces' memory types but those of
      orgs deleting or deleted and keeps the ClickHouse table, `table_copied:org_retention`,
      which copies each org's default retention but those of orgs deleting or deleted and
-     keeps the ClickHouse table, `heads_copied:knowledge_sources`,
+     keeps the ClickHouse table, `table_copied:sql_access`, which copies the SQL surface's
+     grants but those of orgs deleting or deleted, once the boot or `loom migrate` has
+     pointed the surface's views at Postgres, and keeps the ClickHouse table,
+     `heads_copied:knowledge_sources`,
      `heads_copied:knowledge_source_push` and `heads_copied:knowledge_mirrors`, the
      document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
@@ -11234,7 +11237,33 @@ in ClickHouse as before.
      `tests/unit/test_namespace_validate.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-541. **An org other than a token's own decides the token's names by the person's
+541. **Source catalogue rows and the source-contract incident**
+     (`loom.knowledge_source_stats`, migration `301_knowledge_source_stats.sql`; the op
+     `knowledge.catalog`; the `ops.incidents` kind `source_contract`): N writes a
+     source's item, count and clocks rows from the governance pass and at the end of a
+     mirrored source's sync turn, and writes nothing until every live replica runs
+     migration 301 (`machines.fleet_state(client, STATS_MIGRATION)`,
+     `catalog_stats.require_stats_fleet`): N-1's namespace erasure has no statement for
+     the table, so a row written beside it could outlive the namespace's erasure.
+     Heartbeats that cannot be read write nothing too, and the pass notes them as a
+     failed read rather than a fleet still behind. Reads
+     need only N's schema, so before the mark `knowledge.catalog` finds no rows and its
+     cards carry no items, counts or clocks until the first refresh. A clocks body N
+     cannot read stands for no generation, and the next refresh writes both again. N-1
+     never reads or writes the table and answers `knowledge.catalog` as an unknown op. N
+     lists an active source whose clocks row says it raises a deletion incident by then
+     as an `ops.incidents` entry of kind `source_contract`; N-1 lists none, so the entry
+     comes and goes as polls reach either build. The Python, TypeScript, Go and Ruby
+     clients read the kind as a plain value, and the dashboard has no incidents view. A
+     Rust crate whose `OpsIncidentKind` has no `Unknown` variant returns
+     `Error::Protocol` for an answer that lists the kind, so upgrade Rust clients
+     together with the server; N's crate reads a kind it does not know as `Unknown`. A
+     rollback leaves rows nothing reads, which the table's 7-day TTL removes; erasing a
+     namespace on N-1 leaves its rows until then. `tests/unit/test_catalog_stats.py` and
+     `tests/unit/test_catalog_refresh_phase.py` check the gate; the mixed-version gate
+     does not check this rule.
+
+542. **An org other than a token's own decides the token's names by the person's
      account** (`scim.refuses_auth`, on a cell that requires SCIM provisioning; no
      migration, no stored form): on N an org other than a token's own decides a name of
      the token (its subject, creator, parents and bearer, where one is neither an

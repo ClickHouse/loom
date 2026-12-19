@@ -1159,3 +1159,16 @@ def test_a_host_called_with_no_key_is_a_runtime_problem(monkeypatch: pytest.Monk
     (unnamed,) = _endpoint_problems(s, model_endpoints_seen=other)
     assert unnamed.message.startswith("A model endpoint was called with no key")
     assert len(_endpoint_problems(s, model_endpoints_seen=other, endpoint_names="hosts")) == 2
+
+
+def test_a_closed_sql_surface_is_a_warning_that_names_its_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _settings(monkeypatch)
+    for closed in (None, ""):
+        problems = collect_problems(s, HealthState(env={}, sql_surface_closed=closed))
+        assert "sql_surface_unprovisioned" not in _codes(problems)
+    state = HealthState(env={}, sql_surface_closed="the role holds CREATEROLE")
+    problem = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
+    assert problem.severity == "warn" and problem.message.endswith("the role holds CREATEROLE")
+    assert "`loom migrate`" in problem.fix

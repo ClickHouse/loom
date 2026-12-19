@@ -416,11 +416,14 @@ async def require_session_protection(ch: Any) -> None:
 
 
 async def refresh_instance_state(ch: Any) -> None:
-    """Reassert privacy state on the existing beat before reading the workers lease."""
+    """Reassert privacy state on the existing beat before reading the workers lease, then,
+    under the Postgres authority, re-read whether the SQL surface's views read Postgres."""
+    from server.insights.app import sql_surface_pg
     from server.workers import leader
 
     await require_session_protection(ch)
     await leader.read_holder(ch)
+    await sql_surface_pg.refresh(ch)
 
 
 async def start_postgres(ch: Any) -> None:
@@ -473,6 +476,19 @@ async def require_storage_authority(ch: Any) -> None:
         # reported before LOOM_CELL is set too, since prepare reads it from then.
         cell.set_deployment_id(await pg_profile.deployment_id())
         await unconfirmed.require_listing(ch)
+
+
+async def point_sql_surface(ch: Any) -> None:
+    """Under the Postgres authority, the SQL surface's source views read Postgres before
+    this process serves and before the grants' one-time copy, which refuses until they do
+    (`sql_surface_pg.point`). Under ClickHouse-only, nothing."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return
+    from server.insights.app import sql_surface_pg
+
+    await sql_surface_pg.point(ch, rotate=False)
 
 
 async def carry_clickhouse_only_rows(ch: Any) -> None:
@@ -870,6 +886,20 @@ def _copy_org_retention(ch: Any, unfinished: Unfinished) -> Step:
     )
 
 
+# The SQL surface's grants into their Postgres table (`server.insights.store.sql_access`);
+# the ClickHouse table stays as it was. Refused while the scope view still reads that table.
+COPY_SQL_ACCESS = "table_copied:sql_access"
+
+
+def _copy_sql_access(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: no erasure saga reaches the table, which holds no memory content
+    (`mode_steps.org_copy_step` says which orgs it skips)."""
+    from server.erasure.store import org_deletions
+    from server.insights.store import sql_access
+
+    return sql_access.copy_step(ch, org_deletions.retired_orgs)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -945,6 +975,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     COPY_MODEL_CALLS: _copy_model_calls,
     COPY_TYPES: _copy_types,
     COPY_ORG_RETENTION: _copy_org_retention,
+    COPY_SQL_ACCESS: _copy_sql_access,
     # Each source name's, push setup's, mirror's and exclusion list's newest row and each
     # pending retirement; the ClickHouse rows stay.
     "heads_copied:knowledge_sources": _knowledge_sources,
