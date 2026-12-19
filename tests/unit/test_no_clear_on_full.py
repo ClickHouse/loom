@@ -330,13 +330,17 @@ def clear_on_full(rel: str, tree: ast.Module) -> set[str]:
     return found
 
 
+def _callee(func: ast.expr) -> str:
+    """The function name a call uses: `f` in `f(...)` and in `obj.f(...)`."""
+    return func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+
+
 def _empty_map(value: ast.expr | None) -> bool:
     if isinstance(value, ast.Dict):
         return not value.keys
     if not isinstance(value, ast.Call):
         return False
-    func = value.func
-    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+    name = _callee(value.func)
     if name == "defaultdict":
         return True
     return name in ("dict", "set", "OrderedDict") and not value.args and not value.keywords
@@ -368,7 +372,7 @@ def _uses(nodes: Iterable[ast.AST], writers: dict[str, set[_Param]]) -> tuple[se
         if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
             if func.attr in ("add", "setdefault", "update"):
                 written.add(func.value.id)
-        callee = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+        callee = _callee(func)
         bounded: set[str] = set()
         unbounded: set[str] = set()
         for at, param, measures in writers.get(callee, ()):
@@ -401,15 +405,16 @@ def _functions(tree: ast.Module) -> list[tuple[_Function, bool]]:
     return out
 
 
-def _handed_callees(nodes: list[ast.AST], maps: set[str]) -> set[str]:
-    """The names of the callees that calls among `nodes` pass one of `maps` to."""
+def _handed_callees(nodes: Iterable[ast.AST], maps: set[str]) -> set[str]:
+    """The names of the functions that `nodes` call with one of `maps` as an argument. It
+    must look at every argument `_uses` can match to a parameter, or a write through that
+    argument goes uncounted."""
     names = set()
     for sub in nodes:
         if isinstance(sub, ast.Call):
             args = sub.args + [k.value for k in sub.keywords]
             if any(isinstance(arg, ast.Name) and arg.id in maps for arg in args):
-                func = sub.func
-                names.add(func.id if isinstance(func, ast.Name) else getattr(func, "attr", ""))
+                names.add(_callee(sub.func))
     return names
 
 
@@ -461,9 +466,9 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
             maps.add(target.id)
     if not maps:
         return set()
-    # Only a callee handed a map can write or measure one, so only functions so named are
-    # read. The module's own functions too: a planted source is not one of TREES. A
-    # same-named function elsewhere may not be the callee, so only the module's own ones can
+    # Only a callee handed a map can write or measure it, so only functions so named are
+    # read, the module's own as well (a planted source is not in TREES).
+    # A same-named function elsewhere may not be the callee, so only the module's own ones
     # measure.
     nodes = list(ast.walk(tree))
     handed = _handed_callees(nodes, maps)
@@ -663,7 +668,9 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
         "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef f(m):\n    _planted_put(m, _X)\n",
         "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
         "def f(k):\n    _planted_put(_X, k)\n",
-        # A helper that only hands the map on writes nothing directly.
+        # A helper that only hands the map on is not followed, and this case keeps it so:
+        # callees match by name, so following such helpers would keep growing through every
+        # name two functions share.
         "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef _planted_pass(m, k):\n"
         "    _planted_put(m, k)\ndef f(k):\n    _planted_pass(_X, k)\n",
     ],
