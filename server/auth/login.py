@@ -180,12 +180,9 @@ async def _release_quietly(admitted: attempts.Admission) -> None:
 
 async def _head_credentials(ident: str, org: str) -> list[dict[str, Any]]:
     """`_check_credentials`' rows from the Postgres head: the active password accounts of
-    `org` whose email is `ident`, else the one it names, but an unclaimed agent's. The
-    email is matched exactly, beside its folded form, which the org's index holds."""
+    `org` whose email is `ident`, else the one it names, but an unclaimed agent's."""
     columns = ("namespace", "owner_email", "org", "password_hash", "contact_email", "tags")
-    folded = pg_registry.folded
-    by_email = f"{folded('contact_email')} = {folded('$2::text')} AND contact_email = $2"
-    for match in (by_email, "namespace = $2"):
+    for match in (pg_registry.exactly("contact_email", "$2"), "namespace = $2"):
         rows = await pg_registry.select(
             columns, f"org = $1 AND {match} AND active AND password_hash <> ''", org, ident
         )
@@ -442,16 +439,13 @@ async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str]
 
 async def _refreshed_account(org: str, subject: str) -> dict[str, Any] | None:
     """`refreshed_roles`' read on the registry's and the links' heads: how many active
-    accounts of `org` `subject` owns, and the verified email of one, on the folded handle
-    with the exact match kept."""
+    accounts of `org` `subject` owns, and the verified email of one."""
     from server.core import pg_grants
 
-    folded = pg_registry.folded
     rows = await pg.fetch_rows(
         "SELECT count(*) AS accounts, min(n.contact_email) FILTER (WHERE n.contact_email <> ''"
         f" AND {pg_grants.VERIFIED_EMAIL}) AS verified_email FROM loom.namespaces AS n"
-        f" WHERE n.org = $1 AND {folded('n.owner_email')} = {folded('$2::text')}"
-        " AND n.owner_email = $2 AND n.active",
+        f" WHERE n.org = $1 AND {pg_registry.exactly('n.owner_email', '$2')} AND n.active",
         org,
         subject,
     )

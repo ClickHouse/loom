@@ -3,14 +3,15 @@ Postgres (LOOM_PG_DSN), each test in a database of its own: with 10,000 and 100,
 accounts in one org, every statement that password and identity provider sign-in, a
 refresh, the alias and grant-map reads, the restricted-grant widening, JIT's account lookup
 and SCIM's owner checks send for one person reads that person's rows on the index named
-for it (schemas/pg_migrations/117_namespaces_person_indexes.sql) and touches at most 20
-shared buffers, under a custom plan and a generic one; and the exact matches kept beside the
-folded ones still miss an address written in another case. ClickHouse-only reads its own
-tables and sends none of these statements."""
+for it (schemas/pg_migrations/118_namespaces_person_indexes.sql) and touches at most 20
+shared buffers, under the custom plan and the generic one a cached statement may move to;
+the reads that keep an exact match beside the folded one read one org's account of a
+person who holds accounts in 2,000 other orgs too; and those exact matches still miss an
+address written in another case. ClickHouse-only reads its own tables and sends none of
+these statements."""
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -21,10 +22,11 @@ from server.auth import aliases, jit, login, pg_sso_links, scim_people, sso_link
 from server.core import grant_cache, mode_steps, pg
 from server.settings import settings
 from tests.integration._pg_database import own_database
+from tests.integration._pg_plans import Statement, plan_nodes, record_statements
 
 pytestmark = pytest.mark.asyncio
 
-ORG = "oidc_jit_org"
+ORG = "people"
 # The most shared buffers one person's statement may touch, whatever the org's size: an
 # index probe and its few rows, where reading the org costs one buffer per ~20 accounts.
 BUFFERS = 20
@@ -56,12 +58,16 @@ _SEED = (
        SELECT $1, 'user' || i, 'user' || i || '@example.com', true, now()
        FROM generate_series(5, $2::int - 1, 20) AS i""",
 )
+# An account of the person $1 in each of 2,000 other orgs, owned and named by their email:
+# an exact match with no folded one beside it reads them all, or the whole org.
+_ELSEWHERE = """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
+    SELECT 'org' || i, 'user', $1, $1 FROM generate_series(1, 2000) AS i"""
 
 
 @pytest.fixture
 async def admin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     """The server's pool on a migrated database of the test's own, the single sign-on
-    links' copy taken as passed, and a connection to it."""
+    links' copy taken as passed, and a connection to it with the server's JSON codecs."""
     import asyncpg
 
     monkeypatch.setattr(mode_steps, "_passed", {pg_sso_links.STEP})
@@ -72,6 +78,7 @@ async def admin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         monkeypatch.setattr(pg, "_expected", None)
         conn = await asyncpg.connect(dsn)
         try:
+            await pg.init_connection(conn)
             yield conn
         finally:
             await conn.close()
@@ -90,7 +97,10 @@ def _decision(person: str) -> scim_people._Decision:
     return scim_people._Decision(ORG, person, person, deadline=math.inf)
 
 
-def _reads(person: str) -> dict[str, tuple[Callable[[], Awaitable[Any]], set[str]]]:
+Read = tuple[Callable[[], Awaitable[Any]], set[str]]
+
+
+def _reads(person: str) -> dict[str, Read]:
     """Each per-person read, with the indexes its statements read by."""
     owner, contact = "namespaces_owner_folded", "namespaces_contact_folded"
     grants = "namespace_grants_by_subject"
@@ -116,51 +126,48 @@ def _reads(person: str) -> dict[str, tuple[Callable[[], Awaitable[Any]], set[str
     }
 
 
-async def _statements(call: Callable[[], Awaitable[Any]]) -> list[tuple[str, tuple[Any, ...]]]:
-    """The statements on the registry or the grants that `call` sends, with their
-    arguments, run as they are."""
-    sent: list[tuple[str, tuple[Any, ...]]] = []
-    real = pg.fetch
-
-    async def recording(sql: str, *args: Any) -> list[Any]:
-        sent.append((sql, args))
-        return await real(sql, *args)
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(pg, "fetch", recording)
+async def _assert_indexed(admin: Any, sent: list[Statement], reads: dict[str, Read]) -> None:
+    """Each read's statements on the registry or the grants, prepared again under the
+    custom plan and the generic one: neither table read in full, at most BUFFERS shared
+    buffers each, and the read's indexes used."""
+    for read, (call, wanted) in reads.items():
+        sent.clear()
         await call()
-    return [
-        (sql, args)
-        for sql, args in sent
-        if "loom.namespaces" in sql or "loom.namespace_grants" in sql
-    ]
-
-
-def _nodes(plan: dict[str, Any]) -> list[dict[str, Any]]:
-    return [plan, *(node for child in plan.get("Plans", []) for node in _nodes(child))]
+        statements = [
+            s for s in sent if "loom.namespaces" in s[0] or "loom.namespace_grants" in s[0]
+        ]
+        assert statements, read
+        for plan in ("force_custom_plan", "force_generic_plan"):
+            used: set[str] = set()
+            for statement in statements:
+                nodes = await plan_nodes(admin, statement, plan)
+                scanned = {n.get("Relation Name") for n in nodes if n["Node Type"] == "Seq Scan"}
+                assert not scanned & {"namespaces", "namespace_grants"}, (read, plan, statement)
+                root = nodes[0]
+                buffers = root.get("Shared Hit Blocks", 0) + root.get("Shared Read Blocks", 0)
+                assert buffers <= BUFFERS, (read, plan, buffers, statement)
+                used |= {n["Index Name"] for n in nodes if "Index Name" in n}
+            assert wanted <= used, (read, plan, used)
 
 
 @pytest.mark.parametrize("accounts", [10_000, 100_000])
 async def test_each_per_person_read_takes_its_index_and_a_few_buffers(
-    admin: Any, accounts: int
+    admin: Any, accounts: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     person = await _seed(admin, accounts)
-    for plans in ("auto", "force_generic_plan"):
-        await admin.execute(f"SET plan_cache_mode = {plans}")
-        for read, (call, wanted) in _reads(person).items():
-            statements = await _statements(call)
-            assert statements, read
-            used: set[str] = set()
-            for sql, args in statements:
-                raw = await admin.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args)
-                plan = json.loads(raw)[0]["Plan"]
-                nodes = _nodes(plan)
-                scanned = {n.get("Relation Name") for n in nodes if n["Node Type"] == "Seq Scan"}
-                assert not scanned & {"namespaces", "namespace_grants"}, (read, plans, sql)
-                buffers = plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0)
-                assert buffers <= BUFFERS, (read, plans, buffers, sql)
-                used |= {n["Index Name"] for n in nodes if "Index Name" in n}
-            assert wanted <= used, (read, plans, used)
+    await _assert_indexed(admin, record_statements(admin, monkeypatch), _reads(person))
+
+
+async def test_an_exact_match_reads_one_orgs_account_of_a_person_held_in_many(
+    admin: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folded match beside the exact one keeps these reads on the org's account."""
+    person = await _seed(admin, 10_000)
+    await admin.execute(_ELSEWHERE, person)
+    await admin.execute("ANALYZE loom.namespaces")
+    exact = ("password sign-in", "refresh", "JIT accounts")
+    reads = {name: read for name, read in _reads(person).items() if name in exact}
+    await _assert_indexed(admin, record_statements(admin, monkeypatch), reads)
 
 
 async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_kept(

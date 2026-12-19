@@ -385,6 +385,13 @@ def folded_or_wide(column: str, param: str) -> str:
     return f"({folded(column)} = {param} OR octet_length({column}) > length({column}))"
 
 
+def exactly(column: str, param: str) -> str:
+    """`column = param` for a read of one org. The folded half lets the read use the
+    `(org, lower(column COLLATE "C"))` index; the exact half keeps the case-sensitive
+    match ClickHouse-only makes."""
+    return f"{folded(column)} = {folded(param + '::text')} AND {column} = {param}"
+
+
 def _column(name: str) -> str:
     if name not in TYPES:
         raise ValueError(f"loom.namespaces has no column {name!r}")

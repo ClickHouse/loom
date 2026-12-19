@@ -2212,15 +2212,16 @@ read it within one org (`refuse_empowered` in `server/auth/self_signup.py`, `_re
 `namespaces` keys by `(org, namespace)`, with indexes for the reads of one person's
 accounts, so sign-in, a refresh, the alias and grant-map reads and SCIM's owner checks read
 that person's rows, never the whole org
-(`schemas/pg_migrations/117_namespaces_person_indexes.sql`): `contact_email` over the active
-rows, for the deployment IdP's sign-in, which names no org; `(org, lower(owner_email))` and
-`(org, lower(contact_email))` on the expressions the reads compare (`folded` in
-`server/core/pg_registry.py`: ASCII letters folded alone, as ClickHouse's `lower()` does),
-each read keeping its exact match beside the folded one where ClickHouse-only matches
-exactly; and a GIN index over the rows that keep a released spelling. Erasure deletes the
-org's replay answers in Postgres `idempotency` (its `idempotency_revisions` rows cascading)
-and sets the org's `idempotency_fences` row, as `server/erasure/store/steps_pg.py` does
-today: by org, since the table has no user column.
+(`schemas/pg_migrations/118_namespaces_person_indexes.sql`): `contact_email` over the active
+rows, for the deployment IdP's sign-in, which names no org;
+`(org, lower(owner_email COLLATE "C"))` and `(org, lower(contact_email COLLATE "C"))` on the
+expressions the reads compare (`folded` in `server/core/pg_registry.py`: ASCII letters
+folded alone, as ClickHouse's `lower()` does), each read keeping its exact match beside the
+folded one where ClickHouse-only matches exactly (`exactly`); and a GIN index over the rows
+that keep a released spelling. Erasure deletes the org's replay answers in Postgres
+`idempotency` (its `idempotency_revisions` rows cascading) and sets the org's
+`idempotency_fences` row, as `server/erasure/store/steps_pg.py` does today: by org, since
+the table has no user column.
 
 ## Waves
 
