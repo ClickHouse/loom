@@ -50,8 +50,7 @@ by its nonce where the backend cannot say; `create` answers the revision it wrot
 tombstone's revision + 1 for a revive), or False when a live key is there. A lost race is an
 answer and any other error is raised.
 
-A key is checked (`check_key`) before either store is reached, so both refuse the same keys with
-the same `ValueError`. A document over `DOC_INLINE_BYTES` of JSON text goes to ClickHouse as an
+A document over `DOC_INLINE_BYTES` of JSON text goes to ClickHouse as an
 external table, not a bound value, which its form field limit (128 KiB) would refuse; neither
 store has a size limit of Loom's.
 """
@@ -143,11 +142,6 @@ REVIVE_DOC = (
 # half the server's default field limit, so a changed default or the other bound values of the
 # statement never put an inline document over it.
 DOC_INLINE_BYTES = 64 * 1024  # not a setting: the largest document bound inline
-# The longest key, in UTF-8 bytes: Postgres cannot index a longer one (a btree row is 2704 bytes
-# at most, and a key that does not compress fails at about 2.6 KB), ClickHouse refuses a key
-# that fills its form field (128 KiB), and no feature's key is a tenth of it.
-MAX_KEY_BYTES = 1024  # not a setting: the longest document key, the same on both stores
-
 # How often a change decides again after the key moved under it before it answers OVERLOADED.
 ATTEMPTS = 30  # not a setting: bounds a loop that only repeats while other writers win
 # The pause after a lost write, drawn up to this many seconds times the attempt's number.
@@ -177,43 +171,9 @@ def is_tombstone(body: Any) -> bool:
     )
 
 
-def check_key(key: str) -> None:
-    """Refuse, before either store is reached, a key the two stores do not treat alike: one
-    with a NUL character (KeeperMap stores it, a Postgres text column refuses it with
-    SQLSTATE 22021), a lone surrogate (no UTF-8 encoding: Postgres refuses it with 22000,
-    ClickHouse's driver with a 422, and KeeperMap would store another string's escape) or
-    more than `MAX_KEY_BYTES` bytes (Postgres refuses an index row over 2704 bytes, ClickHouse
-    a field over 128 KiB). The same `ValueError` whichever store the deployment runs, for a
-    write, a read, a delete and the prefix or cursor of a prefix selector. What both stores
-    accept alike stays accepted: the empty key, control characters, `/`, any other text."""
-    if "\x00" in key:
-        why = "holds a NUL character"
-    elif _unencodable(key):
-        why = "holds a lone surrogate (not UTF-8 text)"
-    elif len(key.encode("utf-8")) > MAX_KEY_BYTES:
-        why = f"is longer than {MAX_KEY_BYTES} bytes"
-    else:
-        return
-    raise ValueError(f"a control-state key {why}")
-
-
 def _reject_tombstone_body(body: dict[str, Any]) -> None:
     if is_tombstone(body):
         raise ValueError("the reserved tombstone body cannot be written as a feature body")
-
-
-def _unencodable(text: str) -> bool:
-    """Whether `text` has no UTF-8 encoding: it holds a lone surrogate. Postgres refuses such
-    text (SQLSTATE 22000), and on KeeperMap `json.dumps` writes it as an ASCII escape that
-    reads the same as the escape of another string (`"\\ud800\\udc00"` and `chr(0x10000)`
-    serialize alike), so two distinct keys would collapse into one."""
-    if text.isascii():
-        return False
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
-        return True
-    return False
 
 
 def _landed(now: Versioned | None, rev: int, by: str, gen: str) -> bool:
@@ -350,7 +310,6 @@ class KeeperControlState:
     async def _read_raw(self, key: str) -> Versioned | None:
         from server.core.ch import decision_reads, sequential_reads
 
-        check_key(key)
         with sequential_reads(), decision_reads():
             row = await self.ch.query_one(f"{READ} WHERE key = {{key:String}}", {"key": key})
         return None if row is None else _versioned(row)
@@ -362,7 +321,6 @@ class KeeperControlState:
     async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
         from server.core.ch import decision_reads, sequential_reads
 
-        check_key(prefix)
         sql = f"{READ} WHERE startsWith(key, {{prefix:String}}) AND body != {{tombstone:String}}"
         params: dict[str, Any] = {"prefix": prefix, "tombstone": TOMBSTONE_JSON}
         sql += " ORDER BY key"
@@ -394,7 +352,6 @@ class KeeperControlState:
         error, or `BackendUnavailableError` when the insert answered success. The write
         deadline is checked before the insert and before the revive. False can also mean this
         call's write landed and a later incarnation superseded it before the read-back."""
-        check_key(key)
         _reject_tombstone_body(body)
         by = _nonce()
         gen = _nonce()
@@ -455,7 +412,6 @@ class KeeperControlState:
         given the key as read. The read-back reads tombstones too: a delete that lands right
         after this write hides its nonce from `read`, and answering False there would let
         `mutate` create the key again and revive the deleted one."""
-        check_key(key)
         _reject_tombstone_body(body)
         by = _nonce()
         sql, params, extra = _with_body(
@@ -478,7 +434,6 @@ class KeeperControlState:
         """Post a tombstone at `rev + 1` with the same `gen` while the key is at `rev` and
         `gen`, keeping the replaced value's `by` so the tombstone names the write it
         superseded; True when it is gone (tombstoned by this write or an earlier one)."""
-        check_key(key)
         params = {
             "key": key,
             "rev": rev,

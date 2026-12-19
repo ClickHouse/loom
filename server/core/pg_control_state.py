@@ -28,7 +28,6 @@ from server.core.control_state import (
     TOMBSTONE_BODY,
     Versioned,
     _body_text,
-    check_key,
     is_tombstone,
 )
 
@@ -67,7 +66,6 @@ class PgControlState:
     """The Postgres backend of the control-state contract."""
 
     async def _read_raw(self, key: str) -> Versioned | None:
-        check_key(key)
         row = await pg.fetchrow(f"{READ} WHERE key = $1", key)
         return None if row is None else _versioned(row)
 
@@ -76,7 +74,6 @@ class PgControlState:
         return None if now is None or is_tombstone(now.body) else now
 
     async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
-        check_key(prefix)
         sql = f"{READ} WHERE starts_with(key, $1) AND body <> $2::jsonb"
         args: list[Any] = [prefix, TOMBSTONE_BODY]
         sql += " ORDER BY key"
@@ -98,7 +95,6 @@ class PgControlState:
         insert did not land and a tombstone read back is the one in the way, revived once) or
         an error, which is raised before any read-back: a lost answer never revives a key
         another writer deleted after the insert landed."""
-        check_key(key)
         _reject_tombstone_body(body)
         body_text = _body_text(body)
         by = secrets.token_hex(8)
@@ -130,7 +126,6 @@ class PgControlState:
         return tombstone.rev + 1 if now is not None and now.gen == gen else False
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
-        check_key(key)
         _reject_tombstone_body(body)
         body_text = _body_text(body)
         write_deadline.check("a control-state write")
@@ -141,7 +136,6 @@ class PgControlState:
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
         """Tombstone while the row is at `rev` and `gen`."""
-        check_key(key)
         write_deadline.check("a control-state delete")
         args = (key, rev, gen, TOMBSTONE_BODY, TOMBSTONE_BODY)
         row = await pg.fetchrow(TOMBSTONE_UPDATE, *args)

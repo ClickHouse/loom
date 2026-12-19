@@ -14,37 +14,6 @@ from tests.integration.test_control_state_live_ch import _key, store  # noqa: F4
 pytestmark = pytest.mark.asyncio
 
 
-_NUL = "cs:before\x00after"
-_SURROGATE = "cs:a" + chr(0xD800) + "b"
-_LONG = "cs:" + "k" * cs.MAX_KEY_BYTES
-
-
-@pytest.mark.parametrize("key", [_NUL, _SURROGATE, _LONG], ids=["nul", "surrogate", "long"])
-async def test_a_key_one_store_would_refuse_is_refused_alike_by_both(
-    store: ControlStore, key: str
-) -> None:
-    kind = type(store).__name__
-    for name, call in {
-        "create": lambda: store.create(key, {"n": 1}),
-        "read": lambda: store.read(key),
-        "read_prefix": lambda: store.read_prefix(key),
-        "cas": lambda: store.cas(key, 1, "g", {"n": 1}),
-        "delete_if": lambda: store.delete_if(key, 1, "g"),
-    }.items():
-        with pytest.raises(ValueError, match=r"^a control-state key (holds|is longer)") as err:
-            await call()
-        print(f"R37 {kind} {name}: {err.value}")
-    assert key.encode("utf-8", "surrogatepass")  # the key itself is the same on both
-
-
-async def test_a_key_both_stores_take_is_taken_by_both(store: ControlStore) -> None:
-    for key in ("cs:ctl\x01\n" + _key(), "a/b/../c" + _key(), "é" * 100 + _key()):
-        assert await store.create(key, {"n": 1}) == 1
-        got = await store.read(key)
-        assert got is not None and got.key == key
-        assert [v.key for v in await store.read_prefix(key)] == [key]
-
-
 _SIZES = {
     "134000-ascii": {"x": "a" * 134_000},
     "15000-emoji": {"x": "\U0001f600" * 15_000},

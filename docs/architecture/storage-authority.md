@@ -3230,11 +3230,7 @@ key back after its insert, whatever the insert answered, and decides from that o
 call's `gen` there is revision 1, another incarnation (live or tombstoned) is False, and no key
 raises.
 
-A key is checked before either store is reached (`check_key`), for a write, a read, a delete
-and the prefix or cursor of a prefix selector: it holds no NUL character (KeeperMap stores one,
-a Postgres text column refuses it), no lone surrogate (no UTF-8 encoding) and at most 1024
-bytes (a Postgres btree row is 2704 bytes at most, a ClickHouse form field 128 KiB). Anything
-else both stores take alike, the empty key included, is taken. A document of more than 64 KiB
+A document of more than 64 KiB
 of JSON text is not bound as a value, because ClickHouse refuses a bound value over its form
 field limit (`http_max_field_value_size`, 128 KiB, on the escaped text: 15,000 emoji are about
 180 KB): the same statement reads it from an external table sent as a file part of the request
