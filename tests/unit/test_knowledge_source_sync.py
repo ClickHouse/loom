@@ -2372,18 +2372,22 @@ def test_a_delete_request_past_the_bound_waits_and_marks_the_pass_cut(
 def test_a_removed_sources_retirement_runs_in_no_source_turn(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only a sync turn and a mining leg write the rows a turn id joins its statements to."""
+    """Only a sync turn and a mining leg write the rows a turn id joins its statements to:
+    the retirement's statements name the source in their tag instead."""
     from server.core import source_context
 
     world.sources = [_source("aaa", active=False, pending_delete=True, credential_enc="")]
     turns: list[source_context.SourceTurn | None] = []
+    tags: list[str] = []
 
     async def _retire_all(*_: Any) -> None:
         turns.append(source_context.current())
+        tags.append(current_query_tag())
 
     monkeypatch.setattr(source_sync, "_retire_all", _retire_all)
     asyncio.run(source_sync.run_sync())
     assert turns == [None]
+    assert tags == [f"worker.{source_sync.WORKER}:{world.sources[0].source_id}"]
 
 
 def test_a_full_run_turns_a_waiting_plain_request_into_a_full_one(world: _World) -> None:

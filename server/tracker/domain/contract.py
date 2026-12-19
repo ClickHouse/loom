@@ -135,6 +135,13 @@ OPTIONAL: dict[str, dict[str, str]] = {
     "cloud_instances": {"instance_id": "UInt"},
     "rel_instance_mentions": {"from_id": "UUID", "instance_id": "UInt"},
     "slack_incidents": {"incident_id": "String"},
+    # the cross-source bug view: issues, incidents and escalations by their `source`
+    "qa_bugs": {
+        "source_id": "String",
+        "title": "String",
+        "source": "String",
+        "created_at": "DateTime",
+    },
 }
 
 # optional column groups on required tables, named for the op that needs them
@@ -229,7 +236,6 @@ ALIASES: dict[str, dict[str, tuple[Alias, ...]]] = {
     "support_cases": {
         "has_test": (_HAS_TEST_FROM_JSON, Alias("CAST(NULL AS Nullable(UInt8))", note="unknown")),
     },
-    # the cross-source bug view the answer route reads (not a contract table)
     "qa_bugs": {
         "severity_level": (
             Alias("severity", {"severity": "String"}, "the source names it `severity`"),
@@ -803,6 +809,7 @@ TABLE_NOTES: dict[str, str] = {
     "edges": "the links between items: which PR fixes which issue, duplicates, backports",
     "core_incidents": "production incidents, with stack frames for the frames leg",
     "checks": "CI checks and the tests they ran",
+    "qa_bugs": "issues, incidents and escalations in one view, each row's class in `source`",
 }
 _TRIAGE_PREFIX = "triage_"
 

@@ -10546,9 +10546,11 @@ in ClickHouse as before.
      filled past 50,000 at its own paged read's cost and writes no new document to it,
      and its next pass after a new commit retires a repository's documents past the
      first 50,000 paths; set the override back to 200,000 or less before the rollback,
-     since N-1 ignores it. `tests/unit/test_knowledge_source_copy_reads.py` and
-     `tests/unit/test_repo_documents.py` check N's side; the mixed-version gate does not
-     check this rule.
+     since N-1 ignores it. `tests/unit/test_knowledge_source_copy_reads.py`,
+     `tests/unit/test_setting_gates.py` and `tests/unit/test_repo_documents.py` check N's
+     side; the mixed-version gate checks that N refuses a bound of 1,000,000 while N-1
+     serves and stores nothing, then stores it once N-1 stops and clears it before N-1
+     starts again (`document_bound_waits_for_the_fleet`).
 513. **Relation fields of the namespace ontology wait for the whole fleet** (migration
      283, seven columns of `loom.namespace_ontology` with defaults; no `rmt_carry`): N-1
      reads and writes the table as before, and its insert leaves the new columns at their

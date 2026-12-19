@@ -547,6 +547,7 @@ module ClickHouse
         "tracker.source.list" => OpSpec.new("tracker.source.list", "tracker", "source_list", true, true, "viewer", "experimental", %w[org fresh].freeze, %w[org].freeze),
         "tracker.source.remove" => OpSpec.new("tracker.source.remove", "tracker", "source_remove", true, false, "writer", "experimental", %w[org name confirm].freeze, %w[org name confirm].freeze),
         "tracker.source.rotate" => OpSpec.new("tracker.source.rotate", "tracker", "source_rotate", false, false, "writer", "experimental", %w[org name user password].freeze, %w[org name user password].freeze),
+        "tracker.source.set_audience" => OpSpec.new("tracker.source.set_audience", "tracker", "source_set_audience", true, false, "writer", "experimental", %w[org name namespace audience dry_run].freeze, %w[org name namespace].freeze),
         "tracker.source.set_mapping" => OpSpec.new("tracker.source.set_mapping", "tracker", "source_set_mapping", true, false, "writer", "experimental", %w[org name mapping dry_run].freeze, %w[org name].freeze),
         "tracker.test_signal" => OpSpec.new("tracker.test_signal", "tracker", "test_signal", true, true, "viewer", "experimental", %w[org namespace test_name window_days code_namespace include_churn pr_number include_smells].freeze, %w[namespace test_name].freeze),
         "ui.vitals" => OpSpec.new("ui.vitals", "ui", "vitals", true, false, "viewer", "experimental", %w[org namespace agent route lcp_ms long_task_ms inp_ms dom_nodes api_calls api_ms build cold].freeze, %w[org namespace route].freeze),
@@ -4356,6 +4357,13 @@ module ClickHouse
         # Required: org, name, user, password.
         def source_rotate(body = nil, request_options: nil, **fields)
           call_op("tracker.source.rotate", body, fields, request_options)
+        end
+
+        # `tracker.source.set_audience` (writer, Idempotency-Key, experimental).
+        # Declare which restricted rows one restricted namespace of a registered tracker
+        # Required: org, name, namespace.
+        def source_set_audience(body = nil, request_options: nil, **fields)
+          call_op("tracker.source.set_audience", body, fields, request_options)
         end
 
         # `tracker.source.set_mapping` (writer, Idempotency-Key, experimental).

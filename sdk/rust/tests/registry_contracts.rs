@@ -18466,6 +18466,32 @@ fn tracker_source_set_mapping() {
     );
 }
 #[test]
+fn tracker_source_set_audience() {
+    let value: clickhouse_loom::TrackerSourceSetAudienceInput =
+        serde_json::from_str("{\"org\":\"sample\",\"name\":\"sample\",\"namespace\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::TrackerSourceSetAudienceOutput = serde_json::from_str("{\"name\":\"sample\",\"namespace\":\"sample\",\"check\":{\"namespace\":\"sample\",\"declared\":false,\"ok\":false}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "tracker.source.set_audience:audience"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "tracker.source.set_audience:dry_run"
+    );
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "tracker.source.set_audience:written"
+    );
+}
+#[test]
 fn tracker_source_add() {
     let value: clickhouse_loom::TrackerSourceAddInput = serde_json::from_str("{\"org\":\"sample\",\"name\":\"sample\",\"host\":\"sample\",\"database\":\"sample\",\"user\":\"sample\",\"password\":\"sample\",\"namespaces\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -18510,6 +18536,11 @@ fn tracker_source_add() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "tracker.source.add:view_templates"
     );
+    assert_eq!(
+        encoded["audiences"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "tracker.source.add:audiences"
+    );
 }
 #[test]
 fn tracker_source_check() {
@@ -18540,6 +18571,11 @@ fn tracker_source_check() {
         encoded["view_templates"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "tracker.source.check:view_templates"
+    );
+    assert_eq!(
+        encoded["audiences"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "tracker.source.check:audiences"
     );
 }
 #[test]

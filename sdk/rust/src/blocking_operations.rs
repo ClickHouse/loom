@@ -8176,6 +8176,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::TrackerSourceSetMappingOutput>, crate::CallFailure> {
         self.call("tracker.source.set_mapping", &request, options)
     }
+    /// Call `tracker.source.set_audience`.
+    pub fn tracker_source_set_audience(
+        &self,
+        request: crate::TrackerSourceSetAudienceInput,
+    ) -> Result<crate::TrackerSourceSetAudienceOutput, crate::Error> {
+        self.tracker_source_set_audience_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `tracker.source.set_audience` with per-request options and metadata.
+    pub fn tracker_source_set_audience_with_options(
+        &self,
+        request: crate::TrackerSourceSetAudienceInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::TrackerSourceSetAudienceOutput>, crate::CallFailure> {
+        self.call("tracker.source.set_audience", &request, options)
+    }
     /// Call `tracker.source.add`.
     pub fn tracker_source_add(
         &self,

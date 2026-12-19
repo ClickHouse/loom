@@ -8742,7 +8742,7 @@
         "tracker_restricted_repos_json": {
           "default": "",
           "type": "string",
-          "description": "The repositories whose numbers name a restricted namespace's escalations and core incidents, as `Org/repo`: {\"escalation\": \"Org/escalations\", \"incident\": \"Org/incidents\"}. `escalation_context` / `incident_context` read the record `Org/repo#<number>`; a kind with no repository here reads no record by number."
+          "description": "The repositories whose numbers name a restricted namespace's escalations and core incidents, as `Org/repo`: {\"escalation\": \"Org/escalations\", \"incident\": \"Org/incidents\"}. `escalation_context` / `incident_context` read the record `Org/repo#<number>`; a kind with no repository here reads no record by number. A restricted namespace whose audience names the incident repository also reads the incident lifecycle table."
         },
         "tracker_self_service_allow_private_hosts": {
           "default": false,
@@ -8805,7 +8805,7 @@
         "tracker_sources_json": {
           "default": "",
           "type": "string",
-          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. A namespace naming an unknown source does not serve (one error line, never a guess)."
+          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. A restricted namespace adds \"audience\": {\"containers\": [\"Org/repo\"], \"values\": [\"<value>\"]}, the restricted rows it reads, and serves nothing without one. A namespace naming an unknown source does not serve (one error line, never a guess)."
         },
         "tracker_sources_refresh_seconds": {
           "default": 60.0,

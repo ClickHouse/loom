@@ -583,6 +583,7 @@ OpName = Literal[
     "tracker.source.list",
     "tracker.source.remove",
     "tracker.source.rotate",
+    "tracker.source.set_audience",
     "tracker.source.set_mapping",
     "tracker.test_signal",
     "ui.vitals",
@@ -1134,6 +1135,7 @@ OP_NAMES: tuple[str, ...] = (
     "tracker.source.list",
     "tracker.source.remove",
     "tracker.source.rotate",
+    "tracker.source.set_audience",
     "tracker.source.set_mapping",
     "tracker.test_signal",
     "ui.vitals",
@@ -7576,6 +7578,18 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         30000,
+        True,
+        False,
+    ),
+    "tracker.source.set_audience": OpSpec(
+        "tracker.source.set_audience",
+        "TrackerSourceSetAudienceInput",
+        "TrackerSourceSetAudienceBody",
+        "TrackerSourceSetAudienceOutput",
+        True,
+        "writer",
+        "experimental",
+        10000,
         True,
         False,
     ),
@@ -35966,6 +35980,14 @@ class TrackerSourceNamespaceSpec(TypedDict, total=False):
     repos: NotRequired[list[str]]
     restricted: NotRequired[bool]
     join_policy: NotRequired[Optional[Literal["open", "approval"]]]
+    audience: NotRequired[Optional["Audience"]]
+
+
+class Audience(TypedDict, total=False):
+    "Which restricted rows a restricted tracker namespace's readers may see."
+
+    containers: NotRequired[list[str]]
+    values: NotRequired[list[str]]
 
 
 class TrackerSourceAddBody(TypedDict, total=False):
@@ -35995,6 +36017,22 @@ class TrackerSourceAddOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     written: NotRequired[bool]
     view_templates: NotRequired[dict[str, str]]
+    audiences: NotRequired[list["AudienceCheck"]]
+
+
+class AudienceCheck(TypedDict, total=False):
+    "Whether one restricted tracker namespace's audience lets it serve, and what it"
+
+    namespace: Required[str]
+    declared: Required[bool]
+    ok: Required[bool]
+    problem: NotRequired[str]
+    containers: NotRequired[int]
+    values: NotRequired[int]
+    tables: NotRequired[dict[str, str]]
+    unmatched_containers: NotRequired[list[str]]
+    unmatched_count: NotRequired[int]
+    notes: NotRequired[list[str]]
 
 
 class TrackerSourceCheckInput(TypedDict, total=False):
@@ -36017,6 +36055,7 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     reachable: NotRequired[bool]
     contract: NotRequired[dict[str, Any]]
     view_templates: NotRequired[dict[str, str]]
+    audiences: NotRequired[list["AudienceCheck"]]
 
 
 class TrackerSourceInspectInput(TypedDict, total=False):
@@ -36119,6 +36158,35 @@ class TrackerSourceRotateOutput(TypedDict, total=False):
     name: Required[str]
     contract: NotRequired[dict[str, Any]]
     rotated_at: NotRequired[str]
+
+
+class TrackerSourceSetAudienceInput(TypedDict, total=False):
+    "Declare which restricted rows one restricted namespace of a registered tracker"
+
+    org: Required[str]
+    name: Required[str]
+    namespace: Required[str]
+    audience: NotRequired[Optional["Audience"]]
+    dry_run: NotRequired[bool]
+
+
+class TrackerSourceSetAudienceBody(TypedDict, total=False):
+    "Declare which restricted rows one restricted namespace of a registered tracker"
+
+    org: NotRequired[str]
+    name: Required[str]
+    namespace: NotRequired[str]
+    audience: NotRequired[Optional["Audience"]]
+    dry_run: NotRequired[bool]
+
+
+class TrackerSourceSetAudienceOutput(TypedDict, total=False):
+    name: Required[str]
+    namespace: Required[str]
+    audience: NotRequired[Optional["Audience"]]
+    check: Required["AudienceCheck"]
+    dry_run: NotRequired[bool]
+    written: NotRequired[bool]
 
 
 class TrackerSourceSetMappingInput(TypedDict, total=False):

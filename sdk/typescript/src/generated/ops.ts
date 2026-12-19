@@ -20333,6 +20333,15 @@ export interface TrackerSourceNamespaceSpec {
   restricted?: boolean;
   /** For a standard namespace: open (default) or approval. */
   join_policy?: "open" | "approval" | null;
+  /** For a restricted namespace: the containers and audience values its readers may see. Without one it serves nothing. */
+  audience?: Audience | null;
+}
+
+export interface Audience {
+  /** Containers (the part of source_id before '#') whose private and restricted rows the namespace reads. */
+  containers?: string[];
+  /** Values of the restricted tables' audience column the namespace reads. */
+  values?: string[];
 }
 
 export interface TrackerSourceAddInput {
@@ -20360,6 +20369,19 @@ export interface TrackerSourceAddInput {
   dry_run?: boolean;
 }
 
+export interface AudienceCheck {
+  namespace: string;
+  declared: boolean;
+  ok: boolean;
+  problem?: string;
+  containers?: number;
+  values?: number;
+  tables?: Record<string, string>;
+  unmatched_containers?: string[];
+  unmatched_count?: number;
+  notes?: string[];
+}
+
 export interface TrackerSourceAddOutput {
   name: string;
   host: string;
@@ -20371,6 +20393,7 @@ export interface TrackerSourceAddOutput {
   dry_run?: boolean;
   written?: boolean;
   view_templates?: Record<string, string>;
+  audiences?: AudienceCheck[];
 }
 
 export interface TrackerSourceCheckInput {
@@ -20386,6 +20409,7 @@ export interface TrackerSourceCheckOutput {
   reachable?: boolean;
   contract?: Record<string, unknown>;
   view_templates?: Record<string, string>;
+  audiences?: AudienceCheck[];
 }
 
 export interface TrackerSourceInspectInput {
@@ -20458,6 +20482,28 @@ export interface TrackerSourceRotateOutput {
   name: string;
   contract?: Record<string, unknown>;
   rotated_at?: string;
+}
+
+export interface TrackerSourceSetAudienceInput {
+  /** The org. */
+  org: string;
+  /** The tracker source's name. */
+  name: string;
+  /** The restricted tracker namespace. */
+  namespace: string;
+  /** Containers and audience values; null removes the audience. */
+  audience?: Audience | null;
+  /** Check and write nothing. */
+  dry_run?: boolean;
+}
+
+export interface TrackerSourceSetAudienceOutput {
+  name: string;
+  namespace: string;
+  audience?: Audience | null;
+  check: AudienceCheck;
+  dry_run?: boolean;
+  written?: boolean;
 }
 
 export interface TrackerSourceSetMappingInput {
@@ -21337,6 +21383,7 @@ export type OpName =
   | "tracker.source.list"
   | "tracker.source.remove"
   | "tracker.source.rotate"
+  | "tracker.source.set_audience"
   | "tracker.source.set_mapping"
   | "tracker.test_signal"
   | "ui.vitals"
@@ -21888,6 +21935,7 @@ export interface OpMap {
   "tracker.source.list": { input: TrackerSourceListInput; output: TrackerSourceListOutput };
   "tracker.source.remove": { input: TrackerSourceRemoveInput; output: TrackerSourceRemoveOutput };
   "tracker.source.rotate": { input: TrackerSourceRotateInput; output: TrackerSourceRotateOutput };
+  "tracker.source.set_audience": { input: TrackerSourceSetAudienceInput; output: TrackerSourceSetAudienceOutput };
   "tracker.source.set_mapping": { input: TrackerSourceSetMappingInput; output: TrackerSourceSetMappingOutput };
   "tracker.test_signal": { input: TrackerTestSignalInput; output: TrackerTestSignalOutput };
   "ui.vitals": { input: UiVitalsInput; output: UiVitalsOutput };
@@ -22439,6 +22487,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "tracker.source.list", group: "tracker", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true },
   { name: "tracker.source.remove", group: "tracker", method: "sourceRemove", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "tracker.source.rotate", group: "tracker", method: "sourceRotate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "tracker.source.set_audience", group: "tracker", method: "sourceSetAudience", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 10000, audit: true, readOnly: false },
   { name: "tracker.source.set_mapping", group: "tracker", method: "sourceSetMapping", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "tracker.test_signal", group: "tracker", method: "testSignal", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "ui.vitals", group: "ui", method: "vitals", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },

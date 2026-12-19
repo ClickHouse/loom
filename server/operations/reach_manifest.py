@@ -1863,6 +1863,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "tracker.source.set_audience": (
+        "sdk_method",
+        "dashboard",
+    ),
     "tracker.source.set_mapping": (
         "sdk_method",
         "dashboard",

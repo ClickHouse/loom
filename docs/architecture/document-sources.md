@@ -1383,8 +1383,9 @@ are decision statements: they decide what is absent, the room left and what is
 unchanged. Each turn's statements carry `worker.<worker>.turn st_<id>` as their
 `log_comment`, whose id is the `request_id` of the turn's ledger row that names the
 source, so `system.query_log` gives the rows a turn read, per source; its start's carry
-`worker.<worker>:<source id>`. A mirrored turn's carry none: it runs as private work,
-which sends every statement with an empty `log_comment`.
+`worker.<worker>:<source id>`, or `worker.<worker>` alone in a turn the request worker
+starts, whose marker names no source id. A mirrored turn's carry none: it runs as
+private work, which sends every statement with an empty `log_comment`.
 
 A source assigned to a worker holds at most 200,000 documents whatever the setting
 (`MAX_ASSIGNED_DOCUMENTS`): each page of `knowledge.source.worker.stored` reads its

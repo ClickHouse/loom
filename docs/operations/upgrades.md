@@ -417,6 +417,21 @@ newer replicas write under `report` or `enforce`
 migration 274 turns the check off on the rolled-back replicas, which ignore the stored
 setting; any replica of the newer release still running raises `egress_pending`.
 
+## Tracker audiences
+
+A restricted tracker namespace reads only the private rows its declared audience reaches,
+and nothing without one ([public and private](../features/tracker/record-contract.md#public-and-private)).
+Before upgrading, add an `audience` to each restricted namespace of
+`LOOM_TRACKER_SOURCES_JSON`; until then the namespace serves nothing: `tracker.answer`
+sections answer `not_provided` with `lacking: ["audience"]`, every other read answers as
+for a source that cannot serve (`tracker_unavailable: true` on `tracker.item`), and
+`loom tracker-contract-check` exits 1 naming it. No migration is involved. During the
+rollout an older replica still serves restricted namespaces without an audience, and a
+newer one serves only declared audiences. For a registered source, a namespace admin
+declares the audience (`tracker.source.set_audience`) once every replica runs the new
+release: an older replica that rewrites the source's row (a rotate or a mapping change)
+drops the audience, and the namespace then serves nothing until it is declared again.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -1183,10 +1198,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
    the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) refuses
-   until the first boot, or `loom migrate`, has copied the signing keys and the sessions'
-   refresh grants, and `loom signing-key record-root` until it has copied the signing keys,
-   so a publish run before that fails. Publish a root change with a later upgrade, once the
-   new build serves ([the root secret](./deployment.md#identity-and-authentication)).
+   until the first boot, or `loom migrate`, has copied the signing keys, the sessions'
+   refresh grants and the model provider configurations, and `loom signing-key record-root`
+   until it has copied the signing keys, so a publish run before that fails. Publish a root
+   change with a later upgrade, once the new build serves ([the root
+   secret](./deployment.md#identity-and-authentication)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
