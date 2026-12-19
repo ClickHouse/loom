@@ -8,20 +8,25 @@ authority, where the ClickHouse table is the head's mirror without the sealed to
 - `ch_only`: a ClickHouse statement behind the function's own `pg.enabled()` branch, the
   head standing in for it under Postgres;
 - `orgs`: a read of the mirror under a declared `orgs` scope (the barrier);
-- `journal`: the table a `governance_journal.governed_write` names, whose stored-row read
-  is on the head under Postgres (`governance_fields.TABLE_KEYS`); the write it wraps is a
-  site of its own;
+- `journal`: each naming of the table is the table argument of a
+  `governance_journal.governed_write`, whose stored-row read is on the head under Postgres
+  (`governance_fields.TABLE_KEYS`); the write it wraps is a site of its own, a function
+  and never a lambda;
 - `mention`: a table list, no statement on it.
 
-A new site fails until it is listed: under Postgres no ClickHouse statement reads the
-mirror for a column it does not hold, or behind no barrier."""
+A site is keyed `<path>::<function>`, a nested function by its enclosing functions
+(`insert_code_repo_row.write`). A new site fails until it is listed: under Postgres no
+ClickHouse statement reads the mirror for a column it does not hold, or behind no
+barrier."""
 
 from __future__ import annotations
 
 import ast
 import functools
 import re
+from collections.abc import Iterator
 from pathlib import Path
+from typing import NamedTuple
 
 from server.core.governance_fields import TABLE_KEYS
 
@@ -43,8 +48,7 @@ SITES = {
     "server/code/store/index/code_repos.py::is_registered_repository": "ch_only",
     "server/code/store/index/code_repos.py::registered_repository_namespaces": "ch_only",
     "server/code/store/index/code_repos.py::insert_code_repo_row": "journal",
-    # insert_code_repo_row's write
-    "server/code/store/index/code_repos.py::write": "ch_only",
+    "server/code/store/index/code_repos.py::insert_code_repo_row.write": "ch_only",
     "server/code/store/index/code_repos.py::deactivate_code_repo": "journal",
     "server/code/store/index/code_repos.py::_deactivate": "ch_only",
     # The governance inventories, keyed by table.
@@ -68,7 +72,7 @@ SITES = {
     "server/core/pg_code_repos.py::change_access": "pg",
     "server/core/pg_code_repos.py::deactivate": "pg",
     "server/core/pg_code_repos.py::_copy_page": "pg",
-    "server/core/pg_code_repos.py::page": "copy",
+    "server/core/pg_code_repos.py::copy_step.page": "copy",
     "server/erasure/store/census.py::classified_tables": "mention",
     "server/erasure/store/org_scope.py::pg_counts": "pg",
     "server/erasure/store/steps_pg.py::pg_holds_namespace": "pg",
@@ -97,38 +101,79 @@ def _names_table(node: ast.AST, docs: set[int]) -> bool:
     )
 
 
-@functools.cache
-def _sites() -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
-    out = {}
-    for path in sorted((ROOT / "server").rglob("*.py")):
-        tree = ast.parse(path.read_text())
-        docs = _docstrings(tree)
-        constants = {
-            t.id
-            for node in tree.body
-            if isinstance(node, ast.Assign | ast.AnnAssign)
-            and node.value is not None
-            and _names_table(node.value, docs)
-            for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
-            if isinstance(t, ast.Name)
-        }
-        functions = [
-            n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+class _Site(NamedTuple):
+    fn: _Function
+    naming: list[ast.Constant | ast.Name]  # its own nodes that name the table
+
+
+def _functions(node: ast.AST, prefix: str = "") -> Iterator[tuple[str, _Function]]:
+    """Every function under `node`, named through its enclosing functions (a class adds
+    nothing, so a method is its name)."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, _Function):
+            yield f"{prefix}{child.name}", child
+            yield from _functions(child, f"{prefix}{child.name}.")
+        else:
+            yield from _functions(child, prefix)
+
+
+def _own(fn: _Function) -> list[ast.AST]:
+    """`fn`'s nodes outside its nested functions; a lambda is not one, so its body is
+    `fn`'s."""
+    inner = {
+        id(n) for f in ast.walk(fn) if isinstance(f, _Function) and f is not fn for n in ast.walk(f)
+    }
+    return [n for n in ast.walk(fn) if id(n) not in inner]
+
+
+def _file_sites(tree: ast.Module, path: str) -> dict[str, _Site]:
+    docs = _docstrings(tree)
+    constants = {
+        t.id
+        for node in tree.body
+        if isinstance(node, ast.Assign | ast.AnnAssign)
+        and node.value is not None
+        and _names_table(node.value, docs)
+        for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(t, ast.Name)
+    }
+    out: dict[str, _Site] = {}
+    for name, fn in _functions(tree):
+        naming = [
+            n
+            for n in _own(fn)
+            if (isinstance(n, ast.Constant) and _names_table(n, docs))
+            or (isinstance(n, ast.Name) and n.id in constants)
         ]
-        for fn in functions:
-            inner = {
-                id(n)
-                for f in ast.walk(fn)
-                if isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef) and f is not fn
-                for n in ast.walk(f)
-            }
-            own = [n for n in ast.walk(fn) if id(n) not in inner]
-            named = any(isinstance(n, ast.Constant) and _names_table(n, docs) for n in own) or any(
-                isinstance(n, ast.Name) and n.id in constants for n in own
-            )
-            if named:
-                out[f"{path.relative_to(ROOT).as_posix()}::{fn.name}"] = fn
+        if naming:
+            key = f"{path}::{name}"
+            assert key not in out, f"two functions are keyed {key}"
+            out[key] = _Site(fn, naming)
     return out
+
+
+@functools.cache
+def _sites() -> dict[str, _Site]:
+    out: dict[str, _Site] = {}
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        out |= _file_sites(ast.parse(path.read_text()), path.relative_to(ROOT).as_posix())
+    return out
+
+
+def _outside_governed_writes(site: _Site) -> list[str]:
+    """The site's namings of the table that are not the table argument of a
+    `governance_journal.governed_write`: a statement a lambda it passes runs, say."""
+    tables = {
+        id(n.args[0])
+        for n in _own(site.fn)
+        if isinstance(n, ast.Call)
+        and ast.unparse(n.func) == "governance_journal.governed_write"
+        and n.args
+    }
+    return [ast.unparse(n) for n in site.naming if id(n) not in tables]
 
 
 def test_every_statement_on_the_registry_is_listed() -> None:
@@ -146,7 +191,7 @@ def test_a_clickhouse_statement_runs_behind_a_mode_branch_or_a_barrier() -> None
     assert TABLE_KEYS["loom.code_repos"].in_postgres
     found = _sites()
     for site, kind in SITES.items():
-        source = ast.unparse(found[site])
+        source = ast.unparse(found[site].fn)
         if kind == "ch_only":
             assert "pg.enabled()" in source, site
         elif kind == "orgs":
@@ -154,4 +199,34 @@ def test_a_clickhouse_statement_runs_behind_a_mode_branch_or_a_barrier() -> None
         elif kind == "copy":
             assert "pg_mirrors.source_read()" in source, site
         elif kind == "journal":
-            assert "governance_journal.governed_write(" in source, site
+            assert _outside_governed_writes(found[site]) == [], site
+
+
+_LAMBDA_WRITE = """
+async def insert(self, row):
+    await governance_journal.governed_write(
+        "loom.code_repos", [row], lambda: self._ch.insert("loom.code_repos", [row])
+    )
+"""
+_NESTED_WRITE = """
+async def insert(self, row):
+    async def write():
+        if pg.enabled():
+            return await pg_code_repos.put(row)
+        await self._ch.insert("loom.code_repos", [row])
+
+    await governance_journal.governed_write("loom.code_repos", [row], write)
+"""
+
+
+def test_a_journal_site_wraps_its_statement_in_a_site_of_its_own() -> None:
+    """A lambda's statement is the journal function's own, outside the governed write's
+    table argument; a nested function's is a site keyed under its enclosing function."""
+    lambda_form = _file_sites(ast.parse(_LAMBDA_WRITE), "m.py")
+    assert list(lambda_form) == ["m.py::insert"]
+    assert _outside_governed_writes(lambda_form["m.py::insert"]) == ["'loom.code_repos'"]
+
+    nested_form = _file_sites(ast.parse(_NESTED_WRITE), "m.py")
+    assert sorted(nested_form) == ["m.py::insert", "m.py::insert.write"]
+    assert _outside_governed_writes(nested_form["m.py::insert"]) == []
+    assert "pg.enabled()" in ast.unparse(nested_form["m.py::insert.write"].fn)
