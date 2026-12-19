@@ -927,8 +927,7 @@ async def _read_revocations(keys: list[str]) -> list[dict[str, Any]]:
 
 
 def _as_pattern(prefix: str) -> str:
-    """`prefix` inside a pattern, its NUL as the pattern's own escape, so the bound value
-    holds no NUL."""
+    """`prefix` inside a pattern, its NUL written as the pattern's own escape."""
     return prefix.replace("\x00", r"\x00")
 
 
