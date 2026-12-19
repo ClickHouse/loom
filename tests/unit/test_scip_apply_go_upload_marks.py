@@ -237,9 +237,9 @@ class _Uploads:
     async def live_scip_rowed_paths(self, org: str, ns: str) -> set[str]:
         return set(self.rows)
 
-    async def live_paths_named(self, org: str, ns: str, name: str) -> list[str]:
+    async def live_paths_named(self, org: str, ns: str, name: str, limit: int = 4000) -> list[str]:
         assert name == "go.mod"
-        return sorted(self.modules)
+        return sorted(self.modules)[:limit]
 
     async def scip_stale_marks(
         self, org: str, ns: str, tier: str, *, paths: list[str] | None = None
@@ -364,9 +364,16 @@ def _contained(sha: str) -> set[str]:
     return out
 
 
-def _mirror(monkeypatch: pytest.MonkeyPatch, *, held: bool = True, fails: bool = False) -> None:
+def _mirror(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    held: bool = True,
+    fails: bool = False,
+    probes: list[str] | None = None,
+) -> None:
     """A mirror of the entry here that holds that history (none when not `held`), whose
-    ancestry read raises when it `fails`; the fast tier's rows tie as `_ties` reads them."""
+    ancestry read raises when it `fails` and appends its tip to `probes`; the fast tier's
+    rows tie as `_ties` reads them."""
     from server.code.app.index import gitrepo
 
     _ties(monkeypatch)
@@ -380,6 +387,8 @@ def _mirror(monkeypatch: pytest.MonkeyPatch, *, held: bool = True, fails: bool =
     async def not_contained(git_dir: str, shas: Any, tip: str) -> set[str]:
         if fails:
             raise gitrepo.GitError("git rev-list exit 128")
+        if probes is not None:
+            probes.append(tip)
         return {s for s in shas if s not in _contained(tip)}
 
     async def blobs(git_dir: str, shas: Any, paths: set[str]) -> dict[str, dict[str, str]]:
@@ -442,6 +451,81 @@ async def test_a_go_batch_leaves_a_file_whose_newest_build_read_the_manifest_as_
     marked = marked if kept else marked | {"a/x.go"}
     written = [("marks", {f"scip_stale:go:{p}": C for p in sorted(marked)})] if marked else []
     assert repo.writes == [*written, ("scip_commit_go", C)]
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_reads_the_newest_build_of_each_file_once_per_commit_of_their_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The files of `a` hold rows of four sets of commits that share three: the mirror is
+    asked which of them contains the others once per commit, whatever the sets, and each
+    file takes the newest commit of its own set. `CHANGED` holds `C`'s `go.mod`, so the
+    files whose newest build is `CHANGED` or `C` are left, and the one whose rows hold
+    `CHANGED` and `FORK`, neither of which contains the other, is marked."""
+    probes: list[str] = []
+    _mirror(monkeypatch, probes=probes)
+    sets = {
+        "a/one.go": {E, CHANGED},
+        "a/two.go": {E, C},
+        "a/three.go": {CHANGED, C},
+        "a/four.go": {E, CHANGED, C},
+        "a/five.go": {CHANGED, FORK},
+        "a/six.go": {C},
+    }
+    repo = _Uploads([_module_b()], rows={*sets, "b/y.go"}, written=["b/y.go"])
+    repo.manifests = ["a/go.mod"]
+    repo.modules = ["a/go.mod", "b/go.mod"]
+    repo.row_commits = {**sets, "b/y.go": {E}}
+    repo.revisions = {"a/go.mod": (C, "blob")}
+    assert not (await _run(monkeypatch, repo)).errors
+    assert sorted(probes) == sorted({E, CHANGED, C, FORK})
+    assert repo.writes == [("marks", {"scip_stale:go:a/five.go": C}), ("scip_commit_go", C)]
+
+
+def test_a_workspace_file_reaches_the_files_of_the_modules_in_its_directory_or_below() -> None:
+    """The go command reads the first `go.work` it finds from a module's directory up, so
+    `svc/go.work`, or its `go.work.sum`, reaches the files of `svc/m` and `svc/m/sub`, not
+    `svc/x.go`, a file of the root module, whose build reads only a root `go.work`, nor
+    `lib/l.go`; a root one reaches every file. Where no module layout is given, or its
+    read stopped at its cap (`cut`), a workspace file reaches every file below its
+    directory, as no layout shows which module holds one."""
+    modules = {"", "svc/m", "svc/m/sub", "lib"}
+    files = {"x.go", "svc/x.go", "svc/m/y.go", "svc/m/sub/z.go", "lib/l.go"}
+    below = {"svc/m/y.go", "svc/m/sub/z.go"}
+
+    def window(changed: list[str], layout: set[str] | None) -> set[str]:
+        reach = scip_delta._reach("go", changed, modules=layout)
+        return {p for p in files if scip_delta._under(p, reach)}
+
+    for work in ("svc/go.work", "svc/go.work.sum"):
+        assert window([work], modules) == below
+        assert window([work], None) == below | {"svc/x.go"}
+    assert window(["go.work"], modules) == window(["go.work"], None) == files
+    assert window(["lib/go.mod"], modules) == {"lib/l.go"}
+    assert scip_apply._reached_by(files, ["svc/go.work"], modules) == below
+    assert scip_apply._reached_by(files, ["svc/go.work"], modules, cut=True) == below | {"svc/x.go"}
+    assert scip_apply._reached_by(files, ["go.work"], modules) == files
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", [False, True], ids=["layout-read", "layout-cut"])
+async def test_a_go_batch_marks_no_file_of_a_module_above_a_changed_go_work(
+    monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    """The fast tier wrote `svc/go.work` again, the workspace of `svc/m`: `b`'s batch marks
+    `svc/m/y.go`, which it does not list, and leaves `svc/x.go`, a file of the root module,
+    whose build does not read that workspace. Where the namespace holds more `go.mod` files
+    than the read of its layout returns, the read does not show which module holds
+    `svc/x.go`, and the batch marks it too."""
+    repo = _Uploads([_module_b()], rows={"svc/x.go", "svc/m/y.go", "b/y.go"}, written=["b/y.go"])
+    repo.manifests = ["svc/go.work"]
+    repo.modules = ["go.mod", "svc/m/go.mod"]
+    if cut:
+        repo.modules += [f"z/{i:04}/go.mod" for i in range(4000)]
+    assert not (await _run(monkeypatch, repo)).errors
+    marked = ["svc/m/y.go", *(["svc/x.go"] if cut else [])]
+    marks = {f"scip_stale:go:{p}": C for p in sorted(marked)}
+    assert repo.writes == [("marks", marks), ("scip_commit_go", C)]
 
 
 @pytest.mark.asyncio

@@ -3085,6 +3085,55 @@ async def test_a_late_go_batch_marks_no_file_outside_a_workspace_its_window_chan
 
 
 @pytest.mark.asyncio
+async def test_a_go_batch_past_a_window_that_changed_a_go_work_marks_only_its_modules_files(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` changes only `svc/go.work`, the workspace of the module `svc/m`; `b` edits
+    `lib/l.go`. The batch of `lib` at `b`, built from `a`, applies past the window from
+    `base` to `a`, which no batch applied. That window's `go.work` reaches the files of the
+    modules in `svc` or below it, so the batch marks `svc/m/y.go`, and leaves `svc/x.go`, a
+    file of the root module, whose build reads no `go.work` in `svc`."""
+    x, y, lib, work = "svc/x.go", "svc/m/y.go", "lib/l.go", "svc/go.work"
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            (
+                "base",
+                {
+                    "go.mod": "module root\n",
+                    x: "package svc\n",
+                    "svc/m/go.mod": "module m\n",
+                    y: "package m\n",
+                    work: "go 1.22\n\nuse ./m\n",
+                    "lib/go.mod": "module lib\n",
+                    lib: "package lib\n",
+                },
+            ),
+            ("a", {work: "go 1.23\n\nuse ./m\n"}),
+            ("b", {lib: "package lib\n\n// b\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-go-work-window"), "code-go-work-window"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [x, y, lib]
+    manifests = ["go.mod", "svc/m/go.mod", "lib/go.mod", work]
+    blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in [*paths, *manifests]}
+    _fast_tier_writes(ch_client, org, ns, [*paths, *manifests], _ago(180), c["b"], blobs)
+
+    async def apply(delta: ScipDelta, ago: int) -> None:
+        await _stage(repo, org, ns, delta, producer="go")
+        await _apply_uploads(org, monkeypatch, _ago(ago))
+
+    await apply(ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths]), 170)
+    await apply(ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(lib, "l.b")]), 150)
+    assert await repo.get_state(org, ns, "scip_commit_go") == c["b"]
+    assert await repo.scip_stale_marks(org, ns, "go", paths=[x, y]) == {y}
+    assert await repo.scip_stale_paths(org, ns, [x, y]) == {y}
+
+
+@pytest.mark.asyncio
 async def test_a_late_batch_marks_no_window_the_later_build_from_its_commit_covered(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

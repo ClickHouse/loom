@@ -995,8 +995,9 @@ async def _window_reached(
     since the kept one. `commits` is the watermark's, the kept and the base, and `moved`
     the files each of the two windows added or deleted."""
     held, kept, base = commits
-    kept_reach = _reach(tier, since_kept, moved[1]) if kept else set()
-    reach = _reach(tier, changed, moved[0])
+    modules = await _workspace_layout(repo, org, ns, tier, {*changed, *since_kept})
+    kept_reach = _reach(tier, since_kept, moved[1], modules=modules) if kept else set()
+    reach = _reach(tier, changed, moved[0], modules=modules)
     if not (kept_reach if covered else reach or kept_reach):
         return ()
     with own_write_reads():
@@ -1076,11 +1077,53 @@ async def _late_unbuilt(
     return Unbuilt(tuple(sorted(rowed & changed)), commit, reached)
 
 
-def _reach(tier: str, changed: Collection[str], moved: Collection[str] = ()) -> set[str]:
+_GO_WORKSPACE_FILES = ("go.work", "go.work.sum")
+# The `go.mod` files a read of a namespace's module layout returns at most
+# (`go_module_dirs`), the cap of `live_paths_named`.
+_GO_MODULES_READ = 4000
+
+
+async def go_module_dirs(repo: CodeRepo, org: str, ns: str) -> tuple[set[str], bool]:
+    """The directories of the namespace's live `go.mod` files ('' for the root), as the
+    fast tier holds them (`live_paths_named`), at most `_GO_MODULES_READ` of them, and
+    whether more were left past those: a module the read lacks can then hold a file that
+    the layout gives a module above it."""
+    with own_write_reads():
+        found = await repo.live_paths_named(org, ns, "go.mod", limit=_GO_MODULES_READ + 1)
+    dirs = {p.rpartition("/")[0] for p in found[:_GO_MODULES_READ]}
+    return dirs, len(found) > _GO_MODULES_READ
+
+
+async def _workspace_layout(
+    repo: CodeRepo, org: str, ns: str, tier: str, changed: set[str]
+) -> set[str] | None:
+    """The module layout `_reach` reads a Go workspace file of `changed` with: the
+    namespace's `go.mod` directories (`go_module_dirs`) and those of each `go.mod` the
+    window changed, which can be gone. None, read nowhere, where the tier is not Go or
+    no workspace file changed, and where the read stopped at its cap."""
+    if tier != "go" or not any(p.rpartition("/")[2] in _GO_WORKSPACE_FILES for p in changed):
+        return None
+    dirs, cut = await go_module_dirs(repo, org, ns)
+    if cut:
+        return None
+    return dirs | {d for d, _, name in (p.rpartition("/") for p in changed) if name == "go.mod"}
+
+
+def _reach(
+    tier: str,
+    changed: Collection[str],
+    moved: Collection[str] = (),
+    *,
+    modules: Collection[str] | None = None,
+) -> set[str]:
     """The directories whose files a window's change of `tier`'s build inputs
     (`build_input`) can move the rows of, its bytes kept, as the tier's harness rebuilds
-    them: a Go module's directory for its `go.mod` or `go.sum`, and a Go workspace's for its
-    `go.work` or `go.work.sum`, which reaches the modules in that directory or below, and ''
+    them: a Go module's directory for its `go.mod` or `go.sum`, and for a Go workspace's
+    `go.work` or `go.work.sum` the directory of each module in its directory or below, of
+    the namespace's `modules` (every `go.mod` directory, '' for the root), as the go
+    command reads the first `go.work` it finds from a module's directory up: a file below
+    the workspace's directory of a module above it is not reached, and without `modules`,
+    as when their read stopped at its cap (`go_module_dirs`), the workspace's own, and ''
     (every file) for any other, as a TypeScript manifest's `exports` or a tsconfig another
     project extends can retarget an import anywhere, and a cmake file can move any
     translation unit's flags. For the TypeScript tier an index file the window added or
@@ -1096,7 +1139,10 @@ def _reach(tier: str, changed: Collection[str], moved: Collection[str] = ()) -> 
         if not build_input(tier, path):
             continue
         directory, _, name = path.rpartition("/")
-        scoped = tier == "go" and name in ("go.mod", "go.sum", "go.work", "go.work.sum")
+        if tier == "go" and modules is not None and name in _GO_WORKSPACE_FILES:
+            out |= {m for m in modules if m == directory or _under(m, {directory})}
+            continue
+        scoped = tier == "go" and name in ("go.mod", "go.sum", *_GO_WORKSPACE_FILES)
         out.add(directory if scoped and directory else "")
     if tier == "typescript" and any(_ts_index(p) for p in moved):
         out.add("")
@@ -1215,13 +1261,16 @@ async def built_against(
     try:
         shas = {c for commits in built.values() for c in commits if _FULL_SHA.fullmatch(c)}
         held = shas - set(await gitrepo.missing_commits(git_dir, sorted(shas)))
+        sets = {commits for commits in built.values() if commits and commits <= held}
+        # one ancestry read per commit of a set of more than one, whatever the sets
+        shared = sorted({c for commits in sets if len(commits) > 1 for c in commits})
+        outside = {c: await gitrepo.not_contained(git_dir, set(shared) - {c}, c) for c in shared}
         newest: dict[frozenset[str], str] = {}
-        for commits in set(built.values()):
-            if commits and commits <= held:
-                for c in sorted(commits):
-                    if not await gitrepo.not_contained(git_dir, commits - {c}, c):
-                        newest[commits] = c
-                        break
+        for commits in sets:
+            if len(commits) == 1:
+                newest[commits] = next(iter(commits))
+            elif top := next((c for c in sorted(commits) if not commits & outside[c]), ""):
+                newest[commits] = top
         blobs = await gitrepo.blob_ids_at(git_dir, [at, *sorted(set(newest.values()))], names)
     except _unread_mirror() as e:
         logger.warning(

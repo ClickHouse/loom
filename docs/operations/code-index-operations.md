@@ -2878,7 +2878,9 @@ file; for Go a `go.mod`, `go.sum`, `go.work` or
 C++ a `CMakeLists.txt`, a `.cmake` file or a `compile_commands.json`), the batch also marks
 each file of its tier with compiler rows that it does not list and that the change can
 reach: the files of a Go module for its `go.mod` or `go.sum`, those of the modules in a Go
-workspace's directory or below for its `go.work` or `go.work.sum`, and every file of the
+workspace's directory or below for its `go.work` or `go.work.sum` (every file below that
+directory where the namespace holds more `go.mod` files than the 4,000 the read of its
+layout takes, or for a late batch's window), and every file of the
 tier for any other such change, as a manifest's `exports` or a tsconfig another project extends can
 retarget an import anywhere. For TypeScript, a window that adds or deletes a file named
 `index` with a TypeScript or JavaScript ending reaches every file too, as a package's
@@ -3023,7 +3025,9 @@ the time the watermark holds to (it changed, or the fast tier indexed it again):
 of a module the producer could not build, or of one whose batch has not applied yet.
 Such a file already reads stale, and the mark keeps it so after the batch moves the
 watermark. It also marks each file it does not list of a module whose `go.mod` changed,
-or below a `go.work` that did, whose bytes a manifest change leaves as they were: the
+or of a module in the directory of a `go.work` that did or below it, whose bytes a
+manifest change leaves as they were (where the namespace holds more than 4,000 `go.mod`
+files, which the read of its layout stops at, every file below the `go.work`): the
 changed manifests are those whose row the fast tier wrote after the time the watermark
 holds to, and those the window from the watermark's commit to the batch's changes, read
 in the entry's mirror where it holds both commits. A nested module whose own `go.mod`
@@ -3077,7 +3081,8 @@ So a row the batch's reads miss reads newer than the watermark, while the hosts'
 agree within a second. ClickHouse still scans every file row of the namespace for the
 read in the fence, as no index prunes by `created_at` or suffix, and once more for the
 `go.mod` and `go.work` rows the fast tier wrote; a batch that finds a changed manifest also reads every path
-of the namespace holding compiler rows and the namespace's `go.mod` files.
+of the namespace holding compiler rows and the namespace's `go.mod` files, and so does a
+Go batch past an unbuilt window that changed a `go.work` or `go.work.sum`.
 
 The fence admits one holder at a time, so the fast tier's own file-row inserts of a
 namespace take turns too, such as those of the workers of `loom code backfill --workers`.

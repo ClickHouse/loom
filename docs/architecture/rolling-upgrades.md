@@ -11131,9 +11131,11 @@ in ClickHouse as before.
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
      `scip_commit_go`, and each file the batch does not hold, changed or not, of a module
-     whose `go.mod` changed, or below a `go.work` that did (a manifest row the fast tier
-     wrote past the watermark's time, or one the window from the watermark's commit to
-     the batch's changes in the entry's mirror), but one whose newest build, by the
+     whose `go.mod` changed, or in the directory of a `go.work` that did or below it (a
+     manifest row the fast tier wrote past the watermark's time, or one the window from the
+     watermark's commit to the batch's changes in the entry's mirror; with more `go.mod`
+     files than the 4,000 the read of the layout takes, every file below the `go.work`),
+     but one whose newest build, by the
      entry's mirror, read each such manifest as the batch's commit holds it, unless the
      manifest's row holds bytes that commit lacks. It takes and gives up the namespace's
      file-rows fence (rule 539) before its first read, then inside the fence reads the rows
@@ -11232,7 +11234,7 @@ in ClickHouse as before.
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
      538), and so does an uploaded Go batch for a file of a module whose `go.mod` changed,
-     or below a `go.work` that did, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
+     or in the directory of a `go.work` that did or below it, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
      file-rows fence (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no
      migration), and each N move but a JVM one, which reads no row, takes and gives up that
      fence after it chose its stamp and before it reads the rows. N-1's fast tier takes no
