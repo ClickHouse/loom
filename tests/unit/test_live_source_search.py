@@ -1261,6 +1261,41 @@ async def test_one_hung_renewal_keeps_the_other_sources_hits(named, monkeypatch)
     ]
 
 
+async def test_a_hung_renewal_past_the_search_budget_is_dropped_alone(named, indexed, monkeypatch):
+    """Fails when a renewal's wait on its provider counts against the search's latency
+    budget: under a live deadline longer than that budget, one hung renewal would run the
+    section out of time and cut every source's hits and legs with it."""
+    from server.observability import budgets
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    # The budget reads the op from the registry, loaded here before the request's clock.
+    assert "search.query" in OPERATIONS_BY_NAME
+
+    # A 600 ms budget cuts the sections after 0.5 s of Loom time; the renewals wait up to
+    # 1 s, half the 2 s live deadline.
+    monkeypatch.setattr(budgets, "judged_budget_ms", lambda op, declared: 600)
+    named.add("hung")
+    named.add("fine")
+
+    async def revalidate(selected, access, hit, *, deadline):
+        if selected.name == "hung":
+            await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
+    request = SearchInput(
+        org="org", namespace="allowed", query="question", top_k=4, live=True, live_deadline_ms=2_000
+    )
+    async with _request(named.auth):
+        output = await indexed.handle_search(request)
+    assert output.live is not None
+    assert [hit.id for hit in output.live.results] == ["fine-0"]
+    legs = {leg.leg: (leg.state, leg.reason, leg.hits) for leg in output.coverage.legs}
+    assert legs["live"] == ("partial", None, 1)
+    assert legs["live:hung"] == ("cut_off", "deadline", 0)
+    assert legs["live:fine"] == ("searched", None, 1)
+
+
 async def test_one_sources_renewals_run_four_at_a_time(named, monkeypatch):
     named.add("wide", hits=10)
     running = peak = 0

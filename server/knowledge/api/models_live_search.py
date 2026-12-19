@@ -36,9 +36,10 @@ class LiveSourceOutcome(BaseModel):
     hits: int = Field(default=0, ge=0)
     # With `skipped`: `kind` (not a source with a live search), `owner` (another
     # person's connection), `inactive` (removed or not connected), `limit` (more
-    # searchable sources were named than the deployment searches). With `cut_off`:
-    # `hits` (earlier sources filled the answer), `time` (the time limit passed, and
-    # the section holds no hit). Empty otherwise.
+    # searchable sources were named than the deployment searches, or too many live
+    # searches of the org were running). With `cut_off`: `hits` (earlier sources filled
+    # the answer), `time` (this source was not searched or its hits not confirmed
+    # before the time limit; other sources' hits may still be served). Empty otherwise.
     reason: Literal["", "kind", "owner", "inactive", "limit", "hits", "time"] = ""
 
 

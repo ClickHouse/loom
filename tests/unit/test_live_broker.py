@@ -9,6 +9,7 @@ import asyncio
 import inspect
 import json
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -167,6 +168,24 @@ async def test_breaker_transitions_are_audited_and_counted(
     }
     assert transition["actor"] == "system:live"
     assert counted == [{"kind": "native", "state": "open"}]
+
+
+async def test_a_breaker_transition_names_the_source_as_it_is_now(
+    engine: ScriptedEngine, rows: list[dict[str, Any]]
+) -> None:
+    """Fails when a breaker reports its transitions under the name and namespace its
+    first leg gave, after the source was renamed or moved."""
+    first = registration()
+    moved = replace(first, namespace="other", source_name="renamed")
+    engine.script("live:docs", Fail())
+    engine.script("live:renamed", Fail())
+    await broker.run([leg(first, engine)], time.monotonic() + 2, reach())
+    for _ in range(2):
+        await broker.run([leg(moved, engine)], time.monotonic() + 2, reach())
+    await _drain()
+    [transition] = [r for r in rows if r["event"] == "live.breaker"]
+    assert transition["namespace"] == "other"
+    assert transition["subject"]["source_name"] == "renamed"
 
 
 async def test_an_open_breaker_carries_the_cooldown_left(

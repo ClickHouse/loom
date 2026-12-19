@@ -94,9 +94,8 @@ class SearchInput(BaseModel):
     # Search the asker's connected sources without storing their results; off by default.
     # Not run with tags, `since`, `until`, `reviewed_only` or a page.
     live: StrictBool = False
-    # Milliseconds the live sources may take (1-600000); unset is
-    # `knowledge_live_search_timeout_s`. A value past `knowledge_live_search_timeout_max_s`
-    # is served at that ceiling and named in `applied`.
+    # Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`,
+    # clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped.
     live_deadline_ms: StrictInt | None = Field(default=None, ge=1, le=600_000)
     # Keep only memory rows that a person other than their writer attested at their current
     # content. Only the memory section answers; `knowledge`, `profile` and `conversations`

@@ -1302,7 +1302,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     assert unmarked == {
         # A live leg whose reach cannot be read is listed `unavailable: reach_unverified`
         # in coverage, and the other legs answer.
-        ("server/live/app/reach.py", "admits", never),
+        ("server/live/app/reach.py", "_read", never),
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
         # ...whose grant, when it cannot be read, is named in `degraded` instead

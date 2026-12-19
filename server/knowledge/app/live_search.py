@@ -119,7 +119,10 @@ class LiveResult:
                 )
             return all(renewed)
 
-        return await part.authority.run(verify)
+        # A wait on the provider extends the request's latency budget, as the leg's does,
+        # so a slow renewal is dropped alone rather than cutting the search's section.
+        with request_work.provider_wait():
+            return await part.authority.run(verify)
 
     async def check(self) -> None:
         """Renew every contribution at once, for half the time left: the reply's own

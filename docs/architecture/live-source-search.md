@@ -43,7 +43,9 @@ deadline. The hits are then renewed, every registration's at once and four hits 
 registration at a time, for half the time left, which leaves the rest to the reply's own
 recheck and delivery. On `search.query` the live search is one of the search's sections,
 so it also ends at the search's deadline when that comes first
-([unified search](../features/unified-search.md#sections-the-deadline-and-coverage)).
+([unified search](../features/unified-search.md#sections-the-deadline-and-coverage)). That
+deadline leaves out the waits on the providers, the searches' and the renewals', so a slow
+registration loses only its own hits rather than cutting the section.
 
 The search reads at most `knowledge_live_search_max_sources` (16) eligible registrations
 in namespace/name order; a further one is not asked and its leg reads `skipped` with

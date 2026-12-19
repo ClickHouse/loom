@@ -101,7 +101,7 @@ def org_cap() -> int:
     the cap and `ORG_FLOOR`, so a request's own legs never refuse each other when the
     processes outnumber the cap."""
     cap = settings.live_legs_in_flight_per_org
-    return max(tenant_slots._share(cap), min(cap, ORG_FLOOR))
+    return max(tenant_slots.process_share(cap), min(cap, ORG_FLOOR))
 
 
 @dataclass(slots=True, eq=False)
@@ -539,15 +539,15 @@ async def _emit(
 
 
 def _breaker(reg: Registration) -> SourceCircuit:
+    """The registration's breaker in this process. Its transitions are reported under
+    `reg` as the latest leg names it, so a renamed or moved source is audited under its
+    current name and namespace."""
     key = (reg.org, reg.source_id)
     breaker = _BREAKERS.get(key)
     if breaker is None:
-        breaker = SourceCircuit(
-            name=f"live/{reg.source_id}",
-            thresholds=_thresholds,
-            on_change=functools.partial(_breaker_changed, reg),
-        )
+        breaker = SourceCircuit(name=f"live/{reg.source_id}", thresholds=_thresholds)
         _BREAKERS.put(key, breaker)
+    breaker.on_change = functools.partial(_breaker_changed, reg)
     return breaker
 
 

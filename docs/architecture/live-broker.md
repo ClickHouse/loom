@@ -39,9 +39,9 @@ namespace is admitted, the context's principal is `service`, the rows are
 
 ## Deadlines
 
-The run keeps `_RESERVE_S` (50 ms) after its last leg for the audit insert and the
-caller's assembly: every leg is cut at `cut = deadline − 50 ms`. A leg's runner gets two
-instants in its `LegContext`:
+The run keeps 50 ms after its last leg for the audit insert and the caller's assembly:
+every leg is cut at `cut = deadline − 50 ms`. A leg's runner gets two instants in its
+`LegContext`:
 
 - `deadline`: where it stops its upstream call, the earlier of the cut and
   `now + max_execution_s` of the registration;
@@ -84,7 +84,8 @@ What counts:
 | an `upstream_error` the upstream gave this one request (`unknown_identifier`, `access_denied`, `limit`, `columns_mismatch`), a refusal, a skip, `not_found`, `rate_limited`, a cancellation | no verdict: frees the probe |
 
 Each transition is written as a `live.breaker` audit row with its `from` and `to` states,
-and, outside private work, logged and counted in `loom.live.breaker_transitions`.
+under the registration's name and namespace as its latest leg gave them, and, outside
+private work, logged and counted in `loom.live.breaker_transitions`.
 
 ## Spans and audit rows
 
@@ -113,12 +114,12 @@ out). Legs in flight are per process and not served.
 `LiveReach` is whom a live read answers. Its `principal` is
 `server.auth.context.principal_of(auth)`, the one principal-set digest, so no live code
 assembles a digest of its own. `admits(namespace, role)` reads the caller's role through
-`authz.row_reach`, once per namespace and role for the request, at serve time; a grant is
-never folded into the principal. An operation's `audience` admits every reader when
-empty, else a caller holding `role:writer` or `role:admin` on the namespace, or the
-caller named by `subject:<s>`. A reach that cannot be read refuses: a missing or
-unreadable token, or a role check that raises, makes every leg read
-`unavailable: reach_unverified`, and no upstream is called.
+`authz.row_reach`, once per namespace and role for the request, at serve time: legs
+classified at once share the read in flight. A grant is never folded into the principal.
+An operation's `audience` admits every reader when empty, else a caller holding
+`role:writer` or `role:admin` on the namespace, or the caller named by `subject:<s>`.
+A reach that cannot be read refuses: a missing or unreadable token, or a role check that
+raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
 
 ## Private work
 

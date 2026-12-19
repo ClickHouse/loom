@@ -3,6 +3,7 @@ once, and refuses what it cannot verify."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -46,6 +47,46 @@ async def test_each_namespace_and_role_is_read_once(row_reach: list[tuple[str, R
     assert await reach.admits("team", Role.WRITER) is False
     assert await reach.admits("other") is False
     assert row_reach == [("team", Role.VIEWER), ("team", Role.WRITER), ("other", Role.VIEWER)]
+
+
+async def test_legs_that_ask_at_once_share_one_read(
+    row_reach: list[tuple[str, Role]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each leg classified beside the others sends its own role check."""
+    release = asyncio.Event()
+
+    async def slow(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        row_reach.append((namespace, role))
+        await release.wait()
+        return True
+
+    monkeypatch.setattr("server.auth.authz.row_reach", slow)
+    reach = _reach()
+    first, second = (asyncio.create_task(reach.admits("team")) for _ in range(2))
+    await asyncio.sleep(0)
+    release.set()
+    assert await asyncio.gather(first, second) == [True, True]
+    assert row_reach == [("team", Role.VIEWER)]
+
+
+async def test_a_cancelled_caller_leaves_the_read_to_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release = asyncio.Event()
+
+    async def slow(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        await release.wait()
+        return True
+
+    monkeypatch.setattr("server.auth.authz.row_reach", slow)
+    reach = _reach()
+    cut, kept = (asyncio.create_task(reach.admits("team")) for _ in range(2))
+    await asyncio.sleep(0)
+    cut.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cut
+    release.set()
+    assert await kept is True
 
 
 async def test_a_role_that_cannot_be_read_is_unverified(row_reach: list[tuple[str, Role]]) -> None:

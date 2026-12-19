@@ -174,7 +174,6 @@ class LegFailure(Exception):
         state: LegState,
         reason: str | None,
         *,
-        transient: bool = False,
         retry_after_s: float | None = None,
         breaker: bool | None = None,
         detail: Mapping[str, str] | None = None,
@@ -182,7 +181,6 @@ class LegFailure(Exception):
         super().__init__(state, reason)
         self.state: LegState = state
         self.reason = reason
-        self.transient = transient
         self.retry_after_s = retry_after_s
         self.breaker = breaker
         self.detail: Mapping[str, str] = detail or {}

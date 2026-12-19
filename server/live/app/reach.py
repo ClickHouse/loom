@@ -10,6 +10,7 @@ for the request.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -33,21 +34,29 @@ class LiveReach:
     headless: bool
     # The caller's token could not be read: every `admits` answers None.
     unreadable: bool = False
-    _verdicts: dict[tuple[str, Role], bool | None] = field(default_factory=dict, repr=False)
+    # One read per (namespace, role), shared by the legs that ask while it runs.
+    _reads: dict[tuple[str, Role], asyncio.Task[bool | None]] = field(
+        default_factory=dict, repr=False
+    )
 
     async def admits(self, namespace: str, role: Role = Role.VIEWER) -> bool | None:
         """Whether the caller holds `role` on `namespace`; None when that could not be
-        verified. Each (namespace, role) is read once for the request."""
+        verified. Each (namespace, role) is read once for the request, also when legs ask
+        at once; a caller's cancellation leaves the read to the others."""
         if self.unreadable:
             return None
         key = (namespace, role)
-        if key not in self._verdicts:
-            try:
-                self._verdicts[key] = await authz.row_reach(self.org, namespace, role)
-            except Exception as e:  # noqa: BLE001 — an unreadable reach refuses the leg, never serves it
-                log.warning("live reach unreadable: %s", type(e).__name__)
-                self._verdicts[key] = None
-        return self._verdicts[key]
+        read = self._reads.get(key)
+        if read is None:
+            read = self._reads[key] = asyncio.create_task(self._read(namespace, role))
+        return await asyncio.shield(read)
+
+    async def _read(self, namespace: str, role: Role) -> bool | None:
+        try:
+            return await authz.row_reach(self.org, namespace, role)
+        except Exception as e:  # noqa: BLE001 — an unreadable reach refuses the leg, never serves it
+            log.warning("live reach unreadable: %s", type(e).__name__)
+            return None
 
     async def audience_admits(self, namespace: str, audience: Sequence[str]) -> bool | None:
         """Whether the caller is in an operation's `audience` on `namespace`: an empty

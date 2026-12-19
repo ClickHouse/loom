@@ -135,11 +135,11 @@ class RequestWork:
     # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
     # (`budgets.judged_budget_ms`).
     gate_wait_ms: float = 0.0
-    # Waits on model providers (embedders, LLMs, rerankers) and on the upstreams of live
-    # legs, which the request's Loom time leaves out (`budgets.loom_ms`): `provider_calls`
-    # are the calls in flight now, `provider_since` is when the first of them started, and
-    # `provider_wait_ms` is the time at least one was in flight, so calls that overlap
-    # count once.
+    # Waits on model providers (embedders, LLMs, rerankers) and on live upstreams (legs
+    # and the renewals of their hits), which the request's Loom time leaves out
+    # (`budgets.loom_ms`): `provider_calls` are the calls in flight now, `provider_since`
+    # is when the first of them started, and `provider_wait_ms` is the time at least one
+    # was in flight, so calls that overlap count once.
     provider_calls: int = 0
     provider_since: float = 0.0
     provider_wait_ms: float = 0.0
@@ -297,9 +297,9 @@ def watch_provider_waits() -> Iterator[None]:
 @contextmanager
 def provider_wait() -> Iterator[None]:
     """Count the time inside as a wait on a model provider (an embedder, an LLM, a
-    reranker) or on a live leg's upstream, also when the call raises, in the request's bag
-    and in the bag watching it (`watch_provider_waits`). Waits that overlap count once in
-    each."""
+    reranker) or on a live upstream (a leg's call, the renewal of its hits), also when
+    the call raises, in the request's bag and in the bag watching it
+    (`watch_provider_waits`). Waits that overlap count once in each."""
     bags = [bag for bag in (_current.get(), _provider_watch.get()) if bag is not None]
     if len(bags) == 2 and bags[0] is bags[1]:
         bags.pop()
