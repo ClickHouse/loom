@@ -231,12 +231,23 @@ async def _stopped(ch: Any) -> str:
 
 
 async def _restore_carry_export(client: _SettingsRecorder) -> None:
-    """`loom restore-carry export` of a stopped deployment: its reads of the removals the
-    record carries, the grant revocations among them."""
+    """`loom restore-carry export` of a stopped deployment that holds one org: its reads of
+    the removals the record carries, that org's streams and the grant revocations among
+    them."""
+    record = client.query_all
+
+    async def query_all(sql: str, *args: Any, **kw: Any) -> list[dict[str, Any]]:
+        rows = await record(sql, *args, **kw)
+        return [{"org": "acme"}] if sql == restore_carry._ORGS else rows
+
     with tempfile.TemporaryDirectory() as d, pytest.MonkeyPatch.context() as patch:
         patch.setattr(restore_carry, "_workers_ran", _stopped)
+        patch.setattr(client, "query_all", query_all)
         await restore_carry.export(client, Path(d) / "carry.jsonl")
-    assert any("revoked_at" in sql for sql, _ in client.sent), client.sent
+    # A statement as the recorder keeps it, its first 120 characters: the org's refusals.
+    refusals = "SELECT namespace, agent, user_id, session_id, scope_kind, scope_value"
+    for read in (refusals, "revoked_at"):
+        assert any(read in sql for sql, _ in client.sent), (read, client.sent)
 
 
 async def _restore_carry_apply(client: _SettingsRecorder) -> None:

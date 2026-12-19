@@ -406,15 +406,6 @@ _COPY_HEADS = (
     "{terms} AS terms FROM loom.memory FINAL WHERE org = {{org:String}} "
     "AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}} AND tombstoned_at IS NULL"
 )
-# The tombstones an apply wrote on a key's memory past one version, with the trace that
-# names the head each was written over (`_carried_copies`).
-_CARRIED_TOMBSTONES = (
-    "SELECT DISTINCT version, source_trace FROM loom.memory_versions "
-    "WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
-    "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
-    "AND memory_id = {mid:UUID} AND version > {v:UInt64} "
-    "AND startsWith(source_trace, {carried:String}) ORDER BY version"
-)
 # When an apply's redaction of each of those versions last ended in the copy since the
 # export: it writes the version's audit row once `redact_version` returned, or once it
 # finds the version marked by an earlier entry's call (`_redaction`).
@@ -426,6 +417,15 @@ _REDACTED_BY_APPLY = (
     "AND (toUUIDOrNull(JSONExtractString(subject, 'memory_id')), "
     "JSONExtractUInt(subject, 'version')) IN {pairs:Array(Tuple(UUID, UInt64))} "
     "GROUP BY mid, version"
+)
+# The tombstones an apply wrote on a key's memory past one version, with the trace that
+# names the head each was written over (`_carried_copies`).
+_CARRIED_TOMBSTONES = (
+    "SELECT version, source_trace FROM loom.memory_versions "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+    "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
+    "AND memory_id = {mid:UUID} AND version > {v:UInt64} "
+    "AND startsWith(source_trace, {carried:String})"
 )
 # When an apply of the record last finished each carry asked for in the copy since the
 # export: it writes a delete's row once its tombstone and the rows derived from the value
@@ -3211,8 +3211,8 @@ async def _held_since(run: _Apply, e: dict[str, Any], done: set[str]) -> str:
     return (
         "it completed before the backup's end and the clocks' skew after it (--backup-end), "
         "so a table the backup copied after it ran may hold what its scope wrote since, "
-        f"which the store kept, and its steps {', '.join(uncounted)} change rows no census "
-        "counts, so the copy's may be ones it removed or ones written since"
+        f"which the store kept, and the steps it would run, {', '.join(uncounted)}, change "
+        "rows no census counts, so the copy's may be ones it removed or ones written since"
     )
 
 
@@ -3268,8 +3268,9 @@ def _trusted_before(run: _Apply, e: dict[str, Any]) -> datetime:
     read up to that much before the point: every saga's but a session's is trusted only
     before the point less the skew. One that completed while the backup ran is then not
     trusted, and runs again past the steps trusted only in a copy that holds no row of its
-    scope (`_erasure`). A session saga runs every step again whatever its checkpoints show
-    done, and its census, read with the skew, tells whether the copy holds its deletes
+    scope, and only when those steps include each one left that changes a table no census
+    counts (`_held_since`). A session saga runs every step again whatever its checkpoints
+    show done, and its census, read with the skew, tells whether the copy holds its deletes
     (`_census_before_point`, `_last_run_in_copy`)."""
     from server.storage.retention_state import CLOCK_MARGIN_S
 

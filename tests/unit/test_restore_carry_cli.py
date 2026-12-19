@@ -20,6 +20,7 @@ from server.cli import app, restore_carry
 from server.cli._apply import APPLY_HINT
 from server.erasure.app.saga_steps import USER_STEPS, authority_steps
 from server.erasure.store import ledger as erasure_ledger
+from server.erasure.store.census import STEP_ONLY_TABLES
 from server.memory.domain.provenance import cli_actor, pipeline_actor
 from server.storage.audit_retention import LANDED, SEEN
 from server.storage.retention_state import CLOCK_MARGIN_S
@@ -697,7 +698,7 @@ def _copy(ch: RecordingCH | None = None) -> RecordingCH:
     ch.on("FROM loom.memory FINAL", [])
     ch.on("AND (memory_id, version) IN", _versions(None))
     ch.on("memory_type = 'profile'", [])  # the profile versions built from a memory
-    ch.on("SELECT DISTINCT version, source_trace FROM loom.memory_versions", [])  # no tombstone
+    ch.on("SELECT version, source_trace FROM loom.memory_versions", [])  # no tombstone
     ch.on(
         "FROM loom.namespace_grants FINAL",
         _grants((BEFORE - timedelta(days=1)).replace(tzinfo=None)),
@@ -1167,12 +1168,15 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
     # the line names that one, and no step that changes no table.
     trusted.append(_ledger("in_progress", [s for s in _ch_user_steps() if s != "grants.revoke"]))
     assert applied(during, rc=3) == []
-    assert "its steps grants.revoke change rows no census counts" in capsys.readouterr().out
-    # Once it shows each done, the rest run.
-    trusted[0] = _ledger("in_progress", _ch_user_steps())
+    out = capsys.readouterr().out
+    assert "the steps it would run, grants.revoke, change rows no census counts" in out, out
+    # Once it shows each of those done, the census-counted steps left run.
+    uncounted = [s for s in _ch_user_steps() if STEP_ONLY_TABLES.get(s)]
+    trusted[0] = _ledger("in_progress", uncounted)
     assert applied(during) == ["erasure"]
     ((_, kwargs),) = copy.issued
-    assert set(_ch_user_steps()) <= kwargs["previously_completed"]
+    assert set(uncounted) <= kwargs["previously_completed"]
+    assert "memory.tombstone" not in kwargs["previously_completed"]
 
 
 @pytest.mark.parametrize("resumed", [True, False])
@@ -2556,7 +2560,7 @@ def test_a_redaction_scrubs_the_tombstone_an_apply_wrote_over_its_version(
             {"version": 15, "source_trace": restore_carry_trace(_iso(NOW), 10, copied=3)},
         ]
 
-    needle = "SELECT DISTINCT version, source_trace FROM loom.memory_versions"
+    needle = "SELECT version, source_trace FROM loom.memory_versions"
     copy = _Copy(monkeypatch, _copy(RecordingCH().on(needle, tombstones)))
     carried: list[list[tuple[int, int]]] = []
 
