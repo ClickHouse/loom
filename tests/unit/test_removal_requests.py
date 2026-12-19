@@ -253,7 +253,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.hold_waits, "erasures_waiting", waiting)
 
     async def removal_of(org: str, namespace: str, address: str) -> Removal | None:
-        return w.records.get(address)
+        record = w.records.get(address)  # a privacy record alone, as the store reads
+        return record if record is not None and record.kind == "privacy" else None
 
     monkeypatch.setattr(document_removals, "removal_of", removal_of)
 

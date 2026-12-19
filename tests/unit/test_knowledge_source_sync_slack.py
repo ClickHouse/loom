@@ -86,6 +86,8 @@ class _Docs:
         # The rule id each privacy_remove call named ('' for another cause).
         self.removal_rules: list[str] = []
         self.retired: list[str] = []
+        # The cause and the mechanism of each privacy removal and each page retired.
+        self.decided: list[tuple[str, str]] = []
         self.purges: list[dict[str, Any]] = []
         # The addresses whose removal a hold deferred, as `deferred_uris` reads them.
         self.deferred: set[str] = set()
@@ -168,6 +170,7 @@ class _Docs:
         held = kw["held"]
         self.removals.append((kw["cause"], list(uris)))
         self.removal_rules.append(kw.get("rule_id", ""))
+        self.decided.append((kw["cause"], kw["decided"].mechanism))
         out = RemoveResult()
         for uri in uris:
             if held.covers(kw["source"].name, uri):
@@ -182,10 +185,16 @@ class _Docs:
         self.deferred_reads += 1
         return set(self.deferred)
 
-    async def retire(self, src: KnowledgeSource, uri: str) -> bool:
+    async def retire(self, src: KnowledgeSource, uri: str, *, decided: Any) -> bool:
         self.retired.append(uri)
         self._gone(uri)
         return True
+
+    async def retire_page(
+        self, src: KnowledgeSource, uris: Sequence[str], *, cause: str, decided: Any, pass_id: str
+    ) -> set[str]:
+        self.decided.append((cause, decided.mechanism))
+        return {uri for uri in uris if await self.retire(src, uri, decided=decided)}
 
     async def purge(
         self,
@@ -271,6 +280,7 @@ def docs(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Docs:
     monkeypatch.setattr(m.documents, "copies_owed", d.copies_owed)
     monkeypatch.setattr(m.document_purge, "purge_documents", d.purge)
     monkeypatch.setattr(source_sync, "retire", d.retire)
+    monkeypatch.setattr(source_sync, "retire_page", d.retire_page)
 
     async def _current(src: KnowledgeSource) -> KnowledgeSource:
         return src
@@ -468,6 +478,7 @@ def test_a_thread_gone_from_slack_is_removed_on_two_answers(
     world.advance(900)
     result = _turn(world, src, monkeypatch)
     assert docs.removals == [("store_deleted", [_thread_uri(DESIGN, gone)])]
+    assert docs.decided == [("store_deleted", "lookup")]  # Slack answered it gone
     assert result.removed == 1 and _thread_uri(DESIGN, kept) in docs.rows
     asked = [r.url.params for r in _requests_of(world, "conversations.replies")]
     assert sorted(p["ts"] for p in asked if p["limit"] == "1") == sorted([kept, gone])
@@ -514,6 +525,7 @@ def test_a_day_whose_only_message_moved_into_a_thread_is_retired_and_purged_whol
     result = _turn(world, src, monkeypatch)
     assert _thread_uri(DESIGN, first["ts"]) in docs.written()
     assert docs.retired == [day] and docs.removals == [] and result.removed == 1
+    assert docs.decided == [("store_retired", "lookup")]  # restorable: the text lives on
     whole = json.loads(world.store.states["eng-slack"]["detail"])["slack_purge_whole"]
     assert list(whole) == [day] and whole[day][0] == doc_id
     world.advance(3601)
@@ -689,6 +701,7 @@ def test_a_private_channel_s_documents_are_removed_then_its_removal_settles(
     world.advance(900)
     second = _turn(world, src, monkeypatch)
     assert docs.removals == [("channel_change", [_thread_uri(DESIGN, ts)])]
+    assert docs.decided == [("channel_change", "scope_change")]
     entry = second.kind_state["slack_channels"][DESIGN]
     assert (entry["status"], entry["removal"]) == ("channel_private", "")
     world.advance(900)
@@ -726,6 +739,7 @@ def test_a_channel_dropped_from_the_source_has_its_documents_retired(
     world.advance(900)
     _turn(world, moved, monkeypatch)
     assert docs.retired == [_thread_uri(DESIGN, ts)]
+    assert docs.decided == [("store_retired", "scope_change")]
 
 
 # ---- errors -----------------------------------------------------------------------------
@@ -1892,6 +1906,7 @@ def test_a_token_revoked_past_the_period_has_its_copies_removed_and_one_receipt_
     world.advance(1)
     purged = _revoked_turn(world, src, monkeypatch)
     assert docs.removals == [("credential_revoked", uris)] and purged.removed == 3
+    assert docs.decided == [("credential_revoked", "revocation")]
     assert receipts == []
     # The turn that finds no copy left writes the receipt, and no later turn another.
     for _ in range(2):

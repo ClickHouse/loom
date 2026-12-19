@@ -34,7 +34,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet
-from server.knowledge.domain.removals import PRIVACY_REMOVAL_MIGRATION
+from server.knowledge.domain.removals import PRIVACY_REMOVAL_MIGRATION, Decided
 from server.knowledge.domain.slack import Person
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -74,6 +74,7 @@ def w(monkeypatch: pytest.MonkeyPatch) -> GovWorld:
         return {u: (1, 0) for u in uris}
 
     async def record_candidates(org: str, ns: str, uris: list[str], **kw: Any) -> None:
+        assert kw["decided"] == Decided("rule")  # every change here is a rule's
         world.candidates_of.append((kw["change_id"], kw["rule_id"], list(uris)))  # type: ignore[attr-defined]
 
     async def addresses_in(
@@ -623,6 +624,7 @@ def test_a_document_rule_deletes_at_once_and_opens_no_change(w: GovWorld) -> Non
         "rule",
         "r_1",
     )
+    assert removal["decided"] == Decided("rule")
     assert out.rules[0].value == {"address": "https://drive/2"}  # the address, not the link
     assert w.detail(w.sources[0])["swept_rules"] == ["r_1"]
 

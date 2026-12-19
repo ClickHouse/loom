@@ -268,13 +268,13 @@ class PrReads(SourceBase):
 
     async def fix_prs_of_issue(self, org: str, ns: str, number: int) -> list[dict[str, Any]]:
         """The PRs whose `fixes` edge points at issue `number`,
-        with the flags that tell the trunk fix from its derivatives. One
-        statement: the edge range (`rel_type` leads the sort key, our end is
-        derived, then read by key under the scope) feeds a keyed-by-id read of
-        the PR rows; a PR's id is not in its sort key, so the read is a scan of
-        two narrow columns and gets the text budget, not the 300 ms point-read
-        budget."""
-        from server.tracker.domain.namespaces import doc_id, item_kinds, ref_of
+        with the flags that tell the trunk fix from its derivatives. The issue's
+        row is read by key under the scope, with every id an edge may name it by;
+        then one statement: the edge range (`rel_type` leads the sort key) feeds a
+        keyed-by-id read of the PR rows; a PR's id is not in its sort key, so the
+        read is a scan of two narrow columns and gets the text budget, not the
+        300 ms point-read budget."""
+        from server.tracker.domain.namespaces import ref_of
 
         repos = self.repos()
         n = int(number)
@@ -283,18 +283,17 @@ class PrReads(SourceBase):
         fixes = await self._spellings(REL_FIXES)
         if not fixes:
             return []
-        assert self.cfg is not None
-        issue_kind = item_kinds(bool(self.cfg.is_private))[0]
         refs = [ref_of(repo, n) for repo in repos]
-        ids = sorted(doc_id(issue_kind, ref) for ref in refs)
+        ids = sorted(await self._our_items(refs, tables=("github_issues",)))
+        if not ids:
+            return []
         sql = f"""
             SELECT source_id, pr_number, title, url, base_branch, minor_version, is_merged,
                    is_backport_pr, is_cherrypick_pr, closed_at
             FROM {self.db}.github_prs FINAL
             WHERE {self._item_scope()}id IN (
                 SELECT from_id FROM {self.db}.edges
-                WHERE rel_type IN {{fixes:Array(String)}}
-                  AND to_id IN ({self._reached_ids("github_issues")})
+                WHERE rel_type IN {{fixes:Array(String)}} AND to_id IN {{ids:Array(UUID)}}
             )
             ORDER BY is_merged DESC, is_backport_pr, pr_number DESC
             LIMIT 32
@@ -302,7 +301,7 @@ class PrReads(SourceBase):
         rows = await self._rows(
             "issue_fixes",
             sql,
-            {"ids": ids, "refs": refs, "fixes": fixes},
+            {"ids": ids, "fixes": fixes},
             cache_key=[ids, fixes],
             budget_ms=self._text_budget(),
         )
@@ -331,18 +330,22 @@ class PrReads(SourceBase):
         """`fix_prs_of_issue` for every issue an answer shows,
         in one statement. `issues` are (repo, number); a repo the namespace
         does not index is dropped. The edge's issue end (`to_id`) comes back
-        with each PR row so the rows map to their issue: the ids are derived
-        locally, then read by key under the scope."""
-        from server.tracker.domain.namespaces import doc_id, item_kinds, ref_of
+        with each PR row so the rows map to their issue: the issue rows are read
+        by key under the scope first, with every id an edge may name each by."""
+        from server.tracker.domain.namespaces import ref_of
 
         repos = set(self.repos())
-        if not repos or self.cfg is None:
+        if not repos:
             return {}
-        issue_kind = item_kinds(bool(self.cfg.is_private))[0]
-        by_id: dict[str, tuple[str, int]] = {}
-        for repo, n in issues:
-            if repo in repos and int(n) > 0:
-                by_id[doc_id(issue_kind, ref_of(repo, int(n)))] = (repo, int(n))
+        wanted = {
+            ref_of(repo, int(n)): (repo, int(n))
+            for repo, n in issues
+            if repo in repos and int(n) > 0
+        }
+        if not wanted:
+            return {}
+        ours = await self._our_items(sorted(wanted), tables=("github_issues",))
+        by_id = {form: wanted[sid] for form, sid in ours.items()}
         if not by_id:
             return {}
         fixes = await self._spellings(REL_FIXES)
@@ -354,8 +357,7 @@ class PrReads(SourceBase):
         # limit counts changes once
         fix_edges = (
             f"SELECT DISTINCT from_id, to_id FROM {self.db}.edges"
-            " WHERE rel_type IN {fixes:Array(String)}"
-            f" AND to_id IN ({self._reached_ids('github_issues')})"
+            " WHERE rel_type IN {fixes:Array(String)} AND to_id IN {ids:Array(UUID)}"
         )
         sql = f"""
             SELECT toString(e.to_id) AS issue_id, p.pr_number AS pr_number, p.title AS title,
@@ -375,11 +377,7 @@ class PrReads(SourceBase):
         rows = await self._rows(
             "issues_fixes",
             sql,
-            {
-                "ids": ids,
-                "refs": sorted(ref_of(repo, n) for repo, n in by_id.values()),
-                "fixes": fixes,
-            },
+            {"ids": ids, "fixes": fixes},
             cache_key=[ids, fixes],
             budget_ms=self._text_budget(),
         )

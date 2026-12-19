@@ -551,7 +551,7 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 289 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 292 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from the last time such a build ran, or an older build ran after
 migration 205: a later build writes the start row of a session saga such a build
@@ -847,7 +847,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`290_erasure_receipts.sql` wrote it after the completed row on a best-effort basis, except
+`293_erasure_receipts.sql` wrote it after the completed row on a best-effort basis, except
 for a session erasure's. When the requester got no answer (a
 saga the recovery worker finished, one run detached, a call that timed out), read
 `erasure.status` within 89 days.
@@ -1345,9 +1345,14 @@ leaves one `knowledge.document.removed` audit row, and its purge a
 `knowledge.document.purged` row. A removal a legal hold defers leaves
 `knowledge.document.deferred` instead. Each names the document by the sha256 of its
 address (`address_sha256`), with the cause and the pass id, and the first and last add
-the item type, the item time (a meeting's start) and the source's name. No row holds a
-title, an address or an upstream id, so the trail outlives the document without keeping
-what was removed.
+the item type, the item time (a meeting's start) and the source's name. Each also names
+how the removal was decided (`mechanism`: `retention`, `lookup` for a deletion at the
+store, `rule`, `scope_change`, `opt_out`, `erasure`, `revocation`) and the reader profile
+digest when the source has one. A source's retirement of a document its store no longer
+lists adds the same to its `knowledge.delete` row: `listing` with the listing's item count
+and digest (`listing_count`, `listing_digest`), or `lookup`, `feed`, `scope_change`,
+`privacy_exclusion`, `source_removed` or `revocation`. No row holds a title, an address or
+an upstream id, so the trail outlives the document without keeping what was removed.
 
 `audit.list` with `document` answers the rows about one document: a namespace admin names
 the namespace and gives the document's address, or a Google Drive or Slack link to it.

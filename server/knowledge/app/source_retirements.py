@@ -21,7 +21,6 @@ import itertools
 import json
 import logging
 import time
-import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
@@ -48,10 +47,12 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import (
     RETIREMENT_QUEUE,
     SOURCE_REMOVED,
+    Decided,
+    Mechanism,
     privacy_removal,
     record_doc_id,
 )
-from server.knowledge.domain.source_controls import Change, decode_change
+from server.knowledge.domain.source_controls import Change, decode_change, new_pass_id
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
@@ -330,22 +331,32 @@ async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
             return
     src = item.source()
     change = await _queued_change(item)
+    # The registration the entry names, for its profile digest: the stored row of the
+    # source's id, a removed one included.
+    registered = current if current is not None and current.source_id == item.source_id else None
     async with _retirement(item):
         if change is not None:
-            if not (await remove_for_good(src, change, assigned=item.assigned, run=run)).done:
+            decided = decided_of(item, registered)
+            if not (
+                await remove_for_good(src, change, decided=decided, assigned=item.assigned, run=run)
+            ).done:
                 return
         elif item.assigned:
             # Pages of the bulk delete's size inside the pass's time, not the per-pass
             # document count: the copies stay readable until they are tombstoned.
-            if not await retire_copies(item, run.budget.exhausted):
+            if not await retire_copies(item, run.budget.exhausted, decided_of(item, registered)):
                 return
         else:
-            for doc in await store.source_documents(item.org, *home(src)):
-                if run.spent():
-                    return
-                pass_context.check_stop()
-                run.left -= 1
-                await source_sync.retire(src, str(doc["source_uri"]))
+            docs = await store.source_documents(item.org, *home(src))
+            _, bound = await source_sync.retire_within(
+                src,
+                [str(doc["source_uri"]) for doc in docs],
+                cause=RECORDED[item.reason][0],
+                decided=decided_of(item, registered),
+                run=run,
+            )
+            if bound:
+                return
         await _finish(item)
 
 
@@ -398,6 +409,7 @@ async def remove_for_good(
     src: KnowledgeSource,
     change: Change,
     *,
+    decided: Decided,
     assigned: bool = False,
     run: source_sync.Pass | None = None,
 ) -> ForGood:
@@ -409,7 +421,8 @@ async def remove_for_good(
     sync; `_restorable_since`), each recorded so a restore answers `purged` and the purge
     deletes every version, one a privacy record already covers left alone. A held copy
     gets its deferred record, which the release leg runs once nothing holds it, and a copy
-    deferred under the change already is left to that leg. The caller holds the source's
+    deferred under the change already is left to that leg. Each record names `decided`.
+    The caller holds the source's
     turn lease. Inside a worker pass (`run`) it stops at the pass's time budget, and at its
     document bound too, which each copy removed lowers, but for an assigned source, whose
     copies stay readable until they go, as its restorable retirement does; in a request,
@@ -431,12 +444,14 @@ async def remove_for_good(
     namespace, tag = (src.namespace, "") if assigned else home(src)
     held = await legal_holds.held_set(src.org, namespace)
     waiting = await _deferred_under(src.org, namespace, change.change_id)
-    pass_id = "p_" + uuid.uuid4().hex[:12]
+    pass_id = new_pass_id()
     out = ForGood()
 
     async def remove(uris: list[str]) -> list[str]:
         """The copies at `uris` removed, counted; answers those a legal hold defers."""
-        result = await _removed_for_good(src, change, namespace, uris, held=held, pass_id=pass_id)
+        result = await _removed_for_good(
+            src, change, namespace, uris, held=held, pass_id=pass_id, decided=decided
+        )
         out.removed += len(result.removed)
         if counted is not None:
             counted.left -= len(result.removed)
@@ -528,6 +543,7 @@ async def _removed_for_good(
     *,
     held: HeldSet,
     pass_id: str,
+    decided: Decided,
 ) -> document_removals.RemoveResult:
     """The copies at `uris` removed for privacy under the change, counted in the
     governance metrics with its reason."""
@@ -541,6 +557,7 @@ async def _removed_for_good(
         actor=SYNC_WORKER_ACTOR,
         held=held,
         change_id=change.change_id,
+        decided=decided,
     )
     metrics.record_governance_removals(
         kind=src.kind,
@@ -572,16 +589,34 @@ async def _deferred_under(org: str, namespace: str, change_id: str) -> set[str]:
     return found
 
 
-# The restorable cause and change id of the deferral a legal hold makes of a copy the
-# reason retires. The queue's own (change id RETIREMENT_QUEUE) are cancelled by the release leg,
-# since the queue deletes the copy once nothing holds it; a reported copy has no queue
-# entry, so the leg retires it. EXCLUDED writes none: every claim retires an excluded copy
-# again.
-_DEFERRAL: Mapping[str, tuple[str, str]] = {
-    queue.REMOVED: ("source_retired", RETIREMENT_QUEUE),
-    queue.EXPIRED: ("copy_expired", RETIREMENT_QUEUE),
-    queue.REVOKED: ("copy_expired", RETIREMENT_QUEUE),
-    queue.REPORTED: ("store_retired", ""),
+# The restorable cause of the records a retirement for the reason writes, and how it was
+# decided: the source's removal, its connection's revoked or expired access, the worker's
+# report, or the source's exclusion list. An excluded copy reads `store_retired`, as one
+# the store reported gone does: only the exclusion list as read now says `excluded`.
+RECORDED: Mapping[str, tuple[str, Mechanism]] = {
+    queue.REMOVED: ("source_retired", "source_removed"),
+    queue.EXPIRED: ("copy_expired", "revocation"),
+    queue.REVOKED: ("copy_expired", "revocation"),
+    queue.REPORTED: ("store_retired", "feed"),
+    queue.EXCLUDED: ("store_retired", "privacy_exclusion"),
+}
+
+
+def decided_of(item: queue.Retirement, src: KnowledgeSource | None) -> Decided:
+    """How a retirement for `item`'s reason was decided, with the profile digest of the
+    registration `src` (None when none is at hand)."""
+    return document_removals.decided_for(src, RECORDED[item.reason][1])
+
+
+# The change id of the deferral a legal hold makes of a copy the reason retires. The
+# queue's own (RETIREMENT_QUEUE) are cancelled by the release leg, since the queue deletes
+# the copy once nothing holds it; a reported copy has no queue entry, so the leg retires
+# it. EXCLUDED writes none: every claim retires an excluded copy again.
+_DEFERRAL: Mapping[str, str] = {
+    queue.REMOVED: RETIREMENT_QUEUE,
+    queue.EXPIRED: RETIREMENT_QUEUE,
+    queue.REVOKED: RETIREMENT_QUEUE,
+    queue.REPORTED: "",
 }
 
 
@@ -592,16 +627,21 @@ class Deferrals:
     its first held copy, every page, once."""
 
     item: queue.Retirement
-    cause: str
     change_id: str
-    pass_id: str = field(default_factory=lambda: "p_" + uuid.uuid4().hex[:12])
+    decided: Decided
+    pass_id: str = field(default_factory=new_pass_id)
     known: set[str] | None = None
 
+    @property
+    def cause(self) -> str:
+        return RECORDED[self.item.reason][0]
+
     @classmethod
-    def of(cls, item: queue.Retirement) -> Deferrals | None:
-        """The memo of an item whose reason defers; None for one that writes none."""
-        found = _DEFERRAL.get(item.reason)
-        return None if found is None else cls(item, *found)
+    def of(cls, item: queue.Retirement, decided: Decided) -> Deferrals | None:
+        """The memo of an item whose reason defers, its records naming `decided`; None
+        for one that writes none."""
+        change_id = _DEFERRAL.get(item.reason)
+        return None if change_id is None else cls(item, change_id, decided)
 
     async def defer(self, held: Mapping[str, tuple[int, ...]]) -> int:
         """A deferral for each held copy (address -> its holds) without one yet."""
@@ -634,15 +674,19 @@ class Deferrals:
             source_name=item.name,
             pass_id=self.pass_id,
             actor=SYNC_WORKER_ACTOR,
+            decided=self.decided,
             change_id=self.change_id,
         )
         self.known |= set(todo)
         return written
 
 
-async def retire_copies(item: queue.Retirement, spent: Callable[[], bool]) -> bool:
+async def retire_copies(
+    item: queue.Retirement, spent: Callable[[], bool], decided: Decided
+) -> bool:
     """Retire the live copies of an assigned source, a page of its key range at a time:
-    one commit and one audit row a page, never a row a document. True once a page ends
+    one commit, one record insert before and one after, and one audit row a page, never
+    a row a document, each record naming `decided` (`decided_of`). True once a page ends
     the range, False when `spent()` stopped it first. Under the Postgres authority the
     range also covers the copies whose newest commit has not reached ClickHouse yet. The
     caller holds the source's turn lease."""
@@ -658,20 +702,21 @@ async def retire_copies(item: queue.Retirement, spent: Callable[[], bool]) -> bo
 
     # ClickHouse first: a copy it lists whose newest commit is also owed is tombstoned
     # over that commit, so the read of what is owed no longer names it.
-    records = Deferrals.of(item)
-    if not await _retire_pages(item, published, spent, records):
+    records = Deferrals.of(item, decided)
+    if not await _retire_pages(item, published, spent, decided, records):
         return False
     if not pg.enabled():
         return True  # ClickHouse holds every copy
     if spent():  # the ClickHouse pass can end on a short page past the bound
         return False
-    return await _retire_pages(item, owed, spent, records)
+    return await _retire_pages(item, owed, spent, decided, records)
 
 
 async def _retire_pages(
     item: queue.Retirement,
     read: Callable[[str], Awaitable[list[str]]],
     spent: Callable[[], bool],
+    decided: Decided,
     records: Deferrals | None,
 ) -> bool:
     after = ""
@@ -680,7 +725,7 @@ async def _retire_pages(
         if not uris:
             return True
         pass_context.check_stop()
-        await retire_listed(item, uris, records=records)
+        await retire_listed(item, uris, decided=decided, records=records)
         if len(uris) < ASSIGNED_PAGE:
             return True
         if spent():
@@ -703,17 +748,25 @@ async def _owed(
 
 
 async def retire_listed(
-    item: queue.Retirement, uris: list[str], *, records: Deferrals | None = None
+    item: queue.Retirement,
+    uris: list[str],
+    *,
+    decided: Decided,
+    records: Deferrals | None = None,
 ) -> None:
     """Retire the copies at `uris`, each a live copy of the source `item` names where its
     copies live (`item.home`), ASSIGNED_PAGE at most: one commit and one audit row, which
-    names the source, the count, `item.reason` and the sha256 of each address retired,
-    never an address; none for a mirror, whose counts are withheld. The caller holds the
-    source's turn lease, or retires what the source's exclusion list names, where the next
-    claim, or a turn's check before it writes, refuses a copy an upload in flight writes
-    back. A copy under legal hold is kept, with a deferral through `records` when given,
-    and unread holds keep every copy: the queue retries until nothing holds a copy, and the
-    release leg runs a reported copy's deferral."""
+    names the source, the count, `item.reason`, how it was decided, the pass and the
+    sha256 of each address retired, never an address, none for a mirror, whose counts are
+    withheld; and a restorable record each, of the reason's cause (`RECORDED`) and naming
+    `decided`, in one insert before the delete and one after it, `removed`, or `cancelled`
+    for the page when the delete does not commit (a hold placed since refuses it, or it
+    fails). The caller holds the source's turn lease, or retires what the source's
+    exclusion list names, where the next claim, or a turn's check before it writes,
+    refuses a copy an upload in flight writes back. A copy under legal hold is kept, with
+    a deferral through `records` when given, and unread holds keep every copy: the queue
+    retries until nothing holds a copy, and the release leg runs a reported copy's
+    deferral."""
     try:
         held = await legal_holds.held_documents(item.org, item.home, uris)
     except HoldsUnreadable as e:
@@ -724,35 +777,53 @@ async def retire_listed(
     uris = [uri for uri in uris if uri not in held]
     if not uris:
         return
+    pass_id = records.pass_id if records is not None else new_pass_id()
+    rows = await document_removals.record_retiring(
+        item.org,
+        item.home,
+        uris,
+        cause=RECORDED[item.reason][0],
+        source_name=item.name,
+        pass_id=pass_id,
+        actor=writer_actor(SYNC_WORKER_ACTOR),
+        decided=decided,
+    )
+    retired: list[str] = []  # until the delete commits: every record settles `cancelled`
     try:
-        await writes.handle_knowledge_bulk_delete(
-            KnowledgeBulkDeleteInput(org=item.org, namespace=item.home, source_uris=uris),
-            review_route="internal:source-retire",
-        )
-    except PublicationPending:  # the tombstones are committed; the worker publishes them
-        pass
-    except (LegalHoldError, HoldsUnreadableError) as e:  # a hold placed since the read
-        log.info("source %s: copies kept: %s", item.source_id, e.code)
-        return
-    if item.home != item.namespace:
+        try:
+            await writes.handle_knowledge_bulk_delete(
+                KnowledgeBulkDeleteInput(org=item.org, namespace=item.home, source_uris=uris),
+                review_route="internal:source-retire",
+            )
+        except PublicationPending:  # the tombstones are committed; the worker publishes them
+            pass
+        retired = uris
         # A mirrored copy writes no audit row, as `source_sync.retire`'s does not: the log
         # outlives an erasure, and the copy is only for the readers its access admits.
-        return
-    await audit.emit(
-        "knowledge.delete",
-        org=item.org,
-        namespace=item.namespace,
-        # The caller in a request of its own (a removal, a worker's commit), the sync
-        # worker in a pass.
-        actor=writer_actor(SYNC_WORKER_ACTOR),
-        subject={
-            "source_id": item.source_id,
-            "source_name": item.name,
-            "documents": len(uris),
-            "reason": item.reason,
-            "address_sha256s": [address_sha256(uri) for uri in uris],
-        },
-    )
+        if item.home == item.namespace:
+            await audit.emit(
+                "knowledge.delete",
+                org=item.org,
+                namespace=item.namespace,
+                # The caller in a request of its own (a removal, a worker's commit), the
+                # sync worker in a pass.
+                actor=writer_actor(SYNC_WORKER_ACTOR),
+                subject={
+                    "source_id": item.source_id,
+                    "source_name": item.name,
+                    "documents": len(uris),
+                    "reason": item.reason,
+                    "pass_id": pass_id,
+                    **decided.subject(),
+                    "address_sha256s": [address_sha256(uri) for uri in uris],
+                },
+            )
+    except (LegalHoldError, HoldsUnreadableError) as e:  # a hold placed since the read
+        log.info("source %s: copies kept: %s", item.source_id, e.code)
+    finally:
+        # After the audit row, which a deleted document's reason matches to its
+        # tombstone, and on any failure too: no candidate of the page stays open.
+        await document_removals.settle_retiring(rows, retired)
 
 
 def _assigned_entry(src: KnowledgeSource) -> queue.Retirement:
@@ -791,7 +862,9 @@ async def retire_removed(src: KnowledgeSource) -> int:
     item = _assigned_entry(src)
     deadline = time.monotonic() + REQUEST_SECONDS
     await _in_request(
-        item, "retiring", lambda: retire_copies(item, lambda: time.monotonic() >= deadline)
+        item,
+        "retiring",
+        lambda: retire_copies(item, lambda: time.monotonic() >= deadline, decided_of(item, src)),
     )
     return await copies_left(item)
 
@@ -811,8 +884,11 @@ async def remove_removed(src: KnowledgeSource, change: Change, *, assigned: bool
             src.org, src.namespace, src.name, src.source_id, src.kind, home(src)[0]
         )
     )
+    decided = document_removals.decided_for(src, RECORDED[queue.REMOVED][1])
     out = await _in_request(
-        item, "removing", lambda: remove_for_good(src, change, assigned=assigned)
+        item,
+        "removing",
+        lambda: remove_for_good(src, change, decided=decided, assigned=assigned),
     )
     if assigned:
         left = await copies_left(item)

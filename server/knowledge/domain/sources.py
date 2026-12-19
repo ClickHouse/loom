@@ -33,18 +33,31 @@ KINDS = ("gdrive", "linear", "notion", "recording", "slack")
 
 # The shared-folder store's type of a folder: a folder, never a file the sync reads.
 _FOLDER_MIME = "application/vnd.google-apps.folder"
-# A shared-folder store's file kinds, by the name a config's `include` uses.
+# A shared-folder store's file kinds, by the name a config's `include` uses, in the
+# order a stored `include` keeps them (`parse_include`): a kind is only ever appended.
 GDRIVE_MIME_TYPES = {
     "docs": "application/vnd.google-apps.document",
     "slides": "application/vnd.google-apps.presentation",
     "pdf": "application/pdf",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "sheets": "application/vnd.google-apps.spreadsheet",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    # An upload the store types otherwise (`text/x-markdown`, a generic binary) is not
+    # listed as Markdown.
+    "md": "text/markdown",
+    "txt": "text/plain",
+    "csv": "text/csv",
+    "html": "text/html",
 }
 # The kinds a config without `include` takes. `docx` is read when a config names it and
 # is left out of the default, so a build that does not know it still syncs every source
 # a default config made (docs/architecture/rolling-upgrades.md).
 GDRIVE_DEFAULT_INCLUDE = ("docs", "slides", "pdf", "pptx")
+# The file kinds GDRIVE_FORMATS_MIGRATION teaches: an older build's listing fails on a
+# kind it does not know, so a source names one in `include` or in a filter's `kinds`
+# only once every live process reads it.
+GDRIVE_FORMATS = frozenset({"sheets", "xlsx", "md", "txt", "csv", "html"})
 # A folder id goes into the store's query string, so only its own alphabet passes.
 _FOLDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{10,128}")
 MAX_FOLDERS = 20  # not a setting: the add op's wire contract (1 to 20 folders)
@@ -92,6 +105,11 @@ REVOKED_PURGE_MIGRATION = 282
 # stored only once every live process runs it, since an older build rewrites the options
 # from the fields it knows and would drop them.
 KIND_OPTIONS_MIGRATION = 287
+# The migration whose build first reads the file kinds of GDRIVE_FORMATS and a Drive
+# source's `include_comments`: a source names either only once every live process runs
+# it, since an older build's listing fails on the kinds and its writes leave the
+# comments out.
+GDRIVE_FORMATS_MIGRATION = 291
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -971,7 +989,10 @@ CUT_RATE_LIMITED = "rate_limited"  # the source limited the requests
 # The source's own reader stopped before the end of its listing: a listing the store
 # could not search whole, an item that listed nothing, a result the store cut.
 CUT_READER_BOUND = "reader_bound"
-CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND)
+# An assigned source's worker ran out of time while it checked which copies a full
+# listing that completed no longer names.
+CUT_ABSENCE_CHECK = "absence_check"
+CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND, CUT_ABSENCE_CHECK)
 
 # A turn's status when the upstream budget store did not answer: nothing more was sent,
 # no item is charged a pass for it, and the next pass tries again.
@@ -1016,6 +1037,11 @@ SYNC_FIELDS: dict[str, type] = {
     "slack_old_reply_edits_reflected_at": str,
     # A Slack source's: since when every turn found its token revoked; '' while it is not.
     "revoked_since": str,
+    # The files given up for their size, until each changes; and a Drive source's files
+    # the last turn wrote with their comments cut at the bound, or without them unread.
+    "too_large": int,
+    "comments_cut": int,
+    "comments_unread": int,
 }
 
 
@@ -1167,6 +1193,7 @@ __all__ = [
     "BUDGET_UNAVAILABLE",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
+    "CUT_ABSENCE_CHECK",
     "CUT_DOCUMENTS",
     "CUT_RATE_LIMITED",
     "CUT_READER_BOUND",
@@ -1176,6 +1203,8 @@ __all__ = [
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
+    "GDRIVE_FORMATS",
+    "GDRIVE_FORMATS_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
