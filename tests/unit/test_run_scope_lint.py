@@ -23,8 +23,8 @@ MODULES = (
 _READ = re.compile(r"FROM\s+loom\.(memory_embeddings|memory_chunks|session_summaries)\b")
 
 # Functions that read a memory-plane table and may legitimately carry no run
-# predicate. Every entry needs a reason; a removed function fails the test so
-# the list cannot rot.
+# predicate, by name, or as `module.py:name` for a name another module could reuse.
+# Every entry needs a reason; a removed function fails the test so the list cannot rot.
 ALLOW: dict[str, str] = {
     # Receive the fact leg's already-built clauses (run_id included by
     # `_build_where`) as arguments; they compose, they do not filter.
@@ -48,7 +48,7 @@ ALLOW: dict[str, str] = {
     "_apply_mention_boost": "re-reads keys already in the scoped pool to count mentions; serves no new row",
     "read_row_tags": "re-reads pooled / served keys for their `tags` — include_tags and the hard tag belt; serves no new row",
     "_chunk_parent_pred": "builds the chunk leg's parent semi-join predicate — narrows the leg that already carries `c.run_id`; serves no row itself",
-    "parents": "the tag filter's parent read inside _chunk_parent_pred: its WHERE joins the bounds `read_bounds` built there (run included)",
+    "chunks.py:parents": "the tag filter's parent read inside _chunk_parent_pred: its WHERE joins the bounds `read_bounds` built there (run included)",
     "_unserved_parent_pred": "builds the chunk leg's unserved-parent exclusion for _chunk_parent_pred — narrows the leg that already carries `c.run_id`; serves no row itself",
     # Statement builders: the predicates arrive as `where_sql`
     # from `_anchor_pool_where` / `_digest_descent_where`, which carry the run.
@@ -102,7 +102,7 @@ def test_every_memory_plane_reader_is_run_scoped_or_allow_listed() -> None:
     for key, (_m, seg) in sorted(reads.items()):
         name = key.split(":", 1)[1]
         scoped = "run_id" in seg or "_build_where(" in seg
-        if not scoped and name not in ALLOW:
+        if not scoped and name not in ALLOW and key not in ALLOW:
             leaks.append(key)
     assert not leaks, (
         f"memory-plane readers with no run predicate and no allow-list reason: {leaks}"
@@ -110,8 +110,9 @@ def test_every_memory_plane_reader_is_run_scoped_or_allow_listed() -> None:
 
 
 def test_allow_list_names_real_functions() -> None:
-    names = {key.split(":", 1)[1] for key in _all_reads()}
-    stale = sorted(n for n in ALLOW if n not in names)
+    keys = set(_all_reads())
+    names = {key.split(":", 1)[1] for key in keys}
+    stale = sorted(n for n in ALLOW if n not in names | keys)
     assert not stale, f"allow-list entries no longer read a memory-plane table: {stale}"
 
 
