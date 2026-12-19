@@ -85,7 +85,7 @@ What counts:
 
 | Outcome                                                                                                                                                                                     | Breaker                     |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| `searched`, `partial`; `cut_off` at the engine's own bound (`bytes`, `rows`, `hits`, `series`)                                                                                              | success                     |
+| `searched`, `partial`; `cut_off` at the engine's own bound (`bytes`, `hits`, `series`)                                                                                                      | success                     |
 | `cut_off: deadline`; `unavailable: upstream_error` of no class, `timeout` or `other`                                                                                                        | failure                     |
 | an `upstream_error` the upstream gave this one request (`unknown_identifier`, `access_denied`, `limit`, `columns_mismatch`), a refusal, a skip, `not_found`, `rate_limited`, a cancellation | no verdict: frees the probe |
 

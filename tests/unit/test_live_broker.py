@@ -243,7 +243,6 @@ async def test_a_returned_refusal_frees_the_probe_and_a_returned_failure_counts(
         ("searched", None, "", "ok"),
         ("partial", "hits", "", "ok"),
         ("cut_off", "bytes", "", "ok"),
-        ("cut_off", "rows", "", "ok"),
         ("cut_off", "deadline", "", "fail"),
         ("unavailable", "upstream_error", "", "fail"),
         ("unavailable", "upstream_error", "timeout", "fail"),
@@ -351,6 +350,8 @@ def test_the_leg_metric_reason_is_a_closed_set() -> None:
         assert outcomes.metric_reason(reason) == reason
     assert outcomes.metric_reason(None) == ""
     assert outcomes.metric_reason("a driver's own words") == "other"
+    # An engine's own bound is a leg reason, so the counter keeps it, as the ceiling alert reads.
+    assert outcomes._OWN_BOUNDS <= LEG_REASONS
 
 
 async def test_the_org_share_is_divided_across_processes(monkeypatch: pytest.MonkeyPatch) -> None:
