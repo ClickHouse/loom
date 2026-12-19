@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -181,14 +182,19 @@ WHERE active = 1 AND contact_email != '' AND owner_email != '' AND {not_reserved
 SETTINGS optimize_move_to_prewhere_if_final = 0
 """
 # Under the Postgres authority SCIM's revocations are in Postgres: the registered pairs are
-# counted once here, and those whose owner is among a page of the revoked subjects taken off.
+# counted once here, then those whose owner is among a page of the revoked subjects are
+# taken off, and those among a page of the (org, owner) pairs an org's own SCIM token
+# revoked.
 _REGISTERED_PAIRS = (
     "SELECT uniqExact(org, owner_email) AS registered_users FROM loom.namespaces FINAL "
     f"WHERE active = 1 AND contact_email != '' AND owner_email != '' AND {not_reserved_sql()}"
 )
 _REGISTERED_PAIRS_OF = _REGISTERED_PAIRS + " AND owner_email IN {owners:Array(String)}"
+_REGISTERED_PAIRS_IN = (
+    _REGISTERED_PAIRS + " AND (org, owner_email) IN {pairs:Array(Tuple(String, String))}"
+)
 _PAIRS_SETTINGS = " SETTINGS optimize_move_to_prewhere_if_final = 0"
-# not a setting: SCIM-revoked subjects a Postgres page reads
+# not a setting: SCIM revocations a Postgres page reads
 _REVOKED_PAGE = 10_000
 _REGISTERED_USERS_LIMITS = {
     "max_execution_time": 20,
@@ -234,30 +240,43 @@ async def _registered_users(
 
 
 async def _registered_users_pg(ch: CHClient, source: str, patch: dict[str, Any]) -> int:
-    """The registered pairs less those whose owner SCIM revoked outright, the revoked
-    subjects read from Postgres a page at a time and bound in lists one form field carries
-    (`ch_params.chunks`); the subjects are distinct, so their counts add."""
+    """The registered pairs less those whose owner SCIM revoked outright, and less those an
+    org's own SCIM token revoked outright in that org. The revocations are read from
+    Postgres a page at a time and bound in lists one form field carries
+    (`ch_params.chunks`); no pair is in two pages, so their counts add."""
     from server.core.ch_params import chunks
 
-    async def pairs(owners: list[str] | None) -> int:
-        """The registered pairs, or those whose owner is among `owners`."""
-        sql = _REGISTERED_PAIRS if owners is None else _REGISTERED_PAIRS_OF
+    async def pairs(sql: str, bound: dict[str, Any]) -> int:
+        """The registered pairs `sql` counts."""
         rows = await ch.query_all(
             _reading(sql, source) + _PAIRS_SETTINGS,
-            patch if owners is None else {**patch, "owners": owners},
+            {**patch, **bound},
             settings=_REGISTERED_USERS_LIMITS,
         )
         return int(rows[0]["registered_users"]) if rows else 0
 
-    total = await pairs(None)
-    after = None
-    while True:
-        page = await pg_revocations.scim_revoked_page(after, _REVOKED_PAGE)
-        # No owner email holds a NUL or a lone surrogate, and ClickHouse binds neither.
+    total = await pairs(_REGISTERED_PAIRS, {})
+    # No owner email holds a NUL or a lone surrogate, and ClickHouse binds neither.
+    async for page in _pages(pg_revocations.scim_revoked_page):
         for part in chunks([s for s in page if not pg.unstorable(s)]):
-            total -= await pairs(part)
+            total -= await pairs(_REGISTERED_PAIRS_OF, {"owners": part})
+    async for org_page in _pages(pg_revocations.org_scim_revoked_page):
+        for some in chunks([p for p in org_page if not pg.unstorable(p)]):
+            total -= await pairs(_REGISTERED_PAIRS_IN, {"pairs": some})
+    return total
+
+
+async def _pages[T](
+    read: Callable[[T | None, int], Awaitable[list[T]]],
+) -> AsyncIterator[list[T]]:
+    """Every page `read` gives, `_REVOKED_PAGE` at a time, each past the last of the one
+    before."""
+    after: T | None = None
+    while True:
+        page = await read(after, _REVOKED_PAGE)
+        yield page
         if len(page) < _REVOKED_PAGE:
-            return total
+            return
         after = page[-1]
 
 

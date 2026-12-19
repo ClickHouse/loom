@@ -121,7 +121,10 @@ SCIM_PREFIX = "\x00scim:"
 # The removal of a subject's org admin role in one org (org.update remove_org_admin) is a
 # cutoff on ORG_ADMIN_PREFIX + "<org>/<subject>": it ends only the tokens that carry
 # org_admin in that org (`jwt._check_org_admin_kept`), never the same subject name's
-# tokens in another org. An org name holds no `/`.
+# tokens in another org. An org name from before the DNS-label rule may hold `/`, so
+# ("a/b", "c") and ("a", "b/c") share a key and its cutoff ends both: too many tokens, never
+# too few. A listing by subject finds it under each (`_active_where`), and every reader
+# names its org up to the first `/`.
 ORG_ADMIN_PREFIX = "\x00org_admin:"
 # A deactivation by an org's own SCIM token (server/auth/org_scim_tokens.py) revokes the
 # subject in that org alone, under ORG_SCIM_PREFIX + "<org>/<subject>": the token check
@@ -1007,10 +1010,11 @@ def _active_where(subject: str | None, since: datetime | None) -> tuple[str, dic
     where = "expires_at > now()"
     params: dict[str, Any] = {}
     if subject is not None:
-        # An org admin key is the org, a `/` and the subject, and an org name holds no `/`.
+        # An org admin key is the org, a `/` and the subject, and an org name may hold `/`:
+        # every key that ends in `/` and the subject cuts it off in some org.
         where += (
             " AND (jti IN {keys:Array(String)} OR (startsWith(jti, {org_admin:String})"
-            " AND substring(jti, position(jti, '/') + 1) = {subject:String}))"
+            " AND endsWith(jti, concat('/', {subject:String}))))"
         )
         params["keys"] = _keys_of([subject])
         params["org_admin"] = CUTOFF_PREFIX + ORG_ADMIN_PREFIX
@@ -1098,12 +1102,13 @@ async def list_active(
     row says `kind: cutoff`, SCIM's `kind: scim`, an org admin removal's `kind: org_admin`
     and an org SCIM token's `kind: org_scim`, each with its `org`, and each names its
     subject. With `subject`, only the rows of that subject (its own, an operator cutoff's,
-    SCIM's, and its org admin removals and org SCIM revocations in every org); with `since`,
-    only those written since; with `orgs`, the rows that name no org and those that name one
-    of them (`_NAMED_ORG`), without the rows of a registered bot, or of its agents, of
-    another org (`_NAMED_BOT`: an `sa:` subject the registry holds no row for names no org
-    and is listed) and without the rows such a bot or agent revoked (`_REVOKER_BOT`); at
-    most `limit` of the rows left."""
+    SCIM's, and its org admin removals and org SCIM revocations in every org, each org admin
+    removal whose key ends in `/` and the subject among them, read up to the first `/` as
+    every row is: `ORG_ADMIN_PREFIX`); with `since`, only those written since; with `orgs`,
+    the rows that name no org and those that name one of them (`_NAMED_ORG`), without the
+    rows of a registered bot, or of its agents, of another org (`_NAMED_BOT`: an `sa:`
+    subject the registry holds no row for names no org and is listed) and without the rows
+    such a bot or agent revoked (`_REVOKER_BOT`); at most `limit` of the rows left."""
     if not pg.enabled():
         rows = await _ch_active(subject, since, limit, orgs)
     elif orgs is None:
