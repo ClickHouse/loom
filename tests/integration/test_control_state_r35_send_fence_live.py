@@ -12,6 +12,8 @@ from typing import Any
 
 import aiohttp
 import pytest
+from aiohttp import web
+from yarl import URL
 
 from server.core import write_deadline
 from server.core.control_state import Change, ControlStore, KeeperControlState, keep, mutate, write
@@ -164,6 +166,93 @@ async def test_a_lease_still_held_lets_the_driver_resend_and_the_write_lands_onc
         assert wire.timed_out == 1 and wire.forwarded == 1
         got = await store.read(key)
         assert got is not None and got.rev == 1 and got.body == {"n": "a"}
+    finally:
+        await client.disconnect()
+
+
+class _Redirect:
+    """A local HTTP server in front of ClickHouse for one key's write: `/first` runs `on_first`
+    and answers `status` to `/second`, which counts its POSTs and forwards body and query."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, key: str, status: int) -> None:
+        self.status = status
+        self.second = 0
+        self.on_first: Callable[[], None] = lambda: None
+        self._target: tuple[str, dict[str, str]] = ("", {})
+        self._original = original = aiohttp.ClientSession.request
+        here = self
+
+        async def _request(session: Any, method: str, url: Any, **kw: Any) -> Any:
+            body = kw.get("data")
+            raw = body.getvalue() if hasattr(body, "getvalue") else body
+            text = raw.decode() if isinstance(raw, bytes | bytearray) else str(raw or "")
+            text += str(kw.get("params") or "")
+            if here._target[0] or key not in text or "INSERT" not in text.upper()[:40]:
+                return await original(session, method, url, **kw)
+            here._target = (str(url), dict(kw.get("headers") or {}))
+            return await original(session, method, f"{here.base}/first", **kw)
+
+        monkeypatch.setattr(aiohttp.ClientSession, "request", _request)
+
+    async def __aenter__(self) -> _Redirect:
+        app = web.Application()
+        app.router.add_post("/first", self._first)
+        app.router.add_post("/second", self._second)
+        self._runner = web.AppRunner(app)
+        await self._runner.setup()
+        site = web.TCPSite(self._runner, "127.0.0.1", 0)
+        await site.start()
+        port = self._runner.addresses[0][1]
+        self.base = f"http://127.0.0.1:{port}"
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        await self._runner.cleanup()
+
+    async def _first(self, request: web.Request) -> web.Response:
+        await request.read()
+        self.on_first()
+        where = f"/second?{request.rel_url.raw_query_string}"
+        return web.Response(status=self.status, headers={"Location": where})
+
+    async def _second(self, request: web.Request) -> web.Response:
+        self.second += 1
+        url, headers = self._target
+        target = URL(f"{url}?{request.rel_url.raw_query_string}", encoded=True)
+        async with aiohttp.ClientSession(auto_decompress=False) as s:
+            answer = await self._original(
+                s, "POST", target, data=await request.read(), headers=headers
+            )
+            return web.Response(status=answer.status, body=await answer.read())
+
+
+@pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.parametrize("held", [False, True], ids=["lease-ended", "lease-held"])
+async def test_a_redirect_of_a_fenced_write_is_followed_only_while_the_lease_is_held(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, status: int, held: bool
+) -> None:
+    """Review 4987878405: aiohttp follows a 307 or 308 inside one request, so the check at the
+    request's start does not see the second POST."""
+    client = await _connected(ch_client)
+    try:
+        store = KeeperControlState()
+        key = _key()
+        ended = {"v": False}
+
+        def before_write() -> None:
+            if ended["v"]:
+                raise LeaseLost("injected")
+
+        async with _Redirect(monkeypatch, key, status) as hop:
+            if held:
+                assert (await mutate(store, key, _decide_new, before_write=before_write)).rev == 1
+            else:
+                hop.on_first = lambda: ended.update(v=True)
+                with pytest.raises(LeaseLost):
+                    await mutate(store, key, _decide_new, before_write=before_write)
+            assert hop.second == (1 if held else 0)
+        got = await store.read(key)
+        assert (got is not None and got.rev == 1) if held else got is None
     finally:
         await client.disconnect()
 
