@@ -126,7 +126,7 @@ class BriefsClient:
         mine_only: bool = False,
         from_session: str = "",
         limit: int = 10,
-        key_prefixes: Sequence[str] = (),
+        key_prefixes: builtins.list[str] | tuple[str, ...] = (),
         state: Literal["any", "open", "closed"] = "any",
         repo: str = "",
         branch: str = "",
@@ -138,7 +138,8 @@ class BriefsClient:
         (``open`` leaves closed workstreams out, ``closed`` keeps only them),
         `repo` (the newest save's), `branch` (a revision saved from it, and from
         `repo` when given, since the brief was created) and `saved_within_days`
-        (with `branch`, that revision; else the newest save)."""
+        (only briefs saved within that many days: with `branch`, a revision from
+        it, else the newest save; 0 = any age)."""
         out = await self._post(
             "session.brief_list",
             {

@@ -1,5 +1,6 @@
-"""`agent.briefs.list` sends every filter session.brief_list takes, each only when set, so
-a call that sets none sends the body it always sent."""
+"""`agent.briefs.list` sends every filter session.brief_list takes, each besides `mine_only`
+only when set, so a call that sets none sends the body it always sent. Each body is checked
+against the server's input model, so a key the server does not take fails here."""
 
 from __future__ import annotations
 
@@ -7,6 +8,8 @@ from types import SimpleNamespace
 from typing import Any
 
 from loom.briefs import BriefsClient
+
+from server.memory.api.models_session_brief import SessionBriefListInput
 
 
 class _Recorder:
@@ -24,6 +27,12 @@ class _Recorder:
 def _client(transport: _Recorder) -> BriefsClient:
     agent: Any = SimpleNamespace(org="o", namespace="ns", agent="bot", transport=transport)
     return BriefsClient(agent)
+
+
+def _assert_server_takes(bodies: list[dict[str, Any]]) -> None:
+    for body in bodies:
+        assert set(body) <= set(SessionBriefListInput.model_fields)
+        SessionBriefListInput.model_validate(body)
 
 
 async def test_each_filter_reaches_the_request_body() -> None:
@@ -56,6 +65,7 @@ async def test_each_filter_reaches_the_request_body() -> None:
             "saved_within_days": 30,
         }
     ]
+    _assert_server_takes(transport.bodies)
 
 
 async def test_a_call_that_sets_no_filter_sends_only_the_identity_mine_only_and_limit() -> None:
@@ -66,3 +76,4 @@ async def test_a_call_that_sets_no_filter_sends_only_the_identity_mine_only_and_
     )
     identity = {"org": "o", "namespace": "ns", "agent": "bot", "mine_only": False, "limit": 10}
     assert transport.bodies == [identity, identity]
+    _assert_server_takes(transport.bodies)

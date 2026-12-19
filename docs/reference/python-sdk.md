@@ -486,10 +486,10 @@ What an agent framework holds between turns:
   change summary, unless `run.complete` sent one
   ([a summary from a session brief](../features/runs.md#change-summary-and-requirements)).
   `await bot.briefs.list(key_prefixes=["work/"], state="open")` lists the open
-  workstreams, most recently saved first; `project`, `mine_only`, `from_session`, `repo`,
-  `branch` and `saved_within_days` narrow it as they narrow
-  [`session.brief_list`](../features/conversations-and-sessions.md#session-briefs), and
-  each filter is sent only when set.
+  workstreams, most recently saved first; `project`, `from_session`, `repo`, `branch` and
+  `saved_within_days` narrow it as they narrow
+  [`session.brief_list`](operations/session.md#sessionbrief_list) and are sent only when
+  set, and `mine_only=True` keeps the calling agent's briefs.
 - `await bot.run.active(states=["waiting_on_person", "stuck"])` lists the active runs
   of the agent's namespace and of the `namespaces` named, each with its `state`,
   `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
