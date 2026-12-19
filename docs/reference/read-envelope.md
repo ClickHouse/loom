@@ -151,14 +151,18 @@ These reads list one leg per corpus:
 | `conversation.search` | `conversations`                                                                    | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                       |
 | `knowledge.search`    | `knowledge`                                                                        | `searched`, or `partial` with `fanout_limit` and the names left unread, with `lexical_capped`, or with `sources_unread` when the source states could not be read                                                                                                                                                                                                                                                                                             |
 | `memory.search`       | `memory`                                                                           | `searched`, or `partial` with `fanout_limit` (or `scope_ceiling`) and the names left unread                                                                                                                                                                                                                                                                                                                                                                  |
-| `context.pack`        | one per section the request asked for and the pack runs, in pack order             | `searched`; `partial` with `sources_unread` on `knowledge`; `cut_off` with `deadline` for a section the pack's deadline cut; `unavailable` with the error code; `skipped` with `filtered_out` under `reviewed_only`, or with `no_query` on `knowledge` for a pack without a query                                                                                                                                                                            |
+| `context.pack`        | one per section the request asked for, in pack order                               | `searched`; `partial` with `sources_unread` on `knowledge`; `cut_off` with `deadline` for a section the pack's deadline cut; `unavailable` with the error code; `skipped` with `filtered_out` under `reviewed_only`, with `identity` on `conversations` and `runs` under a narrowed request, or with `no_query` for a section without the words it searches by                                                                                               |
 | `skill.list`          | `skills`                                                                           | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                       |
 
 The sections of `context.pack` are `skills`, `other_namespaces`, `working_memory`,
 `profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`, `memories`,
 `procedures`, `knowledge`, `conversations` and `runs`, each listed under its own name when
-the request asked for it and the pack runs it: a request narrowed to one user or session
-does not run `skills`, `other_namespaces`, `namespace_health` or `mentor`.
+the request asked for it. A request narrowed to one user or session does not run
+`skills`, `other_namespaces`, `namespace_health` or `mentor`, which are not listed, nor
+`conversations` or `runs`, which are listed `skipped` with `identity`. A section without
+the words it searches by is listed `skipped` with `no_query`: `memories` outside a startup
+pack, `procedures` without a situation or a query, `knowledge` without a query, and
+`conversations` without a query word long enough to index.
 
 `search.query` lists the tracker leg only to a caller who reads a tracker namespace, or
 skipped under `reviewed_only` or a token scoped below the namespace, which run no tracker
@@ -193,10 +197,12 @@ that matches gives its state:
 
 A source without a sync time never reads `current`. `lag_bound_s` is twice
 `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, past which the source reads `behind`, or for
-a source a worker syncs a day, past which it reads `not_syncing`. Each server judges the sources of a namespace when it reads them, with the intervals as they
-are then, and keeps the judged sources for `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`; a
-read that fails keeps nothing and leaves the documents leg `partial` with
-`sources_unread`.
+a source a worker syncs a day, past which it reads `not_syncing`. Each server judges the
+sources of a namespace when it reads them, with the sync interval as it is then, and keeps
+the judged sources for `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`. The states are read
+beside the search. A read that fails, finds more than 10,000 active sources or is still
+running 100 ms after the search answered keeps nothing and leaves the documents leg
+`partial` with `sources_unread`.
 
 ### Withheld and trimmed
 

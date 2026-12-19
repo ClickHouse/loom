@@ -239,19 +239,21 @@ def _scored_row(uri: str, score: float, *, held: bool = False, stale: bool = Fal
 
 async def test_the_withheld_copies_of_a_postings_ranking_are_ranked_from_their_text() -> None:
     """The postings never rank a withheld copy: one statement ranks the copies the held
-    term names from their text, selecting `held` and `stale`; those that score at least
-    the page's last hit are counted, or every one when the page is short."""
+    term names from their text, selecting `stale` over the ranking's first window, every
+    row it reads being held; those that score at least the page's last hit are counted,
+    or every one when the page is short."""
     rows = [
         _scored_row(_copy(ONE, 1), 3.0, held=True),
         _scored_row(_copy(TWO, 1), 2.0, held=True, stale=True),
         _scored_row(_copy(ONE, 2), 0.5, held=True),
     ]
-    ch = RecordingCH(strict=False).on("AS held", rows)
+    ch = RecordingCH(strict=False).on("AS stale", rows)
     held = await lexical_leg._held_rows(_postings(ch, HELD))
     [statement] = ch.calls
     sql = " ".join(statement.sql.split())
     assert "startsWith(source_uri, {wh_prefix:String})" in sql
-    assert "AS held" in sql and "LIMIT {window:UInt32} * 2" in sql
+    assert "AS stale" in sql and "AS held" not in sql
+    assert sql.endswith("LIMIT {window:UInt32}")
     with coverage_tally.collect() as tally:
         lexical_leg._count_ahead(held, _page(4.0, 1.0), 2)
     assert tally.counts() == {"unverified_copy": 1, "stale_copy": 1}

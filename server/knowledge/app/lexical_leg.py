@@ -727,15 +727,14 @@ async def _held_rows(reads: _Postings) -> list[dict[str, Any]]:
     """The copies a postings ranking withheld, ranked from their text. Its candidates
     leave them out (`_narrowed`), so none of them is ranked there: one statement over
     the ranking's first window (`lexical.ranked`) ranks the copies `reads.held` names
-    under the request's scope, selecting `held` and `stale` as a counted statement
-    does. The copies' chunks are a range of the table's key, read where they hold a
-    query token."""
+    under the request's scope, selecting `stale` as a counted statement does. The
+    copies' chunks are a range of the table's key, read where they hold a query token."""
     # not served: only the withheld copies' addresses are counted; no text leaves here
     q = reads.q
     scored = _scored(q, reads.common)
-    terms = reads.held.held_sql(scored)
+    held, stale = reads.held.held_sql(scored)
     return await lexical.ranked(
-        reads.ch, [*reads.scope, terms[0]], scored, window=_PAGES_RANKED * int(q.top_k), held=terms
+        reads.ch, [*reads.scope, held], scored, window=_PAGES_RANKED * int(q.top_k), stale=stale
     )
 
 

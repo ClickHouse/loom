@@ -4,9 +4,10 @@ Each namespace's active sources and their stored sync states are read together, 
 source is judged once (`coverage_state.source_state`, with the sync interval as it is
 then), and the judged sources are kept by this process for
 `runtime_overrides_refresh_seconds` (`_cache`, keyed by org and namespace), so a warm
-search reads nothing; a namespace with no source keeps an empty entry. A read that fails
-keeps nothing and answers `SourcesUnread`: the caller then reports its documents leg
-partly searched (`sources_unread`), never a source as current.
+search reads nothing; a namespace with no source keeps an empty entry. A read that fails,
+finds more than `SOURCE_READ_ROWS` sources or is still running `GRACE_S` after the search
+it runs beside keeps nothing and answers `SourcesUnread`: the caller then reports its
+documents leg partly searched (`sources_unread`), never a source as current.
 
 A source shown to every reader of its namespace is listed under its name. A mirrored
 source is listed only when the request's source access holds a listing of it
@@ -47,6 +48,10 @@ class SourcesUnread:
     error: BaseException
 
 
+class SourcesOverBound(RuntimeError):
+    """One read found more active sources than it may return."""
+
+
 # What `coverage_sources` answers.
 Sources = list[SourceCoverage] | SourcesUnread
 
@@ -74,6 +79,10 @@ _cache: TtlCache[tuple[str, str], tuple[_Listed, ...]] = TtlCache(
 )
 # The query tag of the reads, followed by the request's id.
 _TAG = "knowledge.coverage_sources"
+# Sources one read returns; a read that finds more is a failed read.
+SOURCE_READ_ROWS = 10_000  # not a setting: a bound on one statement
+# How long a search that answered waits for the source states read beside it.
+GRACE_S = 0.1  # not a setting: what a slow state read may add to a search
 
 
 async def beside[T](
@@ -84,11 +93,16 @@ async def beside[T](
     mirrors: Mapping[tuple[str, str], str] | None = None,
 ) -> tuple[T, Sources]:
     """What `work` answers and the `coverage_sources` of `namespaces`, read while it
-    runs, so the states add no wait after a search. `work` raising stops the read."""
+    runs. Once `work` answers, the read has `GRACE_S` more; a read still running then is
+    stopped and answers `SourcesUnread`, so the states add at most that to a search.
+    `work` raising stops the read."""
     sources = asyncio.ensure_future(coverage_sources(org, namespaces, mirrors=mirrors))
     try:
         found = await work
-        return found, await sources
+        try:
+            return found, await asyncio.wait_for(sources, GRACE_S)
+        except TimeoutError as e:
+            return found, _unread(org, e)
     finally:
         if not sources.done():
             sources.cancel()
@@ -110,9 +124,7 @@ async def coverage_sources(
     try:
         cached = await _cached(org, namespaces)
     except Exception as e:  # noqa: BLE001 — unread source states leave the leg partial, never fail the read
-        log.warning("coverage sources unread for org %s: %s", log_value(org), error_summary(e))
-        degradations.partial("knowledge", "coverage_sources_unread", e)
-        return SourcesUnread(e)
+        return _unread(org, e)
     readable = {(namespace, source) for (_mirror, source), namespace in (mirrors or {}).items()}
     listed = [
         SourceCoverage(
@@ -127,6 +139,13 @@ async def coverage_sources(
     ]
     listed.sort(key=lambda s: (s.state == "current", s.name))
     return listed
+
+
+def _unread(org: str, error: BaseException) -> SourcesUnread:
+    """`error` as `SourcesUnread`, logged and noted `coverage_sources_unread`."""
+    log.warning("coverage sources unread for org %s: %s", log_value(org), error_summary(error))
+    degradations.partial("knowledge", "coverage_sources_unread", error)
+    return SourcesUnread(error)
 
 
 async def _cached(org: str, namespaces: Sequence[str]) -> list[tuple[str, _Listed]]:
@@ -149,12 +168,15 @@ async def _cached(org: str, namespaces: Sequence[str]) -> list[tuple[str, _Liste
 
 async def _read(org: str, namespaces: list[str]) -> dict[str, tuple[_Listed, ...]]:
     """Read the active sources of `namespaces` and their states, judge each source, and
-    keep each namespace's: two statements whatever the count of namespaces, tagged with
-    the request id, as the request's own statements are."""
+    keep each namespace's: two statements for the names one parameter carries, tagged
+    with the request id, as the request's own statements are. Raises
+    `SourcesOverBound` past `SOURCE_READ_ROWS` sources."""
     began = time.monotonic()
     request_id = request_id_var.get()
     with query_tag(f"{_TAG} {request_id}" if request_id else _TAG):
-        sources = await store.active_sources_in(org, namespaces)
+        sources = await store.coverage_sources_in(org, namespaces, limit=SOURCE_READ_ROWS + 1)
+        if len(sources) > SOURCE_READ_ROWS:
+            raise SourcesOverBound("active sources over the read's bound")
         states = (
             await store.read_states_of(
                 org, {(src.namespace, src.name): src.source_id for src in sources}

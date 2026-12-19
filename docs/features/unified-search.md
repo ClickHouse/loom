@@ -70,7 +70,8 @@ namespace: no tracker discovery runs then, and the leg is listed skipped either 
 The knowledge leg also says how its keyword ranking scored (`lexical`: `exhaustive`, `pruned` or `capped`, the last
 leaving it `partial` with `lexical_capped`). `coverage.sources` lists the active sources of the namespaces the
 knowledge section searched with their sync state (`current`, `behind`, `not_syncing`, `paused` or `unknown`), read
-beside the search; when those states cannot be read the knowledge leg is `partial` with `sources_unread`.
+beside the search; when those states cannot be read, or are still unread 100 ms after the search answered, the
+knowledge leg is `partial` with `sources_unread`.
 `coverage.withheld` counts the readable copies the knowledge section left out for their state: `unverified_copy`
 and `stale_copy` for an assigned source's copies no worker verified in time, `acl_stale` for a mirrored copy whose
 access list is past its age bound. `coverage.trimmed` counts the hits the answer-first rules held back and, under
@@ -591,13 +592,16 @@ working memory, profile, pins or a guide change.
   the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the deadline; without
   one the pack waits for every section.
 - `coverage` lists one leg per section the request asked for (`only_sections`, and `include_knowledge`,
-  `include_conversations` or `include_runs` for the sections served under one), in pack order, except
-  `skills`, `other_namespaces`, `namespace_health` and `mentor` under a request narrowed to one user or
-  session, which does not run them: `searched`, `partial` with `sources_unread` for knowledge when its sources'
-  states could not be read, `cut_off` with `deadline` for a section the deadline left out, `unavailable` with the
-  error code for one that failed, `skipped` with `filtered_out` for one `reviewed_only` leaves out or `no_query`
-  for knowledge without a query. It lists the sources of the namespaces the knowledge section searched and the copies it withheld, as
-  `loom_search` does, in the summary view.
+  `include_conversations` or `include_runs` for the sections served under one), in pack order, except `skills`,
+  `other_namespaces`, `namespace_health` and `mentor` under a request narrowed to one user or session, which does
+  not run them. A leg is `searched`; `partial` with `sources_unread` for knowledge when its sources' states could
+  not be read; `cut_off` with `deadline` for a section the deadline left out; `unavailable` with the error code for
+  one that failed; or `skipped`, with `filtered_out` for one `reviewed_only` leaves out, with `identity` for
+  `conversations` and `runs` under a narrowed request, which runs neither, and with `no_query` for a section
+  without the words it searches by: `memories` outside a startup pack and `knowledge` without a query,
+  `procedures` without a situation or a query, `conversations` without a query word long enough to index. It
+  lists the sources of the namespaces the knowledge section searched and the copies it withheld, as `loom_search`
+  does, in the summary view.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and
   `namespace_guide` only when the namespace has a

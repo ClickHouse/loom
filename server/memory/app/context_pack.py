@@ -187,20 +187,75 @@ def _explore_this_pack(input: ContextPackInput, situation: str) -> bool:
     return draw < rate
 
 
-# The sections a request narrowed to one user or session does not run: each reads what
-# every user of the namespace wrote or called.
+# The sections a request narrowed to one user or session does not run and is not told
+# of: each reads what every user of the namespace wrote or called.
 _NOT_NARROWED: frozenset[str] = frozenset(
     {"skills", "other_namespaces", "namespace_health", "mentor"}
 )
+# The sections such a request asks for by flag and the pack does not run: their rows
+# carry no user or session bound the pack can apply (past conversations, the manifest of
+# a user's every session). Their legs read skipped for `identity`.
+_UNBOUNDED: frozenset[str] = frozenset({"conversations", "runs"})
+# The request flag a section is served under, for the sections that have one.
+_ASKED_BY_FLAG = {
+    "knowledge": "include_knowledge",
+    "conversations": "include_conversations",
+    "runs": "include_runs",
+}
 
 
-def _runs(wanted: Callable[[str], bool], name: str) -> bool:
-    """Whether the pack runs section `name`: the request wants it, and it is none of
-    `_NOT_NARROWED` under a request narrowed to one user or session. The producers of
-    those sections and the pack's coverage both ask here."""
+def _asked(wanted: Callable[[str], bool], input: ContextPackInput, name: str) -> bool:
+    """Whether the request asks for section `name`: `only_sections` (`wanted`), and the
+    flag of a section served under one."""
+    flag = _ASKED_BY_FLAG.get(name)
+    return wanted(name) and (flag is None or bool(getattr(input, flag)))
+
+
+def _listed(wanted: Callable[[str], bool], input: ContextPackInput, name: str) -> bool:
+    """Whether the pack's coverage lists section `name`: the request asks for it, and
+    it is none of `_NOT_NARROWED` under a request narrowed to one user or session."""
     from server.identity.app.request_scope import request_narrowed
 
-    return wanted(name) and not (name in _NOT_NARROWED and request_narrowed())
+    return _asked(wanted, input, name) and not (name in _NOT_NARROWED and request_narrowed())
+
+
+def _runs(wanted: Callable[[str], bool], input: ContextPackInput, name: str) -> bool:
+    """Whether the pack runs section `name`: its coverage lists it and nothing skips it
+    (`_skip_reason`). Every producer and the coverage ask here, so a leg never reads
+    searched for a section its producer did not run."""
+    return _listed(wanted, input, name) and _skip_reason(input, name) is None
+
+
+def _skip_reason(input: ContextPackInput, name: str) -> str | None:
+    """Why the pack does not run section `name`, as its coverage leg's reason: `identity`
+    for one of `_UNBOUNDED` under a request narrowed to one user or session (a scope that
+    does not resolve counts as narrowed), `no_query` for a section that searches by words
+    the request does not hold (`_has_words`). None when nothing skips it."""
+    from server.identity.app.request_scope import request_narrowed
+
+    if name in _UNBOUNDED and request_narrowed():
+        return "identity"
+    if not _has_words(input, name):
+        return "no_query"
+    return None
+
+
+def _has_words(input: ContextPackInput, name: str) -> bool:
+    """Whether the request holds the words section `name` searches by: the situation or
+    the query for procedures, the query for memories and knowledge, and the query's
+    indexable words for conversations (`_conversation_query`). True for a section that
+    searches by none, and for the memories of a startup pack, recalled by pins and
+    recency without a query."""
+    match name:
+        case "memories":
+            return bool(input.query) or input.mode == "startup"
+        case "procedures":
+            return bool(input.situation or input.query)
+        case "knowledge":
+            return bool(input.query)
+        case "conversations":
+            return bool(_conversation_query(input))
+    return True
 
 
 async def _advisory_health(
@@ -212,7 +267,7 @@ async def _advisory_health(
     a request narrowed to one user or session: the audit counts every user's rows and calls."""
     from server.memory.app import namespace_health as _nh
 
-    if not _runs(wanted, "namespace_health"):
+    if not _runs(wanted, input, "namespace_health"):
         return
     health = await _nh.namespace_health(input.org, input.namespace)
     if health is None:
@@ -277,7 +332,7 @@ async def _advisory_mentor(
     from server.auth.context import current_auth
     from server.insights.app import mentor as _mentor_svc
 
-    if not _runs(wanted, "mentor"):
+    if not _runs(wanted, input, "mentor"):
         return
     profile = await _mentor_svc.mentor_profile(
         input.org, input.namespace, input.agent or "-", auth=current_auth()
@@ -1039,7 +1094,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     section is left out whole. A failed guidance read leaves the pin's guidance `unknown`
     and is named in `degraded`."""
     input = st.input
-    if not _runs(st.wanted, "other_namespaces"):
+    if not _runs(st.wanted, input, "other_namespaces"):
         return
     served, rest = await _other_namespaces_to_serve(input, await st.taken_up_others())
     if not served:
@@ -1125,7 +1180,7 @@ async def _pack_skills(st: _PackState) -> None:
     from server.identity.app.skills import session_listing
 
     input = st.input
-    if not _runs(st.wanted, "skills"):
+    if not _runs(st.wanted, input, "skills"):
         return
     try:
         others = await st.taken_up_others()
@@ -1658,15 +1713,15 @@ def _standing_only(hits: list[Any]) -> list[Any]:
 async def _pack_memories(st: _PackState) -> None:
     input = st.input
     default_section_tokens = st.default_section_tokens
-    if not st.wanted("memories"):
+    if not _runs(st.wanted, input, "memories"):
         return
     if not input.query:
         # Zero-query startup pack: opinionated pins+recency recall so a
         # session bootstrap gets useful memories without a paid search.
-        # Other modes stay query-driven (no query → no memories section). The recall is
+        # Other modes stay query-driven (`_has_words`). The recall is
         # a listing, which no review check filters: a `reviewed_only` pack leaves the
         # section out and names it (`_name_left_out`). A listing takes no scan slot.
-        if input.mode == "startup" and not input.reviewed_only:
+        if not input.reviewed_only:
             await _as_listing(_pack_startup_recall(st))
         return
     from server.memory.app.search import handle_memory_search
@@ -1919,11 +1974,9 @@ class _MemoryLines:
 
 async def _pack_procedures(st: _PackState) -> None:
     input = st.input
-    if not st.wanted("procedures"):
+    if not _runs(st.wanted, input, "procedures"):
         return
     situation = input.situation or input.query
-    if not situation:
-        return
     from server.memory.app.procedure import handle_procedure_match, own_procedures
 
     # Two-factor match when the caller separated the state it is in from
@@ -2074,15 +2127,9 @@ async def _pack_conversations(st: _PackState) -> None:
     from server.knowledge.app import session_search
 
     input = st.input
-    if not st.wanted("conversations"):
+    if not _runs(st.wanted, input, "conversations"):
         return
-    if not input.include_conversations or not input.query.strip():
-        return
-    if request_scope().narrowed:
-        return  # conversations carry no user bound this leg can apply
-    query = _without_cue_words(input.query) if input.history_cue else input.query
-    if not bm25.query_tokens(query, min_len=bm25.MIN_TERM_LEN):
-        return  # nothing but the cue, or words too short to index
+    query = _conversation_query(input)
     namespaces, _skipped = await namespaces_to_search(input.org, input.namespace, "all_mine")
     page = await session_search.search(
         session_search.SessionQuery(
@@ -2127,6 +2174,13 @@ async def _pack_conversations(st: _PackState) -> None:
     )
 
 
+def _conversation_query(input: ContextPackInput) -> str:
+    """The words the conversations section searches by: the query, less a history cue's
+    own words under `history_cue`; "" when no word is left long enough to index."""
+    query = _without_cue_words(input.query) if input.history_cue else input.query
+    return query if bm25.query_tokens(query, min_len=bm25.MIN_TERM_LEN) else ""
+
+
 def _without_cue_words(query: str) -> str:
     """`query` without the words of a history cue ("why did we", "last time"): under a cue
     they would count as rare words of a short prompt and match turns that merely hold
@@ -2140,10 +2194,8 @@ async def _pack_runs(st: _PackState) -> None:
     input = st.input
     # The manifest of recent sessions and runs, for the agent that reads its own history.
     # Opt-in; identity-scoped; fail-open inside runs_manifest.
-    if not st.wanted("runs") or not input.include_runs:
+    if not _runs(st.wanted, input, "runs"):
         return
-    if request_scope().narrowed:
-        return  # the manifest reads every session of a user, past a session bound
     from server.memory.app.runs_manifest import runs_manifest
 
     body, count = await runs_manifest(
@@ -2276,12 +2328,6 @@ _PACK_SECTIONS: tuple[str, ...] = (
 # check filters its rows. Listings and other planes hold no review by another person and
 # are cut before a filter could run.
 _NEVER_REVIEWED: tuple[str, ...] = tuple(name for name in _PACK_SECTIONS if name != "memories")
-# The request flag a section is served under, for the sections that have one.
-_ASKED_BY_FLAG = {
-    "knowledge": "include_knowledge",
-    "conversations": "include_conversations",
-    "runs": "include_runs",
-}
 _LEFT_OUT = {"skipped": "reviewed_only"}
 
 
@@ -2292,8 +2338,7 @@ def _name_left_out(st: _PackState) -> None:
     startup recall is a listing. A named section has no body and no block."""
     input = st.input
     for name in _NEVER_REVIEWED:
-        flag = _ASKED_BY_FLAG.get(name)
-        if st.wanted(name) and (flag is None or getattr(input, flag)):
+        if _asked(st.wanted, input, name):
             st.section_meta[name] = dict(_LEFT_OUT)
     if st.wanted("memories") and not input.query:
         st.section_meta["memories"] = dict(_LEFT_OUT)
@@ -2527,18 +2572,11 @@ def _render_checked_pack(
 
 
 def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
-    """The pack's coverage in the summary view: one leg per section the pack runs
-    (`_runs`) that the request asked for (`only_sections`, and the flag of a section
-    served under one), in pack order (`_pack_leg`); the sources of the namespaces its
-    knowledge section searched; and the copies that section's reads left out for their
-    state (`coverage_tally`). `empty` says no section rendered anything."""
-    input = st.input
-    legs = [
-        _pack_leg(st, name)
-        for name in _PACK_SECTIONS
-        if _runs(st.wanted, name)
-        and ((flag := _ASKED_BY_FLAG.get(name)) is None or getattr(input, flag))
-    ]
+    """The pack's coverage in the summary view: one leg per section it lists
+    (`_listed`), in pack order (`_pack_leg`); the sources of the namespaces its knowledge
+    section searched; and the copies that section's reads left out for their state
+    (`coverage_tally`). `empty` says no section rendered anything."""
+    legs = [_pack_leg(st, name) for name in _PACK_SECTIONS if _listed(st.wanted, st.input, name)]
     served = any(leg.leg == "knowledge" and leg.state in SERVED_STATES for leg in legs)
     sources = st.sources if served and isinstance(st.sources, list) else []
     return present_coverage(
@@ -2551,15 +2589,15 @@ def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
 
 
 def _pack_leg(st: _PackState, name: str) -> LegCoverage:
-    """Section `name`'s leg: skipped when `reviewed_only` left it out (`filtered_out`) or,
-    for knowledge, when the pack has no query (`no_query`); cut off when the deadline
-    stopped it; unavailable with the code of the error its producer or renderer raised;
-    partly searched when the knowledge section's source states could not be read
+    """Section `name`'s leg: skipped when `reviewed_only` left it out (`filtered_out`) or
+    its producer did not run it (`_skip_reason`); cut off when the deadline stopped it;
+    unavailable with the code of the error its producer or renderer raised; partly
+    searched when the knowledge section's source states could not be read
     (`sources_unread`); else searched."""
     if st.section_meta.get(name, {}).get("skipped") == "reviewed_only":
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
-    if name == "knowledge" and not st.input.query:
-        return LegCoverage(leg=name, state="skipped", reason="no_query")
+    if (reason := _skip_reason(st.input, name)) is not None:
+        return LegCoverage(leg=name, state="skipped", reason=reason)
     if name in st.cut:
         return LegCoverage(leg=name, state="cut_off", reason="deadline")
     if name in st.failed:
@@ -2704,7 +2742,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         # No knowledge scope is resolved and no source access prepared: the sections that
         # read documents are left out.
         _name_left_out(st)
-    elif input.include_knowledge and st.wanted("knowledge") and input.query:
+    elif _runs(st.wanted, input, "knowledge"):
         try:
             request = await knowledge_search.resolve_search(
                 KnowledgeSearchInput(

@@ -371,41 +371,77 @@ def test_the_coverage_lists_sections_in_the_order_their_producers_run() -> None:
     assert keys == context_pack._PACK_SECTIONS
 
 
-def test_a_narrowed_request_lists_no_section_it_does_not_run(
+async def test_a_narrowed_pack_reads_no_conversation_or_run_and_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The coverage lists the sections `_runs` admits: under a request narrowed to one
-    user or session, every one but `_NOT_NARROWED`."""
+    """Under a request narrowed to one user or session the pack reads no past
+    conversation and no runs manifest. Fails when either is read, or when its leg reads
+    anything but skipped for `identity`: a searched leg would tell the agent that no past
+    conversation or run exists."""
     from server.identity.app import request_scope
+    from server.knowledge.app import session_search
+    from server.memory.app import runs_manifest
 
-    def runs() -> list[str]:
-        return [n for n in context_pack._PACK_SECTIONS if context_pack._runs(lambda _n: True, n)]
+    legs = _Legs(monkeypatch)
+    for released in legs.release.values():
+        released.set()
+    read: list[str] = []
 
-    monkeypatch.setattr(request_scope, "request_narrowed", lambda: False)
-    assert runs() == list(context_pack._PACK_SECTIONS)
+    async def conversations(_q: Any) -> Any:
+        read.append("conversations")
+        raise AssertionError("a narrowed pack searched past conversations")
+
+    async def manifest(**_kw: Any) -> tuple[str, int]:
+        read.append("runs")
+        return "", 0
+
+    monkeypatch.setattr(session_search, "search", conversations)
+    monkeypatch.setattr(runs_manifest, "runs_manifest", manifest)
     monkeypatch.setattr(request_scope, "request_narrowed", lambda: True)
-    assert runs() == [n for n in context_pack._PACK_SECTIONS if n not in context_pack._NOT_NARROWED]
+    request = _request(include_conversations=True, include_runs=True)
+    request.only_sections = [*request.only_sections, "conversations", "runs"]
+
+    out = await handle_context_pack(request)
+
+    assert read == []
+    assert out.coverage is not None and out.coverage.complete
+    assert [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs] == [
+        ("memories", "searched", None),
+        ("procedures", "searched", None),
+        ("conversations", "skipped", "identity"),
+        ("runs", "skipped", "identity"),
+    ]
 
 
-def test_each_section_left_out_under_narrowing_is_one_its_producer_skips() -> None:
-    """The producer of each of `_NOT_NARROWED` asks `_runs` for its own section, so the
-    coverage cannot list a section its producer skipped, or leave out one it ran."""
-    tree = ast.parse(textwrap.dedent(inspect.getsource(context_pack._section_work)))
-    [returned] = [n.value for n in ast.walk(tree) if isinstance(n, ast.Return)]
-    assert isinstance(returned, ast.Dict)
-    producers = {
-        k.value: v.func.id
-        for k, v in zip(returned.keys, returned.values, strict=True)
-        if isinstance(k, ast.Constant) and isinstance(v, ast.Call) and isinstance(v.func, ast.Name)
-    }
-    for name, producer in producers.items():
-        source = textwrap.dedent(inspect.getsource(getattr(context_pack, producer)))
-        asked = [
-            call.args[1].value
-            for call in ast.walk(ast.parse(source))
-            if isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Name)
-            and call.func.id == "_runs"
-            and isinstance(call.args[1], ast.Constant)
-        ]
-        assert asked == ([name] if name in context_pack._NOT_NARROWED else []), producer
+async def test_a_section_without_the_words_it_searches_by_is_skipped_for_no_query() -> None:
+    """A pack whose query holds no word long enough to index searches no conversation,
+    and one with neither a query nor a situation searches no memory, procedure or
+    document. Fails when one of those legs reads searched: its empty section would pass
+    for a search that found nothing."""
+
+    def legs(out: ContextPackOutput) -> list[tuple[str, str, str | None]]:
+        assert out.coverage is not None
+        return [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs]
+
+    short = ContextPackInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="go to it",
+        include_conversations=True,
+        only_sections=["conversations"],
+    )
+    blank = ContextPackInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        include_knowledge=True,
+        only_sections=["memories", "procedures", "knowledge"],
+    )
+
+    assert legs(await handle_context_pack(short)) == [("conversations", "skipped", "no_query")]
+    assert legs(await handle_context_pack(blank)) == [
+        ("memories", "skipped", "no_query"),
+        ("procedures", "skipped", "no_query"),
+        ("knowledge", "skipped", "no_query"),
+    ]

@@ -125,6 +125,7 @@ async def ranked(
     *,
     window: int,
     held: tuple[str, str] | None = None,
+    stale: str | None = None,
 ) -> list[dict[str, Any]]:
     """The first `window` candidate keys under `where` by score, then by key: each
     one's key, its score and the score's bits, which say whether two keys tie. The
@@ -132,9 +133,13 @@ async def ranked(
     the best-scored row of each, so a key takes one place of the window. It names
     neither the vector nor `content`; the token guard lets the text indexes skip the
     parts and granules that hold no query token. `held` makes it a statement that
-    counts its withheld copies (`assigned_source.counted_columns`)."""
+    counts its withheld copies (`assigned_source.counted_columns`). `stale`, the second
+    term of `Withheld.held_sql`, is selected as `stale` alone, for a statement whose
+    `where` keeps the withheld copies only: every row is held, so it reads `window`."""
     where, params = guarded(where, params)
     columns, rows = counted_columns(held)
+    if stale is not None:
+        columns += f", {stale} AS stale"
     return await ch.query_all(
         f"""
         WITH {WORDS} AS words
