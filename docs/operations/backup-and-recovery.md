@@ -1247,11 +1247,15 @@ the dry run lists as it would issue it. The erasure runs past the steps the copy
 shows done more than the clocks' skew before the point, with the counts they saved, and
 leaves out the external backends and a pre-copy of `loom authority migrate`, which the
 restore did not bring back. An erasure the copy holds unfinished and the file does not
-carry is named: one requested before the file's erasures, which no command runs again. A
-carried delete in its scope fails until the ledger's TTL drops it, 90 days after its
-request, unless it was abandoned, which the refusal check leaves out: run the apply again
-then. A session's fences no write, and the session's turns are in the copy: the apply
-exits 3, and `erasure.request` for the session, sent as above, removes them. A session
+carry is named: one requested before the file's erasures, which no command runs again.
+The store finished it after the backup copied its ledger, so the copy may hold rows of its
+scope that a later step deleted, and no line names it when its refusals are older than the
+point less the clocks' skew. Unless it was abandoned, as the store held it too, the apply
+exits 3: send `erasure.request` for its scope as above to remove them (`erasure.status` of
+the id names the scope). A carried delete in its scope fails until the ledger's TTL drops
+it, 90 days after its request, unless it was abandoned, which the refusal check leaves
+out: run the apply again then. A session's fences no write, and `erasure.request` for the
+session removes its turns. A session
 saga's row older than 6 days is left out, as every reader of the ledger leaves it. A
 session's erasure the apply runs again writes its ledger rows at the apply's time, which a
 later apply of the file reads until the ledger's TTL drops them, 7 days after the apply:

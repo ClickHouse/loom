@@ -1758,21 +1758,30 @@ def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(
         {"id": carried["id"], "org": "o", "scope_type": "user_id"},
         {"id": "e-open", "org": "o", "scope_type": "namespace"},
     ]
-    assert _run(_record(tmp_path, carried), apply=False, ch=copy.ch) == 0
+    rc = _run(_record(tmp_path, carried), apply=False, ch=copy.ch)
+    assert rc == restore_carry.UNCARRIED_EXIT
     out = capsys.readouterr().out
     assert "the copy holds erasure e-open (o namespace, in_progress), which the record" in out
     assert f"erasure {carried['id']} (o user_id, in_progress)" not in out
 
 
+_SEND_AGAIN = (
+    "send `erasure.request` for its scope again (`erasure.status` of the id names it), "
+    "and run the apply again once the ledger's TTL drops it"
+)
+
+
 @pytest.mark.parametrize(
-    ("row", "named"),
+    ("row", "named", "rc"),
     [
-        ({}, "fails while it runs, and no command runs it again: the ledger's TTL drops it"),
-        ({"status": "failed"}, "fails while it runs, and no command runs it again"),
-        # The refusal check leaves an abandoned one out: it fences no write.
+        ({}, f"fails while it runs, and no command runs it again: {_SEND_AGAIN}", 3),
+        ({"status": "failed"}, _SEND_AGAIN, 3),
+        # The refusal check leaves an abandoned one out: it fences no write, and the
+        # store held it abandoned too.
         (
             {"status": "failed", "failure_reason": "max_attempts (5): verify.residue"},
             "does not carry: abandoned, and no command runs it again\n",
+            0,
         ),
     ],
 )
@@ -1782,11 +1791,32 @@ def test_an_unfinished_erasure_of_the_copy_is_named_with_what_finishes_it(
     capsys: pytest.CaptureFixture[str],
     row: dict[str, Any],
     named: str,
+    rc: int,
 ) -> None:
     copy = _Copy(monkeypatch, _copy())
     copy.open = [{"id": "e-open", "org": "o", "scope_type": "namespace"} | row]
-    assert _run(_record(tmp_path, _refusal(AFTER)), apply=False, ch=copy.ch) == 0
+    assert _run(_record(tmp_path, _refusal(AFTER)), apply=False, ch=copy.ch) == rc
     assert named in capsys.readouterr().out
+
+
+def test_an_unfinished_erasure_the_store_finished_after_the_backup_exits_3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The backup copied the ledger after the erasure's refusals and before its
+    tombstones, and the store finished it then: requested before the record's window, it
+    is not carried, and its refusal is older than the time erasures are run again from,
+    so no line names it. The rows of its scope stay in the copy: the apply issues the
+    refusal, names the erasure and exits 3."""
+    copy = _Copy(monkeypatch, _copy())
+    copy.open = [{"id": "e-open", "org": "o", "scope_type": "user_id"}]
+    erased = {"scope_kind": "user_id", "scope_value": "u1"}
+    refusal = _refusal(POINT - timedelta(minutes=30)) | erased
+    rc = _run(_record(tmp_path, refusal), apply=True, ch=copy.ch)
+    assert rc == restore_carry.UNCARRIED_EXIT
+    captured = capsys.readouterr()
+    assert "the copy holds erasure e-open (o user_id, in_progress)" in captured.out
+    assert _SEND_AGAIN in captured.out
+    assert "1 erasures are not carried" in captured.err
 
 
 def test_an_unfinished_session_erasure_of_the_copy_is_to_send_again(

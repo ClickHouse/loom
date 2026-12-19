@@ -2065,23 +2065,26 @@ async def _unfinished_erasures(path: Path, run: _Apply) -> int:
     """Name each erasure the copy holds unfinished, however old, that the record does
     not carry: a carried delete in its scope waits for one that will run, as every memory
     write there does. The store holds the rows of each erasure of the record's window,
-    and refused the export on any unfinished, so this one was requested before it.
-    Returns how many are a session's, which fences no write, so nothing fails on it."""
+    and refused the export on any unfinished, so this one was requested before it and
+    the store finished it since, or abandoned it. Rows of its scope that a step it
+    stopped before deletes stay in the copy, and its refusals older than `run.since` name
+    no line (`_uncarried_erasures`). Returns how many are to send again: all but an
+    abandoned one, which the store held abandoned too."""
     from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 
     carried = {str(e["id"]) for e in _read(path, "erasure")}
-    sessions = 0
+    again = 0
     # A session saga's straggler checkpoint can outlive its completed row: a reader takes
     # its rows for 6 days only.
     for row in await run.ch.query_all(f"{_COPY_UNFINISHED} AND {LIVE_SESSION_ROWS}"):
         if str(row["erasure_id"]) not in carried:
-            sessions += row["scope_type"] == "session"
+            again += not _abandoned(row)
             print(
                 f"  the copy holds erasure {row['erasure_id']} ({row['org']} "
                 f"{row['scope_type']}, {row['status']}), which the record does not carry: "
                 f"{_to_finish(row)}"
             )
-    return sessions
+    return again
 
 
 async def _later_checkpoints(path: Path, run: _Apply) -> list[dict[str, Any]]:
@@ -2099,22 +2102,29 @@ async def _later_checkpoints(path: Path, run: _Apply) -> list[dict[str, Any]]:
     return later
 
 
-def _to_finish(row: dict[str, Any]) -> str:
-    """What an unfinished erasure of the copy that the record does not carry holds up:
-    requested before the live ledger, no command runs it again. An abandoned one fences
-    no write: the refusal check leaves it out."""
+def _abandoned(row: dict[str, Any]) -> bool:
+    """Whether a copy's unfinished erasure was abandoned: it fences no write, and the
+    refusal check leaves it out."""
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
 
+    reason = str(row["failure_reason"])
+    return row["status"] == "failed" and reason.startswith(ABANDONED_REASON_PREFIX)
+
+
+def _to_finish(row: dict[str, Any]) -> str:
+    """What an unfinished erasure of the copy that the record does not carry holds up:
+    requested before the live ledger, no command runs it again."""
     if row["scope_type"] == "session":
         return (
             "a session's erasure fences no write and the session's turns are in the copy: "
             "send `erasure.request` for the session again"
         )
-    if row["status"] == "failed" and str(row["failure_reason"]).startswith(ABANDONED_REASON_PREFIX):
+    if _abandoned(row):
         return "abandoned, and no command runs it again"
     return (
         "a carried delete in its scope fails while it runs, and no command runs it again: "
-        "the ledger's TTL drops it 90 days after its request; run the apply again then"
+        "send `erasure.request` for its scope again (`erasure.status` of the id names it), "
+        "and run the apply again once the ledger's TTL drops it, 90 days after its request"
     )
 
 
