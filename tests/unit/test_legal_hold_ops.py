@@ -584,6 +584,29 @@ def _refused(via: str, target: HoldTargetInput) -> BadConfigError:
     return e.value
 
 
+@pytest.mark.parametrize(
+    ("target", "noun"), [(_src, "source"), (_doc, "document")], ids=["source", "document"]
+)
+@pytest.mark.parametrize(
+    ("value", "written"),
+    [(ADDRESS, ADDRESS), (BOTH_QUOTE_MARKS, r"team\x27\x22" + ADDRESS)],
+    ids=["address", "both quote marks"],
+)
+def test_an_unknown_source_or_document_is_refused_as_a_quoted_name(
+    corpus: HoldsWorld,
+    target: Callable[[str], HoldTargetInput],
+    noun: str,
+    value: str,
+    written: str,
+) -> None:
+    """Fails when the refusal of a source or a document the namespace does not have writes
+    anything but the value as a quoted name, whole with each quote mark as its escape, and
+    the namespace after it."""
+    refusal = _refused("targets", target(value))
+    assert refusal.message == f"no {noun} '{written}' in '{NS}'"
+    assert refusal.extra["reason"] == f"unknown_{noun}"
+
+
 @pytest.mark.parametrize("via", ["remove_targets", "if_removed"])
 @pytest.mark.parametrize("target", [_doc(ADDRESS), _src(ADDRESS)], ids=["document", "source"])
 def test_a_target_the_hold_does_not_name_is_refused_as_a_quoted_name(
