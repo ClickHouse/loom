@@ -275,17 +275,35 @@ async def active(
 async def outright_among(lowered: Sequence[str]) -> list[dict[str, Any]]:
     """The subjects among `lowered` (lower-cased by Python) revoked outright, on their own
     key or SCIM's and under any case, each with its reason (`loom instance export`'s
-    `REVOKED`); `<org>/<subject>` among them names an org's own SCIM revocation too."""
+    `REVOKED`)."""
     rows = await pg.fetch(
         "SELECT folded AS subject, reason FROM loom.revoked_tokens "
         "WHERE folded = ANY($1::text[]) AND issued_before IS NULL "
-        f"AND kind IN ('{BARE}', 'scim', 'org_scim') AND {_UNEXPIRED}",
+        f"AND kind IN ('{BARE}', 'scim') AND {_UNEXPIRED}",
         [pg.escape_text(k) for k in lowered],
     )
     return [
         {"subject": pg.unescape_text(r["subject"]), "reason": pg.unescape_text(r["reason"])}
         for r in rows
     ]
+
+
+async def org_scim_outright_among(pairs: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
+    """Those of the (org, subject) pairs (subjects lower-cased by Python) that the org's own
+    SCIM token revoked outright, each with its `org`, `subject` and `reason` (`loom instance
+    export`). An org with a token is a DNS label (`revocation.scim_org`), so the first `/`
+    of a key ends its org."""
+    rows = await pg.fetch(
+        "SELECT folded, reason FROM loom.revoked_tokens "
+        "WHERE folded = ANY($1::text[]) AND issued_before IS NULL "
+        f"AND kind = 'org_scim' AND {_UNEXPIRED}",
+        [pg.escape_text(f"{org}/{subject}") for org, subject in pairs],
+    )
+    found = []
+    for r in rows:
+        org, _, subject = pg.unescape_text(r["folded"]).partition("/")
+        found.append({"org": org, "subject": subject, "reason": pg.unescape_text(r["reason"])})
+    return found
 
 
 # -- the one-time step of the upgrade's boot (`revocation.copy_step`) ----------------------

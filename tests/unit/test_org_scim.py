@@ -127,6 +127,28 @@ async def test_an_issue_needs_org_hosts(tokens: _Tokens, monkeypatch: pytest.Mon
     assert not tokens.rows
 
 
+async def test_an_org_whose_name_is_no_dns_label_takes_no_token_and_no_orgs_key(
+    tokens: _Tokens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org named before the name rule may hold a `/`, and then org `acme`'s revocation of
+    `b/ana` is the key org `acme/b`'s of `ana` would be. Such an org has no host to take a
+    token on: the issue refuses it, and no reader takes a key under its name."""
+    key = revocation.org_scim_key("acme", "b/ana@example.com")
+    assert revocation.org_scim_key("acme/b", "ana@example.com") == key
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({key}))
+    monkeypatch.setattr(revocation, "_revoked_folded", frozenset({key.lower()}))
+    now = int(time.time())
+    assert revocation.is_revoked("b/ana@example.com", issued_at=now, org="acme")
+    for org in ("acme/b", "Acme", "xn--acme"):
+        assert revocation.scim_org(org) == ""
+        assert not revocation.is_revoked("ana@example.com", issued_at=now, org=org)
+        assert not revocation.revoked_outright_any_case("ana@example.com", org)
+        jwt._check_org_scim({"sub": "ana@example.com", "iat": now}, org)
+        with pytest.raises(PreconditionFailedError, match="not a DNS label"):
+            await org_scim.handle_issue(OrgScimIssueInput(org=org))
+    assert not tokens.rows
+
+
 async def test_a_token_is_taken_on_its_orgs_host_alone_and_stops_once_revoked(
     tokens: _Tokens,
 ) -> None:
@@ -291,7 +313,7 @@ async def test_a_store_read_of_a_subjects_revocations_takes_the_orgs_own(
     assert await revocation.cutoffs(["ana"], org="acme") == {"ana": None}
     assert await revocation.subjects_revoked(["ana"], issued_at=1, org="acme")
     assert await revocation.cutoffs(["ana"], org="beta") == {}
-    assert await revocation.cutoffs(["ana"]) == {}
+    assert await revocation.cutoffs(["ana"], org="") == {}
     # One statement each: an org's key is read beside the subject's own.
     assert [len(keys) for keys in asked] == [4, 4, 4, 3]
 

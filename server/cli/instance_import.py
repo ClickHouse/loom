@@ -44,6 +44,7 @@ from server.cli.instance_bundle import (
 from server.cli.instance_export import (
     PG_PAGE,
     REFUSAL_COLUMNS,
+    org_revoked,
     revocations,
     revoked_among,
 )
@@ -182,7 +183,9 @@ async def load_target(
         "WHERE org IN {orgs:Array(String)} AND event_type IN {events:Array(String)}",
         params=p,
     )
-    lowered = sorted({str(r["name"]).lower() for r in landings if r["event_type"] == LANDED})
+    landed = {
+        (str(r["org"]), str(r["name"]).lower()) for r in landings if r["event_type"] == LANDED
+    }
     # By org, each live account handle, grant subject and owner.
     named: dict[str, set[str]] = {org: set() for org in orgs}
     for r in rows:
@@ -194,9 +197,10 @@ async def load_target(
         named[g["org"]].add(str(g["subject"]))
     # Who signs no one in on the target, as its sign-in reads it (`revocations`): a subject
     # revoked outright, in any case, and an address SCIM deactivated or whose account is
-    # revoked. A map names none of them, as it names no deleted account.
-    keys = sorted({n.lower() for ns in named.values() for n in ns} | set(lowered))
-    barred = {str(r["subject"]) for r in await revocations(ch, keys, orgs)}
+    # revoked, in every org or by the org's own SCIM token. A map names none of them, as it
+    # names no deleted account.
+    asked = {(org, n.lower()) for org, ns in named.items() for n in ns} | landed
+    barred = {(str(r["org"]), str(r["subject"])) for r in await revocations(ch, asked)}
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
@@ -233,7 +237,7 @@ async def load_target(
             },
             merged=pairs(MERGED),
             done=pairs(DONE),
-            revoked=frozenset(n for n in lowered if revoked_subject(barred, org, n)),
+            revoked=frozenset(n for o, n in landed if o == org and revoked_subject(barred, org, n)),
         )
     signs_in: dict[str, list[tuple[str, str]]] = {}
     if pg.enabled():
@@ -300,8 +304,9 @@ def build_plan(
     )
 
 
-def _revoked(bundle: Bundle) -> set[str]:
-    return {str(r["subject"]).lower() for r in bundle.records("revoked")}
+def _revoked(bundle: Bundle) -> set[tuple[str, str]]:
+    """The bundle's refusals (`instance_plan.Refusals`)."""
+    return {(str(r["org"]), str(r["subject"]).lower()) for r in bundle.records("revoked")}
 
 
 async def _name_problems(
@@ -309,7 +314,8 @@ async def _name_problems(
 ) -> None:
     """`check`'s created names the target holds no row of: one in use there, as the apply
     tests it (`directory().in_use`), or an account handle that holds access there or that
-    the target revoked outright, is a problem with another name proposed (`legacy_name`)."""
+    the target revoked outright, in every org or by the target org's own SCIM token, is a
+    problem with another name proposed (`legacy_name`)."""
     from fastapi import HTTPException
 
     from server.auth.directory import directory
@@ -323,12 +329,12 @@ async def _name_problems(
         and d.target not in targets[d.target_org].namespaces
         and (d.target, source_key(bundle, d.source_org, d.source)) not in targets[d.target_org].done
     ]
-    # One the source revoked lands with no way to sign in, whatever the target revoked.
+    # One the source refused lands with no way to sign in, whatever the target revoked.
     revoked = _revoked(bundle)
-    lowered = sorted(
-        {d.target.lower() for d in fresh if d.account and d.source.lower() not in revoked}
-    )
-    gone = {str(r["subject"]) for r in await revoked_among(ch, lowered)}
+    live = [d for d in fresh if d.account and not revoked_subject(revoked, d.source_org, d.source)]
+    asked = {(d.target_org, d.target.lower()) for d in live}
+    gone = {str(r["subject"]) for r in await revoked_among(ch, sorted({n for _, n in asked}))}
+    gone_in_org = await org_revoked(asked)
     for d in fresh:
         if await directory().in_use(d.target_org, d.target, ch=ch):
             why = (
@@ -337,8 +343,13 @@ async def _name_problems(
             )
         elif not d.account:
             continue
-        elif d.source.lower() not in revoked and d.target.lower() in gone:
+        elif d in live and d.target.lower() in gone:
             why = "is revoked on the target, in every org: no token for it would sign in"
+        elif d in live and (d.target_org, d.target.lower()) in gone_in_org:
+            why = (
+                "is revoked in the target org by its own SCIM token: no token for it would "
+                "sign in there"
+            )
         else:
             try:
                 await refuse_empowered(ch, d.target_org, d.target.lower())

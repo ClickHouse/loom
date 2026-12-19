@@ -2523,7 +2523,8 @@ async def _machine_tokens(
 
     trust = machines.subject(m["name"])
     subject = agents.subject(m["name"], agent) if agent else trust
-    if await subjects_revoked([trust, subject], issued_at=since):
+    # A bot is no person an org's own SCIM token provisions.
+    if await subjects_revoked([trust, subject], issued_at=since, org=""):
         raise OAuthError("invalid_client", 401, description="this bot is revoked")
     admin = bool(m.get("platform_admin", False)) and not agent  # never an agent's
     if admin:

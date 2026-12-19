@@ -353,8 +353,9 @@ and a map naming more than 10,000 orgs, counting those prefixes.
       names it, or a setting such as `LOOM_PLATFORM_ADMINS` does;
     - a handle in use there with no namespace row: a namespace of that name holds data,
       or a grant, a source, an erasure or a setting names it;
-    - a handle the target revoked outright, in any org, which no token would sign in as,
-      unless the source revoked that account too;
+    - a handle the target revoked outright, in any org or by the target org's own SCIM
+      token, which no token would sign in as there, unless the source revoked that account
+      too;
     - an email that already signs in on the target, as the owner of an active row whose
       contact it is;
     - an email another account of the bundle lands with, which single sign-on would

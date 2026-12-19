@@ -36,7 +36,7 @@ import hashlib
 import json
 import re
 import string
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
@@ -89,8 +89,8 @@ class TargetOrg:
     landed: Mapping[tuple[str, str], str] = field(default_factory=dict)
     merged: frozenset[tuple[str, str]] = frozenset()  # (target namespace, source) merged into
     done: frozenset[tuple[str, str]] = frozenset()  # the landings an earlier run finished
-    # The landed names the target revoked outright, lower-cased: a subject's own revocation
-    # spans orgs, one by this org's own SCIM holds in it alone.
+    # The names landed in this org that the target refuses outright, lower-cased: revoked in
+    # every org, or by this org's own SCIM token.
     revoked: frozenset[str] = frozenset()
 
     def holds(self, name: str, key: str) -> bool:
@@ -213,18 +213,20 @@ def landed_row(row: Mapping[str, Any], created_at: Any) -> bool:
     )
 
 
-def in_org(org: str, subject: str) -> str:
-    """The revocation key of `subject` in `org` alone, lower-cased: `<org>/<subject>`, the
-    key an end user's tokens are revoked by (`end_user_revocation_subject`) and the one a
-    bundle names a subject or an address under when the org's own SCIM revoked or
-    deactivated it there."""
-    return end_user_revocation_subject(org, subject).lower()
+# A deployment's refusals, as a bundle's `revoked` section and the target's reads carry
+# them (`instance_export.revocations`): (org, subject lower-cased) pairs, org '' for one
+# that holds in every org and an org's name for one that its own SCIM token made in it
+# alone.
+Refusals = Collection[tuple[str, str]]
 
 
-def revoked_subject(revoked: set[str] | frozenset[str], org: str, subject: str) -> bool:
-    """Whether the source revoked `subject` of `org` outright, by `revoked` (lower-cased):
-    under its own name, or in `org` alone (`in_org`)."""
-    return subject.lower() in revoked or in_org(org, subject) in revoked
+def revoked_subject(revoked: Refusals, org: str, subject: str) -> bool:
+    """Whether `revoked` refuses `subject` of `org` outright: in every org under its own
+    name, or an end user's under the key its tokens are revoked by, or in `org` alone."""
+    s = subject.lower()
+    if ("", s) in revoked or (org, s) in revoked:
+        return True
+    return s.startswith(USER) and ("", end_user_revocation_subject(org, s).lower()) in revoked
 
 
 def _collection_only(subject: str) -> bool:
@@ -283,10 +285,9 @@ class _Org:
     # it, across every source org: single sign-on refuses an email two accounts hold.
     emails: dict[str, str]
     shared: bool  # the target org serves others, or another source org lands in it
-    # The bundle's revocations, lower-cased: the source subjects revoked outright and the
-    # emails its single sign-on refuses, revoked or deactivated by SCIM
-    # (`instance_export.revocations`).
-    revoked: set[str]
+    # The bundle's refusals: the source subjects revoked outright and the emails its single
+    # sign-on refuses, revoked or deactivated by SCIM (`Refusals`).
+    revoked: Refusals
 
     def problem(self, text: str, key: str = "", section: str = "", fix: Any = None) -> None:
         self.plan.problems.append(f"{self.org}: {text}")
@@ -698,7 +699,7 @@ def plan(
     namespace_rows: Iterable[Mapping[str, Any]],
     selected: Mapping[str, list[str]],
     subjects_by_namespace: Mapping[str, Mapping[str, Mapping[str, set[str]]]],
-    revoked: set[str],
+    revoked: Refusals,
     targets: Mapping[str, TargetOrg],
     signs_in: Mapping[str, list[tuple[str, str]]],
 ) -> Plan:
@@ -708,8 +709,8 @@ def plan(
     (`user:<id>`), and each `actor` that verified or locked a memory or wrote a policy or
     guide revision, each decided where the namespace needs it (`_needs`); `targets` the
     target state of each target org; `signs_in` whom each email signs in as on the
-    target; `revoked` the bundle's revocations, lower-cased: the source subjects revoked
-    outright and the emails its single sign-on refuses, revoked or deactivated by SCIM."""
+    target; `revoked` the bundle's refusals: the source subjects revoked outright and the
+    emails its single sign-on refuses, revoked or deactivated by SCIM (`Refusals`)."""
     p = Plan(
         bundle=bundle,
         orgs={},

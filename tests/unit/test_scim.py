@@ -417,7 +417,7 @@ class _World:
         """Whether a token of `subject` issued at `issued_at` (now) is dead, by
         the combined rule the token list and the token check read."""
         when = int(time.time()) if issued_at is None else issued_at
-        revoked = await revocation.cutoffs([subject])
+        revoked = await revocation.cutoffs([subject], org="")
         return subject in revoked and (revoked[subject] is None or when < revoked[subject])
 
 
@@ -3240,7 +3240,7 @@ async def test_a_held_owner_erasure_still_revokes_service_accounts(monkeypatch):
     async def refuse(*_args, **_kw):
         raise PreconditionFailedError("an owner has worker source history")
 
-    async def revoke_created_by(subjects, *, revoked_by, org=None):
+    async def revoke_created_by(subjects, *, revoked_by, org=""):
         revoked.append(list(subjects))
 
     monkeypatch.setattr(account_lifecycle, "stop_connections", refuse)
@@ -3316,9 +3316,7 @@ async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(
     async def fail(*_args: object, **_kw: object) -> None:
         raise RuntimeError("source_worker_owner_bound")
 
-    async def revoke_created_by(
-        subjects: list[str], *, revoked_by: str, org: str | None = None
-    ) -> None:
+    async def revoke_created_by(subjects: list[str], *, revoked_by: str, org: str = "") -> None:
         revoked.append(list(subjects))
 
     monkeypatch.setattr(account_lifecycle, "stop_connections", fail)

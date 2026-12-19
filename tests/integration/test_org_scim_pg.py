@@ -265,18 +265,20 @@ async def test_an_org_tokens_deactivation_revokes_the_subject_in_that_org_alone(
         assert await revocation.subjects_revoked([owner], issued_at=issued_at, org=org) is revoked
         assert invites._revoked(org, owner, issued_at) is revoked
         assert revocation.revoked_outright_any_case(owner.upper(), org) is revoked
-    assert not await revocation.subjects_revoked([owners[acme]], issued_at=issued_at)
+    assert not await revocation.subjects_revoked([owners[acme]], issued_at=issued_at, org="")
     # The person's token in the org is revoked for good, as the cell's deactivation does; a
     # token of the same name in another org is another account's and stays.
     for (org, maker), row in tokens.items():
         stored = await pg_service_accounts.get(org, row["name"])
         assert stored is not None
         assert (stored["revoked_by"] == "scim") is ((org, maker) == (acme, owners[acme]))
-    # An export names the refusals in the org alone, the account's and the address's.
-    keys = sorted({*(o.lower() for o in owners.values()), email})
-    assert await instance_export.revocations(ch, keys, [acme, beta]) == [
-        {"subject": f"{acme}/{owners[acme]}".lower(), "reason": scim.DEACTIVATED},
-        {"subject": f"{acme}/{email}".lower(), "reason": "deactivated by the org's SCIM"},
+    # An export names the refusals with the org they hold in, the account's and the
+    # address's, each subject asked about in its own org.
+    named = [(org, owner.lower()) for org, owner in owners.items()]
+    named += [(org, email) for org in owners]
+    assert await instance_export.revocations(ch, named) == [
+        {"org": acme, "subject": owners[acme].lower(), "reason": scim.DEACTIVATED},
+        {"org": acme, "subject": email, "reason": "deactivated by the org's SCIM"},
     ]
 
     # A reactivation narrows the revocation to the tokens issued before it.
@@ -402,8 +404,9 @@ async def test_the_reads_of_both_scopes_use_the_primary_key(admin: Any) -> None:
     reads = [
         *await _statements(lambda: pg_scim.any_deactivated(["id-2"], "org-1", ["id-1"])),
         *await _statements(lambda: pg_scim.states_in(["id-2"], "org-1", ["id-1"], 10)),
+        *await _statements(lambda: pg_scim.deactivated_among([("", "id-2"), ("org-1", "id-1")])),
     ]
-    assert len(reads) == 2
+    assert len(reads) == 3
     for sql, args in reads:
         plan = "\n".join(r[0] for r in await admin.fetch("EXPLAIN " + sql, *args))
         assert re.search(r"\bscim_users_pkey\b", plan), plan

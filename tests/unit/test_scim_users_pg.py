@@ -210,7 +210,7 @@ async def test_clickhouse_only_sends_mains_statements_and_no_postgres_one(
     await scim._held_by_another_inactive("uid-1", "bob")
     await scim._write(_user("alice@x.io", emails='[{"value": "Alice@X.io", "type": "work"}]'))
     assert await _decision().person_refused("alice@x.io")
-    await instance_export._deactivated(no_postgres, [scim.user_id("alice@x.io")])
+    await instance_export._deactivated(no_postgres, [("", scim.user_id("alice@x.io"))])
     assert no_postgres.statements == _MAIN
     written = no_postgres.params[_MAIN.index("INSERT INTO loom.scim_users")][0]
     assert written["version"] == 7 and written["work_addresses"] == ["alice@x.io"]
@@ -378,10 +378,14 @@ async def test_the_export_reads_who_scim_deactivated_from_postgres(
     postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(instance_export, "PG_PAGE", 2)
-    ids = ["a", "b", "c"]
-    postgres.answers["AND NOT active"] = lambda _org, part: [{"id": i} for i in part if i == "b"]
-    assert await instance_export._deactivated(_Recorder(strict=True), ids) == ["b"]
-    assert [args for _, args in postgres.sent] == [("", ["a", "b"]), ("", ["c"])]
+    users = [("", "a"), ("acme", "b"), ("", "c")]  # the cell's users and an org's own
+
+    def deactivated(orgs: list[str], ids: list[str]) -> list[dict[str, str]]:
+        return [{"org": o, "id": i} for o, i in zip(orgs, ids, strict=True) if i == "b"]
+
+    postgres.answers["WHERE NOT u.active"] = deactivated
+    assert await instance_export._deactivated(_Recorder(strict=True), users) == [("acme", "b")]
+    assert [args for _, args in postgres.sent] == [(["", "acme"], ["a", "b"]), ([""], ["c"])]
 
 
 async def _copied() -> None:

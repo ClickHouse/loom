@@ -431,10 +431,10 @@ async def test_the_export_carries_a_person_deactivated_after_the_upgrade(
     u = uuid.uuid4().hex[:8]
     email = f"hana-{u}@example.com"
     made = await _create(email)
-    assert await instance_export.revocations(ch, [email], []) == []
+    assert await instance_export.revocations(ch, [("acme", email)]) == []
     await scim.update(made["id"], active=False)
-    assert await instance_export.revocations(ch, [email], []) == [
-        {"subject": email, "reason": "deactivated by SCIM"}
+    assert await instance_export.revocations(ch, [("acme", email)]) == [
+        {"org": "", "subject": email, "reason": "deactivated by SCIM"}
     ]
 
 

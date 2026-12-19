@@ -141,15 +141,17 @@ async def any_deactivated(ids: Sequence[str], org: str = CELL, org_ids: Sequence
     )
 
 
-async def deactivated_among(ids: Sequence[str], org: str = CELL) -> list[str]:
-    """Those of the users `ids`, the cell's or `org`'s own, that are deactivated, deleted
-    ones included."""
+async def deactivated_among(users: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Those of the (org, id) users, org '' for the cell's, that are deactivated, deleted
+    ones included, each read on the primary key."""
     rows = await pg.fetch(
-        "SELECT id FROM loom.scim_users WHERE org = $1 AND id = ANY($2::text[]) AND NOT active",
-        org,
-        list(ids),
+        "SELECT u.org, u.id FROM loom.scim_users AS u "
+        "JOIN unnest($1::text[], $2::text[]) AS w(org, id) ON u.org = w.org AND u.id = w.id "
+        "WHERE NOT u.active",
+        [org for org, _ in users],
+        [uid for _, uid in users],
     )
-    return [str(r["id"]) for r in rows]
+    return [(str(r["org"]), str(r["id"])) for r in rows]
 
 
 async def deleted_subjects(subjects: Sequence[str], org: str = CELL) -> set[str]:

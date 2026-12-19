@@ -255,7 +255,7 @@ async def test_clickhouse_only_reads_and_writes_clickhouse_alone(
     await revocation.record_cutoff(
         "bob", issued_before=datetime.now(UTC), reason="r", revoked_by="cli"
     )
-    await revocation.cutoffs(["bob"])
+    await revocation.cutoffs(["bob"], org="")
     await revocation.list_active(subject="bob")
     store = oauth_store.ClickHouseStore()
     await store.save_client("loom-c", ["http://127.0.0.1/cb"], "c")

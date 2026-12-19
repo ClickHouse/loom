@@ -2165,10 +2165,11 @@ SCIM token with `org.scim.issue` (rows of `loom.org_scim_tokens`,
 token, `lsco_` and 64 hex characters, is answered once, with the SCIM URL on the org's host.
 Loom stores only its SHA-256, which is its `token_id`, and the audit row records the id
 alone. The SCIM routes take the token on the org's host alone: on any other host, the
-deployment's own included, it is refused 401 as any unknown bearer is. Each request reads
-its row, so a revoked token stops at once on every process. With ClickHouse alone there is
-no table, both ops answer 503 `ORG_REGISTRY_UNAVAILABLE`, and SCIM takes the cell's token
-alone.
+deployment's own included, it is refused 401 as any unknown bearer is. An org whose name is
+not a DNS label, one kept from before the name rule, has no host, so `org.scim.issue`
+refuses it 409 and no reader looks for its revocations. Each request reads its row, so a
+revoked token stops at once on every process. With ClickHouse alone there is no table, both
+ops answer 503 `ORG_REGISTRY_UNAVAILABLE`, and SCIM takes the cell's token alone.
 
 A request with an org's token reads and writes only that org's SCIM users: rows of
 `loom.scim_users` under the org, each id a UUIDv5 of the email under a namespace of the
@@ -2176,14 +2177,15 @@ org's, so one email has another id in each org and in the cell. A find, a page, 
 change or a delete never reaches another org's user or the cell's, and the groups routes
 answer the token an empty list, as they answer the cell's. A deactivation or a delete
 revokes the subjects the email reaches in that org alone, outright, under the kind
-`org_scim` keyed `<org>/<subject>`, stops their connected accounts in that org and revokes
-the tokens they made there. Every reader of a subject's revocations for that org takes the
-row as it takes the subject's own (`revocation.scim_org`): the token check, which compares
-it with the token's org (`jwt._check_org_scim`) as it compares an org admin removal, and the
-sign-in, invite, acted-for, steward, copy rule and source checks. The same subject name in
-another org is another account and is untouched. A reactivation narrows the revocations to
-the tokens issued before it, as the cell's does. The cell's token keeps its users under org
-'', and its deactivation still reaches every org.
+`org_scim` keyed `<org>/<subject>`, where the first `/` ends the org, as a DNS label holds
+none. It stops their connected accounts in that org and revokes the tokens they made there.
+Every reader of a subject's revocations for that org takes the row as it takes the subject's
+own (`revocation.scim_org`): the token check, which compares it with the token's org
+(`jwt._check_org_scim`) as it compares an org admin removal, and the sign-in, invite,
+acted-for, steward, copy rule and source checks. The same subject name in another org is
+another account and is untouched. A reactivation narrows the revocations to the tokens
+issued before it, as the cell's does. The cell's token keeps its users under org '', and its
+deactivation still reaches every org.
 
 A person decision for an org reads the cell's users and that org's own, never another org's,
 and an inactive or deleted user in either refuses: neither scope lets back in whom the other

@@ -390,7 +390,7 @@ def test_a_cutoff_on_a_revoked_key_refolds_the_snapshot(
     monkeypatch.setattr(revocation, "_revoked_before", {})
     monkeypatch.setattr(revocation, "_recent", [])
     revocation._apply_locally(cutoff_on, 2_000_000_000)
-    assert revocation.revoked_outright_any_case("bob") is refused
+    assert revocation.revoked_outright_any_case("bob", "") is refused
 
 
 @pytest.fixture
@@ -467,8 +467,8 @@ def test_a_refreshed_snapshot_folds_a_revocation_written_in_another_case(
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     asyncio.run(revocation.refresh())
-    assert revocation.revoked_outright_any_case("bob")
-    assert not revocation.revoked_outright_any_case("carol")
+    assert revocation.revoked_outright_any_case("bob", "")
+    assert not revocation.revoked_outright_any_case("carol", "")
 
 
 def _bots(active: Callable[[str], Awaitable[bool]]) -> Callable[..., Awaitable[Any]]:
