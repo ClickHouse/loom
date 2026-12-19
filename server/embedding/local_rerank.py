@@ -58,8 +58,8 @@ _RECHECK_S = 0.25
 ONE_PAIR_MAX_THREADS = 6
 MANY_THREADS_BATCH = 4
 # not a setting: the characters a pair's fixed cost in an inference is worth, counted per
-# pair in the rate (`_Turns.rate`), so one short inference's rate does not price a long
-# search that waits too high
+# pair in the rate (`_Turns.rate`), so one short inference's rate does not price a longer
+# search's pairs too high and leave out pairs that would fit
 PAIR_CHARS = 100
 
 
@@ -89,8 +89,12 @@ def batch_for(threads: int) -> int:
 
 
 def score(model: _CrossEncoder, query: str, passages: list[str], batch: int) -> list[float]:
-    """One score per passage, in input order, `batch` pairs per ONNX run."""
-    return [float(s) for s in model.rerank(query, passages, batch_size=batch)]
+    """One score per passage, in input order, `batch` pairs per ONNX run. Raises ValueError
+    when the model answers another count."""
+    scores = [float(s) for s in model.rerank(query, passages, batch_size=batch)]
+    if len(scores) != len(passages):
+        raise ValueError(f"{len(scores)} scores for {len(passages)} passages")
+    return scores
 
 
 class Unready(Exception):
@@ -140,7 +144,8 @@ class _Turns:
     of its own org waits keeps another org's search out.
 
     `rate` holds each alias's seconds per character in its last inference here, each pair
-    counting PAIR_CHARS beside its text."""
+    counting PAIR_CHARS beside its text, and sets how many of a search's first pairs are
+    scored (`fits`)."""
 
     def __init__(self) -> None:
         self.slot = asyncio.Semaphore(1)
@@ -153,18 +158,35 @@ class _Turns:
         self.holder = None
         self.slot.release()
 
-    async def admit(self, alias: str, deadline: float, chars: int, org: str) -> None:
-        """Take the slot for `org`'s inference of `alias` over `chars` characters (as `rate`
-        counts them) that must end by `deadline`, in loop time; it is held on return. Raises
-        Busy, holding nothing: while another search waits for the slot, unless that one is
-        of the org whose inference runs and `org` is not, when this search takes its seat
-        and that one's wait ends as Busy; when the slot is free but the caller's cut is due;
-        when `deadline` or the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again
-        every _RECHECK_S) passes during the wait; or when a search that finds the slot taken
-        has less time left, before its wait or after it, than `alias`'s last finished
-        inference here took for as much text. Before the wait that is the inference before
-        the running one, whose rate is not known until it ends, so a search the running
-        inference's rate would have let start can still be refused."""
+    def fits(self, alias: str, deadline: float, sizes: list[int]) -> int:
+        """How many of the first pairs, of `sizes` characters each (as `rate` counts them),
+        end by `deadline`, in loop time, at the rate of `alias`'s last finished inference
+        here: all of them while there is none."""
+        rate = self.rate.get(alias)
+        if rate is None:
+            return len(sizes)
+        left = deadline - asyncio.get_running_loop().time()
+        total = 0
+        for n, size in enumerate(sizes):
+            total += size
+            if rate * total > left:
+                return n
+        return len(sizes)
+
+    async def admit(self, alias: str, deadline: float, sizes: list[int], org: str) -> int:
+        """Take the slot for `org`'s inference of `alias` that must end by `deadline`, in
+        loop time, and return how many of the first pairs, of `sizes` characters each, it
+        scores: those that fit the time left then (`fits`), and at least one for a search
+        that found the slot free, so a model slower than the budget fails as such and the
+        estimate stays current. The slot is held on return. Raises Busy, holding nothing:
+        while another search waits for the slot, unless that one is of the org whose
+        inference runs and `org` is not, when this search takes its seat and that one's wait
+        ends as Busy; when the slot is free but the caller's cut is due; when `deadline` or
+        the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again every _RECHECK_S)
+        passes during the wait; or when a search that finds the slot taken fits no pair in
+        the time it has left, before its wait or after it. Before the wait the rate is that
+        of the inference before the running one, whose rate is not known until it ends, so a
+        search the running inference's rate would have let start can still be refused."""
         loop = asyncio.get_running_loop()
 
         def wait_left() -> float:
@@ -180,13 +202,13 @@ class _Turns:
                 raise Busy(alias)
             await self.slot.acquire()  # free: returns without suspending
             self.holder = org
-            return
+            return max(1, self.fits(alias, deadline, sizes))
         # The time left never rises (`BudgetDeadline`), so a search with none left to wait
-        # gets none by waiting, and takes no seat from another search. Nor does one with less
-        # than `alias`'s last finished inference here took for as much text: the running
-        # inference may end at a lower rate that would let it start, but seated it would keep
-        # other searches out on that chance.
-        if wait_left() <= 0 or self._too_slow(alias, deadline, chars):
+        # gets none by waiting, and takes no seat from another search. Nor does one that fits
+        # no pair at the rate of `alias`'s last finished inference here: the running inference
+        # may end at a lower rate that would let it start, but seated it would keep other
+        # searches out on that chance.
+        if wait_left() <= 0 or not self.fits(alias, deadline, sizes):
             raise Busy(alias)
         if (seated := self.seat) is not None:
             # Only while an inference runs: from a release until the waiter it woke runs,
@@ -210,19 +232,12 @@ class _Turns:
             if self.seat is seat:
                 self.seat = None
         self.holder = org
-        if self._too_slow(alias, deadline, chars):
+        if not (n := self.fits(alias, deadline, sizes)):
             # Started, it would end past its deadline and hold the slot from the next search,
-            # leaving that one the same short time. One that found the slot free starts
-            # anyway, so a model slower than the budget fails as such and the estimate
-            # stays current.
+            # leaving that one the same short time.
             self.release()
             raise Busy(alias)
-
-    def _too_slow(self, alias: str, deadline: float, chars: int) -> bool:
-        """Whether `alias`'s last inference here, at its rate, says an inference over
-        `chars` characters started now ends past `deadline`, in loop time."""
-        rate = self.rate.get(alias)
-        return rate is not None and deadline - asyncio.get_running_loop().time() < rate * chars
+        return n
 
 
 _TURNS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Turns] = weakref.WeakKeyDictionary()
@@ -284,24 +299,27 @@ class LocalReranker:
     async def scores(
         self, query: str, passages: list[str], budget_s: float, *, org: str
     ) -> list[float]:
-        """One score per passage, in input order, within `budget_s` for the wait for the slot
-        and the inference; only the inference is a provider wait. Raises Unready while the
-        model is not loaded, Busy when the search, which is `org`'s, gets no turn at the slot
-        (`_Turns.admit`), and TimeoutError when the budget ends during the inference, which
-        keeps the slot until it ends. The caller's cut does not bound the inference
+        """The scores of the first passages, in input order, within `budget_s` for the wait
+        for the slot and the inference: every passage while the alias has no estimate here,
+        else the run of first ones the estimate says ends within the budget left once the
+        slot is taken (`_Turns.admit`), at least one. Only the inference is a provider wait.
+        Raises Unready while the model is not loaded, Busy when the search, which is `org`'s,
+        gets no turn at the slot, and TimeoutError when the budget ends during the inference,
+        which keeps the slot until it ends. The caller's cut does not bound the inference
         (`BudgetDeadline`)."""
         model = self.model()
         query = query[:QUERY_CHARS]
         batch = batch_for(self._threads)
-        chars = sum(len(query) + len(p) + PAIR_CHARS for p in passages)
+        sizes = [len(query) + len(p) + PAIR_CHARS for p in passages]
         loop = asyncio.get_running_loop()
         deadline = loop.time() + budget_s
         turns = _turns()
-        await turns.admit(self.alias, deadline, chars, org)
+        n = await turns.admit(self.alias, deadline, sizes, org)
+        head, chars = passages[:n], sum(sizes[:n])
         # Nothing suspends from here until `_done` is attached, which alone releases the slot,
         # so no cancellation can leave it held.
         started = loop.time()
-        work = asyncio.ensure_future(asyncio.to_thread(score, model, query, passages, batch))
+        work = asyncio.ensure_future(asyncio.to_thread(score, model, query, head, batch))
         waiter = asyncio.shield(work)
 
         def _done(task: asyncio.Future[list[float]]) -> None:

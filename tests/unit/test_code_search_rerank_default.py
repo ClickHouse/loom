@@ -59,7 +59,7 @@ def _run(query: str, default: str, kinds: str = "responsibility", **kw: Any):
 
     async def fake_rerank(endpoint, query, units, *, top=50, excerpt_chars=300):
         calls.append((endpoint, top))
-        return list(reversed(units)), True
+        return list(reversed(units)), min(len(units), top)
 
     with (
         patch.multiple(
@@ -140,7 +140,7 @@ def test_the_functions_first_table_ranks_a_report_unless_a_reranker_reads_it() -
 
     async def fake_rerank(endpoint, query, units, *, top=50, excerpt_chars=300):
         read.append([u.unit_id for u in units])
-        return units, True
+        return units, min(len(units), top)
 
     def search(**kw: Any) -> Any:
         with (
@@ -234,7 +234,7 @@ def _stage(outcome: bool, extra: str) -> Any:
     from server.code.domain.units import CodeUnit
 
     async def fake_rerank(endpoint, query, units, *, top=50, excerpt_chars=300):
-        return units, outcome
+        return units, min(len(units), top) if outcome else 0
 
     result = CodeSearchResult(score_explanation_extra=extra)
     unit = CodeUnit(unit_id="u", path="a.py", symbol="f", kind="function", score=1.0)
@@ -251,7 +251,7 @@ def test_the_stage_names_the_units_the_reranker_ordered() -> None:
 
     def stage(outcome: bool) -> Any:
         async def swap_head(endpoint, query, units, *, top=50, excerpt_chars=300):
-            return [*reversed(units[:top]), *units[top:]], outcome
+            return [*reversed(units[:top]), *units[top:]], min(len(units), top) if outcome else 0
 
         with (
             patch.multiple(

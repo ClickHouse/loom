@@ -1434,17 +1434,80 @@ async def test_a_waiter_left_less_time_than_the_last_inference_took_starts_none(
     assert turns.rate["minilm-l6"] == 1e6  # a failed inference records no rate
 
 
+def _pair_rate(passage: str, seconds: float) -> float:
+    """The rate (`_Turns.rate`) at which a pair of `passage` against the query "q" takes
+    `seconds`."""
+    return seconds / (len("q") + len(passage) + local_rerank.PAIR_CHARS)
+
+
 @pytest.mark.asyncio
-async def test_a_search_that_finds_the_slot_free_starts_whatever_the_estimate(
+async def test_a_search_that_finds_the_slot_free_scores_its_first_candidate_whatever_the_estimate(
     stub_model: type[_StubCrossEncoder],
 ) -> None:
-    """Only a search that waited reads the estimate: one past every budget would otherwise
-    stop every inference, and with them the readings that would correct it."""
+    """A search that finds the slot free scores at least its first candidate however long
+    the estimate says it takes: an estimate past every budget would otherwise stop every
+    inference, and with them the readings that would correct it."""
     await _loaded()
-    local_rerank._turns().rate["minilm-l6"] = 1e6
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    local_rerank._turns().rate[alias] = 1e6
+    degradations.begin()
     out = await _local(_cands("a 1", "b 2"), timeout_s=5)
-    assert [c.content_excerpt for c in out] == ["b 2", "a 1"]
-    assert local_rerank._turns().rate["minilm-l6"] < 1e6  # read again from this one
+    assert stub_model.calls == [("q", ["a 1"])]
+    assert [c.content_excerpt for c in out] == ["a 1", "b 2"]
+    assert degradations.current() == ["rerank:local: partly_reranked (first 1 of 2 scored)"]
+    assert local_rerank._turns().rate[alias] < 1e6  # read again from this one
+
+
+@pytest.mark.asyncio
+async def test_a_search_scores_the_head_its_estimate_fits_and_keeps_the_rest_in_order(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With an estimate for the alias, a search scores the longest run of first candidates
+    the estimate says ends within its rerank timeout, orders them by score and keeps the
+    rest after them in input order. `degraded` says how many it scored, and the rerank
+    counts as a success."""
+    successes: list[str] = []
+    monkeypatch.setattr(R.provider_health, "record_success", successes.append)
+    await _loaded()
+    # two pairs take 4 s and three 6 s, so two fit a 5 s timeout
+    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 2.0)
+    degradations.begin()
+    out = await _local(_cands("a 1", "b 2", "c 3", "d 4"), timeout_s=5)
+    assert stub_model.calls == [("q", ["a 1", "b 2"])]
+    assert [c.content_excerpt for c in out] == ["b 2", "a 1", "c 3", "d 4"]
+    assert degradations.current() == ["rerank:local: partly_reranked (first 2 of 4 scored)"]
+    assert successes == ["rerank:local"]
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_waited_scores_the_head_that_fits_the_time_it_has_left(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The head is fitted as the search takes the slot, to the time it has left then: a
+    search that waited 3 s of its 5 s scores the one candidate that fits the 2 s left,
+    where all three would have fitted its 5 s. The loop's clock moves only when the test
+    moves it, and the holder's inference fails, so it records no rate of its own."""
+    await _loaded()
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    turns = local_rerank._turns()
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    stub_model.hold = threading.Event()
+    stub_model.fail = RuntimeError("onnx failed")  # the holder's, raised once the gate opens
+    holder = asyncio.create_task(_local(_cands("h 1"), timeout_s=30))
+    await _until(lambda: len(stub_model.calls) == 1)
+    stub_model.fail = None
+    degradations.begin()
+    waiter = asyncio.create_task(_local(_cands("a 1", "b 2", "c 3"), timeout_s=5))
+    await _until(lambda: turns.seat is not None)
+    turns.rate[alias] = _pair_rate("a 1", 1.5)  # one pair fits 2 s, two do not
+    clock.advance(3.0)
+    stub_model.hold.set()
+    out = await waiter
+    assert stub_model.calls[1] == ("q", ["a 1"])
+    assert [c.content_excerpt for c in out] == ["a 1", "b 2", "c 3"]
+    assert degradations.current() == ["rerank:local: partly_reranked (first 1 of 3 scored)"]
+    await holder
 
 
 @pytest.mark.asyncio
@@ -1500,17 +1563,19 @@ async def test_a_score_count_that_does_not_match_keeps_the_input_order(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    async def _short(
-        self: Any, query: str, passages: list[str], budget_s: float, *, org: str
-    ) -> list[float]:
+    """A model answering another count than the passages it was given fails the inference:
+    a shorter answer is not read as a head."""
+
+    def _short(self: Any, query: str, documents: list[str], batch_size: int = 64) -> list[float]:
         return [1.0]
 
-    monkeypatch.setattr(local_rerank.LocalReranker, "scores", _short)
+    await _loaded()
+    monkeypatch.setattr(_StubCrossEncoder, "rerank", _short)
     cands = _cands("a 1", "b 2")
     with caplog.at_level(logging.WARNING):
         assert await _local(cands) is cands
     assert _warned(caplog) == [
-        "builtin:local rerank failed (ValueError('1 scores for 2 candidates')); "
+        "builtin:local rerank failed (ValueError('1 scores for 2 passages')); "
         "falling back to input order"
     ]
 
@@ -1602,12 +1667,12 @@ async def test_code_search_keeps_its_fused_order_within_the_bound(
         stub_model.hold = gate
     units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(3)]
     try:
-        ordered, reranked = await asyncio.wait_for(
+        ordered, scored = await asyncio.wait_for(
             code_rerank._rerank_units("builtin:local", "q", units), timeout=2
         )
     finally:
         gate.set()
-    assert reranked is False and ordered == units
+    assert scored == 0 and ordered == units
 
 
 def _doc_hits(n: int) -> list[Any]:
@@ -1773,6 +1838,54 @@ async def test_code_search_names_only_the_units_builtin_local_scored(
         *(f"u{i}" for i in reversed(range(LOCAL_RERANK_TOP))),
         *(f"u{i}" for i in range(LOCAL_RERANK_TOP, 60)),
     ]
+
+
+def _fit(monkeypatch: pytest.MonkeyPatch, n: int) -> None:
+    """Every search scores its first `n` candidates (`_Turns.fits`)."""
+    monkeypatch.setattr(local_rerank._Turns, "fits", lambda self, alias, deadline, sizes: n)
+
+
+@pytest.mark.asyncio
+async def test_code_search_names_only_the_head_builtin_local_scored_in_time(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When builtin:local scores only the first 12 of its 30 units in time, the stage names
+    those 12 as ordered: the other 18 stay in fused order after them, where a later stage
+    may move them as it moves any unit the reranker did not order."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    await _loaded()
+    _fit(monkeypatch, 12)
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(60)]
+    plan = code_rerank._rerank_plan("builtin:local", units, {}, prose=False)
+    result = SimpleNamespace(budget=None, score_explanation_extra="", pick_confidence="")
+    ranked, ordered = await code_rerank._rerank_stage(plan, "q", units, {}, result)
+    assert len(stub_model.calls[0][1]) == 12
+    assert ordered == {f"u{i}" for i in range(12)}
+    assert [u.unit_id for u in ranked] == [
+        *(f"u{i}" for i in reversed(range(12))),
+        *(f"u{i}" for i in range(12, 60)),
+    ]
+    assert result.score_explanation_extra == "rerank=builtin"
+
+
+@pytest.mark.asyncio
+async def test_knowledge_search_serves_a_head_scored_in_time_before_the_rest(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """knowledge.search serves the head builtin:local scored in its order, then the rest of
+    its pool and the hits past it in fused order, as an order the reranker produced."""
+    from server.knowledge.app import knowledge_search as ks
+
+    await _loaded()
+    _fit(monkeypatch, 2)
+    hits = _doc_hits(5)
+    degradations.begin()
+    out, reranked = await ks._rerank("builtin:local", "q", hits, 3)
+    assert reranked is True
+    assert [h.content for h in out] == ["text 1", "text 0", "text 2", "text 3", "text 4"]
+    assert degradations.current() == ["rerank:local: partly_reranked (first 2 of 3 scored)"]
 
 
 @pytest.mark.asyncio
