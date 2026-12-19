@@ -25211,6 +25211,8 @@ class MemoryDeleteOutput(TypedDict, total=False):
 
     tombstoned: Required[bool]
     version: Required[int]
+    removed_agent: NotRequired[str]
+    removed_session_id: NotRequired[str]
     found: NotRequired[bool]
     next: NotRequired[str]
     dependents_tombstoned: NotRequired[int]

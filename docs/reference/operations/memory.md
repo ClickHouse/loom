@@ -885,6 +885,8 @@ WHAT: Tombstone a memory by key (14-day recovery in the dashboard).
 | --- | --- | --- |
 | `tombstoned` | `bool` | True when a live row was found and a tombstone version written over it. |
 | `version` | `int` | Nanosecond version of the tombstone row; when nothing was found, a fresh number that no row carries. |
+| `removed_agent` | `str` | The agent of the row it tombstoned: the call's own, or another of the user's when the call's agent and session held no live row of the key; "" when nothing was deleted. |
+| `removed_session_id` | `str` | The session of the row it tombstoned, as for `removed_agent`; "" when nothing was deleted. |
 | `found` | `bool` | False when no live row of this key exists for the caller's user under any agent or session (under the `*` agent with a session named, in that session) — already deleted, or never written. |
 | `next` | `str` | When nothing was deleted, why, and the user_id the key is live under when the call named no user (under the `*` agent with a session named, in that session); "" when a row was deleted. |
 | `dependents_tombstoned` | `int` | Consolidated summaries built from this row (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |

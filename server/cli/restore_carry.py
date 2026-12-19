@@ -136,18 +136,23 @@ _NAMED_DELETES = (
 # mark names was a removal its writer asked for (`_proofs`): a refusal names its identity
 # and a value, never a key, and no time ties it to a key (a clear stamps every tombstone
 # with its start and records each page's refusals as it writes them). A call's row from
-# this build on names its answer, whether it tombstoned a row and that tombstone's version
-# (`handlers.delete_audit_subject`): each call's time, whether its row names the answer,
-# and the answer. An apply's own delete rows are left out: its tombstones are marked, and
-# a run again writes the row after a tombstone an earlier run wrote.
+# this build on names its answer, whether it tombstoned a row, and that tombstone's version,
+# agent and session (`handlers.delete_audit_subject`): each call's time, whether its row
+# names the answer, and the answer. An apply's own delete rows are left out: its
+# tombstones are marked, and a run again writes the row after a tombstone an earlier run
+# wrote.
 _DELETE_CALLS = (
     "SELECT namespace, JSONExtractString(subject, 'user_id') AS user_id, "
     "JSONExtractString(subject, 'memory_key') AS memory_key, "
     "JSONExtractString(subject, 'agent') AS agent, "
     "JSONExtractString(subject, 'session_id') AS session_id, "
-    "groupUniqArray((ts, JSONType(subject, 'tombstoned') = 'Bool', "
+    "groupUniqArray((ts, JSONType(subject, 'tombstoned') = 'Bool' "
+    "AND JSONType(subject, 'removed_agent') = 'String' "
+    "AND JSONType(subject, 'removed_session_id') = 'String', "
     "JSONExtractBool(subject, 'tombstoned'), "
-    "toUInt64OrZero(JSONExtractString(subject, 'version')))) AS calls "
+    "toUInt64OrZero(JSONExtractString(subject, 'version')), "
+    "JSONExtractString(subject, 'removed_agent'), "
+    "JSONExtractString(subject, 'removed_session_id'))) AS calls "
     "FROM loom.audit_log WHERE org = {org:String} AND event_type = 'memory.delete' "
     "AND NOT JSONExtractBool(subject, 'restore_carry') "
     "AND (namespace, user_id, memory_key) IN {keys:Array(Tuple(String, String, String))} "
@@ -1010,35 +1015,44 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
     return [_delete_entry(org, r, _marked(r) or called(r)) for r in page]
 
 
+_Removed = tuple[int, str, str]  # (version, agent, session) of a delete's tombstone
+
+
 class _Call(NamedTuple):
     """A `memory.delete` call of a key: its agent and session, the time of its audit row,
-    and the version of the tombstone it wrote, 0 for none, or None when its row names no
-    answer (an older build's)."""
+    and the tombstone it wrote, or `()` for none, or None when its row names no answer
+    (an older build's)."""
 
     agent: str
     session: str
     last: datetime
-    removed: int | None
+    removed: _Removed | tuple[()] | None
 
 
-def _answer(ts: Any, answered: Any, tombstoned: Any, version: Any) -> tuple[datetime, int | None]:
-    """A `_DELETE_CALLS` call's time and the version it removed (`_Call`)."""
-    return _at(ts), (int(version) if tombstoned else 0) if answered else None
+def _answer(
+    ts: Any, answered: Any, tombstoned: Any, version: Any, agent: Any, session: Any
+) -> tuple[datetime, _Removed | tuple[()] | None]:
+    """A `_DELETE_CALLS` call's time and the tombstone it wrote (`_Call`)."""
+    if not answered:
+        return _at(ts), None
+    return _at(ts), (int(version), str(agent), str(session)) if tombstoned else ()
 
 
 def _called(r: dict[str, Any], at: datetime, calls: list[_Call]) -> bool:
     """Whether a `memory.delete` call of its key, from the tombstone's second `at` on,
     asked for the tombstone `r`. One under its own agent and session did. Any other call
     removes one row at most, under its own agent and session or, when those hold none,
-    one of the user's (`handle_memory_delete`), and asked for `r` when the tombstone its
-    audit row names is `r`'s version. A row an older build wrote names none, and which
-    row that call removed, if any, cannot be told: it records its call after it retires
-    what was derived from the row, so an expiry may land in between, a retention window
-    may drop the history that shows it, and a token whose read scope is its own session
-    reads that session alone, which the row does not name."""
+    one of the user's (`handle_memory_delete`), and asked for `r` when its audit row names
+    `r`'s version, agent and session: after a clear, writes under the clocks' skew can
+    give two identities' tombstones of a key one version. A row an older build wrote
+    names none, and which row that call removed, if any, cannot be told: it records its
+    call after it retires what was derived from the row, so an expiry may land in
+    between, a retention window may drop the history that shows it, and a token whose
+    read scope is its own session reads that session alone, which the row does not name."""
     agent, session, version = str(r["agent"]), str(r["session_id"]), int(r["version"])
     return any(
-        c.last >= at and ((c.agent, c.session) == (agent, session) or c.removed == version)
+        c.last >= at
+        and ((c.agent, c.session) == (agent, session) or c.removed == (version, agent, session))
         for c in calls
     )
 

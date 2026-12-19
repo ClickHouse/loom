@@ -59,7 +59,7 @@ def _clickhouse_authority(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _unanswered(ts: str) -> list[Any]:
     """A `_DELETE_CALLS` call at `ts` whose audit row names no answer, an older build's."""
-    return [f"{ts}.000", False, False, "0"]
+    return [f"{ts}.000", False, False, "0", "", ""]
 
 
 def _ms(at: datetime) -> int:
@@ -4184,8 +4184,8 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     of its agent, or of any user (`*`), after a tombstone proves it, and one of another
     user, or one before the tombstone, does not. A delete call under the tombstone's own
     agent and session proves it, an apply's own row none. Any other call proves the
-    tombstone whose version its audit row names, and none when its row names that it
-    wrote none or, an older build's, names no answer."""
+    tombstone whose version, agent and session its audit row names, and none when its row
+    names that it wrote none or names no row, as an older build's does."""
     from server.core.hashing import sha256_value
     from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -4253,23 +4253,31 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         )
     refusals += [json.dumps(refusal | {"agent": "k", "user_id": "y"})]
     # Under user x5 the calls' rows name their answer: q's delete of O removed nothing,
-    # its delete of O2 removed p's, though j's went a second before, and of O3 another row.
+    # its delete of O2 removed p's, though j's went a second before, and of O3 another
+    # version. Its delete of O4 removed its own row, whose version p's expiry shares after
+    # a clear, and of O5 a row of p's in another session; its row of O6 names a version
+    # and no row.
     x5 = {"user_id": "x5", "session_id": "s1"}
     refusals += [json.dumps(refusal | x5 | {"agent": "p"})]
     versions.append(
         _version_row("n", "O", next(ids), 2, beta, agent="p", tombstoned_at=expired, **x5)
     )
-    for key in ("O2", "O3"):
+    for key in ("O2", "O3", "O4", "O5", "O6"):
         versions.append(
             _version_row("n", key, next(ids), 2, beta, agent="p", tombstoned_at=removed, **x5)
         )
     j5 = x5 | {"tombstoned_at": "2026-01-01 00:09:59"}
     versions.append(_version_row("n", "O2", next(ids), 5, alpha, agent="j", **j5))
+    q5 = j5 | {"session_id": "s2"}
+    versions.append(_version_row("n", "O4", next(ids), 2, alpha, agent="q", **q5))
 
     def call(event: str, at: str, **subject: Any) -> str:
         when = datetime.fromisoformat(at).replace(tzinfo=UTC)
         row = audit_row(event, "o", "n", "human:a", {"org": "o", "namespace": "n", **subject})
         return _insert("audit_log", json.dumps(row | {"ts": when.isoformat()}, default=str))
+
+    def removed_by(agent: str = "", session: str = "") -> dict[str, str]:
+        return {"removed_agent": agent, "removed_session_id": session}
 
     later = "2026-01-01 00:10:01"
     x = {"agent": "q", "user_id": "x", "session_id": "s2"}
@@ -4296,9 +4304,12 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         *(
             call("memory.delete", later, **x | {"user_id": "x5"}, memory_key=key, **answer)
             for key, answer in (
-                ("O", {"tombstoned": False, "version": "7"}),
-                ("O2", {"tombstoned": True, "version": "2"}),
-                ("O3", {"tombstoned": True, "version": "9"}),
+                ("O", {"tombstoned": False, "version": "7", **removed_by()}),
+                ("O2", {"tombstoned": True, "version": "2", **removed_by("p", "s1")}),
+                ("O3", {"tombstoned": True, "version": "9", **removed_by("p", "s1")}),
+                ("O4", {"tombstoned": True, "version": "2", **removed_by("q", "s2")}),
+                ("O5", {"tombstoned": True, "version": "2", **removed_by("p", "s9")}),
+                ("O6", {"tombstoned": True, "version": "2"}),
             )
         ),
         call("memory.clear", later, user_id="", agent="c2"),
@@ -4329,8 +4340,8 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
         return sorted((e["agent"], e["memory_key"]) for e in got if e.get("unproven"))
 
     every_a = [(agent, "A") for agent in removals]
-    others = [("c2", "Y"), ("p", "O"), ("p", "O3"), ("p", "P"), ("p", "R")]
-    others += [("p", "V"), ("p", "V2")]
+    others = [("c2", "Y"), ("p", "O"), ("p", "O3"), ("p", "O4"), ("p", "O5"), ("p", "O6")]
+    others += [("p", "P"), ("p", "R"), ("p", "V"), ("p", "V2")]
     assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), *others])
     # A clear of user w from after the tombstones proves K and M.
     audits.append(call("memory.clear", later, user_id="w", agent=None))

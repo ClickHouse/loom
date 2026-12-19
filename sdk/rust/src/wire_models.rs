@@ -7160,6 +7160,10 @@ impl KnowledgeSearchInput {
 pub struct MemoryDeleteOutput {
     pub tombstoned: bool,
     pub version: u64,
+    #[serde(default = "default_memory_delete_output_removed_agent")]
+    pub removed_agent: String,
+    #[serde(default = "default_memory_delete_output_removed_session_id")]
+    pub removed_session_id: String,
     #[serde(default = "default_memory_delete_output_found")]
     pub found: bool,
     #[serde(default = "default_memory_delete_output_next")]
@@ -102708,6 +102712,12 @@ fn default_glossary_result_definitions() -> Vec<GlossaryDefinition> {
 }
 fn default_knowledge_search_output_glossary() -> Option<GlossaryResult> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_delete_output_removed_agent() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_delete_output_removed_session_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_delete_output_found() -> bool {
     serde_json::from_str("true").expect("schema default")

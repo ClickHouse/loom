@@ -12738,6 +12738,8 @@ type MemoryDeleteOutput struct {
 	Degraded             *[]string          `json:"degraded,omitempty"`
 	Tombstoned           bool               `json:"tombstoned"`
 	Version              int64              `json:"version"`
+	RemovedAgent         *string            `json:"removed_agent,omitempty"`
+	RemovedSessionID     *string            `json:"removed_session_id,omitempty"`
 	Found                *bool              `json:"found,omitempty"`
 	Next                 *string            `json:"next,omitempty"`
 	DependentsTombstoned *int64             `json:"dependents_tombstoned,omitempty"`

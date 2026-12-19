@@ -10519,12 +10519,14 @@ in ClickHouse as before.
      check N's side, and the mixed-version gate does not check this rule.
 
 510. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
-     no statement): N's `memory.delete` audit row adds `tombstoned` and `version`, the
-     tombstone's version as decimal text, from the call's answer. N's
+     no statement): N's `memory.delete` answer adds `removed_agent` and
+     `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
+     them with `tombstoned` and `version`, the tombstone's version as decimal text. N's
      `loom restore-carry export` counts a call of another agent or session for the
-     tombstone of that version alone, and a row that names no answer, N-1's, for none of
-     another identity's tombstones. N-1 writes the input alone and reads no subject field
-     N adds. The audit rows are ordinary ones: a rollback needs no step.
+     tombstone of that version, agent and session alone, and a row that names no answer,
+     N-1's, for none of another identity's tombstones. N-1 answers without the two fields,
+     which are optional in every SDK, writes the input alone, and reads no subject field N
+     adds. The audit rows are ordinary ones: a rollback needs no step.
      `tests/unit/test_delete_by_key.py` and `tests/unit/test_restore_carry_cli.py` check
      N's side, and the mixed-version gate does not check this rule.
 

@@ -746,6 +746,12 @@ class MemoryDeleteOutput(BaseModel):
     # Nanosecond version of the tombstone row; when nothing was found, a fresh
     # number that no row carries.
     version: int
+    # The agent of the row it tombstoned: the call's own, or another of the user's when the
+    # call's agent and session held no live row of the key; "" when nothing was deleted.
+    removed_agent: str = ""
+    # The session of the row it tombstoned, as for `removed_agent`; "" when nothing was
+    # deleted.
+    removed_session_id: str = ""
     # False when no live row of this key exists for the caller's user under any agent or
     # session (under the `*` agent with a session named, in that session) — already
     # deleted, or never written.

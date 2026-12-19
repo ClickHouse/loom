@@ -955,15 +955,18 @@ def note_webhook_shape() -> None:
 
 def delete_audit_subject(input: MemoryDeleteInput, response: Any) -> dict[str, Any]:
     """What a memory.delete's audit row records: the input as the default subject shapes
-    it, and whether the call tombstoned a row and that tombstone's version, as decimal
-    text, which `loom restore-carry export` ties the call to (`restore_carry._called`).
-    The input alone when the answer is not one."""
+    it, and whether the call tombstoned a row, that tombstone's version, as decimal text,
+    and the agent and session of the row it removed, which `loom restore-carry export`
+    ties the call to (`restore_carry._called`). The input alone when the answer is not
+    one."""
     from server.observability import audit
 
     subject = audit.input_subject(input)
     if isinstance(response, Mapping) and isinstance(response.get("tombstoned"), bool):
         subject["tombstoned"] = response["tombstoned"]
         subject["version"] = str(int(response["version"]))
+        subject["removed_agent"] = str(response.get("removed_agent", ""))
+        subject["removed_session_id"] = str(response.get("removed_session_id", ""))
     return subject
 
 
@@ -1046,6 +1049,8 @@ async def handle_memory_delete(
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,
+        removed_agent=existing.agent,
+        removed_session_id=existing.session_id,
         dependents_tombstoned=tombstoned,
         dependents_downgraded=downgraded,
     )
