@@ -104,9 +104,9 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
                 github_token="",
                 source="registry",
             )
+            monkeypatch.setattr(repo_registry, "refresh_db_repos", _registry_kept)
             set_registry_repos([cfg], frozenset())
             await index_commit(cfg.org, cfg.namespace, repo, sha, [PATH])
-            monkeypatch.setattr(repo_registry, "refresh_db_repos", _kept)
             # the old reader's queue position: (queued_at µs, version, *identity)
             started = [int(datetime.now(UTC).timestamp() * 1_000_000), 0, *[""] * 6]
             await memory_links.set_link_cursor("queue", json.dumps(started), namespace=state_ns)
@@ -119,7 +119,7 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
             await pool.close()
 
 
-async def _kept(**_: Any) -> list[Any]:
+async def _registry_kept(**_: Any) -> list[Any]:
     """The registry as the fixture configured it: a timed read of loom.code_repos, which
     holds none of its entries, would replace them."""
     from server.code.domain.index.repos import registry_repos
