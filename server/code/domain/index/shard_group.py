@@ -14,6 +14,14 @@ NAME = r"[a-z0-9][a-z0-9._-]{0,31}"
 _NAME = re.compile(rf"^{NAME}$")
 
 
+def refusal(raw: object) -> str:
+    """Why `raw` names no group, as its caller or the operator reads it."""
+    return (
+        f"shard group {str(raw or '').strip()!r} is not 1 to 32 lower-case letters, digits, "
+        "'.', '_' or '-' that begin with a letter or digit"
+    )
+
+
 def normalize(raw: object) -> str:
     """The stored name of a group: "" for the default group (empty or `default`).
     ValueError for a name outside `NAME`."""
@@ -21,10 +29,7 @@ def normalize(raw: object) -> str:
     if name in ("", DEFAULT):
         return ""
     if not _NAME.match(name):
-        raise ValueError(
-            f"shard group {name!r} is not 1 to 32 lower-case letters, digits, '.', '_' or '-' "
-            "that begin with a letter or digit"
-        )
+        raise ValueError(refusal(raw))
     return name
 
 

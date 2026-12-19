@@ -958,8 +958,9 @@ def _entry_shard_group(
         return ""
     try:
         return shard_group.normalize(e["shard_group"])
-    except ValueError as err:
-        errors[f"shard_group:{ns}"] = f"code repo {ns} skipped: {err}"
+    except ValueError:
+        why = shard_group.refusal(e["shard_group"])
+        errors[f"shard_group:{ns}"] = f"code repo {ns} skipped: {why}"
         return None
 
 

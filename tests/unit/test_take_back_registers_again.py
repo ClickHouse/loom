@@ -159,7 +159,7 @@ def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     from server.code.app.index import bootstrap
 
     stubs = {"entry": AsyncMock(), "stage": AsyncMock(), "sync": AsyncMock()}
-    cfg = SimpleNamespace(org="acme", namespace="code-p")
+    cfg = SimpleNamespace(org="acme", namespace="code-p", shard_group="")
     monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))

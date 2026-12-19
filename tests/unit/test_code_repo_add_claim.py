@@ -83,7 +83,7 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
     async def _sync(cfg: Any, client: Any) -> None:
         events.append("sync")
 
-    cfg = SimpleNamespace(org="dev", namespace="code-x")
+    cfg = SimpleNamespace(org="dev", namespace="code-x", shard_group="")
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))

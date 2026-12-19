@@ -184,8 +184,8 @@ def _shard_group_of(raw: Any) -> str:
     """The stored shard group of a name the caller gave ('' the default group)."""
     try:
         return shard_group.normalize(raw)
-    except ValueError as e:
-        raise ValidationError(str(e), code="BAD_SHARD_GROUP") from None
+    except ValueError:
+        raise ValidationError(shard_group.refusal(raw), code="BAD_SHARD_GROUP") from None
 
 
 async def _namespace_taken(org: str, namespace: str) -> bool:
@@ -1370,7 +1370,7 @@ def _require_one_group(org: str, repo: str, git_remote: str, group: str) -> None
     for c in code_repos.configured_repos():
         if c.org == org and repo_key(c.repo, c.git_remote) == want and c.shard_group != group:
             raise ValidationError(
-                f"{repo} is already indexed in shard group "
+                f"{quoted_name(repo)} is already indexed in shard group "
                 f"{shard_group.label(c.shard_group)!r}, and the branches of one repository run in "
                 "one group: add the branch to that group, or move the repository with "
                 "code.repo.set_shard_group",
@@ -1395,26 +1395,23 @@ async def handle_code_repo_set_shard_group(
     from server.code.domain.index.repos import repo_for_namespace
 
     _require_same_org(input.org)
-    auth = current_auth()
-    if not _is_platform_admin(auth):
-        raise AuthInsufficientError(
-            authz.unwielded_note(
-                "code.repo.set_shard_group is a platform admin's: it chooses which pods run "
-                "the repository",
-                authz.wielding_admits(auth),
-                auth,
-            )
-        )
     group = _shard_group_of(input.shard_group)
+    # The default group is stored as "", which names nothing to check.
+    _require_git_proxy_admin(
+        shard_group.label(group),
+        "code.repo.set_shard_group is a platform admin's: it chooses which pods run the repository",
+    )
     await reg.refresh_db_repos(force=True)
     cfg: Any = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
-        raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+        raise ValidationError(
+            f"{quoted_name(input.namespace)} is not a repository index", code="NOT_A_REPO"
+        )
     entries = _one_repository(input.org, cfg)
     for c in entries:
         if c.source != "registry" or c.row_kind == "access":
             raise ValidationError(
-                f"{c.namespace} is listed in the deployment configuration: set the "
+                f"{quoted_name(c.namespace)} is listed in the deployment configuration: set the "
                 "shard_group of the repository's entries there",
                 code="REPO_FROM_CONFIG",
             )
@@ -1426,8 +1423,8 @@ async def handle_code_repo_set_shard_group(
     now: Any = repo_for_namespace(input.org, input.namespace)
     if now is None or now.shard_group != group:
         raise ValidationError(
-            f"{input.namespace} changed while its shard group was being set: its group is "
-            f"now {shard_group.label(getattr(now, 'shard_group', ''))!r}; read it with "
+            f"{quoted_name(input.namespace)} changed while its shard group was being set: its "
+            f"group is now {shard_group.label(getattr(now, 'shard_group', ''))!r}; read it with "
             "code.repos and repeat",
             code="NOT_A_REPO",
         )
