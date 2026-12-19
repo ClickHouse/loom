@@ -34,14 +34,15 @@ One contract, two backends, chosen once by the storage authority (`pg.enabled()`
 `server/knowledge/store/documents.py` picks `pg_documents`; `control_state()`):
 
 - ClickHouse authority: `KeeperControlState`, a key of the KeeperMap table
-  `loom.control_state` (migration 267) under `keeper_map_strict_mode = 1`, the way
-  `server/core/leases.py` takes a lease and `KeeperLeases.try_claim`
-  (`server/tasks/store/repo.py`) raises `fence`: Keeper checks the znode version in the same
-  multi-op as the write. ClickHouse-only and Lite (chDB embeds a Keeper, `server/core/chdb.py`)
-  run it, and a ClickHouse-authority server opens no Postgres connection.
+  `loom.control_state` (the `control_state` migration in `schemas/migrations`) under
+  `keeper_map_strict_mode = 1`, the way `server/core/leases.py` takes a lease and
+  `KeeperLeases.try_claim` (`server/tasks/store/repo.py`) raises `fence`: Keeper checks the
+  znode version in the same multi-op as the write. ClickHouse-only and Lite (chDB embeds a
+  Keeper, `server/core/chdb.py`) run it, and a ClickHouse-authority server opens no Postgres
+  connection.
 - Postgres authority: `pg_control_state.PgControlState`, a row of `loom.control_state`
-  (pg migration 103) with `UPDATE … WHERE rev = $n AND gen = $m`, imported only under
-  `pg.enabled()`.
+  (the `control_state` migration in `schemas/pg_migrations`) with
+  `UPDATE … WHERE rev = $n AND gen = $m`, imported only under `pg.enabled()`.
 
 Both promise what `ControlStore` says; everything above (`mutate`, the features) is written
 once. A compare-and-set, delete or revive answers whether this call's write landed, read back
@@ -163,10 +164,16 @@ def _reject_tombstone_body(body: dict[str, Any]) -> None:
 def _validate_body(value: Any, path: str = "$") -> None:
     """Refuse what a JSON control-state document cannot round-trip: an object key that is
     not a string (JSON stringifies keys, so a typed key never compares equal to its
-    read-back) and a non-finite number (NaN or Infinity, which no JSON number holds). Both
-    are refused at any depth with a `ValueError` naming the path of the offending key or
-    value, before a body is compared or written."""
-    if isinstance(value, bool) or value is None or isinstance(value, str):
+    read-back), a non-finite number (NaN or Infinity, which no JSON number holds) and a
+    string, as a value or as an object key, that holds a NUL character (KeeperMap stores
+    it, a Postgres text column refuses it with SQLSTATE 22P05, so one backend would accept
+    what the other refuses). All are refused at any depth with a `ValueError` naming the path of the
+    offending key or value, before a body is compared or written."""
+    if isinstance(value, str):
+        if "\x00" in value:
+            raise ValueError(f"control-state body string at {path} holds a NUL character")
+        return
+    if isinstance(value, bool) or value is None:
         return
     if isinstance(value, (int, float)):
         if isinstance(value, float) and not math.isfinite(value):
@@ -181,6 +188,10 @@ def _validate_body(value: Any, path: str = "$") -> None:
                 raise ValueError(
                     f"control-state body object key at {key_path} must be a string, "
                     f"got {type(k).__name__}"
+                )
+            if "\x00" in k:
+                raise ValueError(
+                    f"control-state body object key at {key_path} holds a NUL character"
                 )
             _validate_body(v, key_path)
         return
@@ -362,13 +373,21 @@ class KeeperControlState:
         raised. The revive answer is the revision written. False can also mean this call's
         revive landed and a later incarnation superseded it before the read-back; `mutate`
         decides again from the key it reads next, so `decide` must be idempotent given the
-        key as read."""
+        key as read. The write deadline is checked before the insert and before every
+        attempt the client sends internally; a refusal before the first statement sends
+        nothing, and one on a retry reads back like any other insert error."""
+        from server.core.ch import checked_attempts
+
         _reject_tombstone_body(body)
         by = _nonce()
         gen = _nonce()
         params = {"key": key, "by": by, "gen": gen, "body": _body_text(body)}
+        write_deadline.check("a control-state create")
         try:
-            await self.ch.execute(INSERT, params=params)
+            # The deadline gates every attempt the client may send internally (a 242
+            # retry included), not just the first.
+            with checked_attempts(lambda: write_deadline.check("a control-state create")):
+                await self.ch.execute(INSERT, params=params)
             return 1
         except Exception as e:
             now = await self._read_raw(key)
@@ -551,7 +570,7 @@ def _canonical_body(value: Any) -> Any:
     raise TypeError(f"not a JSON body value: {type(value).__name__}")
 
 
-class _CanonicalBody(dict):
+class _CanonicalBody(dict[str, Any]):
     """A body already validated and in the canonical form, optionally carrying the JSON
     text its write sends: a backend write entry skips the second validation and
     canonicalization pass over it."""
@@ -565,14 +584,14 @@ class _CanonicalBody(dict):
 
 def _fast_body_ok(
     value: Any,
-    _type=type,
-    _str=str,
-    _int=int,
-    _bool=bool,
-    _float=float,
-    _dict=dict,
-    _list=list,
-    _copysign=math.copysign,
+    _type: Callable[[object], type] = type,
+    _str: type = str,
+    _int: type = int,
+    _bool: type = bool,
+    _float: type = float,
+    _dict: type = dict,
+    _list: type = list,
+    _copysign: Callable[[float, float], float] = math.copysign,
 ) -> bool:
     """Whether `value` is ready to be dumped as the body's canonical JSON: every object
     key is a plain string, every value a plain JSON value, and every float already in
@@ -582,7 +601,7 @@ def _fast_body_ok(
     tx = _type(value)
     if tx is _dict:
         for k, v in value.items():
-            if _type(k) is not _str:
+            if _type(k) is not _str or "\x00" in k:
                 return False
             tv = _type(v)
             if tv is _dict:
@@ -594,7 +613,10 @@ def _fast_body_ok(
             elif tv is _float:
                 if v != v or v >= 1e16 or v <= -1e16 or (v == 0.0 and _copysign(1.0, v) < 0):
                     return False
-            elif not (tv is _str or tv is _int or tv is _bool or v is None):
+            elif tv is _str:
+                if "\x00" in v:
+                    return False
+            elif not (tv is _int or tv is _bool or v is None):
                 return False
         return True
     if tx is _list:
@@ -609,7 +631,10 @@ def _fast_body_ok(
             elif tv is _float:
                 if v != v or v >= 1e16 or v <= -1e16 or (v == 0.0 and _copysign(1.0, v) < 0):
                     return False
-            elif not (tv is _str or tv is _int or tv is _bool or v is None):
+            elif tv is _str:
+                if "\x00" in v:
+                    return False
+            elif not (tv is _int or tv is _bool or v is None):
                 return False
         return True
     return False
@@ -743,7 +768,8 @@ _sweep_retry: dict[int, str | None] = {}
 # resets it). A deferral on a different key resets the count; at
 # `SWEEP_DEAD_MAX_DEFERRALS` the sweep steps past the key for that round (the key is
 # kept and a warning logged once per run of deferrals) and judges it again when the
-# cursor wraps. One entry per prefix, so the map is bounded by the registry.
+# cursor wraps. One entry per prefix, so the map is bounded by the registry: each
+# registered prefix retains at most one consecutive deferral count.
 _sweep_defer: dict[int, tuple[str, int]] = {}
 # Page fetches abandoned alive at a page bound, by prefix: a fetch that swallows the
 # cancel stays live after the pass abandons it, so a pass that wraps back onto the same
@@ -1034,6 +1060,13 @@ def _note_deferral(i: int, key: str, prefix: str) -> bool:
     return True
 
 
+def _park(i: int, after: str | None, deleted: int, seen: int) -> tuple[int, int, Literal["stop"]]:
+    """End the pass with prefix `i`'s cursor after `after`: the next beat resumes there."""
+    global _sweep_cursor
+    _sweep_cursor = (i, after)
+    return deleted, seen, "stop"
+
+
 async def _process_page(
     state: Any,
     docs: list[Versioned],
@@ -1056,7 +1089,9 @@ async def _process_page(
     after the last key examined and stops the pass. A
     document whose predicate or delete
     raises is skipped and the cursor moves past it; a document `is_dead` confirmed dead
-    that the page budget left undeleted keeps the cursor at the previous key, so the
+    that the page budget or a full outstanding-delete set left undeleted, and a document
+    a full outstanding-predicate set left unexamined, keep the cursor at the previous
+    key, so the
     next pass examines it again instead of paging past a known-dead key; a predicate that
     defers keeps the key and yields at the key before it unless it has deferred
     `SWEEP_DEAD_MAX_DEFERRALS` times in a row, when it is stepped past (kept,
@@ -1069,21 +1104,21 @@ async def _process_page(
     for doc in docs:
         left = deadline - time.monotonic()
         if seen >= max_docs or left <= 0:
-            _sweep_cursor = (i, last)
-            return deleted, seen, "stop"
+            return _park(i, last, deleted, seen)
         seen += 1
         prev = last
         last = doc.key
         try:
-            if doc.key in _sweep_predicates or (
-                len(_sweep_predicates) >= SWEEP_DEAD_MAX_PREDICATES
-            ):
+            if doc.key in _sweep_predicates:
                 # a predicate for this exact key is still outstanding (the page wrapped
-                # back onto it after its abandon-cancel was swallowed), or the
-                # outstanding set is full: the cursor moves past either way — a second
-                # predicate would only stack on the first, and the bound keeps a stalled
-                # predicate from growing the set.
+                # back onto it after its abandon-cancel was swallowed): the cursor moves
+                # past it, a second predicate would only stack on the first.
                 continue
+            if len(_sweep_predicates) >= SWEEP_DEAD_MAX_PREDICATES:
+                # the outstanding set is full, so this key was not examined: park the
+                # cursor at the previous key, as a budget miss does, and the next beat
+                # resumes here once a slot frees instead of paging past it.
+                return _park(i, prev, deleted, seen)
 
             def _track_predicate(task: asyncio.Task[bool], k: str = doc.key) -> None:
                 _sweep_predicates[k] = task
@@ -1111,15 +1146,18 @@ async def _process_page(
                 # The page ran out while this document was confirmed dead and not yet
                 # deleted: the cursor stays at the previous key, so the next pass's page
                 # starts before it and examines it again.
-                _sweep_cursor = (i, prev)
-                return deleted, seen, "stop"
+                return _park(i, prev, deleted, seen)
             ident = (doc.key, doc.rev, doc.gen)
-            if ident in _sweep_deletes or len(_sweep_deletes) >= SWEEP_DEAD_MAX_DELETES:
+            if ident in _sweep_deletes:
                 # a delete for this exact document is already outstanding (the page
-                # wrapped back onto it), or the outstanding set is full: the cursor
-                # moves past either way — a second delete would only stack on the
-                # first, and the bound keeps a stalled backend from growing the set.
+                # wrapped back onto it): the cursor moves past it, a second delete
+                # would only stack on the first.
                 continue
+            if len(_sweep_deletes) >= SWEEP_DEAD_MAX_DELETES:
+                # the outstanding set is full, so this dead key was not deleted: park the
+                # cursor at the previous key, as a budget miss does, and the next beat
+                # examines it again once a slot frees.
+                return _park(i, prev, deleted, seen)
 
             def _track(task: asyncio.Task[bool], k: tuple[str, int, str] = ident) -> None:
                 _sweep_deletes[k] = task

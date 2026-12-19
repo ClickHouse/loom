@@ -47,8 +47,12 @@ pytestmark = pytest.mark.asyncio
 async def _keeper() -> AsyncIterator[ControlStore]:
     from server.core.ch import get_client
 
-    await get_client().connect()
-    yield KeeperControlState()
+    client = get_client()
+    await client.connect()
+    try:
+        yield KeeperControlState()
+    finally:
+        await client.disconnect()
 
 
 @contextlib.asynccontextmanager
@@ -656,18 +660,18 @@ async def test_a_sweep_continues_past_a_live_page_into_the_next_prefix(
 
 async def test_a_deleted_key_keeps_its_keeper_row_as_a_tombstone(ch_client: Any) -> None:
     from server.core.ch import get_client
-    from server.core.control_state import TOMBSTONE_JSON, KeeperControlState
+    from server.core.control_state import TOMBSTONE_JSON
 
-    await get_client().connect()
-    store = KeeperControlState(get_client())
     key = _key()
-    assert await store.create(key, {"n": 0})
-    doc = await store.read(key)
-    assert doc is not None
-    assert await store.delete_if(key, doc.rev, doc.gen) is True
-    row = await get_client().query_one(
-        "SELECT rev, gen, body FROM loom.control_state WHERE key = {key:String}", {"key": key}
-    )
+    async with _keeper() as store:
+        assert await store.create(key, {"n": 0})
+        doc = await store.read(key)
+        assert doc is not None
+        assert await store.delete_if(key, doc.rev, doc.gen) is True
+        row = await get_client().query_one(
+            "SELECT rev, gen, body FROM loom.control_state WHERE key = {key:String}",
+            {"key": key},
+        )
     assert row is not None, "the physical KeeperMap key is kept"
     assert (int(row["rev"]), str(row["gen"]), str(row["body"])) == (
         doc.rev + 1,
@@ -959,3 +963,211 @@ async def test_create_returns_the_revision_it_wrote(store: ControlStore) -> None
     assert first is not None and first.rev == 1
     assert await store.delete_if(key, first.rev, first.gen) is True
     assert await store.create(key, {"n": 1}) == first.rev + 2
+
+
+async def test_a_body_with_large_integers_round_trips_unchanged(store: ControlStore) -> None:
+    for value in (
+        2**63,
+        2**63 + 1,
+        -(2**63) - 1,
+        2**64,
+        10**30,
+        10**100,
+        2**200 + 12345,
+        10**1000,
+    ):
+        key = _key()
+        assert await store.create(key, {"n": value}) == 1
+        for _ in range(2):
+
+            async def same(cur: Versioned | None, value: Any = value) -> Change[str]:
+                return write({"n": value}, "same")
+
+            await mutate(store, key, same)
+        got = await store.read(key)
+        assert got is not None and got.rev == 1
+        assert type(got.body["n"]) is int and got.body["n"] == value
+
+
+async def test_a_body_with_unicode_and_escaped_keys_round_trips_unchanged(
+    store: ControlStore,
+) -> None:
+    import json
+
+    body = {
+        "café": "naïve",
+        "ключ": "значение",
+        "键": "值",
+        "emoji😀": "😀é",
+        r"\u00e9": "literal-backslash-u",
+        'quote"key': 'value"quote',
+        "line\nbreak": "a\nb",
+        "tab\tkey": "a\tb",
+        "ctrl\u0001key": "x\u0001y",
+        "é": "combining-e\u0301",
+    }
+    key = _key()
+    assert await store.create(key, body) == 1
+    for _ in range(2):
+
+        async def same(cur: Versioned | None) -> Change[str]:
+            return write(dict(body), "same")
+
+        await mutate(store, key, same)
+    got = await store.read(key)
+    assert got is not None and got.rev == 1 and got.body == body
+    assert r"\u00e9" in got.body and "é" in got.body
+    assert got.body[r"\u00e9"] != got.body["é"]
+
+    key2 = _key()
+    assert await store.create(key2, json.loads('{"\\u00e9": "escaped", "a": 1}')) == 1
+
+    async def literal(cur: Versioned | None) -> Change[str]:
+        return write({"é": "escaped", "a": 1}, "same")
+
+    await mutate(store, key2, literal)
+    got2 = await store.read(key2)
+    assert got2 is not None and got2.rev == 1 and got2.body == {"é": "escaped", "a": 1}
+
+
+async def test_a_body_whose_keys_jsonb_reorders_is_a_no_op_on_a_same_decision(
+    store: ControlStore,
+) -> None:
+    key = _key()
+    body = {"zz": 1, "a": 2, "aa": 3, "b": 4, "m": {"zz": 1, "a": 2}}
+    assert await store.create(key, body) == 1
+    for candidate in (
+        {"m": {"a": 2, "zz": 1}, "b": 4, "aa": 3, "a": 2, "zz": 1},
+        {"a": 2, "b": 4, "m": {"a": 2, "zz": 1}, "aa": 3, "zz": 1},
+    ):
+
+        async def same(cur: Versioned | None, candidate: Any = candidate) -> Change[str]:
+            return write(candidate, "same")
+
+        await mutate(store, key, same)
+        got = await store.read(key)
+        assert got is not None and got.rev == 1 and got.body == body
+
+    key2 = _key()
+    first = {"zz": 1, "a": 2, "aa": 3}
+    second = {"aa": 3, "zz": 1, "a": 2}
+    for expected, candidate in ((first, first), (first, second)):
+
+        async def decide(cur: Versioned | None, b: Any = candidate) -> Change[str]:
+            return write(b, "same")
+
+        await mutate(store, key2, decide)
+        got = await store.read(key2)
+        assert got is not None and got.rev == 1 and got.body == expected
+
+
+async def test_a_dict_or_list_subclass_body_is_canonicalized(store: ControlStore) -> None:
+    import math
+
+    class SubDict(dict):
+        pass
+
+    class SubList(list):
+        pass
+
+    key = _key()
+    assert await store.create(key, SubDict({"n": 1e20, "z": SubDict({"q": -0.0})})) == 1
+    for _ in range(2):
+
+        async def same(cur: Versioned | None) -> Change[str]:
+            return write(SubDict({"z": SubDict({"q": -0.0}), "n": 1e20}), "same")
+
+        await mutate(store, key, same)
+    got = await store.read(key)
+    assert got is not None and got.rev == 1
+    assert type(got.body["n"]) is int and got.body["n"] == 10**20
+    q = got.body["z"]["q"]
+    assert type(q) is float and q == 0.0 and math.copysign(1.0, q) > 0
+
+    key2 = _key()
+    assert await store.create(key2, {"xs": SubList([1e20, -0.0, 1])}) == 1
+    for _ in range(2):
+
+        async def same_list(cur: Versioned | None) -> Change[str]:
+            return write({"xs": SubList([1e20, -0.0, 1])}, "same")
+
+        await mutate(store, key2, same_list)
+    got2 = await store.read(key2)
+    assert got2 is not None and got2.rev == 1
+    xs = got2.body["xs"]
+    assert type(xs[0]) is int and xs[0] == 10**20
+    assert type(xs[1]) is float and xs[1] == 0.0 and math.copysign(1.0, xs[1]) > 0
+    assert type(xs[2]) is int and xs[2] == 1
+
+    key3 = _key()
+    with pytest.raises(ValueError) as err:
+        await store.create(key3, {"m": SubDict({1: "a"})})
+    assert "key at $.m[1] must be a string" in str(err.value)
+    assert await store.read(key3) is None
+
+
+async def test_a_non_dict_mapping_or_tuple_body_is_refused_with_its_path(
+    store: ControlStore,
+) -> None:
+    from collections import UserDict
+
+    key = _key()
+    with pytest.raises(TypeError) as err:
+        await store.create(key, {"m": UserDict({"a": 1})})
+    assert "not a JSON body value at $.m: UserDict" in str(err.value)
+    assert await store.read(key) is None
+
+    key2 = _key()
+    with pytest.raises(TypeError) as err:
+        await store.create(key2, {"xs": (1, 2)})
+    assert "not a JSON body value at $.xs: tuple" in str(err.value)
+    assert await store.read(key2) is None
+    assert await store.create(key2, {"ok": 1}) == 1
+
+    async def bad(cur: Versioned | None) -> Change[str]:
+        return write({"xs": (1, 2)}, "bad")
+
+    with pytest.raises(TypeError):
+        await mutate(store, key2, bad)
+    got = await store.read(key2)
+    assert got is not None and got.rev == 1 and got.body == {"ok": 1}
+
+
+async def test_true_one_and_one_float_are_distinct_writes_in_the_body_compare(
+    store: ControlStore,
+) -> None:
+    key = _key()
+    assert await store.create(key, {"v": True}) == 1
+    steps = (
+        ({"v": True}, 1),
+        ({"v": 1}, 2),
+        ({"v": 1}, 2),
+        ({"v": 1.0}, 3),
+        ({"v": 1.0}, 3),
+        ({"v": True}, 4),
+        ({"v": 0}, 5),
+        ({"v": 0}, 5),
+        ({"v": False}, 6),
+        ({"v": 0.0}, 7),
+        ({"v": False}, 8),
+    )
+    for body, expected_rev in steps:
+
+        async def step(cur: Versioned | None, b: Any = body) -> Change[str]:
+            return write(b, "step")
+
+        done = await mutate(store, key, step)
+        got = await store.read(key)
+        assert got is not None and got.rev == expected_rev and done.rev == expected_rev
+        assert type(got.body["v"]) is type(body["v"]) and got.body == body
+
+
+@pytest.mark.parametrize("body", [{"v": "a\u0000b"}, {"a\u0000b": 1}], ids=["value", "key"])
+async def test_a_string_with_a_nul_is_refused_before_the_write_on_every_backend(
+    store: ControlStore, body: dict[str, Any]
+) -> None:
+    """Review 4984229987: KeeperMap would store it and Postgres refuses it (22P05)."""
+    key = _key()
+    with pytest.raises(ValueError, match="NUL"):
+        await store.create(key, body)
+    assert await store.read(key) is None
