@@ -49,6 +49,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
+    PROPOSAL_NS_EQ,
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
     RUN_INTENT_CALLER_UP_TO,
@@ -61,6 +62,7 @@ from server.erasure.store.predicates import (
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
+    USER_DOC_EDGE_MATCH,
     USER_DOC_EDGES,
     USER_GRAPH_KEYS,
     USER_LIVE_SEARCH_NAMESPACES,
@@ -810,11 +812,12 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.rewrite",
     ),
     Substrate("loom.document_blobs", None, "documents.tombstone", None),
-    # Lineage edges of mined decisions: quotes are document text. Every row of the scope
-    # counts. In the user scope the edges holding text of the user's documents count:
+    # Lineage edges of mined decisions: quotes are document text, and `speaker` and
+    # `speaker_keys` the outcome quote's speaker label and person keys. Every row of the
+    # scope counts. In the user scope the edges holding text of the user's documents count:
     # every edge is the extractor's (`user_id` '-'), so the user is found by
     # `doc_user_id` or through the documents; the scrub step stamps them
-    # `cause = 'erasure'` with no text, and leaves the decision rows as they are.
+    # `cause = 'erasure'` with no text or speaker, and leaves the decision rows as they are.
     Substrate(
         "loom.decision_sources",
         user_pred=USER_DOC_EDGES,
@@ -822,6 +825,17 @@ _CENSUS: tuple[Substrate, ...] = (
         user_step="decision_sources.scrub",
         ns_pred=EDGE_NS_EQ,
         speaker_step="speaker.decisions",
+    ),
+    # Proposed versions of mined decisions awaiting review: a record and quotes of a
+    # document. A namespace's rows are its decisions' and those quoting its documents; a
+    # user's, those quoting a document the user wrote, found as the edges are. Every
+    # version goes.
+    Substrate(
+        "loom.decision_proposals",
+        user_pred=USER_DOC_EDGE_MATCH,
+        ns_step="decision_proposals.delete",
+        user_step="decision_proposals.delete_by_user",
+        ns_pred=PROPOSAL_NS_EQ,
     ),
     # What Loom derives from a document's text: its sections, frontmatter properties and
     # anchor warnings, and one row per anchor with the declaration as written. A user's

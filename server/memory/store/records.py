@@ -170,7 +170,7 @@ LIMIT {{lim:UInt32}}"""
 # versions are rows of one record id, so FINAL keeps each record's last status.
 _KIND_RECORD_HISTORY = """
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
-  record_json, created_at
+  record_json, created_at, toString(status) AS state, valid_at, valid_to, version
 FROM loom.memory_records FINAL
 WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
   AND status IN ('active', 'superseded') AND tombstoned_at IS NULL
@@ -294,19 +294,38 @@ WHERE org = {org:String}
 LIMIT {lim:UInt32}"""
 
 
-# Every record version of the keys: the ordinal a link names (one record id per
-# decision.record or decision.outcome write), and the newest version's JSON (the current
-# record's while it is active; the last one a superseded or withdrawn key held) with the
-# identity that wrote it. No FINAL: a version read twice is the same (record_id, version).
+# Every record version of the keys, read as each record's latest row: the newest record
+# and the ordinal a link names. The newest record is the active one, else the one said
+# latest (its stated time, else its write time), then the one first written latest; its
+# version is the one it was first written at, so a rewrite of a record that changes no
+# statement moves nothing. The ordinal is the highest `revision` a record stores, else the
+# record ids written at the key (one per decision.record or decision.outcome write). No
+# FINAL: a version read twice is the same (record_id, version). No Nullable column is an
+# argMax argument: argMax skips a NULL one.
 _DECISION_RECORD_HISTORY = """
-SELECT memory_key, uniqExact(record_id) AS ordinal, max(version) AS newest_version,
-  argMax(record_json, version) AS newest_json, argMax(created_at, version) AS newest_at,
-  argMax(user_id, version) AS newest_user_id, argMax(session_id, version) AS newest_session_id
-FROM loom.memory_record_versions
-WHERE org = {org:String}
-  AND namespace = {ns:String}
-  AND schema_name = {schema:String}
-  AND memory_key IN {keys:Array(String)}
+SELECT memory_key,
+  if(max(revision) > 0, max(revision), count()) AS ordinal,
+  argMax(first_version, newest) AS newest_version,
+  argMax(rec_json, newest) AS newest_json,
+  argMax(rec_at, newest) AS newest_at,
+  argMax(rec_uid, newest) AS newest_user_id,
+  argMax(rec_sid, newest) AS newest_session_id
+FROM (
+  SELECT memory_key, record_id,
+    argMax(record_json, version) AS rec_json,
+    argMax(created_at, version) AS rec_at,
+    argMax(user_id, version) AS rec_uid,
+    argMax(session_id, version) AS rec_sid,
+    min(version) AS first_version,
+    JSONExtractUInt(rec_json, 'revision') AS revision,
+    (argMax(status = 'active' AND tombstoned_at IS NULL, version),
+     argMax(ifNull(valid_at, created_at), version), first_version) AS newest
+  FROM loom.memory_record_versions
+  WHERE org = {org:String}
+    AND namespace = {ns:String}
+    AND schema_name = {schema:String}
+    AND memory_key IN {keys:Array(String)}
+  GROUP BY memory_key, record_id)
 GROUP BY memory_key"""
 
 # The tail both reads of the decision rows of keys inside a read scope share, after the
@@ -393,6 +412,12 @@ class KindRecord(NamedTuple):
     record_id: str
     record_json: str
     created_at: datetime
+    status: str = "active"
+    # When it took effect as its writer stated it, and when a later record closed it.
+    valid_at: datetime | None = None
+    valid_to: datetime | None = None
+    # The stored version read: a rewrite of the record names it (`RecordChange`).
+    version: int = 0
 
 
 class WriterRecord(NamedTuple):
@@ -408,12 +433,16 @@ class WriterRecord(NamedTuple):
 class RecordHistory(NamedTuple):
     """Every record version at one decision key."""
 
-    ordinal: int  # distinct record ids written at the key
-    newest_json: str  # the newest version's JSON, whatever its status
-    newest_at: datetime  # that version's created_at
-    newest_user_id: str  # the user_id and session_id that wrote that version
+    # The key's revision: the highest `revision` a record stores, else the record ids
+    # written at the key.
+    ordinal: int
+    # The newest record's JSON, whatever its status: the active record, else the one said
+    # latest, then the one first written latest.
+    newest_json: str
+    newest_at: datetime  # that record's created_at
+    newest_user_id: str  # the user_id and session_id that wrote that record
     newest_session_id: str
-    newest_version: int  # that version's `version`
+    newest_version: int  # the version that record was first written at
 
 
 class ScopedRow(NamedTuple):
@@ -649,11 +678,37 @@ async def kind_record_history(
                 str(r["rid"]),
                 str(r["record_json"]),
                 r["created_at"],
+                str(r["state"]),
+                r["valid_at"],
+                r["valid_to"],
+                int(r["version"]),
             )
             for r in rows
         ),
         key=lambda r: r.created_at,
     )
+
+
+# The version each record of the keys was first written at, read from the record-time
+# history on its sort-key prefix (org, namespace, schema_name, memory_key).
+_FIRST_VERSIONS = """
+SELECT toString(record_id) AS rid, min(version) AS first_version
+FROM loom.memory_record_versions
+WHERE org = {org:String}
+  AND namespace = {ns:String}
+  AND schema_name = {schema:String}
+  AND memory_key IN {keys:Array(String)}
+GROUP BY record_id"""
+
+
+async def first_versions(
+    org: str, namespace: str, schema: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """Record id -> the version it was first written at, for every record of `schema` the
+    history holds under `keys`, the keys bound a slice at a time."""
+    params = {"org": org, "ns": namespace, "schema": schema, "keys": sorted(set(keys))}
+    rows = await query_all_sliced(ch or _default_client(), _FIRST_VERSIONS, params, "keys")
+    return {str(r["rid"]): int(r["first_version"]) for r in rows}
 
 
 async def active_decision_records(

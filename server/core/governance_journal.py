@@ -344,9 +344,21 @@ _PATHS: dict[str, PathRule] = {
             "served them, run by `loom reconcile` once the erasures ran again"
         ),
     ),
+    # A record rewritten in place by an erasure (`records.restamp_records` with `scrub`)
+    # drops its rows below the rewrite and the conflict rows holding its earlier values.
     "store.superseded": PathRule(
         "replace",
-        frozenset({"loom.instance_transfers", "loom.legal_holds"}),
+        frozenset(
+            {
+                "loom.instance_transfers",
+                "loom.legal_holds",
+                "loom.memory_records",
+                "loom.memory_record_fields",
+                "loom.memory_record_versions",
+                "loom.memory_record_conflicts",
+                "pg:loom.records",
+            }
+        ),
         "worker",
         reason="drops versions below a newer row of the same key, which serves in their place",
     ),
@@ -508,6 +520,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.memory_ask_precedents",
             "loom.code_answers",
             "loom.derived_facts",
+            "loom.decision_proposals",
             "loom.decision_reviews",
             "loom.entity_type_rows",
             "loom.entity_vectors",

@@ -886,7 +886,7 @@ Raised in `server/memory/app/decision.py`, `server/memory/app/kind_records.py`, 
 
 #### `MISSING_REQUIRED_FIELD`
 
-Raised in `server/memory/domain/record_values.py`.
+Raised in `server/memory/app/records.py`, `server/memory/domain/record_values.py`.
 
 #### `MISSING_SCOPE`
 

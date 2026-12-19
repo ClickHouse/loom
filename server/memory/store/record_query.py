@@ -204,8 +204,9 @@ _SERVED_AS_OF = (
     "AND (r.valid_to IS NULL OR r.valid_to > {as_of:DateTime})"
 )
 
-# The records whose field rows pass every term. A record's field rows are written once,
-# with it, and only an erasure removes them.
+# The records whose field rows pass every term. A record's field rows are written with it
+# and again by each rewrite in place (`records.restamp_records`); FINAL serves the latest,
+# so a term at a record bound matches the values the record holds now.
 _FIELDS_PASS = """r.record_id IN (
         SELECT f.record_id FROM loom.memory_record_fields AS f FINAL
         WHERE f.org = {org:String} AND f.namespace = {ns:String}

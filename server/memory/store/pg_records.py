@@ -10,6 +10,7 @@ rest, or after it, and finds no head of the removed records to fold.
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from datetime import datetime
@@ -17,7 +18,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import jobs, pg
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 
@@ -277,6 +278,117 @@ async def purge_records(
         )
         leases = await jobs.scrub_memories(conn, org, [(namespace, i) for i in ids])
     await pg.wait_out(leases)
+
+
+_HEAD_COLUMNS = (
+    "org",
+    "namespace",
+    "schema_name",
+    "memory_key",
+    "record_id",
+    "schema_id",
+    "memory_id",
+    "identity_agent",
+    "user_id",
+    "session_id",
+    "record_json",
+    "valid_at",
+    "valid_to",
+    "created_at",
+    "updated_at",
+    "version",
+)
+_FIELD_COLUMNS = (
+    "org",
+    "namespace",
+    "record_id",
+    "field_name",
+    "field_type",
+    "value_string",
+    "value_number",
+    "value_bool",
+    "value_state",
+    "evidence_id",
+)
+_KEY_HEAD = "org = $1 AND namespace = $2 AND schema_name = $3 AND memory_key = $4"
+
+
+def _pg_value(column: str, value: Any) -> Any:
+    """A ClickHouse row's value as the head tables store it: a time as UTC, an id as a
+    UUID, a field's text as its JSON string."""
+    if isinstance(value, datetime):
+        return as_aware_utc(value)
+    if column in ("record_id", "schema_id", "memory_id", "evidence_id") and value is not None:
+        return UUID(str(value))
+    if column == "value_string":
+        return json.dumps(value or "")
+    return value
+
+
+async def _put_head(conn: Any, row: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]) -> None:
+    head = [_pg_value(c, row[c]) for c in _HEAD_COLUMNS]
+    marks = ", ".join(f"${n}" for n in range(1, len(head) + 1))
+    await conn.execute(
+        f"INSERT INTO loom.records ({', '.join(_HEAD_COLUMNS)}) VALUES ({marks})", *head
+    )
+    if fields:
+        marks = ", ".join(f"${n}" for n in range(1, len(_FIELD_COLUMNS) + 1))
+        await conn.executemany(
+            f"INSERT INTO loom.record_fields ({', '.join(_FIELD_COLUMNS)}) VALUES ({marks})",
+            [[_pg_value(c, f[c]) for c in _FIELD_COLUMNS] for f in fields],
+        )
+
+
+async def restamp_heads(
+    org: str,
+    namespace: str,
+    schema: str,
+    memory_key: str,
+    rows: Sequence[Mapping[str, Any]],
+    fields: Mapping[str, Sequence[Mapping[str, Any]]],
+    *,
+    scrub: bool,
+) -> list[float]:
+    """A record rewrite's Postgres step, before its ClickHouse insert: under the key's
+    record lock, in one transaction, the held head rewritten from `rows` (the call's new
+    `memory_records` rows, with their `fields` by record id): replaced when its record
+    stays active, deleted when it leaves active, and swapped for the row a change makes
+    active; none is written when the key holds no head. Each record's entry in the open
+    `record.publish` jobs carrying it takes the new rows (with `scrub`, its conflict rows
+    gone too). Returns the leases under which a run in flight may still send the old
+    rows."""
+    if not rows or not _storable(org, namespace, schema, memory_key):
+        return []
+    by_id = {str(r["record_id"]): r for r in rows}
+    active = next((r for r in rows if r["status"] == "active" and r["tombstoned_at"] is None), None)
+    async with pg.transaction() as conn:
+        await lock_keys(conn, org, namespace, [(schema, memory_key)])
+        held = await conn.fetchval(
+            f"SELECT record_id::text FROM loom.records WHERE {_KEY_HEAD}",
+            org,
+            namespace,
+            schema,
+            memory_key,
+        )
+        if held is not None and (held in by_id or active is not None):
+            await conn.execute(
+                f"DELETE FROM loom.records WHERE {_KEY_HEAD}", org, namespace, schema, memory_key
+            )
+            if active is not None:
+                await _put_head(conn, active, fields.get(str(active["record_id"]), ()))
+        leases: list[float] = []
+        for rid, row in sorted(by_id.items()):
+            entry = encode_payload([row], fields.get(rid, ()))["memories"]
+            leases += await jobs.rewrite_memory(
+                conn,
+                org,
+                KIND,
+                namespace,
+                UUID(rid),
+                entry[namespace][str(row["user_id"])][rid],
+                drop=("conflicts", "priors") if scrub else (),
+            )
+    return leases
 
 
 async def decision_record_ids(org: str, namespace: str, keys: Sequence[str]) -> dict[str, set[str]]:

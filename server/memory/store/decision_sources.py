@@ -18,7 +18,7 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final
 
@@ -51,7 +51,7 @@ _COLUMNS: Final = (
     "namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri, memory_id,"
     " source_name, section, doc_revision, origin, item_type, item_time, quotes,"
     " outcome_quote_sha256, check_flags, state, cause, kept_by, pass_id, judged_version,"
-    " doc_user_id, changed_at, version"
+    " doc_user_id, changed_at, version, said_at, speaker, speaker_keys, record_ids, scope, stance"
 )
 # Every column of the table in DDL order: the column list of each INSERT ... SELECT here
 # (tests/unit/test_decision_sources_store.py pins it to the dumped schema).
@@ -82,6 +82,12 @@ _TABLE_COLUMNS: Final = (
     "judged_version",
     "changed_at",
     "version",
+    "said_at",
+    "speaker",
+    "speaker_keys",
+    "record_ids",
+    "scope",
+    "stance",
 )
 # The sort key after its org, and a list of such keys.
 _KEY: Final = "(namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri)"
@@ -139,6 +145,12 @@ def _decode(org: str, r: Mapping[str, Any]) -> LineageEdge:
         judged_version=int(r["judged_version"]),
         doc_user_id=str(r["doc_user_id"]),
         version=int(r["version"]),
+        said_at=r["said_at"],
+        speaker=str(r["speaker"]),
+        speaker_keys=tuple(str(k) for k in r["speaker_keys"]),
+        record_ids=tuple(str(i) for i in r["record_ids"]),
+        scope=str(r["scope"]),
+        stance=str(r["stance"]),
     )
 
 
@@ -177,6 +189,12 @@ def _row(edge: LineageEdge, version: int) -> dict[str, Any]:
         "pass_id": edge.pass_id,
         "judged_version": edge.judged_version,
         "version": version,
+        "said_at": edge.said_at,
+        "speaker": edge.speaker,
+        "speaker_keys": list(edge.speaker_keys),
+        "record_ids": list(edge.record_ids),
+        "scope": edge.scope,
+        "stance": edge.stance,
     }
 
 
@@ -308,7 +326,13 @@ _STATE_COLUMNS: Final = {
     "changed_at": "if(state != {state:String}, now64(3), changed_at)",
     "version": "version + 1",
 }
-_NO_TEXT: Final = {"quotes": "'[]'", "check_flags": "'[]'"}
+# A speaker and its person keys go with the quotes they label.
+_NO_TEXT: Final = {
+    "quotes": "'[]'",
+    "check_flags": "'[]'",
+    "speaker": "''",
+    "speaker_keys": "[]",
+}
 _NO_ADDRESS: Final = {**_NO_TEXT, "section": "''", "source_uri": "''", "doc_user_id": "''"}
 
 _READ_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, state, cause, kept_by, pass_id,
@@ -578,6 +602,102 @@ def _landed(head: Mapping[str, Any] | None, edge: LineageEdge, over: int) -> boo
         int(head["doc_revision"]),
         str(head["pass_id"]),
     ) == (over + 1, edge.memory_id, edge.state, edge.cause, edge.doc_revision, edge.pass_id)
+
+
+# The columns `stamp_versions` writes, one tuple per edge in {vals}.
+_STAMPED: Final = (
+    ("quotes", "String"),
+    ("check_flags", "String"),
+    ("speaker", "String"),
+    ("speaker_keys", "Array(String)"),
+    ("cause", "String"),
+)
+_STAMP_VALUES: Final = {
+    **{column: f"tupleElement(v, {n})" for n, (column, _type) in enumerate(_STAMPED, 1)},
+    "version": "version + 1",
+}
+_STAMP_ROW: Final = (
+    f", arrayElement({{vals:Array(Tuple({', '.join(t for _, t in _STAMPED)}))}}, i) AS v"
+)
+_STAMP_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, quotes
+    FROM loom.decision_sources FINAL
+    WHERE org = {{org:String}} AND {_KEY} IN {_KEYS}"""
+
+
+def _unstamped(
+    edge: LineageEdge, record_ids: Collection[str], cause: str
+) -> tuple[Any, ...] | None:
+    """`edge`'s `_STAMPED` values with the quotes tagged with `record_ids` gone, with the
+    check flags on them, and with no speaker once the edge supports no other version;
+    None when the edge names none of `record_ids`."""
+    gone = set(record_ids)
+    tagged = {n for n, q in enumerate(edge.quotes) if q.record_id in gone}
+    if not tagged and gone.isdisjoint(edge.record_ids):
+        return None
+    kept = [q for n, q in enumerate(edge.quotes) if n not in tagged]
+    moved = {
+        old: new for new, old in enumerate(n for n in range(len(edge.quotes)) if n not in tagged)
+    }
+    flags = [
+        f if f.quote_index is None else replace(f, quote_index=moved[f.quote_index])
+        for f in edge.check_flags
+        if f.quote_index is None or f.quote_index in moved
+    ]
+    others = set(edge.record_ids) - gone
+    others |= {q.record_id for q in kept if q.record_id}
+    speaker, keys = (edge.speaker, list(edge.speaker_keys)) if others else ("", [])
+    return (quotes_to_json(kept), flags_to_json(flags), speaker, keys, cause)
+
+
+def _stamp_widths(item: tuple[LineageEdge, tuple[Any, ...]]) -> tuple[int, int, int]:
+    edge, values = item
+    return (
+        ch_params.rendered_width(edge_key(edge)),
+        ch_params.rendered_width(edge.version),
+        ch_params.rendered_width(values),
+    )
+
+
+async def stamp_versions(
+    org: str,
+    key: MemoryKey,
+    record_ids: Collection[str],
+    *,
+    cause: str,
+    ch: _CHClient | None = None,
+) -> int:
+    """Empty, over the version each edge of `key` was read at, the quotes tagged with one of
+    `record_ids` (and the check flags on them), and the speaker and its person keys of an
+    edge that supports no other version; each edge keeps its address and state and takes
+    `cause`. Answers the edges whose stamp landed: an edge rewritten since its read is left
+    for the caller's next read."""
+    if not record_ids:
+        return 0
+    client = ch or _default_client()
+    with own_write_reads():
+        edges = (await edges_of_decisions(org, [key], ch=client)).get(key, [])
+    items = [(e, v) for e in edges if (v := _unstamped(e, record_ids, cause)) is not None]
+    sql = _rewrite_sql(_STAMP_VALUES, row=_STAMP_ROW)
+    written = 0
+    for part in ch_params.chunks_multi(items, widths=_stamp_widths):
+        keys = [edge_key(e) for e, _values in part]
+        bound = {
+            "org": org,
+            "keys": keys,
+            "vers": [e.version for e, _values in part],
+            "vals": [values for _e, values in part],
+        }
+        with own_write_reads():
+            await client.execute(sql, bound)
+            back = await client.query_all(_STAMP_BACK, {"org": org, "keys": keys})
+        heads = {_key_of(r): r for r in back}
+        for edge, values in part:
+            head = heads.get(edge_key(edge))
+            written += head is not None and (int(head["version"]), str(head["quotes"])) == (
+                edge.version + 1,
+                values[0],
+            )
+    return written
 
 
 def _drop_widths(edge: LineageEdge) -> tuple[int, int]:

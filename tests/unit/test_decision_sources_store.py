@@ -135,6 +135,8 @@ async def test_scrub_text_empties_the_quotes_and_flags_only() -> None:
     )
     outer = _outer_list(ch.statements()[0].sql)
     assert "'[]'" in outer and outer.count("'[]'") == 2
+    # The speaker and its person keys go with the quotes.
+    assert outer.count("''") == 1 and ", [], " in outer
     for column in ("section", "source_uri", "doc_user_id", "outcome_quote_sha256"):
         assert re.search(rf"(^|, ){column}(,|$)", outer.strip()), column
     ch = RecordingCH().on("SELECT namespace, agent", _plain_answer)
@@ -156,7 +158,8 @@ async def test_the_deleted_form_writes_the_address_less_row_then_deletes_the_rea
     assert n == 1
     insert, delete, back = ch.statements()
     outer = _outer_list(insert.sql)
-    assert outer.count("'[]'") == 2 and outer.count("''") == 3
+    # quotes, check flags; section, address, uploader and speaker; speaker keys
+    assert outer.count("'[]'") == 2 and outer.count("''") == 4 and ", [], " in outer
     assert delete.sql.lstrip().startswith("DELETE FROM loom.decision_sources")
     assert "version <= arrayElement({vers:Array(UInt64)}" in delete.sql
     assert back.params["keys"] == [store.edge_key(edge)]
