@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 import asyncpg
 import pytest
@@ -22,7 +23,9 @@ from server.core.ch import CHClient, query_tag
 from server.erasure.domain.scopes import Unfinished
 from server.identity.api.models_model_calls import OrgModelCallsInput, OrgSetModelCallsInput
 from server.identity.app import model_calls
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.llm import customer
+from server.memory.api.models_bulk import MemorySetFromMessagesInput, _Message
 from server.memory.app import extraction_queue
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -111,45 +114,39 @@ async def test_a_change_is_written_in_postgres_and_every_copy_follows_it(
 
 
 async def test_the_drop_pass_drops_the_waiting_requests_of_an_org_off_past_the_wait(
-    dsn: str, client: CHClient
+    dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("server.memory.app.provenance.writer_actor", lambda: "sa:bot")
     off, recent = unique_org("ai-off"), unique_org("ai-recent")
     namespace = f"model-calls-{off}"
-    now = datetime.now(UTC).replace(tzinfo=None)
     await model_calls.handle_org_set_model_calls(OrgSetModelCallsInput(org=off, enabled=False))
     await model_calls.handle_org_set_model_calls(OrgSetModelCallsInput(org=recent, enabled=False))
     # `off` was switched off ten days ago, `recent` two.
+    for org, days in ((off, 10), (recent, 2)):
+        await _execute(
+            dsn,
+            "UPDATE loom.org_model_calls SET updated_at = now() - make_interval(days => $2) "
+            "WHERE org = $1",
+            org,
+            days,
+        )
+    queued = {
+        org: await extraction_queue.enqueue(
+            MemorySetFromMessagesInput(
+                org=org,
+                namespace=namespace,
+                agent="a",
+                messages=[_Message(role="user", content="I moved to Lisbon last week")],
+                defer=True,
+            ),
+            scope=WHOLE_NAMESPACE,
+        )
+        for org in (off, recent)
+    }
     await _execute(
         dsn,
-        "UPDATE loom.org_model_calls SET updated_at = now() - make_interval(days => $2) "
-        "WHERE org = $1",
-        off,
-        10,
-    )
-    await _execute(
-        dsn,
-        "UPDATE loom.org_model_calls SET updated_at = now() - make_interval(days => $2) "
-        "WHERE org = $1",
-        recent,
-        2,
-    )
-    await client.insert(
-        extraction_queue.TABLE,
-        [
-            {
-                "org": org,
-                "namespace": namespace,
-                "agent": "a",
-                "queue_id": f"q-{org}",
-                "payload": '{"messages":[]}',
-                "status": extraction_queue.STATUS_PENDING,
-                "enqueued_at": now - timedelta(days=20),
-                "lease_until": now,
-                "version": 1,
-            }
-            for org in (off, recent)
-        ],
-        settings=_SYNC,
+        "UPDATE loom.jobs SET created_at = now() - interval '20 days' WHERE id = ANY($1)",
+        [UUID(i) for i in queued.values()],
     )
     tag = f"it.org_model_calls.drop.{uuid.uuid4().hex}"
     with query_tag(tag):
@@ -157,17 +154,13 @@ async def test_the_drop_pass_drops_the_waiting_requests_of_an_org_off_past_the_w
             frozenset({off, recent}), older_than_days=7, namespace_filter=namespace
         )
     assert dropped == 1
-    with ch.own_write_reads():
-        rows = await client.query_all(
-            f"SELECT org, status FROM {extraction_queue.TABLE} FINAL "
-            "WHERE namespace = {ns:String} ORDER BY org",
-            params={"ns": namespace},
-        )
-    status = {r["org"]: r["status"] for r in rows}
-    assert status == {
-        off: extraction_queue.STATUS_FAILED,
-        recent: extraction_queue.STATUS_PENDING,
-    }
+    rows = await _execute(
+        dsn,
+        "SELECT org, state FROM loom.jobs WHERE id = ANY($1)",
+        [UUID(i) for i in queued.values()],
+    )
+    assert {r["org"]: r["state"] for r in rows} == {off: "failed", recent: "ready"}
+    # The drop's record is written in ClickHouse, and no statement there reads the switch.
     sent = await _statements(client, tag)
     assert sent and not [r for r in sent if "loom.org_model_calls" in r["tables"]], sent
 

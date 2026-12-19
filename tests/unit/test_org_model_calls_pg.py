@@ -1,6 +1,6 @@
 """The org model-call switch under the Postgres authority (`server.core.pg_model_calls`): a
 change upserts the org's row, the reads are Postgres reads, the extraction queue's drop pass
-binds the orgs long switched off in place of its ClickHouse subquery, and the upgrade's copy
+drops the jobs of the orgs Postgres has switched off past the wait, and the upgrade's copy
 takes ClickHouse's rows once, leaving out the orgs deleting or deleted and those Postgres
 cannot store. ClickHouse-only sends what it always sent, with no Postgres statement."""
 
@@ -174,30 +174,41 @@ async def test_every_process_reads_the_orgs_switched_off_from_postgres(db: _Post
     assert db.log == ["off"]
 
 
-async def test_the_drop_pass_binds_the_long_off_orgs_in_place_of_the_subquery(
-    db: _Postgres,
-) -> None:
-    from tests.unit.test_model_calls_switch import _DropCH
+@pytest.fixture
+def dropped(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The calls of the drop pass's Postgres job drop, each answering 1."""
+    calls: list[dict[str, Any]] = []
 
+    async def drop_jobs(ch: Any, **kw: Any) -> int:
+        calls.append(kw)
+        return 1
+
+    monkeypatch.setattr(q, "_drop_jobs", drop_jobs)
+    return calls
+
+
+async def test_the_drop_pass_drops_the_jobs_of_the_orgs_postgres_has_off_past_the_wait(
+    db: _Postgres, dropped: list[dict[str, Any]]
+) -> None:
     db.rows["acme"] = {"enabled": False}
     db.rows["zeta"] = {"enabled": False}
-    ch = _DropCH([])
-    # gamma is off in this process's copy but not in Postgres: left out of the statement.
-    assert await q.drop_waiting(frozenset({"acme", "gamma"}), older_than_days=7, ch=ch) == 0
+    # gamma is off in this process's copy but not in Postgres: its jobs stay.
+    assert (
+        await q.drop_waiting(frozenset({"acme", "gamma"}), older_than_days=7, ch=_Refusing()) == 1
+    )
     assert db.log == [("long_off", 7)]
-    assert ch.params["orgs"] == ["acme"] and ch.params["days"] == 7
-    assert "org_model_calls" not in ch.sql and "has({orgs:Array(String)}, org)" in ch.sql
+    assert [(c["orgs"], c["days"]) for c in dropped] == [(["acme"], 7)]
 
 
-async def test_the_drop_pass_with_no_org_off_long_enough_sends_no_clickhouse_statement(
-    db: _Postgres,
+async def test_the_drop_pass_with_no_org_off_long_enough_drops_nothing(
+    db: _Postgres, dropped: list[dict[str, Any]]
 ) -> None:
     db.rows["acme"] = {"enabled": True}
     assert await q.drop_waiting(frozenset({"gamma"}), older_than_days=7, ch=_Refusing()) == 0
     assert db.log == [("long_off", 7)]
     db.log.clear()
     assert await q.drop_waiting(frozenset(), older_than_days=7, ch=_Refusing()) == 0
-    assert db.log == []
+    assert db.log == [] and dropped == []
 
 
 # -- the upgrade's copy -----------------------------------------------------------------------
@@ -263,7 +274,7 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     assert copied == 2
     assert sorted(db.rows) == ["acme", "beta", "zeta"]
     acme = db.rows["acme"]
-    assert acme["enabled"] is False and acme["reason"] == "AI off"
+    assert acme["enabled"] is False and acme["reason"] == "AI off\ufffd"
     assert acme["updated_at"] == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
     assert db.rows["beta"]["enabled"] is True and db.rows["zeta"]["enabled"] is True
     # A cursor past each full page, and the retired orgs asked of each page's orgs.

@@ -704,25 +704,17 @@ async def drop_waiting(
     switched off, whichever is later. Each gets a memory_drops record (reason
     `model_calls_off`), written before the request is marked `failed`: a
     record that cannot be written leaves the request pending. Returns how many."""
-    from server.core import pg, pg_model_calls
+    from server.core import pg_model_calls
     from server.core.ch import get_client
     from server.memory.app.drops import write_drops
 
-    switched = """AND org IN (
-              SELECT org FROM loom.org_model_calls FINAL
-              WHERE enabled = 0 AND updated_at < now64(3) - toIntervalDay({days:UInt32})
-          )"""
-    if orgs and pg.enabled():
-        # The orgs off for longer than the wait are read from Postgres and bound in place
-        # of the subquery.
-        orgs = orgs & frozenset(await pg_model_calls.long_off(int(older_than_days)))
-        switched = ""
     if not orgs:
         return 0
     ch = ch or get_client()
     why = f"{DROPPED_LABEL}model calls switched off, waited over {older_than_days} days"
     if pg.enabled():
-        long_off = await _switched_off_since(ch, orgs, older_than_days)
+        # The orgs switched off for longer than the wait, from the switch's Postgres table.
+        long_off = sorted(orgs & set(await pg_model_calls.long_off(int(older_than_days))))
         if not long_off:
             return 0
         return await _drop_jobs(
@@ -755,7 +747,10 @@ async def drop_waiting(
         WHERE status IN {{waiting:Array(String)}}
           AND has({{orgs:Array(String)}}, org)
           AND enqueued_at < now64(3) - toIntervalDay({{days:UInt32}})
-          {switched}
+          AND org IN (
+              SELECT org FROM loom.org_model_calls FINAL
+              WHERE enabled = 0 AND updated_at < now64(3) - toIntervalDay({{days:UInt32}})
+          )
           {scope}
         ORDER BY enqueued_at ASC
         LIMIT {{lim:UInt32}}
@@ -857,17 +852,6 @@ async def drop_expiring(
         ],
     )
     return len(rows)
-
-
-async def _switched_off_since(ch: Any, orgs: frozenset[str], days: int) -> list[str]:
-    """The orgs among `orgs` switched off more than `days` days ago."""
-    rows = await ch.query_all(
-        "SELECT org FROM loom.org_model_calls FINAL WHERE enabled = 0 "
-        "AND updated_at < now64(3) - toIntervalDay({days:UInt32}) "
-        "AND has({orgs:Array(String)}, org)",
-        params={"orgs": sorted(orgs), "days": int(days)},
-    )
-    return sorted(str(r["org"]) for r in rows)
 
 
 async def _drop_jobs(

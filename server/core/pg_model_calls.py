@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import pg
+from server.core import boot_copies, pg
 
 _COLUMNS = "org, enabled, reason, updated_by, updated_at, locked, locked_by"
 _UPSERT = (
@@ -79,19 +79,20 @@ async def long_off(days: int) -> list[str]:
 
 async def copy_rows(conn: Any, found: list[dict[str, Any]]) -> int:
     """Insert a page of the upgrade's copy (`model_calls.copy_step`), each org not stored
-    yet. Free text Postgres cannot store loses its NUL characters rather than the row: a
-    switch left out would let the org's model calls through."""
+    yet. Free text Postgres cannot store is mended rather than the row left out
+    (`boot_copies.storable_text`): a switch left out would let the org's model calls
+    through."""
     if not found:
         return 0
     rows = [
         (
             str(r["org"]),
             bool(r["enabled"]),
-            pg.storable_text(str(r["reason"])),
-            pg.storable_text(str(r["updated_by"])),
+            boot_copies.storable_text(str(r["reason"])),
+            boot_copies.storable_text(str(r["updated_by"])),
             _utc(r["updated_at"]),
             bool(r["locked"]),
-            pg.storable_text(str(r["locked_by"])),
+            boot_copies.storable_text(str(r["locked_by"])),
         )
         for r in found
     ]
