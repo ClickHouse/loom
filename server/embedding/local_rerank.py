@@ -50,10 +50,10 @@ CUT_RESERVE_S = 0.5
 # can move out while another call is a provider wait (`BudgetDeadline`)
 _RECHECK_S = 0.25
 # not a setting: the threads up to which each pair runs in a batch of its own, and the batch
-# above them. A batch pads every pair to its longest, so one passage dense in tokens (a table
-# rule is a token per dash) makes every pair cost as much, in time and memory; above six
-# threads, where one pair at a time slows prose, batches of four come close to one batch's
-# speed on prose, beat it on dense text and use a fraction of its memory.
+# above them. A batch pads every pair to its longest, so one passage dense in tokens
+# (identifiers, hashes, symbols) makes every pair in its batch cost as much, in time and
+# memory; above six threads, batches of four score prose as fast as one batch of every pair,
+# keep one dense passage from slowing the rest and use a fraction of its memory.
 ONE_PAIR_MAX_THREADS = 6
 MANY_THREADS_BATCH = 4
 # not a setting: the characters a pair's fixed cost in an inference is worth, counted per

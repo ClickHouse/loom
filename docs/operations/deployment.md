@@ -1005,8 +1005,8 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   175 MB when `jina-v1-tiny` loaded (205 MB for `jina-v1-turbo`) and peaked about 75 MB
   higher while it scored 30 candidates of 300 to 800 characters one at a time, as a
   process with up to six threads does; with more threads it scores them four at a time,
-  which peaked about 155 MB higher on text dense in tokens. ONNX Runtime keeps that working memory.
-  Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
+  which peaked about 155 MB higher on text dense in tokens. ONNX Runtime keeps that
+  working memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
   inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
   divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
   finds both taken, whose rerank timeout passes while it waits, or whose `search.query`
@@ -1019,13 +1019,14 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   process keeping their fused order as `busy`. A `code.search`
   `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
   `partial_reason`. Text dense in tokens costs more than prose: identifiers, hashes and
-  symbols run to a token every character or two. On one thread, as in a pod of two CPUs
-  and two web workers, `jina-v1-tiny` took 1.0 s for 30 excerpts of 300 characters of
-  prose and 0.8 s for docs with tables and code, 2.4 s and 1.8 s for knowledge.search's 30
-  of 800, and 6.3 s with every excerpt at the model's 512-token limit; `jina-v1-turbo`
-  takes about one and a half times as long (9.4 s at that limit), and four threads under a
-  third of the time. So on one thread `jina-v1-turbo` can pass knowledge.search's 8 s
-  rerank timeout when most excerpts are dense, and the search then
+  symbols run to a token every character or two. Both aliases' tokenizer reads a table
+  rule in a few tokens, so docs with tables and code cost less than prose. On one thread,
+  as in a pod of two CPUs and two web workers, `jina-v1-tiny` took 1.0 s for 30 excerpts
+  of 300 characters of prose and 0.8 s for docs with tables and code, 2.4 s and 1.8 s for
+  knowledge.search's 30 of 800, and 6.3 s with every excerpt at the model's 512-token
+  limit; `jina-v1-turbo` takes about one and a half times as long (9.4 s at that limit),
+  and four threads under a third of the time. So on one thread `jina-v1-turbo` can pass
+  knowledge.search's 8 s rerank timeout when most excerpts are dense, and the search then
   serves its fused order with a partial note in `degraded`. To serve it, give each web
   process more threads (fewer web workers per pod, or more CPUs) or raise
   `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
