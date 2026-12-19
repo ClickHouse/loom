@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -1048,6 +1049,28 @@ async def test_a_names_read_past_the_deadline_keeps_nothing_and_the_mark_reads_u
     namespace["hold_names"] = None
     assert await _dispute_of(A) == "unresolved"
     assert namespace["order"].count("names") == 2
+
+
+async def test_a_locate_whose_task_starts_late_ends_at_the_deadline_of_its_mark(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a locate's deadline runs from the task's first step, not from the mark
+    that started it: a loop busy when the task is made would keep it in flight past
+    the mark, for the next marks of the namespace to wait on."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    namespace["hold_names"] = asyncio.Event()  # never set: the names read does not answer
+    bounded = disputes._bounded_locate
+
+    async def late(*args: Any) -> Any:
+        time.sleep(0.03)  # noqa: ASYNC251 — the loop is busy before the task first runs
+        return await bounded(*args)
+
+    monkeypatch.setattr(disputes, "_bounded_locate", late)
+    [hit] = await _attach(_hit(A), timeout_s=0.05)
+    assert hit.use_guidance is not None and hit.use_guidance.dispute == "unknown"
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert disputes._locating == {}
 
 
 # ---- the pure rule
