@@ -158,22 +158,23 @@ def _repository_options(
     parser: argparse.ArgumentParser, command: tuple[str, ...] = ()
 ) -> Iterator[tuple[str, argparse.Action]]:
     """(command, option) for each option of `parser` and of its subcommands that is
-    `--repo` or ends in `-repo`."""
+    `--repo` or `--repository`, or ends in `-repo` or `-repository`."""
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
             for name, sub in action.choices.items():
                 yield from _repository_options(sub, (*command, name))
-        elif any(s.endswith("-repo") for s in action.option_strings):
+        elif any(s.endswith(("-repo", "-repository")) for s in action.option_strings):
             yield " ".join(command), action
 
 
 def test_every_option_that_takes_a_repository_reference_reads_it_by_the_one_rule() -> None:
     """Fails when an option of a command the SDK package serves (`cli.build_parser()`)
-    named `--repo`, or whose name ends in `-repo`, is declared without
-    `type=_checkout.without_user_info`, or when the commands that take one are not the
-    ones listed here: a new one is declared the same way and added. An option that names
-    a repository under another spelling is not seen here; a command the server package
-    adds to the `loom` program is held by tests/unit/test_repo_reference_fields.py."""
+    named `--repo` or `--repository`, or whose name ends in `-repo` or `-repository`, is
+    declared without `type=_checkout.without_user_info`, or when the commands that take
+    one are not the ones listed here: a new one is declared the same way and added. An
+    option that names a repository under another spelling is not seen here; a command
+    the server package adds to the `loom` program is held by
+    tests/unit/test_repo_reference_fields.py."""
     options = list(_repository_options(cli.build_parser()))
     assert {command for command, _ in options} == {
         "catch-up",
@@ -185,6 +186,9 @@ def test_every_option_that_takes_a_repository_reference_reads_it_by_the_one_rule
         "docs protect",
         "docs stale",
         "docs unprotect",
+        "holds place",
+        "holds show",
+        "holds update",
         "pr decisions",
         "runs",
         "skill save",

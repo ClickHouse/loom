@@ -893,6 +893,111 @@ def test_show_if_removed_repository_sends_the_target(
     assert body["if_removed"] == [{"kind": "repository", "value": REMOTE}]
 
 
+# A remote as a person types it, and as a repository option reads it.
+WITH_LOGIN = "https://ci:made-up@git.example/acme/api.git"
+READ = "https://git.example/acme/api.git"
+
+
+def test_a_repository_option_is_sent_and_printed_without_the_user_info_of_a_url(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--repository`, `--add-repository`, `--remove-repository` or
+    `--if-removed-repository` sends a URL with its user info, or when the command a dry
+    run prints to apply itself, a removal's preview line or the line that says how to
+    list what a removal lets go holds it, or when the printed command sends another
+    value than the dry run sent."""
+    wire = wired(
+        (200, {"placed": False, "hold": HELD_ELSEWHERE}),
+        (200, {"changed": False, "would_run": WAITING, "hold": HOLD}),
+        (200, {"hold": HOLD, "documents": [], "next_cursor": None}),
+    )
+    target = [{"kind": "repository", "value": READ}]
+    printed = []
+
+    argv = ["place", "--namespace", "legal", "--reason", "Matter 2026-14"]
+    code, out, err = _run(capsys, *argv, "--repository", WITH_LOGIN, "--dry-run")
+    printed += [out, err]
+    command = out.splitlines()[-1].strip()
+    assert code == 0 and wire.calls[0][1]["targets"] == target
+    assert command == (
+        f"loom holds place --namespace legal --reason 'Matter 2026-14' --repository {READ}"
+    )
+    assert parsed(command).repository == [READ]
+
+    argv = ["update", "H-7", "--namespace", "legal", "--remove-repository", WITH_LOGIN]
+    code, out, err = _run(capsys, *argv, "--add-repository", WITH_LOGIN, "--dry-run")
+    printed += [out, err]
+    lines = out.splitlines()
+    sent = wire.calls[1][1]
+    assert code == 0 and (sent["add_targets"], sent["remove_targets"]) == (target, target)
+    assert lines[0].startswith(f"Removing repository {READ} from H-7 stops preserving")
+    assert (
+        "List them with: loom holds show H-7 --namespace legal --documents --waiting "
+        f"--if-removed-repository {READ}"
+    ) in lines
+    command = lines[-1].strip()
+    assert command == (
+        f"loom holds update H-7 --namespace legal --remove-repository {READ} "
+        f"--add-repository {READ} --confirm H-7 --preview-sha256 {'c' * 64}"
+    )
+    again = parsed(command)
+    assert (again.add_repository, again.remove_repository) == ([READ], [READ])
+
+    argv = ["show", "H-7", "--namespace", "legal", "--if-removed-repository", WITH_LOGIN]
+    code, out, err = _run(capsys, *argv)
+    printed += [out, err]
+    assert code == 0 and wire.calls[2][1]["if_removed"] == target
+
+    said = json.dumps([body for _, body in wire.calls]) + "".join(printed)
+    assert "ci:" not in said and "made-up" not in said
+
+
+@pytest.mark.parametrize(
+    "typed", [f"repo:{RID}", RID, "acme/api", "git@git.example:acme/api.git", REMOTE]
+)
+def test_a_repository_named_without_user_info_is_sent_and_printed_as_typed(
+    wired: Any, capsys: pytest.CaptureFixture[str], typed: str
+) -> None:
+    """Fails when a repository option changes a `repo:<id>`, an id, an owner/name, a
+    `login@host:path` or a URL with no user info."""
+    wire = wired((200, {"placed": False, "hold": HELD_ELSEWHERE}))
+    argv = ["place", "--namespace", "legal", "--reason", "m", "--repository", typed]
+    code, out, _ = _run(capsys, *argv, "--dry-run")
+    assert code == 0
+    assert wire.calls[0][1]["targets"] == [{"kind": "repository", "value": typed}]
+    assert out.splitlines()[-1].strip() == (
+        f"loom holds place --namespace legal --reason m --repository {typed}"
+    )
+
+
+def test_a_document_address_is_sent_and_printed_as_typed(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--document`, `--add-document`, `--remove-document` or
+    `--if-removed-document` reads its value as a repository reference: a document's
+    address names the document as written."""
+    address = "https://ci:made-up@git.example/acme/api"
+    target = [{"kind": "document", "value": address}]
+    wire = wired(
+        (200, {"placed": False, "hold": HOLD}),
+        (200, {"changed": False, "would_run": WAITING, "hold": HOLD}),
+        (200, {"hold": HOLD, "documents": [], "next_cursor": None}),
+    )
+    argv = ["place", "--namespace", "legal", "--reason", "m", "--document", address]
+    code, out, _ = _run(capsys, *argv, "--dry-run")
+    assert code == 0 and wire.calls[0][1]["targets"] == target
+    assert out.splitlines()[-1].strip() == (
+        f"loom holds place --namespace legal --reason m --document {address}"
+    )
+    argv = ["update", "H-7", "--namespace", "legal", "--remove-document", address]
+    code, out, _ = _run(capsys, *argv, "--add-document", address, "--dry-run")
+    sent = wire.calls[1][1]
+    assert code == 0 and (sent["add_targets"], sent["remove_targets"]) == (target, target)
+    assert out.splitlines()[0].startswith(f"Removing document {address} from H-7 stops")
+    _run(capsys, "show", "H-7", "--namespace", "legal", "--if-removed-document", address)
+    assert wire.calls[2][1]["if_removed"] == target
+
+
 @pytest.mark.parametrize(
     ("command", "flags"),
     [("place", ["--repository"]), ("update", ["--add-repository", "--remove-repository"])],

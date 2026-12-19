@@ -38,7 +38,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
-from loom import cli_output
+from loom import _checkout, cli_output
 from loom.cli_curator import _line, _session, _session_options
 from loom.errors import LoomError
 
@@ -206,6 +206,7 @@ def add_parser(sub: Any) -> None:
         "--repository",
         metavar="REPO",
         default=[],
+        type=_checkout.without_user_info,
         help=f"hold every document of this repository's document set, {_BY_REPO} (repeatable)",
     )
     _flag(
@@ -228,8 +229,9 @@ def add_parser(sub: Any) -> None:
         ("--add-document", f"add this document, {_BY_LINK} (repeatable)"),
         ("--remove-document", f"remove this document, {_BY_LINK} (repeatable)"),
     ):
-        metavar = _METAVARS[flag.rsplit("-", 1)[1]]
-        _flag(update, flag, metavar=metavar, default=[], help=what)
+        kind = flag.rsplit("-", 1)[1]
+        read = _checkout.without_user_info if kind == "repository" else None
+        _flag(update, flag, metavar=_METAVARS[kind], default=[], type=read, help=what)
     _flag(update, "--reason", help="the new matter, 1-500 characters")
     _flag(update, "--dry-run", switch=True, help="print what the change lets run; change nothing")
     _confirm_flags(update, "a removal lets deletions or erasures run")
@@ -262,6 +264,7 @@ def add_parser(sub: Any) -> None:
         "--if-removed-repository",
         metavar="REPO",
         default=[],
+        type=_checkout.without_user_info,
         help="list what removing this repository's document set from the hold lets go (repeatable)",
     )
     _flag(
@@ -295,7 +298,9 @@ def apply_command(args: argparse.Namespace, would_run: Mapping[str, Any] | None 
     without --dry-run (and without a confirm or hash sent with it); with
     `--confirm H-N --preview-sha256 <hash>` when the preview lets something run. A
     typed value is printed as typed, so the command sends what the dry run previewed;
-    the hash is the answer's text, which the printer quotes and escapes."""
+    a repository option is recorded as read (`_checkout.without_user_info`), the value
+    the dry run sent; the hash is the answer's text, which the printer quotes and
+    escapes."""
     words = _typed(args, leave_out=("--dry-run", "--confirm", "--preview-sha256"))
     digest = str((would_run or {}).get("preview_sha256") or "")
     after: list[str] = []

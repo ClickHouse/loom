@@ -15668,7 +15668,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "hold every document of this repository's document set, by repo:<id>, id or remote (repeatable)",
            "metavar": "REPO"
@@ -15891,7 +15891,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "add this repository's document set (repeatable)",
            "metavar": "REPO"
@@ -15906,7 +15906,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "remove this repository's document set (repeatable)",
            "metavar": "REPO"
@@ -16387,7 +16387,7 @@
            "const": null,
            "choices": null,
            "nargs": null,
-           "type": null,
+           "type": "loom._checkout:without_user_info",
            "required": false,
            "help": "list what removing this repository's document set from the hold lets go (repeatable)",
            "metavar": "REPO"
