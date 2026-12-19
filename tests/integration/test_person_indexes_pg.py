@@ -1,14 +1,6 @@
-"""The per-person reads of the namespace registry's and the grants' Postgres heads, on a real
-Postgres (LOOM_PG_DSN), each test in a database of its own: with 10,000 and 100,000
-accounts in one org, every statement that password and identity provider sign-in, a
-refresh, the alias and grant-map reads, the restricted-grant widening, JIT's account lookup
-and SCIM's owner checks send for one person reads that person's rows on the index named
-for it (schemas/pg_migrations/118_namespaces_person_indexes.sql) and touches at most 20
-shared buffers, under the custom plan and the generic one a cached statement may move to;
-the reads that keep an exact match beside the folded one read one org's account of a
-person who holds accounts in 2,000 other orgs too; and those exact matches still miss an
-address written in another case. ClickHouse-only reads its own tables and sends none of
-these statements."""
+"""Each per-person read of the registry's and the grants' heads stays on its index and under
+BUFFERS shared buffers however large the org, under the custom and the generic plan, on a
+real Postgres (LOOM_PG_DSN), each test in a database of its own."""
 
 from __future__ import annotations
 
@@ -58,8 +50,8 @@ _SEED = (
        SELECT $1, 'user' || i, 'user' || i || '@example.com', true, now()
        FROM generate_series(5, $2::int - 1, 20) AS i""",
 )
-# An account of the person $1 in each of 2,000 other orgs, owned and named by their email:
-# an exact match with no folded one beside it reads them all, or the whole org.
+# An account in each of 2,000 other orgs with $1 as its owner and contact: an exact match
+# with no folded one beside it reads them all, or the whole org.
 _ELSEWHERE = """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
     SELECT 'org' || i, 'user', $1, $1 FROM generate_series(1, 2000) AS i"""
 
@@ -158,7 +150,7 @@ async def test_each_per_person_read_takes_its_index_and_a_few_buffers(
     await _assert_indexed(admin, record_statements(admin, monkeypatch), _reads(person))
 
 
-async def test_an_exact_match_reads_one_orgs_account_of_a_person_held_in_many(
+async def test_the_folded_match_keeps_a_person_held_in_many_orgs_in_one_org(
     admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The folded match beside the exact one keeps these reads on the org's account."""
@@ -166,7 +158,8 @@ async def test_an_exact_match_reads_one_orgs_account_of_a_person_held_in_many(
     await admin.execute(_ELSEWHERE, person)
     await admin.execute("ANALYZE loom.namespaces")
     exact = ("password sign-in", "refresh", "JIT accounts")
-    reads = {name: read for name, read in _reads(person).items() if name in exact}
+    every = _reads(person)
+    reads = {name: every[name] for name in exact}
     await _assert_indexed(admin, record_statements(admin, monkeypatch), reads)
 
 
