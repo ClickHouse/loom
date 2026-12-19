@@ -2935,7 +2935,10 @@ removed, or a mark of the tier ended, since that upload (from a minute before, t
 servers' clock margin), as it does for a batch the key names that a previous build
 recorded failed, then clears the watermark and the key, and the pass logs a warning and
 notes `cleared: an uploaded batch's parts or record expired before its move; the next
-pass indexes in full` in its skipped list; the next pass indexes in full. A native pass
+pass indexes in full` in its skipped list; the next pass indexes in full. A pass that
+finds its tier current at the watermark's commit, and so builds nothing, takes the claim
+too when the key names such a batch, or a native pass's apply whose move did not follow
+(below), and leaves a batch pending with every part in to its own move. A native pass
 names its own apply under the key too, before its first row (`pass:` and its commit),
 but for an apply of the commit its watermark holds, and its move gives the key up. When
 its move does not follow (the file-rows fence held, a failed write, a stopped process),

@@ -895,8 +895,9 @@ async def restamp_current(
     build's first apply does), and reads the batches again under the claim: no batch
     applies from there to the write, the claim finds the row read unmoved or gives the
     restamp up (`BuildSuperseded`), and a batch whose apply began before the claim, whose
-    move waits, holds it (`BatchPending`). A pass's apply that its move did not follow is
-    claimed first, which marks the files it wrote (`claim_unmoved_apply`). The caller took and
+    move waits, holds it (`BatchPending`). A pass's apply that its move did not follow, or
+    a batch whose parts or record expired before its move, is claimed first, which marks
+    the files it wrote (`claim_unmoved_apply`). The caller took and
     gave up the file-rows fence after it chose `stamp` (`settle_file_rows`), so the rows
     stamped before it have landed, and the reads see them on any replica
     (`own_write_reads`). The restamp keeps

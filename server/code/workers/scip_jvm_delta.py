@@ -356,8 +356,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
         past = await _rebuild_every_root(repo, cfg, state, stored, past)
         scip_commit = ""
     elif target == scip_commit:
-        # current: a note stands until a pass leaves nothing out, and an apply its move
-        # did not follow is marked
+        # current: a note stands until a pass leaves nothing out, and an apply whose move
+        # is owed and that no pass applies again is marked
         await claim_unmoved_apply(repo, cfg.org, cfg.namespace, WATERMARK)
         return False if _note_stands(state) else None
     if await refusal_held(repo, cfg, WATERMARK, scip_commit, target, result, {}):

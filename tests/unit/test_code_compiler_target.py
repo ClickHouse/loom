@@ -108,14 +108,18 @@ _STAMP = datetime(2026, 1, 1, 12, 0, 0)  # the pass's own stamp, which restamp_c
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "named", ["pass:" + "b" * 40, "batch-1", ""], ids=["pass", "batch", "none"]
+    ("named", "parts", "claimed"),
+    [("pass:" + "b" * 40, 0, True), ("batch-1", 0, True), ("batch-1", 2, False), ("", 0, False)],
+    ids=["pass", "expired-batch", "live-batch", "none"],
 )
-async def test_a_current_pass_claims_first_when_a_passs_apply_did_not_move(
-    monkeypatch: pytest.MonkeyPatch, named: str
+async def test_a_current_pass_claims_first_when_an_apply_did_not_move(
+    monkeypatch: pytest.MonkeyPatch, named: str, parts: int, claimed: bool
 ) -> None:
     """A pass that finds its tier current claims the tier's rows before it restamps when
-    the tier's `applying_key` names a pass's apply that its move did not follow, so the
-    claim marks the files that apply wrote; a batch's name, or none, claims nothing here."""
+    the tier's `applying_key` names an apply whose move is owed and that no pass applies
+    again: a pass's apply that its move did not follow, or a batch whose parts expired, so
+    the claim marks the files that apply wrote. A batch pending with every part in, or no
+    name, claims nothing here."""
     from server.code.app.index import compiler_tier, entry_lock
 
     target, key = "t" * 40, "scip_commit_ts"
@@ -129,11 +133,17 @@ async def test_a_current_pass_claims_first_when_a_passs_apply_did_not_move(
 
     repo = _repo(target)
     repo.get_state_entry.side_effect = state_entry
+    repo.get_scip_batch.return_value = {
+        "status": "pending",
+        "total_parts": 2,
+        "producer": "scip-typescript",
+    }
+    repo.scip_parts_received.return_value = parts
     claim = AsyncMock()
     monkeypatch.setattr(entry_lock, "claim_tier_rows", claim)
     cfg = repo_config(org="org", namespace="code")
     await compiler_tier.restamp_current(repo, cfg, "typescript", key, target, _STAMP)
-    assert claim.await_count == (1 if named.startswith("pass:") else 0)
+    assert claim.await_count == int(claimed)
 
 
 _BATCH = {"detail": "batch-1"}  # a batch's watermark: its detail names the batch
@@ -245,8 +255,11 @@ async def test_a_restamp_writes_only_a_version_no_write_can_still_take(
     repo = _repo(target)
     old = _STAMP - timedelta(minutes=10)
     entry = {"value": target, "detail": "", "updated_at": old, "version": version}
-    repo.get_state_entry.side_effect = None
-    repo.get_state_entry.return_value = entry
+
+    async def state_entry(org: str, ns: str, k: str) -> dict[str, Any] | None:
+        return entry if k == key else None  # no apply waits for its move
+
+    repo.get_state_entry.side_effect = state_entry
 
     async def written_after(*a: Any, limit: int, other_than: str = "") -> list[str]:
         return [] if other_than else ["a/x.ts"]

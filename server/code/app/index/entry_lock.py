@@ -515,15 +515,16 @@ async def name_pass_apply(repo: CodeRepo, org: str, namespace: str, commit: str)
 async def claim_unmoved_apply(repo: CodeRepo, org: str, namespace: str, watermark: str) -> None:
     """For a native pass that finds its tier current at the watermark's commit, so builds
     and moves nothing: claim the tier's rows (`claim_tier_rows`) when its `applying_key`
-    names a native pass's apply that its move did not follow (`name_pass_apply`). The
-    branch may have gone back to the watermark's commit since that apply, which a later
-    window would not hold, and the claim marks the files it wrote. Nothing otherwise."""
-    from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
-    from server.core.ch import own_write_reads
-
-    with own_write_reads():
-        named = await repo.get_state_entry(org, namespace, applying_key(watermark)) or {}
-    if str(named.get("value") or "").startswith(PASS_APPLY):
+    names an apply whose move is owed and that no pass applies again (`named_batch`'s
+    "expired"): a native pass's apply that its move did not follow (`name_pass_apply`), or
+    an uploaded batch whose parts or record expired, or that was recorded failed, before
+    its move, as one that lost its lease after its rows leaves it. The branch may have gone
+    back to the watermark's commit since that apply, which a later window would not hold,
+    and no later pass of a current tier claims: the claim marks the files the apply may
+    have written, and for a batch clears the watermark and the key (`BatchExpired`). A
+    batch pending with every part in is left to its own apply and move. Nothing
+    otherwise."""
+    if (await named_batch(repo, org, namespace, watermark)).owed == "expired":
         await claim_tier_rows(repo, org, namespace)
 
 

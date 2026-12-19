@@ -1119,6 +1119,53 @@ async def test_a_pass_builds_nothing_past_a_batch_of_its_tier_whose_apply_began(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "parts", "claimed"),
+    [
+        ("pending", 0, True),
+        ("pending", 2, False),
+        ("pass", 0, True),
+        ("applied", 2, False),
+        (None, 0, True),
+    ],
+    ids=["parts-expired", "live", "a-pass-unmoved", "applied", "record-expired"],
+)
+async def test_a_current_pass_claims_an_apply_no_pass_takes_again(
+    status: str | None, parts: int, claimed: bool
+) -> None:
+    """A pass that finds its tier current at the watermark's commit builds and moves
+    nothing, and claims the tier's rows only for an apply the `applying_key` names that
+    owes its move and no pass applies again: a native pass's apply its move did not
+    follow, or an uploaded batch whose parts or record expired after it wrote rows, as
+    one that lost its lease leaves them. The claim marks the files the apply may have
+    written, and for a batch clears the watermark and the key, so the next pass indexes
+    in full. A batch pending with every part in is live: the pass leaves it to its own
+    apply and move, as it does an applied batch's key."""
+    from server.code.app.index import entry_lock as el
+    from server.code.domain.index.compiler_tiers import PASS_APPLY
+
+    batch = PASS_APPLY + "c" * 40 if status == "pass" else "b1"
+    repo = _Applying("scip_commit_ts_applying", batch, status, parts, total=2)
+    cfg = repo_config(org="o", namespace="n")
+    async with el.tier_rows("scip_commit_ts", "o", "n"):
+        await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")  # type: ignore[arg-type]
+        expired = claimed and status != "pass"
+        with pytest.raises(el.BatchExpired) if expired else contextlib.nullcontext():
+            await el.claim_unmoved_apply(repo, "o", "n", "scip_commit_ts")  # type: ignore[arg-type]
+        with pytest.raises(EntryLockHeld) if claimed else contextlib.nullcontext():
+            async with el.batch_held("typescript", "o", "n"):
+                pass
+    ended = {"scip_stale:typescript:d.ts": "c" * 40}
+    marks = {"scip_stale:typescript:a.ts": "c" * 40, "scip_stale:typescript:b.ts": "c" * 40}
+    given_up = ("scip_commit_ts_applying", "", None)
+    cleared = [("marks", ended, None), ("marks", marks, None), ("scip_commit_ts", "", 5)]
+    if not claimed:
+        assert repo.writes == []
+    else:
+        assert repo.writes == [*(cleared if expired else cleared[:2]), given_up]
+
+
+@pytest.mark.asyncio
 async def test_a_pass_names_its_apply_once_and_its_move_gives_the_name_up() -> None:
     """A native pass's first apply names it under its tier's `applying_key` after the
     claim, once; its move gives the name up, once. Outside a pass, for another entry, or
