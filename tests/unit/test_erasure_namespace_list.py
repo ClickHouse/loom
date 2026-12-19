@@ -213,6 +213,7 @@ async def test_saga_dispatch_passes_the_list_to_the_namespace_saga(monkeypatch) 
     monkeypatch.setattr(h, "_saga_namespace", fake_saga)
     monkeypatch.setattr(h, "checkpoint", fake_checkpoint)
     monkeypatch.setattr(h.audit, "emit", fake_emit)
+    monkeypatch.setattr(h.audit, "emit_strict", fake_emit)  # the receipt
     inp = ErasureRequestInput(
         org="o",
         scope_type="namespace_list",

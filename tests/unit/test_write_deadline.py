@@ -596,6 +596,7 @@ async def test_a_hand_off_point_that_passes_during_the_receipt_does_not_stop_it(
         audits.append(kwargs["event_type"])
 
     monkeypatch.setattr(saga.audit, "emit", emit)
+    monkeypatch.setattr(saga.audit, "emit_strict", emit)  # the receipt
     monkeypatch.setattr(write_deadline, "DEADLINE_S", write_deadline.HANDOFF_BEFORE_DEADLINE_S + 1)
     write_deadline.start()
     await run("namespace", "A")

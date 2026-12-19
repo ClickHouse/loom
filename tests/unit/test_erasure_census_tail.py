@@ -98,6 +98,7 @@ async def _run(
     monkeypatch.setattr(h, "_saga_namespace", fake_saga)
     monkeypatch.setattr(h, "checkpoint", fake_checkpoint)
     monkeypatch.setattr(h.audit, "emit", fake_emit)
+    monkeypatch.setattr(h.audit, "emit_strict", fake_emit)  # the receipt
     monkeypatch.setattr(erasure_census, "residue_census", fake_census)
     monkeypatch.setattr(erasure_census, "table_residue", fake_census)
     inp = ErasureRequestInput(
