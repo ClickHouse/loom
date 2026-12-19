@@ -144,15 +144,16 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
     # end, which also orders their versions: each step waits for all of them.
     together, all_in = asyncio.Event(), asyncio.Event()
     landed: dict[int, asyncio.Event] = {}
-    deadline: list[float] = []
+    deadline: float | None = None
 
-    async def gathered(event: asyncio.Event) -> None:
+    async def wait_by_deadline(event: asyncio.Event) -> None:
         """`event`, waited for until one deadline shared by every wait; past it, every
         waiter goes on, so uploads that cannot overlap fail the sentinel at once."""
-        if not deadline:
-            deadline.append(asyncio.get_running_loop().time() + 5)
+        nonlocal deadline
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + 5
         try:
-            async with asyncio.timeout_at(deadline[0]):
+            async with asyncio.timeout_at(deadline):
                 await event.wait()
         except TimeoutError:
             event.set()
@@ -163,9 +164,9 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
         landed[version] = asyncio.Event()
         if len(landed) == count:
             all_in.set()
-        await gathered(all_in)
+        await wait_by_deadline(all_in)
         if newer := [v for v in landed if v > version]:
-            await gathered(landed[min(newer)])
+            await wait_by_deadline(landed[min(newer)])
         # As ReplacingMergeTree(version) reads it: the highest version is the live row.
         library.writes += 1
         versions.append(version)
@@ -180,7 +181,7 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
         most = max(most, inside)
         if inside == count:
             together.set()
-        await gathered(together)
+        await wait_by_deadline(together)
         inside -= 1
         chunk_rows.extend(dict(row) for row in batch)
         return await library.insert_chunks(batch, ch=ch)
