@@ -2308,6 +2308,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceSetRulesOutput>, crate::CallFailure> {
         self.call("knowledge.source.set_rules", &request, options)
     }
+    /// Call `knowledge.catalog`.
+    pub fn knowledge_catalog(
+        &self,
+        request: crate::KnowledgeCatalogInput,
+    ) -> Result<crate::KnowledgeCatalogOutput, crate::Error> {
+        self.knowledge_catalog_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.catalog` with per-request options and metadata.
+    pub fn knowledge_catalog_with_options(
+        &self,
+        request: crate::KnowledgeCatalogInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCatalogOutput>, crate::CallFailure> {
+        self.call("knowledge.catalog", &request, options)
+    }
     /// Call `knowledge.source.import_archive`.
     pub fn knowledge_source_import_archive(
         &self,

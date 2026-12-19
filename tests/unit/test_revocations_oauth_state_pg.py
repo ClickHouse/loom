@@ -582,7 +582,7 @@ async def test_the_copy_pages_read_live_rows_in_key_order() -> None:
     await revocation._copy_page(ch, "00636f", 5)
     await oauth_store._copy_page(ch, ["client", "loom-a"], 5)
     first, second, oauth_page = ch.statements
-    # The cursor is the key's bytes in hex: a key starting with a NUL binds as no string.
+    # The cursor is the key's bytes in hex: the step's jsonb cannot hold a key's NUL.
     assert "hex(jti) AS cursor" in first and "jti > unhex({after:String})" in first
     assert "expires_at > now()" in first and "ORDER BY jti LIMIT {limit:UInt32}" in first
     assert [p["after"] for p in ch.params[:2]] == ["", "00636f"]
@@ -733,7 +733,7 @@ async def test_registered_users_take_off_the_scim_revoked_owners_page_by_page(
             assert "loom.revoked_tokens" not in sql
             # The registry is read from the patched source, its rows bound beside the owners.
             assert "FROM patched_source WHERE" in sql and params["patch0"] == ["row"]
-            # ClickHouse cannot bind a NUL: the unstorable subject is skipped, never sent.
+            # No owner email holds a NUL: the unstorable subject is skipped, never sent.
             assert not pg.unstorable(params.get("owners", []))
             owners = params.get("owners")
             n = sum(pairs.values()) if owners is None else sum(pairs.get(o, 0) for o in owners)
@@ -787,7 +787,7 @@ async def test_registered_users_take_off_the_owners_an_orgs_scim_revoked_in_that
     class _CH:
         async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
             assert "loom.revoked_tokens" not in sql
-            # ClickHouse cannot bind a NUL: the unstorable pair is skipped, never sent.
+            # No owner email holds a NUL: the unstorable pair is skipped, never sent.
             assert not pg.unstorable(params.get("pairs", []))
             if "owners" in params:
                 n = sum(owner in params["owners"] for _, owner in registered)

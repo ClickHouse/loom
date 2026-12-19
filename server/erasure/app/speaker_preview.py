@@ -2,16 +2,22 @@
 the namespaces an admin names, and what an erasure of them would change
 (docs/architecture/speaker-erasure.md).
 
-Read only: the op's one write is its audit row, which holds hashed identifiers. One
-deadline bounds the whole call: no namespace block starts after it, and a namespace not
-searched is answered in `unchecked_namespaces`, never dropped. Blocks run
-PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents, so memory stays bounded
-whatever the namespaces hold.
+Each page of a namespace block hands its rows of the preview record to one writer
+(`speaker_items.PreviewWriter`), which inserts them before the answer: what it listed,
+under the answer's `preview_id`, as addresses, revisions, name, turn and run hashes and
+decision keys, never text. A confirmation reads the record, so its request carries only
+the admin's edits. The audit row holds hashed identifiers. One deadline bounds the whole
+call: no namespace block starts after it, and a namespace not searched is answered in
+`unchecked_namespaces`, never dropped. Blocks run PREVIEW_CONCURRENCY at a time, each over
+pages of PAGE documents. A block holds one page, the documents its answer lists (at most
+MAX_PREVIEW_DOCUMENTS live and as many deleted) and one entry per decision found, cut to
+MAX_DECISIONS_LISTED of each kind for the answer; the writer holds at most one insert.
 """
 
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -43,11 +49,14 @@ from server.erasure.app.speaker_authz import across_namespaces, admits_org_wide,
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import (
     SPEAKER_KINDS,
+    label_hashes,
     person_hash,
     text_names_person,
     title_token_sequences,
 )
 from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
+from server.erasure.store import speaker_items
+from server.erasure.store.speaker_items import Item, dumps, key_text
 from server.knowledge.app import legal_holds
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.discussion import normalize_name
@@ -55,8 +64,9 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, hold_l
 from server.knowledge.domain.sources import json_object
 from server.memory.app import speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
-from server.memory.domain.lineage import item_type_of
+from server.memory.domain.lineage import MemoryKey, item_type_of
 from server.operations.base import Role
+from server.settings import settings
 
 PAGE = 20  # not a setting: documents held in memory at once by one block
 MAX_TITLES = 200  # not a setting: titles listed per namespace
@@ -65,12 +75,12 @@ PREVIEW_CONCURRENCY = 4  # not a setting: namespace blocks at once (~25 MB each)
 PREVIEW_DEADLINE_S = 20.0  # not a setting: no block starts after it
 PENDING_SCAN = 2000  # not a setting: unmapped heads a names preview reads per namespace
 LABEL_SCAN = 500  # not a setting: speaker labels a suggestion reads per unchecked source
-MAX_ORG_SPEAKER_NAMESPACES = 10_000  # not a setting: bounds unchecked_namespaces
 _SLACK_ITEMS = ("slack_thread", "slack_channel_day")
 _STORE_NAMES = {"recording": "Zoom", "slack": "Slack", "gdrive": "Google Drive"}
-_TOO_MANY = (
-    "this organization has more than 10,000 namespaces with meetings or chats; "
-    "name the namespaces to preview"
+_ORG_TOO_LARGE = (
+    "This organization has more namespaces than erasure_preview_org_max_namespaces allows in "
+    "one person preview. Preview named namespaces (namespace.list lists them), 500 at a time, "
+    "or ask a platform admin to raise the setting."
 )
 _HOLDS_UNREAD = "Loom couldn't read this namespace's legal holds; preview again in a moment."
 
@@ -92,7 +102,9 @@ async def _authorized_namespaces(
     sorted. An org admin admitted by the org-wide view alone is refused a named
     restricted namespace hidden from it, a repository its reach does not cover, or a
     collection it may not read, with the text of a missing grant; under `["*"]` such
-    namespaces are left out."""
+    namespaces are left out, and are not counted: S0 reads the caller's org-wide view, one
+    row past `erasure_preview_org_max_namespaces`, and more rows refuse the preview 422
+    `preview_org_too_large`, naming and counting none of them."""
     org, named = input.org, sorted(set(input.namespaces))
     star = named == ["*"]
     if not star and any(is_reserved_name(ns) for ns in named):
@@ -114,11 +126,15 @@ async def _authorized_namespaces(
                 raise _needs_admin(ns)
     if not star:
         return named, []
-    if view_needed and view is None:
+    scope = await auth_context.every_namespace_scope(org)
+    if (view_needed and view is None) or not scope.accessible:
         raise AuthInsufficientError(f"cannot preview {org}: namespace classification unavailable")
-    found = await docs.discussion_namespaces(org, limit=MAX_ORG_SPEAKER_NAMESPACES + 1)
-    if len(found) > MAX_ORG_SPEAKER_NAMESPACES:
-        raise ValidationError(_TOO_MANY)
+    cap = settings.erasure_preview_org_max_namespaces
+    found = await docs.discussion_namespaces(
+        org, limit=cap + 1, where=scope.where, params=scope.params
+    )
+    if len(found) > cap:
+        raise ValidationError(_ORG_TOO_LARGE, reason="preview_org_too_large")
     if view is not None:
         found = [ns for ns in found if admits_org_wide(ns, view)]
     return found[:MAX_SPEAKER_NAMESPACES], found[MAX_SPEAKER_NAMESPACES:]
@@ -173,6 +189,7 @@ class _Ctx:
     srcs: docs.SpeakerSources
     triage: _Triage
     may_admin: Callable[[str], Awaitable[bool]]
+    record: speaker_items.PreviewWriter
 
 
 async def speaker_preview(
@@ -186,6 +203,8 @@ async def speaker_preview(
     ids = input.identifiers
     person = sm.ClearPerson.of(ids.emails, ids.slack_user_ids, ids.speaker_names)
     deadline = clock() + PREVIEW_DEADLINE_S
+    preview_id = str(uuid.uuid4())
+    record = speaker_items.PreviewWriter(input.org, preview_id)
     srcs = await docs.sources_of(input.org, namespaces)
     slack = await docs.resolve_slack_org(srcs, sorted(person.emails))
     triage = await _triage(input, namespaces, person.with_slack(slack.all_resolved()))
@@ -197,6 +216,7 @@ async def speaker_preview(
         srcs=srcs,
         triage=triage,
         may_admin=_admin_check(input.org, namespaces),
+        record=record,
     )
 
     async def one(ns: str) -> SpeakerPreviewNamespace | None:
@@ -208,19 +228,24 @@ async def speaker_preview(
             for f in found
         ]
         person_ns = person.with_slack(m for f in found for m in f.member_ids)
+        rows: list[Item] = []
         if ns not in triage.full:
-            return await _light_block(ctx, ns, missed, resolved)
-        try:
-            held = await legal_holds.held_set(input.org, ns)
-            return await _namespace_block(ctx, ns, person_ns, held, missed, resolved)
-        except HoldsUnreadable as e:
-            # The hold set, or a page's source tags (`held_documents`): never list a held
-            # document as erasable.
-            raise HoldsUnreadableError(_HOLDS_UNREAD) from e
-        except docs.OwedHeadsTooMany:
-            return None
+            block = await _light_block(ctx, ns, missed, resolved)
+        else:
+            try:
+                held = await legal_holds.held_set(input.org, ns)
+                block, rows = await _namespace_block(ctx, ns, person_ns, held, missed, resolved)
+            except HoldsUnreadable as e:
+                # The hold set, or a page's source tags (`held_documents`): never list a
+                # held document as erasable.
+                raise HoldsUnreadableError(_HOLDS_UNREAD) from e
+            except docs.OwedHeadsTooMany:
+                return None
+        await record.add([*rows, record.marker(ns)])
+        return block
 
     blocks = await bounded_gather(PREVIEW_CONCURRENCY, [one(ns) for ns in namespaces])
+    await record.close()
     answered = [b for b in blocks if b is not None]
     unchecked_ns = sorted(
         {ns for ns, b in zip(namespaces, blocks, strict=True) if b is None} | set(past_cap)
@@ -228,7 +253,8 @@ async def speaker_preview(
     matched = any(b.documents for b in answered)
     return ErasureSpeakerPreviewOutput(
         namespaces=answered,
-        preview_sha256=_preview_hash(answered),
+        preview_id=preview_id,
+        preview_sha256=_preview_hash(input.org, answered),
         leads_with_unchecked=not matched
         and (any(b.unchecked for b in answered) or bool(unchecked_ns)),
         as_of=naive_utc_now(),
@@ -237,13 +263,16 @@ async def speaker_preview(
     )
 
 
-def _preview_hash(blocks: Sequence[SpeakerPreviewNamespace]) -> str:
-    selection = {b.namespace: {d.source_uri: d.selected_names for d in b.documents} for b in blocks}
-    turns = {
-        b.namespace: {d.source_uri: d.turn_sha256s for d in b.documents if d.selected_names}
-        for b in blocks
-    }
-    return sm.preview_sha256(selection, turns)
+def _preview_hash(org: str, blocks: Sequence[SpeakerPreviewNamespace]) -> str:
+    return sm.preview_sha256(
+        {
+            b.namespace: sm.preview_namespace_sha256(
+                {d.source_uri: label_hashes(org, d.selected_names) for d in b.documents},
+                {d.source_uri: d.turn_sha256s for d in b.documents if d.selected_names},
+            )
+            for b in blocks
+        }
+    )
 
 
 def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitable[bool]]:
@@ -265,10 +294,22 @@ def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitab
 
 
 @dataclass
+class _Derived:
+    """A decision the block found: its key, whether it quotes the person on any page, the
+    documents it was found from, and whether its namespace is outside the caller's reach."""
+
+    key: MemoryKey
+    quoting: bool
+    sources: set[str]
+    outside: bool
+
+
+@dataclass
 class _Block:
     """One namespace block's lists as its pages fill them."""
 
     documents: list[SpeakerPreviewDocument] = field(default_factory=list)
+    derived: dict[str, _Derived] = field(default_factory=dict)  # memory id ->
     more: int = 0
     held: list[SpeakerHeld] = field(default_factory=list)
     quoting: dict[str, SpeakerQuotingDecision] = field(default_factory=dict)
@@ -333,7 +374,9 @@ async def _namespace_block(
     held: HeldSet,
     missed: Sequence[docs.SlackMiss],
     resolved: list[SpeakerResolved],
-) -> SpeakerPreviewNamespace:
+) -> tuple[SpeakerPreviewNamespace, list[Item]]:
+    """The namespace's answer, and its rows of the preview record its pages did not write:
+    the decisions found, whose state needs the whole block."""
     live, gone, more, cut = await _candidates(ctx, ns, person)
     block = _Block(more=more)
     for deleted, uris in ((False, live), (True, gone)):
@@ -342,8 +385,10 @@ async def _namespace_block(
     unchecked = _unchecked(ctx, ns, person, missed, pending_cut=cut)
     suggestions = await _suggestions(ctx, ns, person, block.labels_seen, unchecked)
     quoting = sorted(block.quoting.values(), key=lambda d: (d.namespace, d.memory_key))
-    titles = await _titles(ctx, ns, suggestions, {d.memory_id for d in quoting})
-    return SpeakerPreviewNamespace(
+    naming = sorted(block.naming.values(), key=lambda d: (d.namespace, d.memory_id))
+    quoting, naming = quoting[:MAX_DECISIONS_LISTED], naming[:MAX_DECISIONS_LISTED]
+    titles = await _titles(ctx, ns, suggestions, {d.memory_id for d in block.quoting.values()})
+    answer = SpeakerPreviewNamespace(
         namespace=ns,
         documents=block.documents,
         documents_more=block.more,
@@ -352,20 +397,39 @@ async def _namespace_block(
         name_suggestions=suggestions,
         titles_naming=titles,
         held=block.held,
-        decisions_quoting=quoting[:MAX_DECISIONS_LISTED],
-        decisions_naming=sorted(block.naming.values(), key=lambda d: (d.namespace, d.memory_id))[
-            :MAX_DECISIONS_LISTED
-        ],
+        decisions_quoting=quoting,
+        decisions_naming=naming,
         decisions_outside_scope=len(block.outside),
         mentions=block.mentions,
         changes=await _changes(ctx, ns, block.change_docs),
     )
+    listed = {d.memory_id for d in quoting} | {d.memory_id for d in naming}
+    return answer, _derived_rows(ns, block, listed)
+
+
+def _derived_rows(ns: str, block: _Block, listed: set[str]) -> list[Item]:
+    """One preview_derived row per decision the block found: listed, counted past its cap,
+    or counted outside the caller's reach, with the documents it was found from."""
+    rows: list[Item] = []
+    for mid, f in sorted(block.derived.items()):
+        state = "outside" if f.outside else "listed" if mid in listed else "past_cap"
+        value = {
+            "kind": "decision",
+            "basis": "quotes" if f.quoting else "names",
+            "state": state,
+            "namespace": f.key[0],
+            "source_keys": sorted(f.sources),
+        }
+        rows.append((speaker_items.PREVIEW_DERIVED, ns, key_text(f.key), dumps(value)))
+    return rows
 
 
 @dataclass
 class _PageFacts:
-    """What the decisions of one page are judged by; dropped with the page."""
+    """What the decisions of one page are judged by, and the page's rows of the preview
+    record, written at its end; dropped with the page."""
 
+    rows: list[Item] = field(default_factory=list)
     runs: dict[str, set[tuple[str, ...]]] = field(default_factory=dict)
     labels: dict[str, frozenset[str]] = field(default_factory=dict)
     turn_ids: dict[str, tuple[int, frozenset[int]]] = field(default_factory=dict)
@@ -405,6 +469,7 @@ async def _page(
             include_naming=True,
         )
         await _keep_decisions(ctx, block, found)
+    await ctx.record.add(facts.rows)
 
 
 def _take(
@@ -445,7 +510,21 @@ def _take(
     if m_all.basis in ("email", "slack_id"):
         block.labels_seen.update(normalize_name(label) for label in m_all.labels)
     bodies = {t.turn_id: sm.turn_body(d.text, t) for t in d.turn_map.turns}
-    facts.runs[d.source_uri] = sm.quote_runs([bodies[i] for i in m.turn_ids])
+    said = [bodies[i] for i in m.turn_ids]
+    org = ctx.input.org
+    value = {
+        "rev": d.row.revision,
+        "deleted": deleted,
+        "held": bool(holds),
+        "matched": label_hashes(org, m_all.labels),
+        "turns": [{"hash": h} for h in m.turn_hashes],
+    }
+    facts.rows.append((speaker_items.PREVIEW_DOC, ns, d.source_uri, dumps(value)))
+    runs = facts.runs[d.source_uri] = sm.quote_runs(said)
+    if runs:
+        # A row of its own: no confirmation reads them, and they outweigh the rest.
+        runs_value = dumps({"runs": sorted(sm.quote_run_hashes(org, runs))})
+        facts.rows.append((speaker_items.PREVIEW_RUNS, ns, d.source_uri, runs_value))
     facts.labels[d.source_uri] = frozenset(person.selection_key(n) for n in names)
     facts.turn_ids[d.source_uri] = (d.row.revision, frozenset(m.turn_ids))
     matched = frozenset(m_all.turn_ids)
@@ -497,7 +576,14 @@ async def _keep_decisions(ctx: _Ctx, block: _Block, found: Sequence[FoundDecisio
     on any page as quoting only; count the others."""
     for f in found:
         ns = f.key[0]
+        seen = block.derived.get(f.memory_id)
+        if seen is None:
+            seen = block.derived[f.memory_id] = _Derived(f.key, False, set(), False)
+        seen.quoting |= f.quoting
+        if f.source_uri:
+            seen.sources.add(f.source_uri)
         if not await ctx.may_admin(ns):
+            seen.outside = True
             block.outside.add(f.memory_id)
         elif f.quoting:
             block.naming.pop(f.memory_id, None)
@@ -838,7 +924,6 @@ def preview_audit_namespace(input: ErasureSpeakerPreviewInput, response: Any) ->
 
 
 __all__ = [
-    "MAX_ORG_SPEAKER_NAMESPACES",
     "MAX_PREVIEW_DOCUMENTS",
     "PAGE",
     "PREVIEW_CONCURRENCY",

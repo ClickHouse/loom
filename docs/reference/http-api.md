@@ -531,8 +531,9 @@ error's kind only; the full text is in the server log.
     including a parse or call extraction that failed, which each overlay built from them
     names;
   - 5 seconds: `ops.incidents`' ClickHouse ping, worker streaks and the org's request
-    counts; 60 seconds: its failing sources per collection reach. A read that failed is
-    cached as long.
+    counts; 60 seconds: its failing sources and its `source_contract` incidents per
+    collection reach, read side by side, each cached on its own. A read that failed is
+    cached as long, and named on every answer that serves it.
 - A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
   run that ranked its pool. What each page reads for itself (the risk block, context
   lines, definitions, tags, bodies) it notes on its own.
@@ -611,8 +612,10 @@ names, as `loom_op` answers over MCP. `decision.chain` is
 removed, so an SDK from an earlier release that calls it gets that answer; call
 `memory.chain` instead. One more exception: a Rust SDK client whose upstream change-kind
 enum has no `Unknown` variant fails to read an answer that carries an upstream change of
-kind `refuted`, `set_aside` or `reinstated` ([rolling upgrades](../architecture/rolling-upgrades.md)), so
-upgrade Rust SDK clients together with the server. The SDKs name themselves in
+kind `refuted`, `set_aside` or `reinstated`, and one whose incident-kind enum has no
+`Unknown` variant fails to read an `ops.incidents` answer that lists a `source_contract`
+incident ([rolling upgrades](../architecture/rolling-upgrades.md)), so upgrade Rust SDK
+clients together with the server. The SDKs name themselves in
 `User-Agent` and `X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`) for proxy logs; the
 server does not read them, so attribute calls with the [consumer tag](#the-consumer-tag).
 An op an SDK has no method for is still reachable by name (`call` in Python, `callRaw` in

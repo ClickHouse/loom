@@ -52,8 +52,8 @@ def not_installed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def serving_both(monkeypatch: pytest.MonkeyPatch) -> None:
-    """LOOM_LOCAL_RERANKERS lists both pinned aliases (the default lists minilm-l6)."""
-    monkeypatch.setattr(settings, "local_rerankers", "minilm-l6,minilm-l12")
+    """LOOM_LOCAL_RERANKERS lists both pinned aliases (the default lists jina-v1-tiny)."""
+    monkeypatch.setattr(settings, "local_rerankers", "jina-v1-tiny,jina-v1-turbo")
 
 
 @pytest.fixture
@@ -75,7 +75,7 @@ _BUILDS = [
 
 @pytest.mark.parametrize("build", _BUILDS)
 @pytest.mark.parametrize(
-    "value", ["builtin:local", "builtin:local:minilm-l6", "builtin:local:minilm-l12"]
+    "value", ["builtin:local", "builtin:local:jina-v1-tiny", "builtin:local:jina-v1-turbo"]
 )
 def test_builtin_local_and_each_pinned_alias_are_accepted(
     installed: None, serving_both: None, build: Any, value: str
@@ -113,10 +113,10 @@ def test_the_cohere_refusal_suggests_builtin_local_only_where_it_runs(
 def test_the_cohere_refusal_names_the_served_alias_when_the_default_is_not_served(
     installed: None, gateway_required: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "local_rerankers", "minilm-l12")
-    with pytest.raises(ValueError, match="builtin:openai, builtin:local:minilm-l12 or an"):
+    monkeypatch.setattr(settings, "local_rerankers", "jina-v1-turbo")
+    with pytest.raises(ValueError, match="builtin:openai, builtin:local:jina-v1-turbo or an"):
         check_rerank_name("builtin:cohere")
-    assert check_rerank_name("builtin:local:minilm-l12") == "builtin:local:minilm-l12"
+    assert check_rerank_name("builtin:local:jina-v1-turbo") == "builtin:local:jina-v1-turbo"
 
 
 @pytest.mark.parametrize("build", _BUILDS)
@@ -124,7 +124,7 @@ def test_an_unknown_alias_is_refused_listing_the_pinned_ones(installed: None, bu
     with pytest.raises(ValidationError) as caught:
         build("builtin:local:bge-reranker-base")
     text = str(caught.value)
-    assert "bge-reranker-base" in text and "minilm-l6" in text and "minilm-l12" in text
+    assert "bge-reranker-base" in text and "jina-v1-tiny" in text and "jina-v1-turbo" in text
 
 
 @pytest.mark.parametrize("build", _BUILDS)
@@ -132,21 +132,21 @@ def test_an_alias_the_setting_does_not_list_is_refused_naming_it(
     installed: None, monkeypatch: pytest.MonkeyPatch, build: Any
 ) -> None:
     with pytest.raises(ValidationError) as caught:
-        build("builtin:local:minilm-l12")  # pinned, but the default lists minilm-l6 alone
-    assert "LOOM_LOCAL_RERANKERS lists minilm-l6" in str(caught.value)
-    assert build("builtin:local")  # minilm-l6
+        build("builtin:local:jina-v1-turbo")  # pinned, but the default lists jina-v1-tiny alone
+    assert "LOOM_LOCAL_RERANKERS lists jina-v1-tiny" in str(caught.value)
+    assert build("builtin:local")  # jina-v1-tiny
     monkeypatch.setattr(settings, "local_rerankers", "")
     with pytest.raises(ValidationError, match="builtin:local is off here"):
         build("builtin:local")
 
 
 def test_the_setting_takes_pinned_aliases_only() -> None:
-    assert Settings(_env_file=None).local_reranker_aliases() == ("minilm-l6",)  # type: ignore[call-arg]
-    both = Settings(_env_file=None, local_rerankers=" minilm-l12 , minilm-l6 ")  # type: ignore[call-arg]
-    assert both.local_reranker_aliases() == ("minilm-l12", "minilm-l6")
+    assert Settings(_env_file=None).local_reranker_aliases() == ("jina-v1-tiny",)  # type: ignore[call-arg]
+    both = Settings(_env_file=None, local_rerankers=" jina-v1-turbo , jina-v1-tiny ")  # type: ignore[call-arg]
+    assert both.local_reranker_aliases() == ("jina-v1-turbo", "jina-v1-tiny")
     assert Settings(_env_file=None, local_rerankers="").local_reranker_aliases() == ()  # type: ignore[call-arg]
     with pytest.raises(ValidationError, match="LOOM_LOCAL_RERANKERS names 'bge-reranker-base'"):
-        Settings(_env_file=None, local_rerankers="minilm-l6,bge-reranker-base")  # type: ignore[call-arg]
+        Settings(_env_file=None, local_rerankers="jina-v1-tiny,bge-reranker-base")  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize("build", _BUILDS)
@@ -169,13 +169,13 @@ def test_a_stored_builtin_local_stays_a_rerank_choice_without_fastembed(
 @pytest.mark.parametrize(
     ("name", "alias"),
     [
-        ("builtin:local", "minilm-l6"),
-        ("builtin:local:", "minilm-l6"),
-        ("builtin:local:minilm-l12", "minilm-l12"),
+        ("builtin:local", "jina-v1-tiny"),
+        ("builtin:local:", "jina-v1-tiny"),
+        ("builtin:local:jina-v1-turbo", "jina-v1-turbo"),
         ("builtin:local:gone", None),
         ("builtin:localX", None),
         ("", None),
-        ("minilm-l6", None),
+        ("jina-v1-tiny", None),
         ("builtin:openai", None),
     ],
 )
@@ -183,7 +183,7 @@ def test_only_a_builtin_local_name_maps_to_a_pinned_alias(name: str, alias: str 
     assert catalog.local_rerank_alias(name) == alias
     if not name.startswith("builtin:local"):
         # not a local name: nothing to refuse
-        assert catalog.local_rerank_refusal(name, ("minilm-l6",)) == ""
+        assert catalog.local_rerank_refusal(name, ("jina-v1-tiny",)) == ""
 
 
 @pytest.mark.asyncio
@@ -210,14 +210,14 @@ def test_a_search_default_fails_the_load_on_its_alias_not_on_a_missing_fastembed
     field = setting.removeprefix("LOOM_").lower()
     with pytest.raises(ValidationError, match="unknown local reranker 'nope'"):
         Settings(_env_file=None, **{field: "builtin:local:nope"})  # type: ignore[call-arg]
-    with pytest.raises(ValidationError, match="LOOM_LOCAL_RERANKERS lists minilm-l6"):
-        Settings(_env_file=None, **{field: "builtin:local:minilm-l12"})  # type: ignore[call-arg]
+    with pytest.raises(ValidationError, match="LOOM_LOCAL_RERANKERS lists jina-v1-tiny"):
+        Settings(_env_file=None, **{field: "builtin:local:jina-v1-turbo"})  # type: ignore[call-arg]
     loaded = Settings(  # type: ignore[call-arg]
         _env_file=None,
-        local_rerankers="minilm-l6,minilm-l12",
-        **{field: "builtin:local:minilm-l12"},
+        local_rerankers="jina-v1-tiny,jina-v1-turbo",
+        **{field: "builtin:local:jina-v1-turbo"},
     )
-    assert getattr(loaded, field) == "builtin:local:minilm-l12"
+    assert getattr(loaded, field) == "builtin:local:jina-v1-turbo"
 
 
 def test_settings_with_builtin_local_defaults_load_without_fastembed(
@@ -227,10 +227,10 @@ def test_settings_with_builtin_local_defaults_load_without_fastembed(
     with no extras, loads them with either default naming builtin:local: fails when the
     load checks the package."""
     monkeypatch.setenv("LOOM_CODE_SEARCH_RERANK_DEFAULT", "builtin:local")
-    monkeypatch.setenv("LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT", "builtin:local:minilm-l6")
+    monkeypatch.setenv("LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT", "builtin:local:jina-v1-tiny")
     loaded = Settings(_env_file=None)  # type: ignore[call-arg]
     assert loaded.code_search_rerank_default == "builtin:local"
-    assert loaded.knowledge_search_rerank_default == "builtin:local:minilm-l6"
+    assert loaded.knowledge_search_rerank_default == "builtin:local:jina-v1-tiny"
 
 
 @pytest.mark.parametrize(
@@ -430,8 +430,8 @@ async def test_candidates_come_back_by_score_with_ties_in_input_order(
     # the default alias, from its pinned directory, on the process's share of the CPUs
     assert stub_model.made == [
         {
-            "model_name": "Xenova/ms-marco-MiniLM-L-6-v2",
-            "path": str(tmp_path / "rerank" / "minilm-l6"),
+            "model_name": "jinaai/jina-reranker-v1-tiny-en",
+            "path": str(tmp_path / "rerank" / "jina-v1-tiny"),
             "threads": 3,
         }
     ]
@@ -550,14 +550,14 @@ async def test_the_rerank_keeps_the_order_for_an_alias_the_setting_does_not_list
     monkeypatch.setattr(
         R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
     )
-    assert is_rerank_choice("builtin:local:minilm-l12")  # the stored row stays a reranker
+    assert is_rerank_choice("builtin:local:jina-v1-turbo")  # the stored row stays a reranker
     degradations.begin()
     cands = _cands("a 1", "b 2")
     for _ in range(2):
-        assert await _local(cands, endpoint="builtin:local:minilm-l12") is cands
+        assert await _local(cands, endpoint="builtin:local:jina-v1-turbo") is cands
     assert degradations.current() == [
-        "rerank:local: input_order_kept (builtin:local:minilm-l12 is not served here:"
-        " LOOM_LOCAL_RERANKERS lists minilm-l6)"
+        "rerank:local: input_order_kept (builtin:local:jina-v1-turbo is not served here:"
+        " LOOM_LOCAL_RERANKERS lists jina-v1-tiny)"
     ]
     assert failures == [] and stub_model.made == [] and local_rerank._RERANKERS == {}
 
@@ -579,8 +579,8 @@ def test_a_live_knowledge_default_this_install_cannot_run_is_refused(installed: 
     from server.core import settings_overrides
     from server.core.errors import ValidationError as Refused
 
-    with pytest.raises(Refused, match="LOOM_LOCAL_RERANKERS lists minilm-l6"):
-        settings_overrides.check("knowledge_search_rerank_default", "builtin:local:minilm-l12")
+    with pytest.raises(Refused, match="LOOM_LOCAL_RERANKERS lists jina-v1-tiny"):
+        settings_overrides.check("knowledge_search_rerank_default", "builtin:local:jina-v1-turbo")
     assert (
         settings_overrides.check("knowledge_search_rerank_default", "builtin:local")
         == "builtin:local"
@@ -663,7 +663,7 @@ async def test_a_failed_load_cools_down_logs_once_and_is_tried_again(
             assert await _local(cands) is cands
     assert len(attempts) == 1  # not tried again within the cool-down
     assert [r.getMessage() for r in caplog.records].count(
-        "builtin:local:minilm-l6 failed to load (OSError('no route to huggingface.co')); "
+        "builtin:local:jina-v1-tiny failed to load (OSError('no route to huggingface.co')); "
         "searches keep their input order and the load is tried again after 60 s"
     ) == 1
     assert any("rerank:local: input_order_kept" in n for n in degradations.current())
@@ -718,7 +718,7 @@ async def test_a_load_the_outbound_host_check_refused_marks_no_provider_failing(
     ]
     assert failures == [] and len(attempts) == 1
     assert _warned(caplog) == [
-        "builtin:local:minilm-l6 failed to load (EgressRefused('huggingface.co is not an allowed"
+        "builtin:local:jina-v1-tiny failed to load (EgressRefused('huggingface.co is not an allowed"
         " outbound host')); searches keep their input order and the load is tried again"
         " after 60 s"
     ]
@@ -732,11 +732,11 @@ async def test_a_load_the_outbound_host_check_refused_marks_no_provider_failing(
 async def test_an_alias_loads_its_own_model_once_and_reads_excerpt_chars(
     stub_model: type[_StubCrossEncoder], serving_both: None
 ) -> None:
-    await _loaded("minilm-l12")
+    await _loaded("jina-v1-turbo")
     cands = _cands("abcdefgh 1", "ijklmnop 2")
     for _ in range(2):
-        await _local(cands, endpoint="builtin:local:minilm-l12", excerpt_chars=4)
-    assert [m["model_name"] for m in stub_model.made] == ["Xenova/ms-marco-MiniLM-L-12-v2"]
+        await _local(cands, endpoint="builtin:local:jina-v1-turbo", excerpt_chars=4)
+    assert [m["model_name"] for m in stub_model.made] == ["jinaai/jina-reranker-v1-turbo-en"]
     assert stub_model.calls[0] == ("q", ["abcd", "ijkl"])
 
 
@@ -837,7 +837,7 @@ async def test_an_inference_that_fails_after_its_caller_left_is_logged_once(
     messages = _warned(caplog)
     assert not [m for m in messages if "never retrieved" in m]
     assert messages == [
-        "builtin:local:minilm-l6 inference failed after its caller left "
+        "builtin:local:jina-v1-tiny inference failed after its caller left "
         "(RuntimeError('onnx failed'))"
     ]
 
@@ -1441,9 +1441,8 @@ async def test_a_waiter_left_less_time_than_the_last_inference_took_starts_none(
     assert failures == ["rerank:local"]  # the holder's failed inference, not the waiter
     assert len(stub_model.calls) == 1
     assert not turns.slot.locked()
-    assert (
-        turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] == 1e6
-    )  # a failed inference records no rate
+    # a failed inference records no rate
+    assert turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] == 1e6
 
 
 @pytest.mark.asyncio
@@ -1456,9 +1455,8 @@ async def test_a_search_that_finds_the_slot_free_starts_whatever_the_estimate(
     local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = 1e6
     out = await _local(_cands("a 1", "b 2"), timeout_s=5)
     assert [c.content_excerpt for c in out] == ["b 2", "a 1"]
-    assert (
-        local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] < 1e6
-    )  # read again from this one
+    # read again from this one
+    assert local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] < 1e6
 
 
 @pytest.mark.asyncio
@@ -1867,8 +1865,8 @@ async def test_an_identifier_pin_keeps_its_slot_and_is_not_scored(
     ("endpoint", "why"),
     [
         (
-            "builtin:local:minilm-l12",
-            "builtin:local:minilm-l12 is not served here: LOOM_LOCAL_RERANKERS lists minilm-l6",
+            "builtin:local:jina-v1-turbo",
+            "builtin:local:jina-v1-turbo is not served here: LOOM_LOCAL_RERANKERS lists jina-v1-tiny",
         ),
         (
             "builtin:local",
@@ -1895,7 +1893,7 @@ async def test_a_stored_alias_this_install_cannot_serve_plans_as_no_reranker(
             return {"rerank_endpoint": endpoint, "rerank_prompt_template": ""}
 
     monkeypatch.setattr(ch, "get_client", lambda: _CH())
-    monkeypatch.setattr(settings, "local_rerankers", "minilm-l6")
+    monkeypatch.setattr(settings, "local_rerankers", "jina-v1-tiny")
     monkeypatch.setattr(catalog, "fastembed_installed", lambda: endpoint != "builtin:local")
     monkeypatch.setattr(R, "_LOCAL_UNSERVED_ROW_LOGGED", R.LogOnce())
     degradations.begin()
@@ -1931,10 +1929,10 @@ async def test_each_search_on_a_stored_unserved_alias_notes_it_and_its_row_is_lo
 
     class _CH:
         async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, str]:
-            return {"rerank_endpoint": "builtin:local:minilm-l12", "rerank_prompt_template": ""}
+            return {"rerank_endpoint": "builtin:local:jina-v1-turbo", "rerank_prompt_template": ""}
 
     monkeypatch.setattr(ch, "get_client", lambda: _CH())
-    monkeypatch.setattr(settings, "local_rerankers", "minilm-l6")
+    monkeypatch.setattr(settings, "local_rerankers", "jina-v1-tiny")
     monkeypatch.setattr(R, "_LOCAL_UNSERVED_ROW_LOGGED", R.LogOnce())
     notes = []
     with caplog.at_level(logging.WARNING, logger=R.log.name):
@@ -1946,14 +1944,14 @@ async def test_each_search_on_a_stored_unserved_alias_notes_it_and_its_row_is_lo
         notes
         == [
             [
-                "rerank:local: input_order_kept (builtin:local:minilm-l12 is not served here:"
-                " LOOM_LOCAL_RERANKERS lists minilm-l6)"
+                "rerank:local: input_order_kept (builtin:local:jina-v1-turbo is not served here:"
+                " LOOM_LOCAL_RERANKERS lists jina-v1-tiny)"
             ]
         ]
         * 2
     )
     warned = [m for m in _warned(caplog) if "cannot run" in m]
     assert warned == [
-        "acme/ns stores a reranker this install cannot run (builtin:local:minilm-l12 is not"
-        " served here: LOOM_LOCAL_RERANKERS lists minilm-l6): not reranked"
+        "acme/ns stores a reranker this install cannot run (builtin:local:jina-v1-turbo is not"
+        " served here: LOOM_LOCAL_RERANKERS lists jina-v1-tiny): not reranked"
     ]

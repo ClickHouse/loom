@@ -927,8 +927,7 @@ async def _read_revocations(keys: list[str]) -> list[dict[str, Any]]:
 
 
 def _as_pattern(prefix: str) -> str:
-    """`prefix` inside a pattern, its NUL as the pattern's own escape, so the bound value
-    holds no NUL."""
+    """`prefix` inside a pattern, its NUL written as the pattern's own escape."""
     return prefix.replace("\x00", r"\x00")
 
 
@@ -1222,7 +1221,8 @@ def copy_step(ch: Any) -> mode_steps.Step:
 
 async def _copy_page(ch: Any, after: str | None, limit: int) -> list[dict[str, Any]]:
     """The next `limit` unexpired revocations after the key whose hex is `after`, in key
-    order. The cursor is the key's bytes: a key starting with a NUL binds as no string."""
+    order. The cursor is the key's bytes in hex: the step keeps it in jsonb, which cannot
+    hold the NUL a key may start with."""
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT jti, revoked_at, expires_at, reason, revoked_by, issued_before, version, "
         "hex(jti) AS cursor FROM loom.revoked_tokens FINAL "
