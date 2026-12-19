@@ -192,12 +192,18 @@ def _changed(
 
 
 def _item(page: dict[str, Any]) -> dict[str, Any]:
-    """A listed page in the shape the shared turn helpers read, with its parent."""
+    """A listed page in the shape the shared turn helpers read, with its parent and its
+    creation time. A listed page names its creator by id alone (`created_by` holds no
+    `name`), so a page's copy carries no author: `author` is '' unless a listing sends
+    the name."""
     parent = page.get("parent") or {}
+    creator = page.get("created_by")
     return {
         "id": str(page.get("id") or ""),
         "name": notion.title_of(page),
         "modifiedTime": str(page.get("last_edited_time") or ""),
+        "createdTime": str(page.get("created_time") or ""),
+        "author": str(creator.get("name") or "") if isinstance(creator, dict) else "",
         "webViewLink": str(page.get("url") or ""),
         "parent_page": str(parent.get("page_id") or ""),
         # A page under a block (a column, a toggle, a list item, a synced block) names

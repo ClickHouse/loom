@@ -788,16 +788,18 @@ def request_work_columns(work: Any) -> dict[str, str]:
     aside); `out_ch_share_wait_ms` and `out_ch_share_peak`, the longest wait for a slot of
     the pool's share and the most share slots held at once; `out_pg_statements`,
     `out_pg_elapsed_ms`, `out_pg_wait_ms` from the bag's pooled Postgres statements and wait;
-    `out_provider_wait_ms`, its waits on model providers, which its Loom time leaves out;
+    `out_provider_wait_ms`, its waits on model providers and live sources, which its Loom
+    time leaves out;
     `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
     — the tables a pending migration creates that a leg tried to read and continued without;
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; and, when the handler marked stages of its own and the
-    result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms` stage
-    columns from the bag's partition. Pure; anything odd yields nothing; a bag that
-    recorded nothing yields nothing."""
+    JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
+    answered it (`replayed`, `committed` or `refused`); and, when the handler marked
+    stages of its own and the result carries no `retrieval_work` partition (memory.ask),
+    the `out_stage_ms` stage columns from the bag's partition. Pure; anything odd yields
+    nothing; a bag that recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -845,6 +847,9 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if isinstance(sections, list) and sections:
             # bounded where it is noted: three entries, each URI cut at 160 characters
             out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
+        replay = getattr(work, "idempotent_replay", "")
+        if isinstance(replay, str) and replay:
+            out[RESULT_PREFIX + "idempotent_replay"] = replay
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out

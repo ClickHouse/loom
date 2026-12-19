@@ -7,12 +7,21 @@ namespace's declared audience reaches.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+from server.tracker.domain.catalogue import (
+    INCIDENT_HEAD,
+    RCA_PART,
+    RCA_SHOWN,
+    TEMPLATES,
+    parts_lacking,
+)
 from server.tracker.domain.columns import INSTANCES
+from server.tracker.domain.contract import SETTING_INPUT, ContractReport, lacking_in
 from server.tracker.domain.errors import NotProvided
 from server.tracker.domain.scope import restricted_repo
-from server.tracker.store.source.base import SourceBase
+from server.tracker.store.source.base import SourceBase, no_rows
 from server.tracker.store.source.rows import doc_row, str_list, upstream_dt
 from server.tracker.store.source.sql import KIND_TABLES, all_tokens, text_match, text_tokens
 
@@ -24,17 +33,10 @@ INCIDENT_NOISE_FRAMES: tuple[str, ...] = (
     "src/Common/StackTrace.cpp",
 )
 
-# the incident RCA columns (types verified live: arrays of refs, a
-# LowCardinality confidence high | medium | low, free-text notes)
-_RCA_COLS = (
-    ", rca_confidence, rca_caused_by_prs, rca_fix_prs, rca_backport_pending,"
-    " rca_affected_versions, rca_same_root_cause, rca_duplicates_of,"
-    " substring(rca_notes, 1, 600) AS rca_notes"
-)
-
-
-async def _no_rows() -> list[dict[str, Any]]:
-    return []
+# How the incident's recorded root cause (`catalogue.RCA_PART`, `RCA_SHOWN`) is read:
+# arrays of refs, a LowCardinality confidence high | medium | low, free-text notes
+_RCA_SELECT = {"rca_notes": "substring(rca_notes, 1, 600) AS rca_notes"}
+_RCA_TEXT = frozenset({"rca_confidence", "rca_notes"})
 
 
 def _instances_view(inst: dict[str, Any]) -> dict[str, Any]:
@@ -58,6 +60,16 @@ def _incident_row(r: dict[str, Any]) -> dict[str, Any]:
         "resolved_at": upstream_dt(r.get("resolved_at")),
         "url": str(r.get("url") or ""),
     }
+
+
+def _rca_columns(report: ContractReport | None, parts: Mapping[str, list[str]]) -> list[str]:
+    """The root-cause columns an incident's head read selects: none when the `rca` part is
+    lacking, else its three and each shown column the source has. A column the source
+    lacks is left out of the row, never read as its default."""
+    if "rca" in parts:
+        return []
+    missing = set(lacking_in(report, RCA_SHOWN))
+    return [need.partition(".")[2] for need in (*RCA_PART, *RCA_SHOWN) if need not in missing]
 
 
 class RestrictedReads(SourceBase):
@@ -222,48 +234,66 @@ class RestrictedReads(SourceBase):
     ) -> dict[str, Any]:
         """One escalation, everything the graph links to it (issues, PRs,
         incidents, Slack threads, either direction), and the cloud instances
-        it names. Restricted."""
+        it names. Restricted. Without an escalation repository no number names
+        an escalation: `NotProvided`, which the router's `needs` normally answers first."""
         self._require_restricted("escalation context")
         repo = restricted_repo("escalation")
         if not repo:
-            return {}
-        return await self._doc_context("support_cases", f"{repo}#{int(number)}", limit)
+            raise NotProvided([SETTING_INPUT + "escalation"])
+        return await self._doc_context(
+            "support_cases",
+            f"{repo}#{int(number)}",
+            limit,
+            await self._parts_lacking("escalation_context"),
+        )
 
     async def incident_context(
         self, org: str, ns: str, *, number: int, limit: int = 20
     ) -> dict[str, Any]:
         """One core incident, the PRs that fix it and their backports, its
-        lifecycle row when the number is an INC id. Each read runs when the
-        source has its table (the incident's also needs an incident repo);
-        with neither the source provides nothing for it. A lifecycle table the
-        audience does not reach is left out and named under `not_provided`.
+        lifecycle row when the number is an INC id. The incident is read when the
+        source has its table and an incident repository is configured, the lifecycle
+        row when the source has the lifecycle table; with neither the source provides
+        nothing for it (`NotProvided`, which the router's `needs` normally answers
+        first). Without the incident, the parts read with it are named. A lifecycle
+        table the audience does not reach is left out and named under `not_provided`.
         Restricted."""
         self._require_restricted("incident context")
-        repo = restricted_repo("incident")
-        lacking = await self.lacking(("core_incidents", "slack_incidents"))
-        if not repo:  # Loom's setting, not the source: no number names an incident
-            lacking.insert(0, "LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident")
-        head = bool(repo) and "core_incidents" not in lacking
-        if not head and "slack_incidents" in lacking:
+        template = TEMPLATES["incident_context"]
+        report, held = await self._inputs()
+        if lacking := lacking_in(report, (), any_of=template.needs_any, settings_set=held):
             raise NotProvided(lacking)
-        ctx = (
-            await self._doc_context("core_incidents", f"{repo}#{int(number)}", limit)
-            if head
-            else {}
-        )
-        # beside the incident read, the lifecycle row is a part of the answer:
-        # a lifecycle table not known to be there leaves it out
-        if "slack_incidents" in lacking or (
-            ctx and await self.lacking(("slack_incidents",), unknown_lacks=True)
-        ):
+        parts = parts_lacking(template, report, settings_set=held)
+        life: list[str] = []
+        if lacking_in(report, INCIDENT_HEAD, settings_set=held):
+            # the lifecycle row is the whole answer, and read; what the incident carries
+            # is named, never left out unsaid
+            ctx: dict[str, Any] = {
+                "not_provided": {p: miss for p, miss in parts.items() if p != "lifecycle"}
+            }
+        else:
+            repo = restricted_repo("incident")
+            ctx = await self._doc_context(
+                "core_incidents", f"{repo}#{int(number)}", limit, parts, _rca_columns(report, parts)
+            )
+            # beside the incident the lifecycle row is a part, left out when its table is
+            # not known to be there; with no incident found it is the whole answer
+            life = (
+                parts.get("lifecycle", [])
+                if ctx
+                else lacking_in(report, ("slack_incidents",), settings_set=held)
+            )
+        if life:
+            ctx.setdefault("not_provided", {})["lifecycle"] = life
             return ctx
         scope = await self._restricted_scope_or_none("slack_incidents")
         if scope is None:
             # the lifecycle is a part only beside a found incident; with none, the
             # refused lifecycle read is the whole answer
-            if not ctx:
+            if "doc" not in ctx:
                 raise self._unreached("slack_incidents", ["audience:slack_incidents"])
-            return {**ctx, "not_provided": {"lifecycle": ["audience:slack_incidents"]}}
+            ctx.setdefault("not_provided", {})["lifecycle"] = ["audience:slack_incidents"]
+            return ctx
         rows = await self._rows(
             "slack_incident",
             f"""SELECT channel_name, incident_id, title, status, lifecycle_state, urgency,
@@ -292,14 +322,23 @@ class RestrictedReads(SourceBase):
             }
         return ctx
 
-    async def _doc_context(self, table: str, source_id: str, limit: int) -> dict[str, Any]:
+    async def _doc_context(
+        self,
+        table: str,
+        source_id: str,
+        limit: int,
+        lacking: dict[str, list[str]],
+        rca: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """One record of `table`, its graph and the instances it names; the parts in
+        `lacking` are left out and named. An incident carries its recorded root cause
+        (about one incident in five has a confidence): the `rca` columns, read with the
+        head."""
         from server.tracker.domain.namespaces import doc_id as _doc_id
 
         kind = next(k for k, t in KIND_TABLES.items() if t == table)
         doc_id = _doc_id(kind, source_id)
-        # an incident carries its recorded root cause (the RCA columns, about
-        # one incident in five with a confidence): read it with the head
-        extra = _RCA_COLS if table == "core_incidents" else ""
+        extra = "".join(f", {_RCA_SELECT.get(c, c)}" for c in rca)
         # The head first, under the audience's clause: the edges and mentions are
         # read by its id only once the namespace may see it
         scope = await self._restricted_scope(table)
@@ -314,9 +353,12 @@ class RestrictedReads(SourceBase):
         )
         if not head:
             return {}
+        # every relation the registry spells, each answered by its name; rows of
+        # one relation and other end are one link, so the limit counts links
+        spellings, relations = await self._relation_arrays()
+        edge_limit = max(1, min(int(limit) * 3, 120))
         # an optional table: a source without it, or not known to have it,
-        # names no instance
-        has_mentions = not await self.lacking(("rel_instance_mentions",), unknown_lacks=True)
+        # leaves the instances out and names them
         mentions_read = (
             self._rows(
                 "doc_instances",
@@ -326,22 +368,30 @@ class RestrictedReads(SourceBase):
                 {"id": doc_id},
                 cache_key=["mentions", doc_id],
             )
-            if has_mentions
-            else _no_rows()
+            if "instances" not in lacking
+            else no_rows()
         )
-        linked, mentions = await asyncio.gather(
+        edges_read = (
             self._rows(
                 "doc_edges",
-                f"""SELECT e.rel_type AS rel_type,
+                f"""SELECT transform(e.rel_type, {{spellings:Array(String)}},
+                                     {{names:Array(String)}}, '') AS relation,
                            if(e.from_id = {{id:UUID}}, 'out', 'in') AS direction,
                            if(e.from_id = {{id:UUID}}, e.to_type, e.from_type) AS other_type,
                            if(e.from_id = {{id:UUID}}, e.to_id, e.from_id) AS other_id
                     FROM {self.db}.edges AS e
-                    WHERE e.from_id = {{id:UUID}} OR e.to_id = {{id:UUID}}
+                    WHERE (e.from_id = {{id:UUID}} OR e.to_id = {{id:UUID}})
+                      AND e.rel_type IN {{spellings:Array(String)}}
+                    GROUP BY relation, direction, other_type, other_id
                     LIMIT {{limit:UInt32}}""",
-                {"id": doc_id, "limit": max(1, min(int(limit) * 3, 120))},
-                cache_key=["edges", doc_id],
-            ),
+                {"id": doc_id, "spellings": spellings, "names": relations, "limit": edge_limit},
+                cache_key=["edges", doc_id, edge_limit, spellings, relations],
+            )
+            if spellings
+            else no_rows()
+        )
+        linked, mentions = await asyncio.gather(
+            edges_read,
             mentions_read,
         )
         doc = head[0]
@@ -358,7 +408,7 @@ class RestrictedReads(SourceBase):
                 continue
             links.append(
                 {
-                    "rel_type": str(e.get("rel_type") or ""),
+                    "rel_type": str(e.get("relation") or ""),
                     "direction": str(e.get("direction") or ""),
                     "kind": str(other.get("kind") or e.get("other_type") or ""),
                     "source_id": str(other.get("source_id") or ""),
@@ -379,26 +429,25 @@ class RestrictedReads(SourceBase):
                 "excerpt": str(doc.get("excerpt") or ""),
             },
             "links": links[: max(1, int(limit)) * 2],
-            "instances": [
+        }
+        if "instances" not in lacking:
+            out["instances"] = [
                 {
                     "spoken_name": str(m.get("spoken_name") or ""),
                     "instance_id": int(m.get("instance_id") or 0),
                     "mentions": int(m.get("mention_count") or 0),
                 }
                 for m in mentions
-            ],
-        }
-        if str(doc.get("rca_confidence") or ""):
+            ]
+        if rca and str(doc.get("rca_confidence") or ""):
             out["rca"] = {
-                "confidence": str(doc.get("rca_confidence") or ""),
-                "caused_by_prs": str_list(doc.get("rca_caused_by_prs")),
-                "fix_prs": str_list(doc.get("rca_fix_prs")),
-                "backport_pending": str_list(doc.get("rca_backport_pending")),
-                "affected_versions": str_list(doc.get("rca_affected_versions")),
-                "same_root_cause": str_list(doc.get("rca_same_root_cause")),
-                "duplicates_of": str_list(doc.get("rca_duplicates_of")),
-                "notes": str(doc.get("rca_notes") or "")[:600],
+                c.removeprefix("rca_"): (
+                    str(doc.get(c) or "")[:600] if c in _RCA_TEXT else str_list(doc.get(c))
+                )
+                for c in rca
             }
+        if lacking:
+            out["not_provided"] = lacking
         return out
 
     async def customer_state(
@@ -406,9 +455,11 @@ class RestrictedReads(SourceBase):
     ) -> dict[str, Any]:
         """A customer across channels: their escalations (newest, most
         severe first), their cloud instances (count, versions, tiers,
-        states) and the incidents that affected them. A part whose table the
-        audience does not reach is left out and named under `not_provided`;
-        with none reached, `AudienceRequired`. Restricted."""
+        states) and the incidents that affected them. Each is a part of the
+        answer, read only when the source holds its inputs and the audience reaches
+        its table, else left out and named under `not_provided`. With none reached,
+        `AudienceRequired`; with no part left to read, `NotProvided` naming what each
+        lacks, its refusals included. Restricted."""
         self._require_restricted("customer state")
         toks = text_tokens(org_name)
         if not toks:
@@ -429,8 +480,15 @@ class RestrictedReads(SourceBase):
         org_match = all_tokens("org_name", toks, tp)
         org_any = all_tokens("o", toks, tp)
         window = {**tp, "days": self._window(days), "limit": lim}
-        cases, instances, incidents = await asyncio.gather(
-            self._rows(
+        # an absent part is never an empty one: "no escalations" is not stated from a
+        # read the source lacks or the audience refused
+        left_out = {**refused, **await self._parts_lacking("customer_state")}
+        if len(left_out) == len(parts):
+            # every part lacking or refused, not all refused (above): the source provides
+            # nothing for the customer, never a name alone
+            raise NotProvided(list(dict.fromkeys(n for part in parts for n in left_out[part])))
+        reads = {
+            "escalations": lambda: self._rows(
                 "customer_cases",
                 f"""SELECT source_id, url, title, severity_level, primary_component, spoken_name,
                            version_affected, cloud_provider, created_at, closed_at, org_name
@@ -442,10 +500,8 @@ class RestrictedReads(SourceBase):
                     LIMIT {{limit:UInt32}}""",
                 window,
                 cache_key=["cases", toks, days, lim],
-            )
-            if scopes["escalations"]
-            else _no_rows(),
-            self._rows(
+            ),
+            "instances": lambda: self._rows(
                 "customer_instances",
                 f"""SELECT count() AS instances, countIf(state = 'running') AS running,
                            arrayDistinct(groupArray(clickhouse_version)) AS versions,
@@ -456,10 +512,8 @@ class RestrictedReads(SourceBase):
                     WHERE {scopes["instances"]} AND {org_match}""",
                 dict(tp),
                 cache_key=["instances", toks],
-            )
-            if scopes["instances"]
-            else _no_rows(),
-            self._rows(
+            ),
+            "incidents": lambda: self._rows(
                 "customer_incidents",
                 f"""SELECT incident_id, title, status, created_at, resolved_at, url
                     FROM {self.db}.slack_incidents FINAL
@@ -468,21 +522,19 @@ class RestrictedReads(SourceBase):
                     ORDER BY created_at DESC LIMIT {{limit:UInt32}}""",
                 window,
                 cache_key=["cust_inc", toks, days, lim],
-            )
-            if scopes["incidents"]
-            else _no_rows(),
-        )
-        out: dict[str, Any] = {
-            "org_name": org_name,
-            "escalations": [doc_row(r, "support_case") for r in cases],
-            "instances": _instances_view(instances[0]) if instances else {},
-            "incidents": [_incident_row(r) for r in incidents],
+            ),
         }
-        # an absent part is never an empty one: "no escalations" is not stated from a
-        # read the audience refused
-        for part in refused:
-            out.pop(part)
-        return {**out, "not_provided": refused} if refused else out
+        got = await self._read_parts(reads, left_out)
+        out: dict[str, Any] = {"org_name": org_name}
+        if "escalations" in got:
+            out["escalations"] = [doc_row(r, "support_case") for r in got["escalations"]]
+        if "instances" in got:
+            out["instances"] = _instances_view(got["instances"][0]) if got["instances"] else {}
+        if "incidents" in got:
+            out["incidents"] = [_incident_row(r) for r in got["incidents"]]
+        if left_out:
+            out["not_provided"] = left_out
+        return out
 
     async def slack_threads_matching(
         self,
@@ -541,25 +593,30 @@ class RestrictedReads(SourceBase):
     ) -> dict[str, Any]:
         """Who runs a release: cloud instances whose version starts with the
         minor, by tier / cloud / state, and the customers with the most
-        instances on it — the blast radius of a regression in it. Restricted."""
+        instances on it — the blast radius of a regression in it. The running
+        count, the tier breakdown and the top customers are parts of the answer,
+        each left out and named when the source lacks a column it counts or
+        groups by. Restricted."""
         self._require_restricted("version exposure")
         minor = str(version).strip()
         if not minor:
             return {}
         scope = await self._restricted_scope(INSTANCES)
         lim = max(1, min(int(limit), 50))
-        totals, tiers, orgs = await asyncio.gather(
-            self._rows(
+        lacking = await self._parts_lacking("version_exposure")
+        running = "" if "running" in lacking else "countIf(state = 'running') AS running, "
+        reads = {
+            "totals": lambda: self._rows(
                 "exposure_totals",
                 f"""
-                SELECT count() AS instances, countIf(state = 'running') AS running,
+                SELECT count() AS instances, {running}
                        uniqExact(org_id) AS orgs, max(snapshotted_at) AS snapshot
                 FROM {self.db}.{INSTANCES} FINAL
                 WHERE {scope} AND clickhouse_version = {{v:String}}""",
                 {"v": minor},
-                cache_key=["exp_t", minor],
+                cache_key=["exp_t", minor, bool(running)],
             ),
-            self._rows(
+            "by_tier": lambda: self._rows(
                 "exposure_tiers",
                 f"""
                 SELECT tier, cloud, state, count() AS instances
@@ -569,7 +626,7 @@ class RestrictedReads(SourceBase):
                 {"v": minor},
                 cache_key=["exp_tiers", minor],
             ),
-            self._rows(
+            "top_orgs": lambda: self._rows(
                 "exposure_orgs",
                 f"""
                 SELECT org_name, count() AS instances, arrayDistinct(groupArray(tier)) AS tiers
@@ -579,32 +636,39 @@ class RestrictedReads(SourceBase):
                 {"v": minor, "limit": lim},
                 cache_key=["exp_orgs", minor, lim],
             ),
-        )
-        t = totals[0] if totals else {}
-        return {
+        }
+        got = await self._read_parts(reads, lacking)
+        t = got["totals"][0] if got["totals"] else {}
+        out: dict[str, Any] = {
             "version": minor,
             "instances": int(t.get("instances") or 0),
-            "running": int(t.get("running") or 0),
             "orgs": int(t.get("orgs") or 0),
             "snapshot": upstream_dt(t.get("snapshot")),
-            "by_tier": [
+        }
+        if running:
+            out["running"] = int(t.get("running") or 0)
+        if "by_tier" in got:
+            out["by_tier"] = [
                 {
                     "tier": str(r.get("tier") or ""),
                     "cloud": str(r.get("cloud") or ""),
                     "state": str(r.get("state") or ""),
                     "instances": int(r.get("instances") or 0),
                 }
-                for r in tiers
-            ],
-            "top_orgs": [
+                for r in got["by_tier"]
+            ]
+        if "top_orgs" in got:
+            out["top_orgs"] = [
                 {
                     "org_name": str(r.get("org_name") or ""),
                     "instances": int(r.get("instances") or 0),
                     "tiers": sorted(x for x in str_list(r.get("tiers")) if x),
                 }
-                for r in orgs
-            ],
-        }
+                for r in got["top_orgs"]
+            ]
+        if lacking:
+            out["not_provided"] = lacking
+        return out
 
     async def version_limits(
         self, org: str, ns: str, *, version: str = "", limit: int = 20

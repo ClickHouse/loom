@@ -273,6 +273,7 @@ server/knowledge/app/source_worker_turns.py::_retire_revoked::1                 
 server/knowledge/app/source_worker_turns.py::handle_knowledge_source_worker_put::refused::2  answer  # put answers status over_budget: nothing was written and the status says so
 server/knowledge/app/sources.py::_Caller.owner::1                                      fail_closed  # an unverifiable caller owns nothing, as one that owns nothing
 server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, owner or listing state, as for a reader without the role
+server/knowledge/app/sources.py::_end_import_jobs::1                                   write  # ending a removed chat source's archive import jobs, after the removal is written; a job left open stalls after seven days and frees its parts
 server/knowledge/app/sources.py::_source_access::1                                     fail_closed  # unverifiable crawl selectors stay private, as for a non-operator
 server/knowledge/app/sources.py::_source_access::2                                     fail_closed  # unverifiable personal-source details stay private, as for another owner
 server/knowledge/app/sources.py::_title_maps::1                                        fail_closed  # a mirrored source's turn-map read: its failure leaves the titles' times empty and unmarked, since a mirror's read says nothing of itself (document-sources.md)

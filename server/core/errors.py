@@ -466,6 +466,15 @@ class DraftOutdatedError(LoomServerError):
     status_code = 409
 
 
+class IdempotentConflictError(LoomServerError):
+    """409 — the idempotency key was sent before with another body: the write it keyed is
+    already recorded. Send a new key for a new write; the first body sent again with this
+    key replays that write's answer."""
+
+    code = "IDEMPOTENT_CONFLICT"
+    status_code = 409
+
+
 class PreconditionFailedError(LoomServerError):
     """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a
     `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or
@@ -1021,9 +1030,19 @@ class OrgRegistryUnavailableError(LoomServerError):
 class SourceReplacedError(LoomServerError):
     """409 — the document source was removed and added again as another source
     during the call (an update's or a rotate's probe, a sync request, a push
-    confirmation); act on the current one."""
+    confirmation, an archive import); act on the current one."""
 
     code = "SOURCE_REPLACED"
+    status_code = 409
+
+
+class ImportInProgressError(LoomServerError):
+    """409 — the document source already has an archive import job previewing, queued,
+    running, cancelling, waiting to undo or undoing (`job_id`, `state`). A previewing,
+    queued or running job can be stopped with `cancel_job`; for the others, wait for it to
+    end. Nothing was written."""
+
+    code = "IMPORT_IN_PROGRESS"
     status_code = 409
 
 
@@ -1228,7 +1247,10 @@ class OverloadedError(LoomServerError):
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
     source rule or control, a source card, a legal hold on a mirrored source or a
-    repository's documents, and a `namespace.register_ontology` that sends a relation field.
+    repository's documents, a `namespace.register_ontology` that sends a relation field,
+    and an archive import (`knowledge.source.import_archive`); an archive import while the
+    org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
+    `retry_after_s` 60; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1348,6 +1370,9 @@ class BackendUnavailableError(LoomServerError):
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
     call.
+    A call sent with an idempotency key answers it with `reason: "idempotency_unavailable"`
+    when the store of stored answers or of in-progress claims did not answer: nothing
+    ran, so resend the same call with the same key.
     With no router, every call in an org answers it while this process has not read the
     deployment's org directory within `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, and
     org.update answers it, with a 30 s wait, for a suspension while a live replica runs a
@@ -1775,6 +1800,9 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "RUN_CHECKS_LIMIT": ("capacity", False),
     # The run holds its limit of open questions: an answer or a dismissal ends it.
     "QUESTION_LIMIT": ("capacity", False),
+    # The source's import job may run for hours, so a resend does not help; the job's end
+    # or a cancel does.
+    "IMPORT_IN_PROGRESS": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),

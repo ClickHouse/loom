@@ -13,8 +13,12 @@ import {
   mappingProblems,
   namespaceLabel,
   namespaceState,
+  notProvidedRows,
   operatorOwned,
+  samplesLine,
   sortSources,
+  templatesLine,
+  type TemplateReadiness,
   type TrackerContractReport,
   type TrackerSource,
   type TrackerSourceCheckResult,
@@ -336,5 +340,37 @@ describe("contractRows", () => {
         detail: "optional, not described: reads that need it run",
       },
     ]);
+  });
+});
+
+describe("readiness", () => {
+  const row = (over: Partial<TemplateReadiness>): TemplateReadiness => ({
+    template: "item",
+    access: "public",
+    status: "ready",
+    not_provided: [],
+    parts_not_provided: {},
+    when_not_provided: {},
+    inputs: [],
+    ...over,
+  });
+
+  it("lists each template not provided, then each part a ready one leaves out", () => {
+    const rows = [
+      row({ template: "escalation_context", status: "not_provided", not_provided: ["support_cases"] }),
+      row({ template: "incident_context", parts_not_provided: { rca: ["core_incidents.rca_confidence"] } }),
+      row({ template: "flaky", status: "unchecked", parts_not_provided: { x: ["y"] } }),
+      row({}),
+    ];
+    expect(notProvidedRows(rows)).toEqual([
+      { template: "escalation_context", part: "", missing: ["support_cases"] },
+      { template: "incident_context", part: "rca", missing: ["core_incidents.rca_confidence"] },
+    ]);
+    expect(templatesLine(18, 4)).toBe("18 ready · 4 not provided");
+  });
+
+  it("says what each table's sample held", () => {
+    expect(samplesLine({ github_issues: "zero", github_prs: "empty" })).toBe("github_issues zero, github_prs empty");
+    expect(samplesLine(undefined)).toBe("");
   });
 });

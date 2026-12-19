@@ -20,6 +20,8 @@ from server.tracker.store.source import contract_reports as reports
 from tests.unit.clickhouse_local import CLICKHOUSE, run
 from tests.unit.test_tracker_sources import _full_schema
 
+pytestmark = pytest.mark.usefixtures("seed_relations")
+
 DB = "qa_intelligence"
 
 
@@ -152,7 +154,7 @@ def test_family_json_covers_the_json_column_types() -> None:
 
 
 def test_every_alias_names_only_columns_the_contract_lacks_and_reads_families_it_knows():
-    families = {"String", "UInt", "Int", "Float", "DateTime", "UUID", "JSON"}
+    families = {"String", "UInt", "Int", "Float", "DateTime", "UUID", "JSON", "Array(String)"}
     for table, cols in rc.ALIASES.items():
         # an optional table's statements read past its minimum, and each such column
         # may default
@@ -248,6 +250,8 @@ async def test_rows_rewrites_after_the_gate_cached_the_report(monkeypatch) -> No
                 for t, cols in _live_described().items()
                 for c, ty in cols.items()
             ]
+        if "AS sampled" in sql:  # the check's feature sample
+            return []
         seen.append(sql)
         return [{"n": 1}]
 

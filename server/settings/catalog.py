@@ -3165,22 +3165,37 @@ class KnowledgeSettings(BaseModel):
     # The operator has restricted the public integration to read-content capability.
     # Its token response cannot prove this registration setting; false disables it.
     connect_notion_read_content_only: bool = False
-    # Seconds for the whole optional live-search leg, including final membership checks.
-    # At most five; provider credential deadlines may shorten it further, and under
-    # `search.query` the search's section deadline does too.
-    knowledge_live_search_timeout_s: float = Field(default=5.0, gt=0, le=5.0)
-    # Connected registrations searched per live-search request, from one to three.
-    knowledge_live_search_max_sources: int = Field(default=3, ge=1, le=3)
-    # Live hits across all registrations, and the per-provider page bound, from one to ten.
-    knowledge_live_search_max_hits: int = Field(default=10, ge=1, le=10)
-    # Bytes read from one live-search provider response, at most 256 KiB.
-    # The document-source download limit may shorten this bound further.
-    knowledge_live_search_response_max_bytes: int = Field(default=256 * 1024, ge=1, le=256 * 1024)
-    # Registered Drive items or Linear projects searched per source, from one to four.
-    knowledge_live_search_max_items: int = Field(default=4, ge=1, le=4)
-    # Native parent lookups per Notion membership check, from zero to three.
-    # Zero accepts directly registered pages and database membership without parent fetches.
-    knowledge_live_search_max_ancestors: int = Field(default=3, ge=0, le=3)
+    # Seconds for the whole optional live search, final membership checks included, when
+    # a request names no deadline (`search.query` `live_deadline_ms`). At most
+    # knowledge_live_search_timeout_max_s; provider credential deadlines may shorten it,
+    # and under `search.query` the search's section deadline does too. An admin limit:
+    # raise it only after every replica runs a build without the old bound of 5.
+    knowledge_live_search_timeout_s: Annotated[float, LIVE] = Field(default=5.0, gt=0, le=600)
+    # Seconds the live part of a search may take at most, whatever `live_deadline_ms`
+    # asks; a larger ask is served this and named in `applied`. At most 600, the shipped
+    # proxy's read timeout, which is also the wire bound of `live_deadline_ms`.
+    knowledge_live_search_timeout_max_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=600)
+    # Connected registrations one live search runs, each as its own leg in parallel; a
+    # further one reads `skipped: source_limit`. An admin limit: raise it only after every
+    # replica runs a build without the old bound of 3.
+    knowledge_live_search_max_sources: Annotated[int, LIVE] = Field(default=16, ge=1)
+    # Live hits across all registrations of one search, and the per-provider page bound.
+    # An admin limit: raise it only after every replica runs a build without the old bound
+    # of 10.
+    knowledge_live_search_max_hits: Annotated[int, LIVE] = Field(default=100, ge=1)
+    # Bytes read from one live-search provider response; the document-source download
+    # limit may shorten it. An admin limit: raise it only after every replica runs a build
+    # without the old bound of 256 KiB.
+    knowledge_live_search_response_max_bytes: Annotated[int, LIVE] = Field(
+        default=1024 * 1024, ge=1
+    )
+    # Registered Drive items or Linear projects searched per source. An admin limit: raise
+    # it only after every replica runs a build without the old bound of 4.
+    knowledge_live_search_max_items: Annotated[int, LIVE] = Field(default=4, ge=1)
+    # Native parent lookups per Notion membership check; zero accepts directly registered
+    # pages and database membership without parent fetches. An admin limit: raise it only
+    # after every replica runs a build without the old bound of 3.
+    knowledge_live_search_max_ancestors: Annotated[int, LIVE] = Field(default=3, ge=0)
     # Seconds for each bounded step of local connected-account cleanup; provider
     # revocation has its own bound (knowledge_connected_revoke_timeout_s).
     knowledge_connected_stop_timeout_s: float = Field(default=20.0, gt=0)
@@ -3325,7 +3340,7 @@ class KnowledgeSettings(BaseModel):
     # of fewer than 20 copies is not held; 1 never holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
     # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
-    # re-reads at most, oldest-checked first; 0 turns it off. At most the 20,000 a pass scans.
+    # re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most.
     knowledge_revalidate_items_per_pass: Annotated[int, LIVE] = Field(default=1000, ge=0, le=20_000)
     # Days after its last check or write before the revalidation pass re-reads a copy.
     knowledge_revalidate_age_days: Annotated[int, LIVE] = Field(default=7, ge=1, le=90)
@@ -3352,6 +3367,12 @@ class KnowledgeSettings(BaseModel):
     # value as 50,000. A repository's checked-in documents and a source assigned to a
     # worker stay at most 200,000 whatever the value.
     knowledge_source_max_documents: Annotated[int, LIVE] = Field(default=500_000, ge=1)
+    # Bytes the upload parts of one chat archive import may hold together; a dry run past it
+    # is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes.
+    knowledge_source_archive_max_bytes: Annotated[int, LIVE] = Field(default=21_474_836_480, ge=1)
+    # Archive import jobs of one org that may be previewing, queued, running, waiting to
+    # undo or undoing at once; a dry run past it answers OVERLOADED (busy) and writes nothing.
+    knowledge_source_archive_jobs_max_per_org: Annotated[int, LIVE] = Field(default=2, ge=1, le=100)
     # Seconds after which a source's next pass lists every file, not only those
     # changed since the last one: what finds a file trashed or moved out of a folder.
     knowledge_source_sync_full_interval_seconds: Annotated[int, LIVE] = Field(default=86400, ge=900)
@@ -3409,6 +3430,15 @@ class KnowledgeSettings(BaseModel):
             return {}
         items = json_map_items(raw, "document_extractor_tokens_json", strings_only=True)
         return {url.rstrip("/"): token for url, token in items}
+
+    @model_validator(mode="after")
+    def _check_live_search_timeout(self) -> KnowledgeSettings:
+        if self.knowledge_live_search_timeout_s > self.knowledge_live_search_timeout_max_s:
+            raise ValueError(
+                "LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S must not exceed "
+                "LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S"
+            )
+        return self
 
     @model_validator(mode="after")
     def _check_source_push_budgets(self) -> KnowledgeSettings:
@@ -3480,6 +3510,27 @@ class KnowledgeSettings(BaseModel):
                     "extractor URL (LOOM_DOCUMENT_EXTRACTOR_URL or LOOM_DOCUMENT_EXTRACTORS_JSON)"
                 )
         return self
+
+
+# ===== Live ===================================================================
+
+
+class LiveSettings(BaseModel):
+    """The live broker: legs read from upstreams at request time."""
+
+    # Live legs one org may run at once across the deployment. Each process takes its
+    # share (this divided by the processes), never below the lower of this and 4, so the
+    # deployment runs at most the larger of this and (the lower of this and 4) times the
+    # processes. A leg past the share waits for a slot until its deadline nears, then
+    # reads skipped: budget.
+    live_legs_in_flight_per_org: Annotated[int, LIVE] = Field(default=32, ge=1)
+    # Consecutive failures that open a live registration's breaker in a process.
+    live_breaker_failures: Annotated[int, LIVE] = Field(default=3, ge=1)
+    # Seconds an open live breaker refuses before it lets one probe through.
+    live_breaker_cooldown_s: Annotated[float, LIVE] = Field(default=60.0, ge=1)
+    # A live leg with less than this many milliseconds left is not started (cut_off:
+    # deadline).
+    live_leg_min_ms: Annotated[int, LIVE] = Field(default=200, ge=0)
 
 
 # ===== Mcp ====================================================================
@@ -7688,7 +7739,7 @@ class TrackerSettings(BaseModel):
     # The judge stage. On a `related` answer one model call reads
     # the draft against the top `tracker_dupcheck_judge_top_k` issue candidates' title +
     # body head (`tracker_dupcheck_judge_body_chars`) and may promote a same-defect one to
-    # `duplicate` (never demotes; a recorded related_to never promotes).
+    # `duplicate` (never demotes; a recorded `references` link never promotes).
     # `tracker_dupcheck_judge_model` "" = default client.
     # Benched on a labelled duplicate set.
     tracker_dupcheck_judge_enabled: bool = True
@@ -7803,6 +7854,9 @@ class TrackerSettings(BaseModel):
     tracker_snapshot_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
     # Seconds the tracker source contract check may take when a listing reports it.
     tracker_contract_check_budget_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
+    # Rows of each feature table a contract check samples to tell real data from empty or
+    # all-zero values; the first rows read, in no order, within half the check's budget.
+    tracker_feature_sample_rows: Annotated[int, LIVE] = Field(default=1000, ge=100, le=100_000)
     # Seconds a namespace's stored duplicate-check fit is cached.
     tracker_dupcheck_fit_ttl_s: Annotated[float, LIVE] = Field(default=300.0, gt=0)
     # Seconds the duplicate check's links and release reads may take together (measured
@@ -8405,6 +8459,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One read of the named copies, the list's row and one knowledge.bulk_delete of
     # at most 100 documents. Not measured.
     "knowledge.source.exclude": 5000,
+    # The fleet read, one batch read of the upload parts, two lease claims, a few keyed
+    # reads of the source, its jobs and the org's jobs, and three inserts. Not measured.
+    "knowledge.source.import_archive": 3000,
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
@@ -8978,7 +9035,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "tracker.answer": 1200,
     "tracker.binding": 50,
     "tracker.component": 300,
-    "tracker.contract": 50,
+    "tracker.contract": 3500,
     "tracker.duplicate_check": 2000,
     "tracker.flaky": 300,
     "tracker.item": 300,

@@ -17,11 +17,11 @@ import logging
 from typing import Any
 
 from server.observability import degradations
-from server.tracker.domain.contract import REL_BACKPORTS
+from server.tracker.domain.contract import REL_BACKPORT_OF, REL_CAUSED_BY, REL_FIXES
 
 logger = logging.getLogger("loom.tracker.facts")
 
-_EDGE_RELS = ("fixes", REL_BACKPORTS, "caused_by", "tested_by")
+_EDGE_RELS = (REL_FIXES, REL_BACKPORT_OF, REL_CAUSED_BY)
 _MAX_LABELS = 6
 _MAX_REFS = 5
 
@@ -74,7 +74,7 @@ def fact_of(row: dict[str, Any], edges: list[dict[str, Any]]) -> dict[str, Any]:
         if row.get("is_crash_ci"):
             fact["is_crash_ci"] = True
         # what fixes it: the reverse rows of `fixes` (PR → issue) point at us
-        put("fixed_by", _refs(edges, ref, "fixes", "in"))
+        put("fixed_by", _refs(edges, ref, REL_FIXES, "in"))
     else:
         has_test = row.get("has_test")
         if has_test is not None and int(has_test) >= 0:
@@ -89,11 +89,11 @@ def fact_of(row: dict[str, Any], edges: list[dict[str, Any]]) -> dict[str, Any]:
         if row.get("is_backport_pr"):
             fact["is_backport_pr"] = True
             put("upstream_pr", int(row.get("upstream_pr_number") or 0))
-        put("fixes", _refs(edges, ref, "fixes", "out"))
-        put("backported_by", _refs(edges, ref, REL_BACKPORTS, "in"))
-        put("backports", _refs(edges, ref, REL_BACKPORTS, "out"))
-    put("caused", _refs(edges, ref, "caused_by", "in"))
-    put("caused_by", _refs(edges, ref, "caused_by", "out"))
+        put("fixes", _refs(edges, ref, REL_FIXES, "out"))
+        put("backported_by", _refs(edges, ref, REL_BACKPORT_OF, "in"))
+        put("backports", _refs(edges, ref, REL_BACKPORT_OF, "out"))
+    put("caused", _refs(edges, ref, REL_CAUSED_BY, "in"))
+    put("caused_by", _refs(edges, ref, REL_CAUSED_BY, "out"))
     if row.get("url"):
         fact["url"] = str(row["url"])
     return fact

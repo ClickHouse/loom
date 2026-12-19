@@ -1097,20 +1097,20 @@ unsupported protocol version. A `loom_op` catalog read is `loom_op.help`.
 
 A call span covers the call's gates, its handler and the rows written after it;
 op budgets count from the outermost ASGI layer to the handler's return, less the
-request's waits on model providers. The request span adds response serialization
-and the request's tail writes, which is what a client waits for. Over HTTP the
-call span opens before the token check. Over MCP it opens when the endpoint
-dispatches a `tools/call` entry: a request the endpoint refuses before
-dispatching its entries (`mcp_endpoint` in `server/transport/mcp.py`: the
-bearer, the protocol header, the body, the batch size) records only its request
-span, with its HTTP status. So does a `tools/call` with a request id outside its
-rule, which is refused when it is dispatched and answers HTTP 200: it has no call
-span (in a batch, only its entry span), no ledger row and no counter. A batch
-entry whose answer the endpoint replaces
-with "send this request individually" keeps the outcome of the call that ran. A
-call that fails with `error` or `timeout` sets the span status to `Error`. A
-`refusal` (bad input, auth, or capacity such as `OVERLOADED`) does not, so the
-error-rate panel leaves out load shedding. Count refusals by
+request's waits on model providers and live sources. The request span adds
+response serialization and the request's tail writes, which is what a client
+waits for. Over HTTP the call span opens before the token check. Over MCP it
+opens when the endpoint dispatches a `tools/call` entry: a request the endpoint
+refuses before dispatching its entries (`mcp_endpoint` in
+`server/transport/mcp.py`: the bearer, the protocol header, the body, the batch
+size) records only its request span, with its HTTP status. So does a
+`tools/call` with a request id outside its rule, which is refused when it is
+dispatched and answers HTTP 200: it has no call span (in a batch, only its entry
+span), no ledger row and no counter. A batch entry whose answer the endpoint
+replaces with "send this request individually" keeps the outcome of the call
+that ran. A call that fails with `error` or `timeout` sets the span status to
+`Error`. A `refusal` (bad input, auth, or capacity such as `OVERLOADED`) does
+not, so the error-rate panel leaves out load shedding. Count refusals by
 `loom.call.outcome`.
 
 Provider and retrieval stages are children of the call span and keep their

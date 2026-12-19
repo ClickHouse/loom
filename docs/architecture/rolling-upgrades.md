@@ -10479,19 +10479,23 @@ in ClickHouse as before.
      keeps the upload parts of an open job in both storage modes, and N's Slack turns never
      remove or rewrite a copy an archive import wrote (`source_import_job`) on an absence
      answer; `every_copy` reads one more metadata key, with no schema change. The table,
-     the hold and the guard ship together, and nothing in N writes a job.
-     `archive_import.require_fleet`, the gate for writing one, refuses (503 `OVERLOADED`,
-     reason `rollout_incomplete`, `retry_after_s` 30) until every live replica of every
-     deployment runs migration 280 (`machines.fleet_at`; an unread fleet refuses), so no
-     job or archived copy can exist while an N-1 sweep or turn runs. A job state or
-     decision a later build writes counts as active, open and holding until it stalls, so
-     the caps and the hold fail closed. A rollback past N is supported only while no job
-     is open and no archived copy has been written: N-1's sweep holds no part, and its
-     turns guard no archived copy. An erasure an N-1 build runs skips
-     `archive_imports.delete`, and nothing repairs that afterwards; the table holds the
-     deciding principals' names, no memory content
-     ([document sources](document-sources.md#archive-import)). The mixed-version gate does
-     not check this rule.
+     the hold and the guard ship together. `knowledge.source.import_archive` is N's one
+     writer of a job, and `archive_import.require_fleet`, its first check, refuses every
+     call, an empty dry run included (503 `OVERLOADED`, reason `rollout_incomplete`,
+     `retry_after_s` 30), until every live replica of every deployment runs migration 280
+     (`machines.fleet_at`; an unread fleet refuses), so no job or archived copy can exist
+     while an N-1 sweep or turn runs. N-1 answers the op as unknown, and its
+     `knowledge.source.inspect` answers no `archive_imports`, which the SDKs read as
+     empty. A job state or decision a later build writes counts as active, open and
+     holding until it stalls, so the caps and the hold fail closed. A rollback past N is
+     supported only while no job is open and no archived copy has been written: N-1's
+     sweep holds no part, and its turns guard no archived copy. An erasure an N-1 build
+     runs skips `archive_imports.delete`, and nothing repairs that afterwards; the table
+     holds the deciding principals' names, no memory content
+     ([document sources](document-sources.md#archive-import)). The mixed-version gate
+     checks the op's side: beside a base build without migration 280, N answers an empty
+     dry run 503 `OVERLOADED` `rollout_incomplete` with `retry_after_s` 30, and once every
+     process runs it, 422 `MODE_REQUIRED` with a positive `max_bytes` and `max_parts`.
 511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
      N removes the copies of a Slack source whose token stayed revoked past
      `knowledge_source_revoked_purge_days` as privacy removals with the cause
@@ -10617,6 +10621,59 @@ in ClickHouse as before.
      without the key starts a rotation, and an unknown key in it stays) checks N's side;
      the mixed-version gate does not check this rule.
 
+517. **A keyed write applies once, and a keyed call fails closed** (migration
+     `286_memory_client_op_id.sql`: `client_op_id` on `loom.memory` and
+     `loom.memory_versions`): N takes an idempotency key on every op that is not read-only
+     and not declared `replays=False`, and refuses a keyed call with a retryable 503
+     `BACKEND_UNAVAILABLE` when the stored answers or the in-progress claims cannot be
+     read. Under the ClickHouse authority a keyed `memory.update` or
+     `memory.update_by_id` stamps its revision with `client_op_id`, the scoped key and
+     the body hash, and a resend whose stored answer is missing answers that revision;
+     under Postgres the revision's commit marks the key `committed`. While both builds
+     serve:
+     - N-1 ignores the key on an op that is not idempotent, stores no answer of it, and
+       reads a store that cannot answer as a miss, so a keyed write that an N-1 replica
+       answers once may apply again on the next send. A client that needs a write to
+       apply once waits for the rollout to end.
+     - N-1 writes no `client_op_id`. A revision it writes over a keyed one carries the
+       column (rule 2), and the lookup answers the earliest version that names the key,
+       the keyed revision itself.
+     - The hash of a head that a delete's check stores for its recovery leaves
+       `client_op_id` out, as N-1's head holds no such field, so a delete checked on one
+       build is recovered on the other.
+     - Under Postgres, N-1 reads the key of `memory.update_by_id`, which it declares
+       idempotent, and answers a `committed` key in `memory.set`'s shape, with no
+       `updated` or `new_version`. So N commits an update's key with its revision only
+       once every replica runs migration 286 (`machines.fleet_at`); until then it stores
+       the answer as `done`, which both builds replay as it was sent.
+
+     A rollback leaves the column, which N-1 carries and never reads. Within a key's 24
+     hours of a rollback, a resent `memory.update_by_id` whose answer was lost after N
+     committed its key gets the `memory.set` shape from N-1 under Postgres.
+     `tests/unit/test_memory_update_replay.py`,
+     `tests/unit/test_memory_update_by_key.py` and
+     `tests/unit/test_idempotency_transport.py` check N's side, and the mixed-version
+     gate checks that a keyed `memory.update` N wrote, revised by N-1 and resent to N
+     after its stored answer is gone, answers N's revision as a committed replay.
+
+518. **A native source's kind options** (`287_native_kind_options_gate.sql`, no
+     statement; `kind_options` on `knowledge.source.add` and `knowledge.source.update`,
+     kept in `loom.knowledge_sources.options_json`). N-1 rewrites `options_json` from the
+     options it knows, so an N-1 `update`, `rotate` or retirement of a source would drop
+     its `kind_options`. N accepts `kind_options` only once `machines.fleet_at` says every
+     live process runs the gate migration: until then a call that sends any answers 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing,
+     and a call that sends none is not gated by it. N reads a stored key it does not know
+     as it is stored and writes it back. An option a later build adds names its own
+     migration (`OptionSpec.gate`), and the call waits for the higher of the two
+     (`source_gates.gate_of`). An N-1 replica answers `kind_options` in `ignored_args`. The
+     metadata keys a native write stamps (`source_created_at`, `source_author`,
+     `source_item_type`) need no gate: N-1 reads none of them, and a document its sync
+     writes carries none until N writes it again. Rolled back to N-1, a rewrite drops the
+     options, and the sources take their kinds' defaults.
+     `tests/unit/test_knowledge_source_kind_options.py` checks the gate; the mixed-version
+     gate does not.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -10682,6 +10739,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   136); this build serves `knowledge.schema_checks.list` and
   `knowledge.schema_checks.get` beside either base, and a base build with the table
   serves the list;
+- while a base build without the archive import job table serves, this build answers
+  `knowledge.source.import_archive`, an empty dry run included, with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, and the base build answers it as 404; once
+  the base build has stopped, this build answers the empty dry run 422 `MODE_REQUIRED`
+  with a positive `max_bytes` and `max_parts`, and beside a base build with the table it
+  does so at once (rule 510);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

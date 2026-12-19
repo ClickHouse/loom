@@ -1,7 +1,8 @@
 """Archive import rows seeded as their writers write them: a job row and a decision row
-through `server.knowledge.store.archive_imports`, and a document an import wrote, the sync
-worker's copy under a source's tag carrying the job in `source_import_job`. The caller
-holds a connected `get_client()`."""
+through `server.knowledge.store.archive_imports`, a document an import wrote, the sync
+worker's copy under a source's tag carrying the job in `source_import_job`, and a chat
+source to import into. The caller of a `seed_*` holds a connected `get_client()`.
+`upload_part` sends one part of an export through `knowledge.upload`."""
 
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
+
+import httpx
 
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 
@@ -126,3 +129,39 @@ async def seed_imported_document(
     row = imported_document(org, ns, tag, uri, job_id, **over)
     await get_client().insert("loom.documents", [row])
     return row
+
+
+async def seed_chat_source(org: str, ns: str, name: str) -> str:
+    """Register a chat source as `knowledge.source.add` stores one; its source id."""
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as sources_store
+
+    src = KnowledgeSource(
+        org=org,
+        namespace=ns,
+        name=name,
+        kind="slack",
+        source_id=str(uuid4()),
+        config={"team_id": "T0123ABCD", "backfill_days": 30},
+        items=[{"type": "channel", "id": "C0123ABCD", "read_from": "2026-12-01T00:00:00Z"}],
+    )
+    await sources_store.insert_source(src)
+    return src.source_id
+
+
+def upload_part(base: str, token: str, org: str, ns: str, data: bytes) -> str:
+    """Upload `data` as one part of an export with `token`; its upload id."""
+    r = httpx.post(
+        f"{base}/v1/knowledge.upload",
+        params={
+            "org": org,
+            "namespace": ns,
+            "filename": "export.zip",
+            "sha256": hashlib.sha256(data).hexdigest(),
+        },
+        content=data,
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30.0,
+    )
+    assert r.status_code == 201, r.text[:300]
+    return str(r.json()["upload_id"])

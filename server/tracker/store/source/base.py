@@ -14,16 +14,24 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.tracker.domain import sources as _sources
-from server.tracker.domain.contract import ContractFailed
+from server.tracker.domain.catalogue import TEMPLATES, parts_lacking
+from server.tracker.domain.contract import ContractFailed, ContractReport, lacking_in
 from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
-from server.tracker.domain.scope import CONTAINER_TABLES, ScopeClause, bugs_scope, scope_sql
+from server.tracker.domain.relation_names import RelationNames
+from server.tracker.domain.scope import (
+    CONTAINER_TABLES,
+    ScopeClause,
+    bugs_scope,
+    scope_sql,
+    settings_held,
+)
 from server.tracker.store.source import contract_reports
 from server.tracker.store.source.sql import KIND_TABLES
 
@@ -46,6 +54,11 @@ def reset_cache_for_tests() -> None:
     _cache.clear()
 
 
+async def no_rows() -> list[dict[str, Any]]:
+    """The rows of a read left out, awaited beside the reads that run."""
+    return []
+
+
 class SourceGate(Protocol):
     """What a read needs from outside the store. `query_rows` raises
     `TrackerUnavailable` when the client cannot serve (breaker open,
@@ -59,6 +72,8 @@ class SourceGate(Protocol):
     async def ensure_contract(self, cfg: Any) -> None: ...
 
     async def is_restricted(self, org: str, namespace: str) -> bool: ...
+
+    async def relations(self, org: str, namespace: str) -> RelationNames: ...
 
     async def query_rows(
         self,
@@ -98,6 +113,10 @@ class SourceBase:
         self.cfg = tracker_namespace(org, namespace)
         # the source's database; an unknown namespace never reads
         self.db = self.cfg.database if self.cfg is not None else ""
+        # the namespace's relation registry, read once per request (`_relation_names`);
+        # the lock makes readers gathered on one source share that read
+        self._names: RelationNames | None = None
+        self._names_lock = asyncio.Lock()
 
     # -- guards ----------------------------------------------------------------
 
@@ -105,29 +124,49 @@ class SourceBase:
     def known(self) -> bool:
         return self.cfg is not None
 
-    async def lacking(self, needs: Iterable[str], *, unknown_lacks: bool = False) -> list[str]:
-        """Which of `needs` (`table` or `table.column`) the source does not hold:
-        a table it does not provide, or a column it lacks or reads as a default.
-        Admission runs first, as before a read, so an unchecked source is
-        checked before the verdict; with no report cached nothing is lacking. A
-        table the check was refused is lacking; one it left unknown is not, so
-        the read runs, unless `unknown_lacks` — for a part of a larger read,
-        which an absent table would fail as a whole. Raises `TrackerUnavailable`
-        as a read would."""
+    async def lacking(
+        self,
+        needs: Iterable[str],
+        *,
+        any_of: Sequence[Sequence[str]] = (),
+        unknown_lacks: bool = False,
+    ) -> list[str]:
+        """Which of `needs` (`table`, `table.column` or a setting input), and of the
+        groups `any_of` of which one will do, the source does not hold: a table it does
+        not provide, a column it lacks or reads as a default, a restricted repository
+        Loom's setting does not name (`contract.lacking_in`). Admission runs first, as
+        before a read, so an unchecked source is checked before the verdict; with no
+        report cached only a setting input can be lacking. A table the check was refused
+        is lacking; one it left unknown is not, so the read runs, unless `unknown_lacks`
+        — for a part of a larger read, which an absent table would fail as a whole.
+        Raises `TrackerUnavailable` as a read would."""
+        report, held = await self._inputs()
+        return lacking_in(
+            report, needs, any_of=any_of, unknown_lacks=unknown_lacks, settings_set=held
+        )
+
+    async def _parts_lacking(self, template: str) -> dict[str, list[str]]:
+        """Each part of `template`'s answer whose inputs the source lacks, with those
+        inputs (`catalogue.parts_lacking`)."""
+        report, held = await self._inputs()
+        return parts_lacking(TEMPLATES[template], report, settings_set=held)
+
+    @staticmethod
+    async def _read_parts(
+        reads: Mapping[str, Callable[[], Awaitable[list[dict[str, Any]]]]],
+        lacking: Mapping[str, list[str]],
+    ) -> dict[str, list[dict[str, Any]]]:
+        """The rows of each part of `reads` not in `lacking`, read side by side; a
+        lacking part is not read and has no key."""
+        held = [part for part in reads if part not in lacking]
+        return dict(zip(held, await asyncio.gather(*(reads[p]() for p in held)), strict=True))
+
+    async def _inputs(self) -> tuple[ContractReport | None, frozenset[str]]:
+        """What decides whether an input is held, after admission: the source's cached
+        contract report, and the setting inputs Loom's own configuration holds."""
         await self._admit()
         assert self.cfg is not None
-        rep = contract_reports.cached(self.cfg.credential)
-        if rep is None:
-            return []
-        out: list[str] = []
-        for need in needs:
-            table, _, column = need.partition(".")
-            if table in rep.undescribed:
-                if unknown_lacks:
-                    out.append(need)
-            elif not rep.provides(table) or (column and not rep.has_column(table, column)):
-                out.append(need)
-        return out
+        return contract_reports.cached(self.cfg.credential), settings_held()
 
     async def _admit(self) -> None:
         """Every read passes here first: kill switch, configuration, and the
@@ -204,6 +243,41 @@ class SourceBase:
         except Exception as e:
             log.warning("tracker: the contract check failed: %s: %s", type(e).__name__, e)
             raise TrackerUnavailable(f"contract check: {caller_text(e)}") from e
+
+    async def _relation_names(self) -> RelationNames:
+        """The namespace's relation names, read once per instance (a request), after
+        admission, so a namespace that may not read never reads its registry. Readers
+        gathered on one instance wait for the first read. Fails closed: an unread
+        registry makes the read unavailable, never unfiltered."""
+        async with self._names_lock:
+            if self._names is None:
+                await self._admit()
+                self._names = await self._read_relation_names()
+            return self._names
+
+    async def _read_relation_names(self) -> RelationNames:
+        try:
+            return await _the_gate().relations(self.org, self.namespace)
+        except TrackerUnavailable:
+            raise
+        except Exception as e:
+            # an unread registry refuses the read: an unfiltered one would widen it
+            log.warning("tracker: the relation registry read failed: %s: %s", type(e).__name__, e)
+            raise TrackerUnavailable(f"relation registry unavailable: {caller_text(e)}") from e
+
+    async def _spellings(self, *names: str) -> list[str]:
+        """The stored spellings of the relation `names`, sorted; [] when the registry
+        maps none, and the reader then skips its statement."""
+        return (await self._relation_names()).spellings(*names)
+
+    async def _relation_arrays(self, *names: str) -> tuple[list[str], list[str]]:
+        """The stored spellings of the relation `names`, every relation's when none is
+        named, sorted, and the relation name of each in the same order: an edge read's
+        filter and its `transform` arrays. Both are empty when the registry spells none,
+        and the reader then skips its statement."""
+        registry = await self._relation_names()
+        spellings = registry.spellings(*names) if names else registry.every()
+        return spellings, registry.names(spellings)
 
     def _cfg(self) -> TrackerNamespace:
         """The namespace's configuration, once it may read at all. An unconfigured

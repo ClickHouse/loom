@@ -45338,6 +45338,7 @@
                 "name",
                 "kind",
                 "link",
+                "item",
                 "item_json",
                 "include",
                 "meeting_id",
@@ -45351,7 +45352,8 @@
                 "dry_run",
                 "no_mining",
                 "backfill_days",
-                "members_notified"
+                "members_notified",
+                "kind_option"
                ]
               }
              ],
@@ -45501,6 +45503,21 @@
                "required": false,
                "help": "A link to read; repeatable",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--item"
+               ],
+               "dest": "item",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "An item to read as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+               "metavar": "TYPE[:VALUE]"
               },
               {
                "option_strings": [
@@ -45706,7 +45723,7 @@
                ],
                "dest": "members_notified",
                "action": "_StoreTrueAction",
-               "default": false,
+               "default": null,
                "const": true,
                "choices": null,
                "nargs": 0,
@@ -45714,6 +45731,21 @@
                "required": false,
                "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--kind-option"
+               ],
+               "dest": "kind_option",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A shared native source's option, such as author_tags=true: TEXT typed as the option is, JSON after :=; repeatable",
+               "metavar": "KEY=TEXT|KEY:=JSON"
               }
              ]
             },
@@ -45746,9 +45778,11 @@
                 "profile",
                 "name",
                 "link",
+                "item",
                 "item_json",
                 "include",
                 "remove_link",
+                "remove_item",
                 "remove_item_json",
                 "read_again",
                 "mining",
@@ -45763,7 +45797,8 @@
                 "clear_tags",
                 "item_description",
                 "item_tag",
-                "authority"
+                "authority",
+                "kind_option"
                ]
               }
              ],
@@ -45908,6 +45943,21 @@
               },
               {
                "option_strings": [
+                "--item"
+               ],
+               "dest": "item",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "An item to read as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+               "metavar": "TYPE[:VALUE]"
+              },
+              {
+               "option_strings": [
                 "--item-json"
                ],
                "dest": "item_json",
@@ -45950,6 +46000,21 @@
                "required": false,
                "help": "A link to remove; repeatable",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--remove-item"
+               ],
+               "dest": "remove_item",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "An item to remove as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+               "metavar": "TYPE[:VALUE]"
               },
               {
                "option_strings": [
@@ -46047,7 +46112,7 @@
                ],
                "dest": "members_notified",
                "action": "_StoreTrueAction",
-               "default": false,
+               "default": null,
                "const": true,
                "choices": null,
                "nargs": 0,
@@ -46180,6 +46245,21 @@
                "required": false,
                "help": "How far readers may rely on the source",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--kind-option"
+               ],
+               "dest": "kind_option",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A shared native source's option, such as author_tags=true: TEXT typed as the option is, JSON after :=; repeatable",
+               "metavar": "KEY=TEXT|KEY:=JSON"
               }
              ]
             },
@@ -69919,7 +69999,7 @@
     },
     {
      "dest": "tracker-contract-check",
-     "help": "Read-only: does each tracker source's schema meet the record contract (docs/features/tracker/record-contract.md)? Names missing tables / columns, optional tables present, feature columns. Exit 0 when every checked source meets it and every restricted namespace declares an audience.",
+     "help": "Read-only: does each tracker source's schema meet the record contract (docs/features/tracker/record-contract.md)? Names missing tables / columns, optional tables present, feature columns, templates not provided. Exit 0 when every checked source meets it and every restricted namespace declares an audience.",
      "metavar": "tracker-contract-check"
     },
     {

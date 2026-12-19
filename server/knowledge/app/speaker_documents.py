@@ -40,7 +40,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.sources import credential_of
-from server.knowledge.domain import access_list, convert, speaker_text
+from server.knowledge.domain import access_list, convert, kinds, speaker_text
 from server.knowledge.domain.discussion import TurnMap, discussion_kind
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_names_of
 from server.knowledge.domain.removals import Removal, privacy_removal
@@ -583,8 +583,9 @@ async def rewrite_document(
     actor: str,
 ) -> Rewritten:
     """A new revision of `d` without the person's turns and participants (and with a
-    neutral title when `retitle_at`), stored by `store_rewrite`. Nothing is stored when
-    the new text, title or topic still holds a removed turn's 8-word run."""
+    neutral title when `retitle_at`), stored by `store_rewrite`. A removed author takes
+    `source_author` and their `author:` tag with them (`kinds.author_kept`). Nothing is
+    stored when the new text, title or topic still holds a removed turn's 8-word run."""
     r = speaker_text.remove_turns(
         d.text,
         d.turn_map,
@@ -600,6 +601,7 @@ async def rewrite_document(
             "speaker rewrite refused: %d removed windows survive (erasure %s)", leaks, erasure_id
         )
         return Rewritten(False, False, d.row.revision, 0, 0, False, leaked=True)
+    metadata, tags = kinds.author_kept(json_object(d.row.metadata), d.row.tags, r.turn_map)
     return await store_rewrite(
         org,
         ns,
@@ -609,6 +611,8 @@ async def rewrite_document(
         run_id=erasure_id,
         actor=actor,
         review_route="internal:erasure",
+        metadata=metadata,
+        tags=tags,
     )
 
 
@@ -624,13 +628,14 @@ async def store_rewrite(
     review_route: str,
     metadata: Mapping[str, Any] | None = None,
     description: str | None = None,
+    tags: Sequence[str] | None = None,
 ) -> Rewritten:
     """`r` stored as a new revision of `d` through the document funnel as the writer it
     had: unguarded, so a participant-only plan stores its reduced map, and checked
     against the version loaded (`read_version`), so a write since is never overwritten:
     that, or an answer that stored nothing, is a `conflict`, audited as nothing. A stored
-    one is audited (`audit_rewritten`). `metadata` and `description` replace the head's
-    (default: its metadata, and a description of the new text)."""
+    one is audited (`audit_rewritten`). `metadata`, `description` and `tags` replace the
+    head's (default: its metadata, a description of the new text, and its tags)."""
     row = d.row
     body = KnowledgeUpsertInput(
         org=org,
@@ -639,7 +644,7 @@ async def store_rewrite(
         content=r.text,
         title=r.title,
         description=convert.description_of(r.text) if description is None else description,
-        tags=list(row.tags),
+        tags=list(row.tags if tags is None else tags),
         metadata=dict(metadata) if metadata is not None else json_object(row.metadata),
         agent=row.agent,
         session_id=row.session_id,

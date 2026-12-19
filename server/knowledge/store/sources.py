@@ -288,6 +288,13 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
+def _kind_options(native: dict[str, Any]) -> dict[str, Any]:
+    """A native row's kind options as stored, a key this build does not know kept, so a
+    later build's options survive this build's rewrite."""
+    stored = native.get("kind_options")
+    return dict(stored) if isinstance(stored, dict) else {}
+
+
 def _source(row: dict[str, Any]) -> KnowledgeSource:
     created = row.get("created_at")
     updated = row.get("updated_at")
@@ -336,6 +343,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         # Off only where a native row's options say so: a row without the key mines.
         mine_decisions=native.get("mine_decisions") is not False,
         repo=str(native.get("repo") or ""),
+        kind_options=_kind_options(native),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -775,6 +783,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         stored = {
             **({"mine_decisions": False} if not src.mine_decisions else {}),
             **({"repo": src.repo} if src.repo else {}),
+            **({"kind_options": src.kind_options} if src.kind_options else {}),
         }
     return {
         "kind": src.kind if id_list_config(src) is not None else "",

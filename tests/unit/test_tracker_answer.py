@@ -34,6 +34,8 @@ from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.source import contract_reports as reports
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
+pytestmark = pytest.mark.usefixtures("seed_relations")
+
 ORG, PUB, PRIV = "clickhouse", "tracker-clickhouse", "tracker-example-private"
 REPO, PREPO = "ClickHouse/ClickHouse", "ClickHouse/example-private"
 KC = ("MergeTree", "Keeper", "S3Queue")
@@ -359,7 +361,9 @@ async def test_release_blockers_changelog_and_person_shapes(monkeypatch) -> None
             "fix_releases": ["26.3"],
         }
     ]
-    assert len(calls) == 4 and "rel_type = 'fixes' AND to_id IN {ids:Array(UUID)}" in calls[2]
+    assert len(calls) == 4
+    assert "DISTINCT to_id, from_id" in calls[2]
+    assert "rel_type IN {fixes:Array(String)} AND to_id IN {ids:Array(UUID)}" in calls[2]
     monkeypatch.setattr(qi, "query_rows", up)
     await s.changelog_entries(ORG, PUB, version="26.3", term="Keeper")
     sql, params, _ = up.calls[-1]
@@ -544,6 +548,8 @@ def _checked_source(monkeypatch, described: dict[str, dict[str, str]]) -> list[s
                 for t, cols in described.items()
                 for c, ty in cols.items()
             ]
+        if "AS sampled" in sql:  # the check's feature sample
+            return []
         seen.append(" ".join(sql.split()))
         for table in re.findall(r"qa_intelligence\.(\w+)", sql):
             if table not in described:

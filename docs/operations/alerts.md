@@ -919,6 +919,57 @@ First step: the `ok` request rows of the alert's window in `loom.agent_events`, 
 `gates.authorize` and must record its admission (`request_work`'s `admitted`) as the op gate
 does.
 
+## LoomLiveLegFailing
+
+More than a quarter of one engine kind's live legs over 15 minutes, with at least 20 legs,
+end `unavailable: upstream_error`: the upstream the registrations of that kind read
+answers with errors, or cannot be reached. The live metrics count only legs run outside
+private work; a connected source's search runs under it and leaves only audit rows that
+name the source, with no outcome
+([live broker](../architecture/live-broker.md#private-work)).
+
+First step: list the failing legs with `audit.list` for `event_type` `live.leg`; each row
+names the registration (`source_id`, `source_name`), its state and reason, and the request.
+The `live.breaker` rows of the same registrations show which breakers opened. A
+registration whose credential was revoked, or whose upstream moved, fails every leg until
+its owner fixes it; an upstream that is down recovers on its own, and the breakers keep
+each process to one probe per cooldown (`live_breaker_cooldown_s`) meanwhile.
+
+## LoomLiveCeilingHits
+
+More than a fifth of all live legs run outside private work over an hour end `cut_off`
+for one reason, with at least 20 of them. The alert's `reason` names the bound:
+
+- `deadline`: the legs ran out of time before their upstream answered: a slow upstream,
+  or a deadline set too short for it. A leg's deadline is the earlier of its
+  registration's `max_execution_s` and the request's live time: `search.query`'s
+  `live_deadline_ms`, else `knowledge_live_search_timeout_s`, and never more than
+  `knowledge_live_search_timeout_max_s`.
+- `bytes`, `rows`, `hits` or `series`: the engine stopped the leg at its own bound on one
+  leg's answer and served what it read up to there. No setting moves that bound: narrower
+  calls stay under it.
+
+A search's hit budget (the smaller of the request's `top_k` and
+`knowledge_live_search_max_hits`) is shared out once the legs have ended, so the hits it
+leaves out raise no `cut_off` here.
+
+First step: compare the `elapsed_ms` of the `live.leg` audit rows with the deadline in
+force. Raise a limit only after every replica runs a build that accepts the new value.
+
+## LoomLiveBreakerOpen
+
+Live breakers of one engine kind opened at least 3 times in 15 minutes, counted outside
+private work only, as the leg metrics are. Each process keeps its own breaker per
+registration: it opens after `live_breaker_failures` failures in a row, refuses that
+registration's legs (`unavailable: breaker_open`) for `live_breaker_cooldown_s`, then
+lets one probe through. A registration that stays down opens again after each cooldown,
+in each process.
+
+First step: list the `live.breaker` audit rows (`audit.list` with `event_type`
+`live.breaker`); each names the registration and its `from` and `to` states. Then read
+that registration's `live.leg` rows, as for
+[LoomLiveLegFailing](#loomlivelegfailing).
+
 ## Related
 
 - [Billing](billing.md)

@@ -7,7 +7,9 @@ What is retried and why:
 - HTTP statuses in `statuses` — 408 and 5xx by default — for an op the
   registry marks idempotent (its `Idempotency-Key` is deduplicated). Any
   other op is retried only on a 408 or a refusal made before dispatch
-  (503 AUTH_UNAVAILABLE): a 5xx after the handler started may have written;
+  (503 AUTH_UNAVAILABLE, or 503 BACKEND_UNAVAILABLE with reason
+  `idempotency_unavailable`, resent with the same key): a 5xx after the
+  handler started may have written;
 - a read timeout only when the op is idempotent by the registry and not
   read-only (`retry_timeouts="idempotent"`): the request carried an
   `Idempotency-Key` the server dedups on. Any other op that timed out may

@@ -765,10 +765,12 @@ whose body has neither, or one the SDK raised itself:
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
-  unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
-  the server, which also keeps a refusal it makes before dispatch retryable
-  (`CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS`, an `OVERLOADED` from the auth gate): a body
-  without the fields does not say where it came from;
+  unless its code proves the handler never ran (`AUTH_UNAVAILABLE`, or `BACKEND_UNAVAILABLE`
+  with `reason: "idempotency_unavailable"`, the refusal of a keyed call whose idempotency
+  store did not answer). This is stricter than the server, which also keeps a refusal it
+  makes before dispatch retryable (`CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS`, an
+  `OVERLOADED` from the auth gate): a body without the fields does not say where it came
+  from;
 - any other code is classed by its HTTP status alone, so one the server lists with its own
   class (the [error codes](./errors.md#error-codes) say which) can read differently there.
 
@@ -831,14 +833,15 @@ The retry policy is one frozen dataclass, `RetryPolicy`, set on the Agent and
 overridable per call with a `RetryPolicy` or a dict of its fields; every field
 is validated and named when wrong. Defaults: 3 attempts; 0.1 s backoff doubling
 to 5 s with jitter; 408 and 5xx retried for registry-idempotent ops (any other
-op only on a 408 or a 503 `AUTH_UNAVAILABLE`, which the server answers before
-running it), except an answer the server classes `configuration`, which only an
-operator's fix ends; connection errors retried; a call that may have run (timed
-out, cut off or broken off) retried only for idempotent ops that are not
-read-only (`retry_timeouts="idempotent"`), since the server deduplicates their
-`Idempotency-Key` (a timed-out `memory.ask` is not run twice); a `Retry-After`
-on a retried status honoured up to 60 s. A 429 is paced, not retried. An op of
-kind `idempotent, no replay` in the
+op only on a 408, a 503 `AUTH_UNAVAILABLE` or a 503 `BACKEND_UNAVAILABLE` with
+reason `idempotency_unavailable`, which the server answers before running it; the
+resend carries the same `Idempotency-Key`), except an answer the server classes
+`configuration`, which only an operator's fix ends; connection errors retried; a
+call that may have run (timed out, cut off or broken off) retried only for
+idempotent ops that are not read-only (`retry_timeouts="idempotent"`), since the
+server deduplicates their `Idempotency-Key` (a timed-out `memory.ask` is not run
+twice); a `Retry-After` on a retried status honoured up to 60 s. A 429 is paced,
+not retried. An op of kind `idempotent, no replay` in the
 [operations reference](./operations.md#reading-the-table) is resent by the same
 rules and runs again, since the server stores no answer of it.
 

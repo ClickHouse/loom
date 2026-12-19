@@ -19,7 +19,7 @@ from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.source import contract_reports as reports
 from tests.unit.test_tracker_source import ORG, PUB, REPO, _cfg, _Upstream  # noqa: F401
 
-pytestmark = pytest.mark.usefixtures("mirror_here")
+pytestmark = pytest.mark.usefixtures("mirror_here", "seed_relations")
 
 
 def _pr(n: int, **kw: Any) -> dict[str, Any]:
@@ -212,7 +212,9 @@ async def test_one_statement_reads_every_shown_issues_fixes_and_maps_them_back(m
         117999
     ]
     sql, params, _ = up.calls[-1]
-    assert "rel_type = 'fixes'" in sql and params["ids"] == [iid]
+    assert "rel_type IN {fixes:Array(String)}" in sql and params["ids"] == [iid]
+    # one row per (issue, PR) edge, so the limit counts each change once
+    assert "SELECT DISTINCT from_id, to_id" in sql and params["fixes"] == ["fixes"]
     assert (
         "closed_at AS merged_at" in sql
     )  # merged_at is an optional column of the tracker contract
