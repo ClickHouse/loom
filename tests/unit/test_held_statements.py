@@ -6,7 +6,9 @@ FilterOverflow, a user's address set reaches the documents and drafts that name 
 through columns other than `user_id`, a user's held originals are those of every writer's
 held documents, in every stored version, and the census gives them to the Postgres count,
 a user's erasable originals are their own that no held version names, their Postgres
-upload records among them, and past one filter they run as pages of their own."""
+upload records among them, the held heads not yet published are read before the stored
+versions, and past one filter the originals run as pages of their own, before the pages
+of documents."""
 
 from __future__ import annotations
 
@@ -340,7 +342,7 @@ def test_a_users_unpublished_held_heads_are_read_with_every_other_writers(
 
 
 @pytest.mark.legal_holds
-def test_held_addresses_names_every_held_heads_originals_for_a_user_and_none_for_a_namespace(
+def test_held_addresses_names_every_held_documents_originals_for_a_user_and_none_for_a_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """For a user scope `held_addresses` answers the originals and artifacts the held
@@ -402,7 +404,7 @@ def test_a_users_census_hands_the_held_originals_to_the_postgres_count(
 ) -> None:
     """Under the Postgres authority a user scope's census, the one that decides and the
     one kept as evidence, gives the Postgres count what `held_addresses` answered: the
-    held namespaces, the held documents and the originals the held heads name."""
+    held namespaces, the held documents and the originals the held documents name."""
     from server.core import authority_copy, pg
     from server.erasure.store import census
 
@@ -494,6 +496,42 @@ def test_a_users_erasable_originals_are_their_own_that_no_held_version_names(
     assert sql.endswith(f") WHERE sha != '' AND (namespace, sha) NOT IN ({kept})")
     assert params["uid"] == "ana" and params["held_ns"] == [NS]
     assert held.erasable_blobs == own
+
+
+@pytest.mark.legal_holds
+@pytest.mark.parametrize(
+    ("scope_type", "scope", "user"),
+    [("user_id", "ana", {"user_id": "ana", "spellings": ["ana"]}), ("namespace", NS, {})],
+    ids=["user", "namespace"],
+)
+def test_a_held_scope_reads_the_unpublished_held_heads_before_the_stored_versions(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope: str, user: dict[str, Any]
+) -> None:
+    """`held_scope` reads the held heads a delivery still owes before its first read of the
+    stored versions: a head committed before the step is then unpublished at that read or
+    stored at the later ones, so its document and its original are held either way. Read
+    after them, a head published in between would be in neither list."""
+    from server.core import pg
+
+    order: list[str] = []
+
+    def stored(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        order.append("stored")
+        return []
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        order.append("unpublished")
+        return steps_held.Unpublished([], [])
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    asyncio.run(
+        steps_held.held_scope(
+            ORG, scope_type, scope, holders=([NS], {}), ch=_Recording(stored), **user
+        )  # type: ignore[arg-type]
+    )
+    # The held documents, their chunk versions, the kept originals and the erasable ones.
+    assert order == ["unpublished", *["stored"] * 4]
 
 
 @pytest.mark.legal_holds
@@ -625,10 +663,11 @@ def test_under_postgres_a_users_erasable_originals_include_their_postgres_record
 def test_a_users_originals_past_one_filter_run_as_pages_of_their_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Past one filter a user's erasable originals of the held namespaces run after the
-    address pages, as include filters with no document that each bind as many lists as a
-    filter holds, whether the scope has no address left or a last page of them. Under
-    such a page a document statement matches nothing. A namespace's scope has none."""
+    """Past one filter a user's erasable originals of the held namespaces run before the
+    address pages, while the rows that name them are stored, as include filters with no
+    document that each bind as many lists as a filter holds, whether the scope has no
+    address left or a page of them. Under such a page a document statement matches
+    nothing. A namespace's scope has none."""
     from server.erasure.domain.held_scope import HELD_PARAMS, HeldScope
 
     monkeypatch.setattr(steps_held, "chunks", lambda values: [[v] for v in values])
@@ -654,9 +693,9 @@ def test_a_users_originals_past_one_filter_run_as_pages_of_their_own(
     assert tuple(b for f in of_user for part in f.blobs for b in part) == originals
     assert of_user[0].predicate("doc") == (" AND 0", {})
 
-    after_addresses = asyncio.run(pages(one_address, "user_id", "ana", **user))
-    assert [f.docs for f in after_addresses] == [(address,), (), ()]
-    assert after_addresses[1:] == of_user
+    before_addresses = asyncio.run(pages(one_address, "user_id", "ana", **user))
+    assert [f.docs for f in before_addresses] == [(), (), (address,)]
+    assert before_addresses[:2] == of_user
 
     assert asyncio.run(pages(lambda sql, params: [], "namespace", NS)) == []
     assert [f.docs for f in asyncio.run(pages(one_address, "namespace", NS))] == [(address,)]

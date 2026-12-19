@@ -1387,7 +1387,8 @@ async def delete_pg_curation_by_namespace(org: str, namespace: str | Sequence[st
 # upload records, and deletes the objects, the ClickHouse rows and, in a user's scope, the
 # catalog rows of each batch it erases; the Postgres-only step `pg_document_catalog.delete`,
 # right after it, deletes the namespace's rows or the user's upload records, and is what a
-# Postgres restore's replay runs.
+# Postgres restore's replay runs. Beside a legal hold the user's step first erases, the
+# same way, the own originals its own read finds.
 _CATALOG = "loom.document_catalog"
 _UPLOADERS = "loom.document_uploaders"
 _IN_PAIRS = "(namespace, sha256) IN (SELECT * FROM unnest($2::text[], $3::text[]))"
@@ -1482,9 +1483,10 @@ async def catalog_named(
 def _pg_blob_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
     """The Postgres form of the legal-hold filter on an original's rows
     (`DocFilter.predicate`'s `blob` kind), its arguments numbered from `first`: under
-    `exclude` the held namespaces' originals but those only erasable documents name are
-    left out, under `outside` the held namespaces, and under `include` only the filter's
-    originals are taken."""
+    `exclude` the held namespaces' originals but the erasable originals are left out,
+    under `outside` the held namespaces, and under `include` only the filter's originals
+    are taken: its documents', or a page of a user's erasable originals with no
+    document."""
     if f is None:
         return "", []
     if f.mode == "outside":
@@ -1518,11 +1520,12 @@ def _not_held_originals(first: int) -> str:
 
 def _pg_upload_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
     """The legal-hold filter on a user's upload records, its arguments numbered from
-    `first`: under `exclude` and `outside` every record goes but those of an original a
-    held document names, in a held namespace too, and under `include` only the filter's
-    originals' are taken. The held documents' rows stay through the erasure, so the
-    condition reads the same before and after `documents.tombstone`."""
-    if f is None or f.mode == "include":
+    `first`: under `exclude` every record goes but those of an original a held document
+    names, in a held namespace too. Under `outside` the records of the held namespaces
+    stay, and under `include` only the filter's originals' are taken (`_pg_blob_filter`):
+    past one filter a record of a held namespace goes under the page of originals that
+    erases its original, which finds the original by the record."""
+    if f is None or f.mode != "exclude":
         return _pg_blob_filter(f, first)
     return _not_held_originals(first), _storable_pairs(f.held_blobs)
 
@@ -1617,11 +1620,12 @@ async def delete_pg_document_catalog_by_namespace(org: str, namespace: str | Seq
 async def delete_pg_document_catalog_by_user(
     org: str, user_id: str, originals: Sequence[tuple[str, str]]
 ) -> int:
-    """After `documents.tombstone` erased the user's own `originals` (namespace, sha):
-    their catalog rows again (`delete_user_catalog_rows`), which the tombstone deleted
-    unless a Postgres restore brought them back, its replay running this step alone; then
-    every upload record of the user's but those of an original a held document names
-    (`_pg_upload_filter`)."""
+    """After the user's own `originals` (namespace, sha) were erased: their catalog rows
+    again (`delete_user_catalog_rows`), which the erasure of the originals deleted unless
+    a Postgres restore brought them back; then the user's upload records the legal-hold
+    filter of the step takes (`_pg_upload_filter`): beside a hold, every one but those of
+    an original a held document names, or past one filter those outside the held
+    namespaces and then those of each page of originals."""
     if pg.unstorable((org, user_id)):
         return 0
     n, page = 0, settings.pg_erasure_page_rows
@@ -3505,9 +3509,9 @@ _SHARED_WRITTEN_AFTER = {
 
 # The Postgres tables an erasure keeps a held document's rows in.
 _PG_HELD_TABLES = frozenset({*_PG_DOCUMENT_TABLES, "loom.knowledge_datasets"})
-# The tables of originals, which a held namespace keeps but for those only erasable
-# documents name (`_pg_blob_filter`): their rows in a held namespace are not counted, and
-# its erasable originals are left to the step. A user's upload records are counted there
+# The tables of originals, which a held namespace keeps but for the erasable originals
+# (`_pg_blob_filter`): their rows in a held namespace are not counted, and its erasable
+# originals are left to the step. A user's upload records are counted there
 # too, but those of an original a held document names (`_held_namespace_originals`).
 _PG_HELD_BLOB_TABLES = frozenset({_CATALOG, _UPLOADERS})
 

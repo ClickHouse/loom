@@ -523,6 +523,10 @@ async def held_scope(
         return HeldScope(namespaces=())
     user = _user(scope_type)
     params = _params(org, scope_type, held_ns, spellings, owners)
+    # Before the reads of the stored versions: a held head committed before the step is
+    # either not published at this read or stored at those below. Read after them, a head
+    # published in between would be in neither list, and its original would be erasable.
+    unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
     mine = _in_user_scope(user)
     docs = await _read(
         "SELECT namespace, source_uri, cityHash64(namespace, source_uri) AS k, "
@@ -546,16 +550,15 @@ async def held_scope(
         {**params, "uid": user_id},
         ch=ch,
     )
-    own = {(str(r["namespace"]), str(r["sha"])) for r in erasable}
+    candidates = {(str(r["namespace"]), str(r["sha"])) for r in erasable}
     if user:
-        own.update(await _own_postgres_originals(org, user_id, held_ns))
+        candidates.update(await _own_postgres_originals(org, user_id, held_ns))
     found = [
         (str(r["namespace"]), str(r["source_uri"]), str(r["stag"]).removeprefix("source:"))
         for r in docs
     ]
     keys = [int(r["k"]) for r in docs]
     version_ids = [int(r["version_id"]) for r in versions]
-    unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
     kept = _named_originals(blobs, unpublished)
     if unpublished.mine:
         known = {(ns, uri) for ns, uri, _ in found}
@@ -582,7 +585,7 @@ async def held_scope(
         blobs=tuple(sorted(kept)),
         # Less the kept ones: an unpublished held head's original, and the Postgres
         # records of the originals the statement left out.
-        erasable_blobs=tuple(sorted(own - kept)),
+        erasable_blobs=tuple(sorted(candidates - kept)),
     )
 
 
@@ -721,15 +724,26 @@ async def erasable_pages(
     spellings: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> AsyncIterator[DocFilter]:
-    """The unheld documents of the held namespaces, a page at a time, each as an include
-    filter: what the `outside` run of a step left. Every ADDRESS_TABLES table is read, so
-    an address whose only rows left are anchors, marks, turn maps or chunk rows is in a
-    page. A page whose lists overflow one filter is halved. For a user, then the erasable
-    originals of the held namespaces (`HeldScope.erasable_blobs`) as include filters with
-    no document, each with as many lists as one filter binds: an original no stored
-    version of the user's documents names is in no address page. Under such a filter a
-    document statement matches nothing."""
+    """What the `outside` run of a step left in the held namespaces, a page at a time, each
+    as an include filter. For a user, first the erasable originals of the held namespaces
+    (`HeldScope.erasable_blobs`) as include filters with no document, each with as many
+    lists as one filter binds: an original no stored version of the user's documents
+    names is in no address page, and a page of originals runs while the user's document
+    rows and upload records, which name the user's own originals, are still stored. Under
+    such a filter a document statement matches nothing. Then the unheld documents. Every
+    ADDRESS_TABLES table is read, so an address whose only rows left are anchors, marks,
+    turn maps or chunk rows is in a page. A page whose lists overflow one filter is
+    halved."""
     user = _user(scope_type)
+    if user:
+        parts = list(chunks(sorted(set(held.erasable_blobs))))
+        for at in range(0, len(parts), HELD_PARAMS):
+            page_of_originals = include(
+                chunks, (), (), (), [b for part in parts[at : at + HELD_PARAMS] for b in part]
+            )
+            # Consecutive lists of the sorted originals are cut again into the same lists.
+            assert page_of_originals is not None
+            yield page_of_originals
     params = _params(org, scope_type, held.namespaces, spellings, dict(held.mirrors))
     page = ERASABLE_PAGE
     after = ("", "")
@@ -743,7 +757,7 @@ async def erasable_pages(
         )
         docs = [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
         if not docs:
-            break
+            return
         f, _, _ = await _filter_of(org, docs, user_id=user_id if user else "", ch=ch)
         if f is None:
             if page == 1:
@@ -752,20 +766,9 @@ async def erasable_pages(
             continue
         yield f
         if len(docs) < page:
-            break
+            return
         after = docs[-1]
         page = ERASABLE_PAGE
-    if not user:
-        return
-    # Consecutive lists of the sorted originals are cut again into the same lists.
-    parts = list(chunks(sorted(set(held.erasable_blobs))))
-    for at in range(0, len(parts), HELD_PARAMS):
-        own = include(
-            chunks, (), (), (), [b for part in parts[at : at + HELD_PARAMS] for b in part]
-        )
-        if own is None:
-            raise FilterOverflow("a page of originals overflows a filter")
-        yield own
 
 
 async def release_keys(

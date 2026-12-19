@@ -394,7 +394,7 @@ def _held_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     if head.startswith("SELECT DISTINCT version_id FROM loom.chunk_terms"):
         return [{"version_id": 1}]
     if head.startswith("SELECT DISTINCT namespace, sha FROM"):
-        # the held originals, then (bound with `uid`) those only erasable documents name
+        # the held originals, then (bound with `uid`) the erasable originals
         return [{"namespace": "n", "sha": ("b" if "uid" in params else "a") * 64}]
     if "LIMIT {page:UInt32}" in head and "UNION DISTINCT" in head:
         return [_FREE_DOC]
@@ -547,7 +547,9 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     filters = {
         "exclude": steps_held.exclusion(held),
         "outside": held.outside(),
-        "include": pages[0],
+        # A user's pages of originals come first and name no document: under one a
+        # document statement's filter is a constant.
+        "include": next(p for p in pages if p.docs),
     }
     with (
         erasure_mutations.saga_scope("erasure-corpus"),

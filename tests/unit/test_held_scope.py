@@ -132,15 +132,16 @@ def test_the_scope_keeps_every_original_of_a_held_namespace_but_the_erasable() -
     assert HeldScope(namespaces=()).empty() and not SCOPE.empty()
 
 
-def test_exclude_and_outside_carry_the_held_heads_originals() -> None:
-    """A filter that leaves the held documents out names the originals their heads name,
-    whole, for the Postgres statement that keeps a user's upload records of them; a filter
-    that keeps to its documents names none."""
+def test_exclude_carries_the_held_documents_originals() -> None:
+    """A filter that leaves the held documents out names the originals they name, whole,
+    for the Postgres statement that keeps a user's upload records of them. A filter that
+    leaves the held namespaces out names none, as no record of a held namespace goes under
+    it, nor does a filter that keeps to what it names."""
     held = HeldScope(namespaces=("legal",), blobs=(("legal", "sha-held"), ("legal", "sha-also")))
     exclude = held.exclusion(ch_params.chunks)
     assert exclude is not None and exclude.blobs == ()
     assert exclude.held_blobs == held.blobs
-    assert held.outside().held_blobs == held.blobs
+    assert held.outside().held_blobs == ()
     page = include(ch_params.chunks, [("legal", "doc://a")], [11], [21], [("legal", "sha-free")])
     assert page is not None and page.held_blobs == ()
 
@@ -152,9 +153,9 @@ def _mode_of(call: ast.Call) -> ast.expr | None:
 
 
 def test_every_filter_built_to_leave_held_documents_out_passes_the_held_originals() -> None:
-    """Every `DocFilter(...)` call under server/ whose mode is not the literal `include`
-    passes `held_blobs`: the field's default names no original, and a filter that leaves
-    held documents out with it keeps no upload record of a held original."""
+    """Every `DocFilter(...)` call under server/ whose mode is the literal `exclude`, or no
+    literal, passes `held_blobs`: the field's default names no original, and a filter that
+    leaves held documents out with it keeps no upload record of a held original."""
     unset: list[str] = []
     modes: set[str] = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
@@ -167,7 +168,8 @@ def test_every_filter_built_to_leave_held_documents_out_passes_the_held_original
             mode = _mode_of(node)
             literal = mode.value if isinstance(mode, ast.Constant) else None
             modes.add(str(literal))
-            if literal != "include" and not any(k.arg == "held_blobs" for k in node.keywords):
+            carries = literal not in ("include", "outside")
+            if carries and not any(k.arg == "held_blobs" for k in node.keywords):
                 unset.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     assert {"exclude", "outside", "include"} <= modes  # the scan reads the builders
     assert unset == []

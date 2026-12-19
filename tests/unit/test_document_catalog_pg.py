@@ -994,6 +994,48 @@ def test_the_erasure_deletes_the_catalog_in_a_postgres_step_after_the_tombstone(
     assert "pg:loom.document_uploaders" not in steps_pg.PG_NAMESPACE_ONLY
 
 
+def test_the_users_catalog_step_erases_originals_first_beside_a_hold_and_none_without(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Beside a legal hold the user's catalog step first erases whole the originals its own
+    read finds the user's to erase, then deletes their catalog rows and the upload
+    records, and answers the rows of both. With no hold filter, as a Postgres restore's
+    replay runs it, it erases no original: ClickHouse then holds what the user wrote after
+    the erasure, and the step deletes the Postgres rows alone."""
+    from server.erasure.app import saga_steps
+
+    ran: list[str] = []
+
+    async def erase(org: str, user_id: str) -> int:
+        ran.append("erase the originals")
+        return 2
+
+    async def own(org: str, user_id: str) -> list[tuple[str, str]]:
+        ran.append("read the own originals")
+        return [("held", SHA)]
+
+    async def delete(org: str, user_id: str, originals: list[tuple[str, str]]) -> int:
+        ran.append("delete the catalog rows and upload records")
+        assert originals == [("held", SHA)]
+        return 3
+
+    monkeypatch.setattr(saga_steps.memory_steps, "erase_blobs_by_user", erase)
+    monkeypatch.setattr(saga_steps.memory_steps, "own_uploaded_originals", own)
+    monkeypatch.setattr(saga_steps.pg_steps, "delete_pg_document_catalog_by_user", delete)
+    step = dict(USER_STEPS)["pg_document_catalog.delete"]
+    rows = ["read the own originals", "delete the catalog rows and upload records"]
+
+    assert asyncio.run(step("o", "u")) == 3
+    assert ran == rows
+
+    page = include(ch_params.chunks, [], [], [], [("held", SHA)])
+    for f in (HELD.exclusion(ch_params.chunks), HELD.outside(), page):
+        ran.clear()
+        with mutations.doc_filter_scope(f):
+            assert asyncio.run(step("o", "u")) == 5
+        assert ran == ["erase the originals", *rows]
+
+
 def test_the_hold_filter_keeps_a_held_namespace_s_originals_but_the_erasable_ones() -> None:
     from server.erasure.domain.held_scope import DocFilter
 
@@ -1012,13 +1054,13 @@ def test_the_hold_filter_keeps_a_held_namespace_s_originals_but_the_erasable_one
     assert steps_pg._pg_blob_filter(None, 3) == ("", [])
 
 
-# The condition that leaves out the upload records of the originals a held head names.
+# The condition that leaves out the upload records of the originals a held document names.
 NOT_HELD_ORIGINALS = (
     " AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::text[]) AS h(ns, sha)"
     " WHERE h.ns = namespace AND h.sha = sha256)"
 )
-# A scope with one held namespace whose held head names one original, and no original an
-# erasable head names: what a step reads once the erasable documents' rows are deleted.
+# A scope with one held namespace whose held document names one original, and no erasable
+# original: what a step reads once the user's other originals are erased.
 HELD = HeldScope(namespaces=("held",), blobs=(("held", SHA),))
 
 
@@ -1069,45 +1111,46 @@ def _route(monkeypatch: pytest.MonkeyPatch, session: _Session) -> None:
 
 
 def test_a_users_upload_records_go_beside_a_hold_but_those_of_the_held_originals() -> None:
-    """A user's upload records are filtered by the originals the held heads name, under
-    `exclude` and under `outside` alike and with no namespace list; a filter that keeps to
-    its documents takes the records of its originals, and no filter takes every record."""
+    """Under `exclude` a user's upload records are filtered by the originals the held
+    documents name, with no namespace list. Under `outside` the records of the held
+    namespaces stay, each for the page of originals that erases its original; a filter
+    that keeps to what it names takes the records of its originals, a page of originals
+    with no document among them, and no filter takes every record."""
     exclude = HELD.exclusion(ch_params.chunks)
     assert exclude is not None and exclude.blobs == ()
     assert steps_pg._pg_upload_filter(exclude, 3) == (NOT_HELD_ORIGINALS, [["held"], [SHA]])
     assert steps_pg._pg_upload_filter(HELD.outside(), 3) == (
-        NOT_HELD_ORIGINALS,
-        [["held"], [SHA]],
+        " AND NOT (namespace = ANY($3::text[]))",
+        [["held"]],
     )
     page = include(ch_params.chunks, [("held", "doc://a")], [1], [2], [("held", SHA)])
-    assert steps_pg._pg_upload_filter(page, 3) == steps_pg._pg_blob_filter(page, 3)
-    assert steps_pg._pg_upload_filter(page, 3)[1] == [["held"], [SHA]]
+    originals = include(ch_params.chunks, [], [], [], [("held", SHA)])
+    for taken in (page, originals):
+        assert steps_pg._pg_upload_filter(taken, 3) == steps_pg._pg_blob_filter(taken, 3)
+        assert steps_pg._pg_upload_filter(taken, 3)[1] == [["held"], [SHA]]
     assert steps_pg._pg_upload_filter(None, 3) == ("", [])
 
 
 @pytest.mark.parametrize(
-    ("scope", "mode", "held"),
+    ("scope", "held"),
     [
-        (HELD, "exclude", [["held"], [SHA]]),
-        (HELD, "outside", [["held"], [SHA]]),
-        # A held namespace none of whose held heads names an original.
-        (HeldScope(namespaces=("held",)), "exclude", [[], []]),
-        (HeldScope(namespaces=("held",)), "outside", [[], []]),
+        (HELD, [["held"], [SHA]]),
+        # A held namespace none of whose held documents names an original.
+        (HeldScope(namespaces=("held",)), [[], []]),
     ],
-    ids=["exclude", "outside", "exclude, no held original", "outside, no held original"],
+    ids=["a held original", "no held original"],
 )
 def test_the_users_catalog_step_keeps_no_upload_record_by_namespace(
-    monkeypatch: pytest.MonkeyPatch, scope: HeldScope, mode: str, held: list[list[str]]
+    monkeypatch: pytest.MonkeyPatch, scope: HeldScope, held: list[list[str]]
 ) -> None:
-    """Beside a hold the user's step sends one paged delete of their upload records, which
-    leaves out the originals the held heads name and names no namespace: a record of an
-    original the erasure erased goes in a held namespace too. The statement is the same
-    under `exclude` and under `outside`, and with no held original it binds two empty
-    lists, so every record of the user's goes."""
+    """Beside a hold whose lists fit one filter the user's step sends one paged delete of
+    their upload records, which leaves out the originals the held documents name and names
+    no namespace: a record of an original the erasure erased goes in a held namespace too.
+    With no held original it binds two empty lists, so every record of the user's goes."""
     session = _Session()
     _route(monkeypatch, session)
-    f = scope.exclusion(ch_params.chunks) if mode == "exclude" else scope.outside()
-    assert f is not None and f.mode == mode
+    f = scope.exclusion(ch_params.chunks)
+    assert f is not None and f.mode == "exclude"
 
     with mutations.doc_filter_scope(f):
         assert asyncio.run(steps_pg.delete_pg_document_catalog_by_user("o", "u", [])) == 0
@@ -1119,6 +1162,42 @@ def test_the_users_catalog_step_keeps_no_upload_record_by_namespace(
         f"loom.document_uploaders WHERE org = $1 AND user_id = $2{NOT_HELD_ORIGINALS} LIMIT $5))"
     )
     assert args == ("o", "u", *held, settings.pg_erasure_page_rows)
+
+
+def test_past_one_filter_the_users_catalog_step_leaves_the_held_namespaces_records_to_the_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past one filter the run outside the held namespaces deletes the user's upload
+    records of the other namespaces alone, and binds no list of originals. A page of the
+    user's erasable originals then deletes the records of its own, so a record is stored
+    while its page finds the original by it."""
+    delete = (
+        "DELETE FROM loom.document_uploaders WHERE ctid = ANY(ARRAY(SELECT ctid FROM "
+        "loom.document_uploaders WHERE org = $1 AND user_id = $2{kept} LIMIT ${limit}))"
+    )
+    page = include(ch_params.chunks, [], [], [], [("held", SHA)])
+    assert page is not None
+    sent = []
+    for f in (HELD.outside(), page):
+        session = _Session()
+        _route(monkeypatch, session)
+        with mutations.doc_filter_scope(f):
+            assert asyncio.run(steps_pg.delete_pg_document_catalog_by_user("o", "u", [])) == 0
+        sent += session.on("loom.document_uploaders", "DELETE FROM")
+    rows = settings.pg_erasure_page_rows
+    assert sent == [
+        (
+            delete.format(kept=" AND NOT (namespace = ANY($3::text[]))", limit=4),
+            ("o", "u", ["held"], rows),
+        ),
+        (
+            delete.format(
+                kept=" AND (namespace, sha256) IN (SELECT * FROM unnest($3::text[], $4::text[]))",
+                limit=5,
+            ),
+            ("o", "u", ["held"], [SHA], rows),
+        ),
+    ]
 
 
 def test_a_user_census_counts_a_held_namespaces_upload_records_but_the_held_originals(
@@ -1184,7 +1263,7 @@ def test_the_steps_session_plans_the_condition_with_its_list_and_a_census_is_sen
 
     step = _Session()
     _route(monkeypatch, step)
-    with mutations.doc_filter_scope(HELD.outside()):
+    with mutations.doc_filter_scope(HELD.exclusion(ch_params.chunks)):
         asyncio.run(steps_pg.delete_pg_document_catalog_by_user("o", "u", []))
     sent = [sql for sql, _ in step.sent]
     assert sent[0] == planned

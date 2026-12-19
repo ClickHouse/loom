@@ -360,11 +360,11 @@ names the kind of each document table; `DOC_FILTER_EXEMPT` names the census tabl
 document step, `count_then_mutate` and the explicit reads and deletes alike, appends the
 filter of its block (`doc_filter_sql`). A filter has three modes:
 
-| Mode      | When                                                                                                             | A statement keeps                       |
-| --------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `exclude` | the held lists fit four bound parameters each (about 10,000 held documents)                                      | every row but the held documents'       |
-| `outside` | they do not: the step's first run                                                                                | every row outside the held namespaces   |
-| `include` | then a page at a time of a held namespace's erasable documents, and the release runner's documents once released | only the rows of the documents it names |
+| Mode      | When                                                                                                                                                                   | A statement keeps                                     |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `exclude` | the held lists fit four bound parameters each (about 10,000 held documents)                                                                                            | every row but the held documents'                     |
+| `outside` | they do not: the step's first run                                                                                                                                      | every row outside the held namespaces                 |
+| `include` | then a page at a time of a user's erasable originals, with no document, and of a held namespace's erasable documents; and the release runner's documents once released | only the rows of the documents and originals it names |
 
 Under `include` a table that holds no document of its own (rules, decision lineage,
 configuration) is left alone: a page erases its documents, never the namespace's other
@@ -378,17 +378,33 @@ it does anywhere else, bytes, catalog row and upload record: an original of a do
 no hold covers, replaced or not, and one no stored version names. It reads them from the
 user's upload records and the stored versions of the user's documents, less the kept
 ones (`_own_originals_sql`); where the held lists do not fit one filter they run as
-pages of their own, after the pages of erasable documents. A kept original has no wait
-row of its own: the held document's row stands for it, and the release leg erases it
-with the document. A record of bytes another document still names stays until the
-original is swept or the user's erasure runs again. The census counts a user's upload
-records in a held namespace but those of the kept originals, so a record the step left
-fails the erasure. Under the Postgres authority the records are rows of
-`loom.document_uploaders`, deleted in `pg_document_catalog.delete` and counted by the
-same rule. The step and the census read the kept originals with one statement
-(`HeldScope.blobs`), so the census counts no record the step keeps. A namespace's
-erasure keeps every original of a held namespace but those an erasable head names and no
-held head does.
+pages of their own, before the pages of erasable documents, while the rows that name
+them are stored. A kept original has no wait row of its own: the held document's row
+stands for it, and the release leg erases it with the document where the held document
+holds a row of the user's and a version stored at the release names the original. A
+record of bytes another document still names, of bytes only another writer's held
+document names, or of an older version whose row merged away while the hold was active,
+stays until the original is swept or the user's erasure runs again. The census counts a
+user's upload records in a held namespace but those of the kept originals, so a record
+the step left fails the erasure.
+
+Under the Postgres authority the records are rows of `loom.document_uploaders`, counted
+by the same rule. Beside a hold `pg_document_catalog.delete` first erases whole, as
+`documents.tombstone` does, the originals its own read finds erasable, and then deletes
+their catalog rows and the records: one read of the kept originals decides an original's
+bytes, catalog row and record, also when the stored versions changed since
+`documents.tombstone` ran or a resume runs the step alone. Past one filter its run
+outside the held namespaces deletes no record of a held namespace, and each page of
+originals deletes its own. With no hold filter, as a Postgres restore's replay runs it,
+the step deletes Postgres rows alone.
+
+The step and the census read the kept originals with one statement
+(`_originals_sql(held=True, stored=True)`). The Postgres count takes the step's list,
+which also holds the originals of the held heads not yet published. The ClickHouse count
+of `loom.blob_uploads` reads the stored versions alone: under the Postgres authority a
+`loom.blob_uploads` row of an original only a head not yet published names is counted
+until the head is published. A namespace's erasure keeps every original of a held
+namespace but those an erasable head names and no held head does.
 
 **Links.** A link row (`loom.document_links`, `loom.document_link_targets`) belongs to the
 page that declares it. A held page of the scope keeps its edges, and an edge of another
@@ -427,9 +443,9 @@ waiting row too. `hold_waits.run_released` reads the waiting rows no active hold
 and runs, per erasure and page, the erasure's release runner (`RELEASE_RUNNERS`, one per
 scope type): the document steps again under the `include` filter of exactly those
 documents, then their residue per address (`census.document_residue`). A user's runner
-erases the originals of every stored version of its documents that no stored version of
-another document of the namespace names; a namespace's runner, those their heads name
-and no other head does. The index is
+erases the user's own originals of every stored version of its documents that no stored
+version of another document of the namespace names; a namespace's runner, those their
+heads name and no other head does. The index is
 rebuilt once per call when any released document had vectors. A page whose documents
 overflow one filter runs as two halves, down to one document. A finished row is written
 `done`, with one `erasure.hold_wait.finished` audit row (an address hash, no user id); a

@@ -6,12 +6,12 @@ hashes: a document by `cityHash64(namespace, source_uri)`, a chunk version by it
 `version_id`, an original by `(namespace, sha)`. A filter is one of three modes:
 `exclude` skips the held documents (a saga step whose held lists fit `HELD_PARAMS`
 parameters), `outside` skips every held namespace (the first run of a step whose held
-lists do not fit), and `include` keeps to the documents it names (a page of a held
-namespace's erasable documents after the `outside` run, or the release runner's
-documents once their holds are released). One statement skips neither the held
-documents nor the held namespaces under `exclude` and `outside`: the delete of a user's
-upload records under the Postgres authority, which keeps only those of the originals in
-`held_blobs`, in a held namespace too.
+lists do not fit), and `include` keeps to what it names: after the `outside` run a page
+of a user's erasable originals of the held namespaces, with no document, or a page of
+a held namespace's erasable documents; or the release runner's documents once their
+holds are released. One statement does not skip the held documents under `exclude`: the
+delete of a user's upload records under the Postgres authority, which keeps only those
+of the originals in `held_blobs`, in a held namespace too.
 docs/architecture/legal-holds.md, "Erasures and legal holds", has the design.
 """
 
@@ -53,8 +53,8 @@ def _ors(terms: Sequence[str]) -> str:
 class DocFilter:
     """What a document table's statements skip (`exclude`), keep to (`include`) or leave
     out by namespace (`outside`), but for the delete of a user's upload records under the
-    Postgres authority, which under `exclude` and `outside` alike keeps only those of the
-    originals in `held_blobs`."""
+    Postgres authority, which under `exclude` keeps only those of the originals in
+    `held_blobs`."""
 
     mode: Mode
     doc_keys: tuple[tuple[int, ...], ...] = ()  # chunks of cityHash64(namespace, source_uri)
@@ -69,8 +69,9 @@ class DocFilter:
     docs: tuple[tuple[str, str], ...] = ()
     namespaces: tuple[str, ...] = ()  # exclude and outside: the held namespaces
     # (namespace, sha) of the originals the held documents name, whole: Postgres alone,
-    # where a user's upload records of them stay. Every `exclude` and `outside` filter sets
-    # it: one built without it keeps no upload record. For a user it is every original a
+    # where a user's upload records of them stay. Every `exclude` filter sets it: one built
+    # without it keeps no upload record. An `outside` filter needs none: it leaves the held
+    # namespaces' records to the pages of originals. For a user it is every original a
     # stored version of a held document of the org's held namespaces names, of any writer
     # and whatever the user uploaded. It is not cut to fit as the lists above are: the
     # statement binds it whole with every page of its delete, and the census once per
@@ -177,7 +178,7 @@ class HeldScope:
         )
 
     def outside(self) -> DocFilter:
-        return DocFilter(mode="outside", namespaces=self.namespaces, held_blobs=self.blobs)
+        return DocFilter(mode="outside", namespaces=self.namespaces)
 
 
 def include(
@@ -188,7 +189,8 @@ def include(
     blobs: Sequence[tuple[str, str]],
 ) -> DocFilter | None:
     """The `include` filter of exactly `docs`, with their keys, chunk versions and the
-    originals only they name; None when a list needs more than HELD_PARAMS parameters."""
+    originals only they name, or with no document a page of a user's erasable originals;
+    None when a list needs more than HELD_PARAMS parameters."""
     keys = _fitting(chunk, sorted(set(doc_keys)))
     versions = _fitting(chunk, sorted(set(version_ids)))
     parts = _fitting(chunk, sorted(set(blobs)))

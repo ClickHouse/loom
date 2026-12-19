@@ -613,9 +613,12 @@ flowchart TD
   version that named an original may have been replaced and merged away) and through their
   documents; then their rows of `loom.blob_uploads` go. The census counts both tables.
   Beside a legal hold a user erasure keeps only the originals a stored version of a held
-  document names, with the user's upload records of them, and the release erases them
-  with the document. Under the Postgres authority the upload records are rows of
-  `loom.document_uploaders`, which a user erasure deletes in `pg_document_catalog.delete`.
+  document names, with the user's upload records of them. The release erases them with
+  the document where the held document holds a row of the user's; a record of bytes only
+  another writer's held document names stays until the original is swept or the erasure
+  is requested again. Under the Postgres authority the upload records are rows of
+  `loom.document_uploaders`, which a user erasure deletes in `pg_document_catalog.delete`,
+  beside a hold with the bytes and catalog row of each original that step finds erasable.
   Originals kept in an S3-compatible bucket (`LOOM_DOCUMENT_OBJECT_STORE=s3`) go before
   their rows: a namespace erasure deletes every object of the scope under its prefix and
   the census counts what is left there (`objects.document_originals`). A user erasure
@@ -1464,9 +1467,10 @@ it has, `knowledge.move` answers `erased` for the document unless a hold refuses
 first (423), and for one that would take its address from another namespace. While a hold
 may still be skipped by an older server during an upgrade, an `erasure.request`
 whose scope holds a held document answers 503 `OVERLOADED`; a hold Loom cannot read
-answers 503 `HOLDS_UNREADABLE`, with nothing recorded. An original no document names stays
-in a held namespace through the erasure, and leaves with the first original-blob GC after
-the last hold is released ([erasures and legal holds](../../architecture/legal-holds.md#erasures-and-legal-holds)).
+answers 503 `HOLDS_UNREADABLE`, with nothing recorded. A namespace erasure leaves an
+original no document names in a held namespace until the first original-blob GC after the
+last hold is released; a user erasure erases the user's own
+([erasures and legal holds](../../architecture/legal-holds.md#erasures-and-legal-holds)).
 
 **Removing a namespace.** A namespace with an active hold is not removed:
 `namespace.delete`, `collection.delete` and `code.repo.remove` answer 423 `LEGAL_HOLD`

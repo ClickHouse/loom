@@ -785,7 +785,7 @@ async def _erases_the_replaced_original(
     url: str, mint: Any, records: _Records, originals: _Originals
 ) -> None:
     """A hold keeps the user's second document. The erasure erases both originals of the
-    document the user wrote twice, the one no version names any more included, with their
+    document the user wrote twice, the one its head no longer names included, with their
     upload records, keeps the held document's original and its record, and its census
     passes; the release leg erases those, and the census passes again."""
     w = _Uploads(url, mint, "eraseheldrep")
@@ -826,18 +826,29 @@ async def _keeps_none_of_the_users_originals(
     assert _left(out["census"]) == {}
 
 
-def _store_the_first_version(ch_client: Any, w: _Uploads) -> None:
-    """The first version of the document written twice, as a stored row of an older
-    month: the head's row with the first original, one version lower and retired."""
+def _store_an_older_version(
+    ch_client: Any, w: _Uploads, uri: str, original: bytes, *, days_back: int = 40
+) -> None:
+    """A version of the document at `uri` below its head, as a stored row: the head's row
+    with `original`, one version lower and retired. Of an older month, which no merge
+    folds into the head; with `days_back` 0 of the head's own month, where the next merge
+    of the partition drops it."""
     ch_client.command("OPTIMIZE TABLE loom.documents FINAL")
     ch_client.command(
-        "INSERT INTO loom.documents SELECT * REPLACE ({first:String} AS blob_path, "
-        "version - 1 AS version, now() - INTERVAL 40 DAY AS ingested_at, "
-        "toNullable(now() - INTERVAL 39 DAY) AS superseded_at) FROM loom.documents FINAL "
+        "INSERT INTO loom.documents SELECT * REPLACE ({named:String} AS blob_path, "
+        "version - 1 AS version, ingested_at - toIntervalDay({back:UInt32}) AS ingested_at, "
+        "toNullable(now() - toIntervalDay(greatest({back:UInt32}, 1) - 1)) AS superseded_at) "
+        "FROM loom.documents FINAL "
         "WHERE org = {o:String} AND namespace = {n:String} AND source_uri = {u:String}",
-        parameters={"first": _sha(w.first), "o": w.org, "n": w.ns, "u": w.twice},
+        parameters={"named": _sha(original), "back": days_back, "o": w.org, "n": w.ns, "u": uri},
     )
-    assert _rows(ch_client, "loom.documents", w.org, w.ns, w.twice) == 2
+    assert _rows(ch_client, "loom.documents", w.org, w.ns, uri) == 2
+
+
+def _store_the_first_version(ch_client: Any, w: _Uploads, *, days_back: int = 40) -> None:
+    """The first version of the document written twice, as a stored row
+    (`_store_an_older_version`)."""
+    _store_an_older_version(ch_client, w, w.twice, w.first, days_back=days_back)
 
 
 async def _keeps_an_older_versions_original(
@@ -929,3 +940,115 @@ async def test_under_clickhouse_an_older_version_of_a_held_document_keeps_its_or
         _ch_upload_records(ch_client),
         _ch_originals(ch_client),
     )
+
+
+async def _step(org: str, user: str, name: str) -> None:
+    """The step `name` of the user's erasure, in this process, beside the holds as the
+    saga runs it."""
+    from server.erasure.app import saga_steps
+
+    run = dict(saga_steps.USER_STEPS)[name]
+    async with stores():
+        await saga_steps.beside_holds(org, "user_id", user, lambda: run(org, user), user_id=user)
+
+
+async def _uploads_counted(org: str, user: str) -> int:
+    """The user's upload records their census counts under the Postgres authority."""
+    return (await _census(org, "user_id", user))["pg:loom.document_uploaders"]
+
+
+async def _erases_an_original_whole_once_its_version_merges(
+    url: str, mint: Any, ch_client: Any, *, between: bool
+) -> None:
+    """A hold keeps the document the user wrote twice in one month, both versions stored,
+    and the documents step keeps both originals. The first version's row then merges away:
+    with `between`, before the catalog step runs; else after the two steps, where the
+    census counts the user's upload record of its original and the catalog step runs
+    alone, as a resume runs it. Either way the catalog step erases that original whole,
+    bytes, catalog row and upload record, and the original the head names keeps all
+    three."""
+    records, originals = _pg_upload_records, _pg_originals(ch_client)
+    w = _Uploads(url, mint, "eraseheldmrg")
+    _store_the_first_version(ch_client, w, days_back=0)
+    assert _place(w.api, w.twice) == "H-1"
+    both = (w.first, w.rewritten)
+
+    await _step(w.org, w.user, "documents.tombstone")
+    assert await originals(w.org) == w.stored(*both)
+    if not between:
+        await _step(w.org, w.user, "pg_document_catalog.delete")
+        assert await records(w.org) == w.records(*both)
+        assert await originals(w.org) == w.stored(*both)
+        assert await _uploads_counted(w.org, w.user) == 0
+    ch_client.command("OPTIMIZE TABLE loom.documents FINAL")
+    assert _rows(ch_client, "loom.documents", w.org, w.ns, w.twice) == 1
+    if not between:
+        assert await _uploads_counted(w.org, w.user) == 1
+    await _step(w.org, w.user, "pg_document_catalog.delete")
+    assert await records(w.org) == w.records(w.rewritten)
+    assert await originals(w.org) == w.stored(w.rewritten)
+    assert await _uploads_counted(w.org, w.user) == 0
+
+
+@pytest.mark.slow
+async def test_under_postgres_an_original_whose_version_merges_between_two_steps_goes_whole(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    pg.enabled() or pytest.skip("the catalog step runs under the Postgres authority alone")
+    await _erases_an_original_whole_once_its_version_merges(
+        control_plane_url, mint_test_token, ch_client, between=True
+    )
+
+
+@pytest.mark.slow
+async def test_under_postgres_the_catalog_step_run_alone_erases_an_original_whole(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    pg.enabled() or pytest.skip("the catalog step runs under the Postgres authority alone")
+    await _erases_an_original_whole_once_its_version_merges(
+        control_plane_url, mint_test_token, ch_client, between=False
+    )
+
+
+@pytest.mark.slow
+async def test_a_users_originals_past_one_filter_go_before_the_documents_that_name_them(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the held lists do not fit one filter, a user's documents step runs outside
+    the held namespaces, then over pages of the user's erasable originals, then over pages
+    of their erasable documents. A hold keeps another writer's document and none of the
+    user's, so every original of the user's goes with its upload record, as under one
+    filter: one no stored version names, which only a page of originals reaches, and one
+    with no upload record that an older version of another writer's document names too,
+    found through the user's document row while that row is stored. The upload records
+    of this world are ClickHouse rows, so it runs under the ClickHouse authority."""
+    if pg.enabled():
+        pytest.skip("the upload records are Postgres rows under that authority")
+    from server.erasure.store import steps_held
+
+    records, originals = _ch_upload_records(ch_client), _ch_originals(ch_client)
+    w = _Uploads(control_plane_url, mint_test_token, "eraseheldpgo")
+    other, shared = w.of_other[0], w.theirs.replace("theirs", "shared")
+    _uploader(control_plane_url, mint_test_token, w.org, w.ns, other).add(
+        shared, original=_bytes_of(shared)
+    )
+    # The other writer's document named the bytes of the user's second document in an
+    # older version, and the user's own upload record of them is not stored. The merge
+    # before the insert drops the first version of the document the user wrote twice.
+    _store_an_older_version(ch_client, w, shared, _bytes_of(w.second))
+    assert _rows(ch_client, "loom.documents", w.org, w.ns, w.twice) == 1
+    ch_client.command(
+        "DELETE FROM loom.blob_uploads WHERE org = {o:String} AND user_id = {u:String} "
+        "AND sha256 = {s:String}",
+        parameters={"o": w.org, "u": w.user, "s": _sha(_bytes_of(w.second))},
+    )
+    of_shared = (other, w.ns, _sha(_bytes_of(shared)))
+    assert await records(w.org) == sorted([*w.records(w.first, w.rewritten), of_shared])
+    assert _place(w.api, w.theirs) == "H-1"
+
+    monkeypatch.setattr(steps_held, "exclusion", lambda _held: None)
+    await _step(w.org, w.user, "documents.tombstone")
+    assert w.api.live(w.theirs) and w.api.live(shared)
+    assert not w.api.live(w.twice) and not w.api.live(w.second)
+    assert await records(w.org) == sorted([*w.records(), of_shared])
+    assert await originals(w.org) == w.stored(_bytes_of(shared))

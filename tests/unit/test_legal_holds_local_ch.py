@@ -430,9 +430,11 @@ def test_a_users_erasure_reads_their_originals_no_held_version_names(tmp_path: P
     """Beside a hold a user's erasure keeps the originals every stored version of a held
     document names, an older month's among them, and erases the user's others in the
     namespace: one a version of an unheld document names, one whose version merged away,
-    one no document names. Once the hold is released a user's runner maps both originals
+    one no document names. A census of the user's scope counts the upload records of
+    exactly those others. Once the hold is released a user's runner maps both originals
     of the held document to it."""
     from server.erasure.store import steps_held
+    from server.erasure.store.predicates import ORG_UID
 
     tables = [t.removeprefix("loom.") for t in steps_held.ADDRESS_TABLES]
     ch = clickhouse_local.KeptCH(
@@ -448,14 +450,28 @@ def test_a_users_erasure_reads_their_originals_no_held_version_names(tmp_path: P
             steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
         )
 
+    def counted() -> list[str]:
+        """The user's upload records a census of their scope counts, by original."""
+        rows = asyncio.run(
+            ch.query_all(
+                f"SELECT toString(sha256) AS sha FROM loom.blob_uploads WHERE {ORG_UID}"
+                + steps_held.held_exclusion("loom.blob_uploads", "user_id", ["team"])
+                + " ORDER BY sha",
+                {**d.held_params(ORG, ["team"], owners={}), "uid": "ana"},
+            )
+        )
+        return [str(r["sha"]) for r in rows]
+
     kept = tuple(("team", _o(letter)) for letter in "hko")
     erasable = tuple(("team", _o(letter)) for letter in "fru")
     held = scope()
     assert (held.blobs, held.erasable_blobs) == (kept, erasable)
+    assert counted() == [sha for _, sha in erasable]
     asyncio.run(ch.execute("OPTIMIZE TABLE loom.documents FINAL"))
     assert _rows(ch) == 5  # the first version of docs://free merged away
     held = scope()
     assert (held.blobs, held.erasable_blobs) == (kept, erasable)
+    assert counted() == [sha for _, sha in erasable]
 
     asyncio.run(ch.execute(_USERS_HOLD.format(state="released", version=2)))
     keys = asyncio.run(

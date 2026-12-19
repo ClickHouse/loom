@@ -636,11 +636,19 @@ async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_pg_document_catalog_by_user(org: str, user_id: str) -> int:
-    """The upload records Postgres holds of the user's originals, after
-    `documents.tombstone` read them to erase the originals; and the catalog rows of those
-    originals, which the tombstone deleted unless a Postgres restore brought them back."""
+    """Beside a legal hold, first the originals this step's own read finds the user's to
+    erase, whole, as `documents.tombstone` erases them: the stored versions of a held
+    document can differ from those that step read, and a resume runs this step alone, so
+    the read that deletes an original's catalog row and upload record also deletes its
+    bytes. Then the catalog rows of the user's originals again, which a Postgres restore
+    can bring back, and the upload records Postgres holds of them. With no hold filter it
+    deletes those Postgres rows alone: a restore's replay runs this step by itself, and
+    ClickHouse holds what the user wrote after the erasure."""
+    erased = 0
+    if current_doc_filter() is not None:
+        erased = await memory_steps.erase_blobs_by_user(org, user_id)
     own = await memory_steps.own_uploaded_originals(org, user_id)
-    return await pg_steps.delete_pg_document_catalog_by_user(org, user_id, own)
+    return erased + await pg_steps.delete_pg_document_catalog_by_user(org, user_id, own)
 
 
 async def _step_scrub_decision_sources_by_user(org: str, user_id: str) -> int:
