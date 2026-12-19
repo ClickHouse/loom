@@ -2860,8 +2860,8 @@ the file, or the tier's next full run, ends the rest, and so the marks of a wind
 batches built and of a Go window, whose producer uploads a batch per module. A later
 unbuilt window that changes the file's bytes or reaches it replaces such a mark with one
 at its batch's commit. It replaces a `revision:` mark too, which a move ends once the
-file's row holds the bytes of the mark's commit, whatever the window: with the window's
-mark where the row holds them already, else with one at its batch's commit. Each delta
+file's row holds the bytes of the mark's commit, whatever the window: with the mark it
+gives the file where the row holds them already, else with one at its batch's commit. Each delta
 records each file it deletes that holds no compiler row (`scip_dropped:<tier>:<path>` in
 `loom.code_index_state`, holding its commit), a late one only where no later build recorded
 the file, and a late batch of an earlier commit leaves such a file, marked stale at its
@@ -2987,7 +2987,12 @@ holds compiler rows and is not in the batch, if the fast tier wrote the file's r
 the time the watermark holds to (it changed, or the fast tier indexed it again): a file
 of a module the producer could not build, or of one whose batch has not applied yet.
 Such a file already reads stale, and the mark keeps it so after the batch moves the
-watermark.
+watermark. It also marks each such file of a module whose `go.mod` changed, or below a
+`go.work` that did, whose bytes a manifest change leaves as they were: the changed
+manifests are those of the window from the watermark's commit to the batch's, read in the
+entry's mirror, or, where no mirror here reads that window, those whose row the fast tier
+wrote after the watermark's time. A nested module whose own `go.mod` stayed is not marked,
+and a `revision:` mark such a file holds gives way to the batch's mark.
 
 That read misses a file whose module the branch removed while the file stayed as it
 was. Before it builds a module, the producer uploads a batch that deletes each Go file
@@ -3023,7 +3028,9 @@ A Go batch:
 
 So a row the batch's reads miss reads newer than the watermark, while the hosts' clocks
 agree within a second. ClickHouse still scans every file row of the namespace for the
-read in the fence, as no index prunes by `created_at` or suffix.
+read in the fence, as no index prunes by `created_at` or suffix, and so does the read of
+the changed manifests where no mirror here reads the window; a batch that finds one reads
+every path of the namespace holding compiler rows and every `go.mod`.
 
 The fence admits one holder at a time, so the fast tier's own file-row inserts of a
 namespace take turns too, such as those of the workers of `loom code backfill --workers`.

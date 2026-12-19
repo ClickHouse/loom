@@ -26,6 +26,7 @@ from server.code.app.index.scip_delta import (
     ScipSymbol,
     apply_delta,
 )
+from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.compiler_tiers import moved_detail, moved_detail_of
 from server.code.store.index import CodeRepo
 from server.code.store.index import base as store_base
@@ -538,6 +539,56 @@ async def test_a_go_module_whose_go_mod_changed_reads_stale_when_a_partial_uploa
     await _apply_uploads(org, monkeypatch, _ago(20))
     assert await repo.scip_stale_paths(org, ns, [GO_A, nested, GO_B]) == set()
     assert await repo.scip_stale_marks(org, ns, "go") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_go_mod_change_the_fast_tier_indexed_before_the_last_move_marks_its_module(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As above, but the fast tier indexed `2`, which changes only `a/go.mod` and `b/y.go`,
+    before the batches of `1` applied, so the `go.mod` row is older than the watermark's
+    stamp. `b`'s batch of `2` reads the window from `1` in the entry's mirror: it marks
+    `a/x.go`, and `a/sub/z.go` keeps reading current."""
+    nested = "a/sub/z.go"
+    root = tmp_path / "mirror"
+    go_mod = "module example.com/a\n\ngo 1.22\n"
+    c = _commits(
+        root,
+        [
+            (
+                "1",
+                {
+                    "a/go.mod": go_mod,
+                    GO_A: "package a\n",
+                    "a/sub/go.mod": "module example.com/a/sub\n",
+                    nested: "package sub\n",
+                    "b/go.mod": "module example.com/b\n",
+                    GO_B: "package b\n",
+                },
+            ),
+            (
+                "2",
+                {
+                    "a/go.mod": go_mod + "\nrequire example.com/dep v1.2.0\n",
+                    GO_B: "package b\n\n// 2\n",
+                },
+            ),
+        ],
+    )
+    org, ns = unique_org("scip-go-mod-early"), "code-go-mod-early"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = ["a/go.mod", GO_A, "a/sub/go.mod", nested, "b/go.mod", GO_B]
+    blobs = {p: _git(root, "rev-parse", f"{c['2']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["2"], blobs)
+    for path in (GO_A, nested, GO_B):
+        await _upload(repo, org, ns, c["1"], path)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    await _upload(repo, org, ns, c["2"], GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert await repo.get_state(org, ns, "scip_commit_go") == c["2"]
+    assert await repo.scip_stale_paths(org, ns, [GO_A, nested, GO_B]) == {GO_A}
+    assert await repo.scip_stale_marks(org, ns, "go", value=c["2"]) == {GO_A}
 
 
 @pytest.mark.asyncio
@@ -3304,7 +3355,8 @@ async def test_a_late_batch_whose_record_abbreviates_its_commit_is_late_by_the_w
     that `a`'s configuration resolves. The batch of `a` then names its commit by its first
     12 hex digits in its record and in full in its delta, both spellings the upload takes:
     its order and its move take the whole commit, so it is late, leaves the file, marked
-    stale at `a`, and moves the watermark to the whole `a`."""
+    stale at `a`, and moves the watermark to the whole `a`; its record keeps the upload's
+    spelling."""
     git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS])
     org, ns = unique_org("scip-ts-short"), "code-ts-short"
     _entry(monkeypatch, org, ns, git_dir)
@@ -3321,7 +3373,8 @@ async def test_a_late_batch_whose_record_abbreviates_its_commit_is_late_by_the_w
     late = ScipDelta(commit=c["a"], base=c["base"], files=[caller])
     batch = await _stage(repo, org, ns, late, producer="scip-typescript", commit_sha=c["a"][:12])
     await _apply_uploads(org, monkeypatch, _ago(60))
-    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    record = await repo.get_scip_batch(org, ns, batch) or {}
+    assert (record.get("status"), sha_text(record.get("commit_sha"))) == ("applied", c["a"][:12])
     assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
     assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
     assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}

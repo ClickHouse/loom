@@ -995,8 +995,8 @@ async def mark_window_unbuilt(
     holding another window's `WINDOW_MARK`, which this batch marks at its commit: the batch
     of that window would end it, though this window is still unbuilt. A `REVISION_MARK`
     gives way too, as a move whose read ties the file's row to the mark's commit ends it
-    (`end_tied_marks`): to this window's mark where the row ties already (`_tied`), else to
-    one at the batch's commit. A delta of the tier
+    (`end_tied_marks`): to the mark this batch gives the file where the row ties already
+    (`_tied`), else to one at the batch's commit. A delta of the tier
     that applies or deletes the file ends the mark, as the late batch of the window does,
     and the batch of that window ends a window's mark of a file it does not name but for
     the Go tier (`end_window_marks`). The marks in force are read in lists that each fit
@@ -1031,6 +1031,37 @@ async def mark_window_unbuilt(
         if rows:
             check_held()
             await repo.set_states(org, ns, rows)
+
+
+async def window_files_named(
+    org: str, ns: str, held: str, commit: str, names: Collection[str]
+) -> list[str] | None:
+    """The files named one of `names` that the window from the watermark's commit `held`
+    to a batch's `commit` changes, by the entry's mirror, as a Go module's `go.mod`: none
+    while the watermark is unset or holds `commit`, and None, logged, where no mirror here
+    holds both commits or a read of it fails."""
+    from server.code.app.index import gitrepo
+
+    try:
+        git_dir = await _mirror_here(org, ns, commit)
+        if git_dir and (not held or held == commit):
+            return []
+        if not git_dir or await gitrepo.missing_commits(git_dir, [held, commit]):
+            logger.info(
+                "compiler tier: %s: no mirror here holds %s and %s", ns, held[:12], commit[:12]
+            )
+            return None
+        changed = await gitrepo.diff_name_only(git_dir, held, commit, limit=sys.maxsize)
+    except _unread_mirror() as e:
+        logger.warning(
+            "compiler tier: %s: no read of the window %s..%s: %s",
+            ns,
+            held[:12],
+            commit[:12],
+            caller_text(e),
+        )
+        return None
+    return sorted(p for p in changed if p.rpartition("/")[2] in names)
 
 
 async def end_window_marks(repo: CodeRepo, org: str, ns: str, tier: str, delta: _Delta) -> None:

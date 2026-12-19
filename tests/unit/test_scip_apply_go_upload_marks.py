@@ -245,6 +245,10 @@ class _Uploads:
         marked = {k.removeprefix(prefix) for k, v in marks.items() if v and k.startswith(prefix)}
         return marked if paths is None else marked & set(paths)
 
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        marks = self.marks if sequential_reads_active() else self.replicated
+        return {k: marks[k] for k in keys if k in marks}
+
     async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
         self.calls.append(("marks", self.fenced))
         self.writes.append(("marks", rows))
@@ -314,15 +318,20 @@ async def test_a_go_batch_marks_the_changed_files_with_rows_it_does_not_hold(
     [("a/go.mod", {"a/x.go"}), ("go.work", {"a/x.go", "a/sub/z.go"})],
     ids=["module", "workspace"],
 )
+@pytest.mark.parametrize("standing", ["", "revision:" + "e" * 40], ids=["unmarked", "revision"])
 async def test_a_go_batch_marks_the_unlisted_files_of_a_module_whose_go_mod_changed(
-    monkeypatch: pytest.MonkeyPatch, manifest: str, marked: set[str]
+    monkeypatch: pytest.MonkeyPatch, manifest: str, marked: set[str], standing: str
 ) -> None:
     """The fast tier wrote `a/go.mod` again, or the workspace's `go.work`, and none of `a`'s
     sources: `b`'s batch marks the files of `a` it does not list, but those of the nested
-    module `a/sub`, whose own `go.mod` stayed, unless the workspace changed."""
+    module `a/sub`, whose own `go.mod` stayed, unless the workspace changed. A revision
+    mark of `a/x.go`, which a later move could end by the row's bytes alone, gives way to
+    the batch's."""
     repo = _Uploads([_module_b()], rows={"a/x.go", "a/sub/z.go", "b/y.go"}, written=["b/y.go"])
     repo.manifests = [manifest]
     repo.modules = ["a/go.mod", "a/sub/go.mod", "b/go.mod"]
+    if standing:
+        repo.marks["scip_stale:go:a/x.go"] = repo.replicated["scip_stale:go:a/x.go"] = standing
     assert not (await _run(monkeypatch, repo)).errors
     assert repo.writes == [
         ("marks", {f"scip_stale:go:{p}": C for p in sorted(marked)}),

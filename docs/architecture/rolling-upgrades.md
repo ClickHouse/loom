@@ -10885,12 +10885,16 @@ in ClickHouse as before.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 529)
+     `scip_commit_go`, and each such file of a module whose `go.mod` changed, or below a
+     `go.work` that did, in the window from the watermark's commit to the batch's (by the
+     entry's mirror, else by the manifest rows the fast tier wrote past the watermark's
+     time). It takes and gives up the namespace's file-rows fence (rule 529)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
      it, so on N a changed file of a module the producer did not upload while N-1 applied
-     the batches reads as current until the module's batch applies. N-1's fast tier takes
+     the batches, or a file of a module whose `go.mod` alone changed, reads as current
+     until the module's batch applies. N-1's fast tier takes
      no fence and stamps a row when it builds it, so a Go row it built before an N
      batch's watermark stamp, and that neither of the batch's reads saw (the read in the
      fence asks only for rows stamped since the batch first took it), reads as current
