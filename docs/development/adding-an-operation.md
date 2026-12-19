@@ -200,7 +200,7 @@ make typecheck
 make test-unit     # reach census, MCP listing budget
 ```
 
-CI fails when a generated file is stale. The generated SDK files give every client the op at once: `agent.call("calibration.get", {...})` in Python and TypeScript is typed against the new TypedDicts and interfaces. A hand-written method on an SDK client (`sdk/python/loom/<group>.py`) is optional; add one for a common verb, then run the snapshot line above again, since the snapshot records it. It counts as a reach path.
+CI fails when a generated file is stale. The generated SDK files give every client the op at once: `agent.call("calibration.get", {...})` in Python and TypeScript is typed against the new TypedDicts and interfaces. A hand-written method on an SDK client (`sdk/python/loom/<group>.py`) is optional; add one for a common verb; it counts as a reach path. The snapshot records it, so run the snapshot line above again.
 
 `python scripts/codegen/wire_changelog.py <rev_a> <rev_b>` prints what changed for clients between two revisions. The release notes are built from it.
 
@@ -212,7 +212,7 @@ CI fails when a generated file is stale. The generated SDK files give every clie
 - [ ] Toolset placement and, if listed, a description.
 - [ ] For an op in the surface census: its row, its dashboard and MCP placement, its
       feature page bullet and a row for each dedicated command ([step 5](#5-check-reach-and-maturity)).
-- [ ] Tests named above pass; generated files regenerated.
+- [ ] Tests named above pass; generated files and the SDK surface snapshot regenerated.
 - [ ] The feature page that owns the op links its anchor in the
       [operations reference](../reference/operations.md).
 

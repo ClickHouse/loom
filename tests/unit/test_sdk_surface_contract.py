@@ -265,7 +265,7 @@ def test_public_api_matches_the_snapshot() -> None:
 
 
 def test_the_snapshot_diff_names_a_method_of_a_nested_client() -> None:
-    """Fails when the failure message drops a change under `agent.client.<group>`, the
+    """Fails when the snapshot diff drops a change under `agent.client.<group>`, the
     nested client where every generated op method lands."""
     was: dict[str, Any] = {
         "class": "OpsClient",
