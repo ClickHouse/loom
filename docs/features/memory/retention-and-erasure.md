@@ -842,9 +842,13 @@ before the backup. The receipt's fields:
 The receipt is Loom's count. Keep the answer: `erasure.status` serves the ledger row for 89
 days after the request, and the `erasure.completed` audit row, which carries the census too,
 is kept for the shortest audit log retention its TTL carries from the row's write on
-(`LOOM_RETENTION_AUDIT_LOG_DAYS`): a longer one installed later may not extend it. It is written after the completed row on a
-best-effort basis, except for a session erasure, whose ledger rows expire after 7 days:
-its saga writes the row first and fails when the write fails. When the requester got no answer (a
+(`LOOM_RETENTION_AUDIT_LOG_DAYS`): a longer one installed later may not extend it. The
+saga writes it before its completed row and fails when the write fails, which the recovery
+worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
+[`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
+names an erasure requested before the ledger it reads by it. A build before migration
+`290_erasure_receipts.sql` wrote it after the completed row on a best-effort basis, except
+for a session erasure's. When the requester got no answer (a
 saga the recovery worker finished, one run detached, a call that timed out), read
 `erasure.status` within 89 days.
 

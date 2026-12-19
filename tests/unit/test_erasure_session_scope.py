@@ -1278,7 +1278,7 @@ async def test_open_session_saga_keeps_name_in_use(tmp_path: Path) -> None:
     assert not await in_use("failed", days_ago=1, namespace="other")
 
 
-def test_the_session_receipts_migration_constant_names_its_file() -> None:
+def test_the_receipts_migration_constant_names_its_file() -> None:
     """The heartbeats tell a build that writes the receipts strictly by this number: a
     renumbered file must take the constant with it, and the docs that name the last
     build before it, the number less one."""
@@ -1286,7 +1286,7 @@ def test_the_session_receipts_migration_constant_names_its_file() -> None:
 
     from server.core.paths import MIGRATIONS_DIR, REPO_ROOT
 
-    name = f"{saga.SESSION_RECEIPTS_MIGRATION:03d}_session_erasure_receipts.sql"
+    name = f"{saga.RECEIPTS_MIGRATION:03d}_erasure_receipts.sql"
     assert (MIGRATIONS_DIR / name).exists()
     docs = (
         "docs/architecture/rolling-upgrades.md",
@@ -1296,4 +1296,4 @@ def test_the_session_receipts_migration_constant_names_its_file() -> None:
     for doc in docs:
         text = (REPO_ROOT / doc).read_text()
         named = re.findall(r"`205_session_erasure\.sql`[^.`]*? to (\d+)", text)
-        assert named == [str(saga.SESSION_RECEIPTS_MIGRATION - 1)], (doc, named)
+        assert named == [str(saga.RECEIPTS_MIGRATION - 1)], (doc, named)

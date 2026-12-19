@@ -110,7 +110,7 @@ def _instances(
     engine = f"MergeTree ORDER BY (org, namespace, event_type, ts){ttl} SETTINGS x = 1"
     ch.on("SELECT engine_full FROM system.tables", [{"engine_full": engine}])
     ch.on("event_type = {event:String} ORDER BY ts", changes)
-    return ch.on("WHERE schema_version <", [{"newest_ms": _ms(beat)}])
+    return ch.on("WHERE schema_version <", [{"newest_ms": _ms(beat), "applied_s": 0}])
 
 
 def _store(
@@ -3091,10 +3091,13 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
 def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A build from the session scope's migration to the receipts' wrote a session erasure's
-    audit rows best effort, so one it ran may have neither once the ledger drops the saga,
-    whatever the audit log keeps. The record holds session erasures from that build's last
-    beat and the time it may have run on after it; a point before then is refused."""
+    """A build before the receipts' migration wrote an erasure's receipt best effort, and a
+    session erasure's start too, so a session one ran may have neither row once the ledger
+    drops the saga, and another erasure it completed no receipt to name it by once its
+    request is older than the ledger, whatever the audit log keeps. The record holds
+    erasures from that build's last beat and the time it may have run on after it; a
+    point before then is refused, and with `--past-erasure-window` the apply says which
+    may be missing and exits 3."""
     from server.core import instances
 
     out = tmp_path / "carry.jsonl"
@@ -3116,7 +3119,7 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     before = cutover - timedelta(seconds=1)
     assert _run(out, apply=True, ch=copy.ch, point=before) == 2
     err = capsys.readouterr().err
-    assert "older than the last run of a build that wrote a session" in err
+    assert "older than the last run of a build that wrote an erasure's receipt" in err
     assert (
         f"best effort ({cutover.isoformat()}): a session it erased" in err
         and "--past-erasure-window" in err
@@ -3130,6 +3133,10 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     assert rc == restore_carry.UNCARRIED_EXIT
     captured = capsys.readouterr()
     assert f"older build ran, to {cutover.isoformat()}, are carried only" in captured.out
+    assert (
+        f"that an older build completed, to {cutover.isoformat()}, is named only where a "
+        "receipt or its ledger row still held it" in captured.out
+    )
     assert "the record may lack session erasures since the point" in captured.err
     # From the cutover on, the record holds them all.
     assert _run(out, apply=False, ch=copy.ch, point=cutover) == 0
@@ -4828,17 +4835,15 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
     reason="clickhouse binary not installed",
 )
-def test_the_best_effort_beat_is_of_a_session_build_or_an_older_one_after_the_scope() -> None:
+def test_the_best_effort_beat_is_of_any_older_build_or_the_receipts_migration() -> None:
     """On clickhouse-local, against instances as schema.sql has it (on MergeTree: the engine
-    has no Keeper) and the migrations ledger, `_receipts_from` itself. 1.4's beat, before
-    the session scope's migration was applied, sets no bound. A build from the session
-    scope's migration to the receipts' does, whenever it beat: a server that does not
-    migrate at boot serves before the ledger records 205. So does an older one that beat
-    after 205 was applied: one before 176 pruned the newer beats an hour old after a
-    rollback. This build's does not, and a ledger with no 205 row counts every older
-    beat."""
+    has no Keeper) and the migrations ledger, `_receipts_from` itself. Every build before
+    the receipts' migration wrote a saga's receipt best effort, 1.4's and a session build's
+    alike, and its last beat sets the bound whenever it beat; this build's does not. When
+    this build's first process applied that migration is the bound when it is later: only
+    an older build ran before it, and one before 176 kept only its own beats an hour old."""
     from server.core import instances
-    from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
+    from server.erasure.app.saga import RECEIPTS_MIGRATION
     from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
     from tests.unit import clickhouse_local
 
@@ -4849,11 +4854,11 @@ def test_the_best_effort_beat_is_of_a_session_build_or_an_older_one_after_the_sc
         table.replace(keeper, "ENGINE = MergeTree ORDER BY instance_id"),
         *clickhouse_local.migration("000_migrations.sql"),
     ]
-    applied = _insert(
-        "_migrations",
-        json.dumps({"filename": "205_session_erasure.sql", "applied_at": "2026-01-02 00:00:00"}),
-    )
     after = _after_beat(instances)
+
+    def applied(at: str) -> str:
+        row = {"filename": f"{RECEIPTS_MIGRATION:03d}_erasure_receipts.sql", "applied_at": at}
+        return _insert("_migrations", json.dumps(row))
 
     def beat(instance: str, schema: int, at: str) -> str:
         row = {"instance_id": instance, "schema_version": schema, "heartbeat_at": at}
@@ -4866,15 +4871,15 @@ def test_the_best_effort_beat_is_of_a_session_build_or_an_older_one_after_the_sc
     def exactly(at: datetime, want: str) -> bool:  # the beat's own time, to the millisecond
         return at == datetime.fromisoformat(want).replace(tzinfo=UTC)
 
+    this = beat("i-n", RECEIPTS_MIGRATION, "2026-01-09 00:00:00.000")
+    assert exactly(bound(this), "1970-01-01 00:00:00")
     old = beat("i-14", 119, "2026-01-01 00:00:00.000")
-    this = beat("i-n", SESSION_RECEIPTS_MIGRATION, "2026-01-09 00:00:00.000")
-    assert exactly(bound(applied, old, this), "1970-01-01 00:00:00")
-    session_build = SESSION_ERASURE_MIGRATION + 5
-    unmigrated = beat("i-210", session_build, "2026-01-01 12:00:00.000")
-    assert exactly(bound(applied, old, this, unmigrated), "2026-01-01 12:00:00")
-    back = beat("i-150", 150, "2026-01-04 00:00:00.000")
-    assert exactly(bound(applied, old, this, back), "2026-01-04 00:00:00")
     assert exactly(bound(old, this), "2026-01-01 00:00:00")
+    session_build = beat("i-210", SESSION_ERASURE_MIGRATION + 5, "2026-01-03 12:00:00.123")
+    assert exactly(bound(old, session_build, this), "2026-01-03 12:00:00.123")
+    migrated = applied("2026-01-02 00:00:00")
+    assert exactly(bound(migrated, old, this), "2026-01-02 00:00:00")
+    assert exactly(bound(migrated, old, session_build, this), "2026-01-03 12:00:00.123")
 
 
 @pytest.mark.skipif(

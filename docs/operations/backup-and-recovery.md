@@ -998,8 +998,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   checked: the apply removes no later version, since a write that call did not see was
   written again above its tombstone. It also names each erasure but a session's that the
   store completed and whose request is older than the ledger it reads, with its scope and
-  its latest completion, by its `erasure.completed` receipt, which a saga writes best
-  effort, or by its ledger row in the day before the ledger's TTL drops it. A delete is
+  its latest completion, by its `erasure.completed` receipt, which a saga writes before
+  its completed row (a build before migration 290 wrote it best effort after), or by its
+  ledger row in the day before the ledger's TTL drops it. A delete is
   told by the hash of the value its refusal holds, and a refusal names no key: an expiry
   or a supersession of a key keeps a value its identity deleted under another key, and no
   time tells them apart (a `memory.clear` stamps all its tombstones with its start and
@@ -1110,12 +1111,14 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   sessions, and an org a restore brings back is deleted again (the table above). A build
   from migration `205_session_erasure.sql` to 289 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga: the file holds session erasures from the last beat of such a build's process
-  in `loom.instances`, which keeps it for good, plus the time it may have run on after it
-  (`receipts_from`): this build's recovery worker writes the start row of a session saga
-  it requested before running it again. A build before 205, 1.4's among them, erased no
-  session: its beats set that bound only after migration 205 was applied, as after a
-  rollback past it. Any other erasure requested before those 89 days is not in it: restore
+  the saga, and every build to 289 wrote any other saga's receipt the same way, so an
+  erasure it completed whose request is older than the ledger the export reads may have
+  no receipt once the ledger drops its row. The file holds erasures from the last beat of
+  a process of any build to 289 in `loom.instances`, which keeps it for good, or from when
+  migration `290_erasure_receipts.sql` was applied when that is later, plus the time such
+  a process may have run on after it (`receipts_from`): this build's recovery worker
+  writes the start row of a session saga it requested before running it again, and the
+  receipt of each saga it completes before its completed row. Any other erasure requested before those 89 days is not in it: restore
   a backup younger than that less the longest an erasure runs. It holds no memory value,
   but it holds unsalted SHA-256 digests of the deleted and redacted values, of the value
   the head of a redacted version's key, or the live head a move of that key leads to,

@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the last build that
+-- wrote a saga's `erasure.completed` audit row after its completed ledger row, and a
+-- session saga's `erasure.started` row after its ledger rows, and passed a failed write.
+-- A build from this one writes each before the ledger row, and fails the request, or the
+-- saga, when it is not written. loom.instances keeps the newest beat of each schema
+-- version for good, so `loom restore-carry export` reads from it when a process of an
+-- older build last ran (`saga.RECEIPTS_MIGRATION`).

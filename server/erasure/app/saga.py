@@ -221,10 +221,10 @@ SESSION_CARRIED_STEPS = frozenset(
     name for name, _ in SESSION_STEPS if name not in PG_AUTHORITY_STEPS
 )
 
-# The first schema whose builds write a session saga's audit rows before its ledger rows,
-# failing the request, or the saga, when one is not written (`begin_erasure`,
-# `audit.receipt`).
-SESSION_RECEIPTS_MIGRATION = 290  # tests/unit/test_erasure_session_scope.py ties it to the file
+# The first schema whose builds write every saga's receipt before its completed row, and
+# a session saga's start before its ledger rows, failing the request, or the saga, when
+# one is not written (`begin_erasure`, `audit.receipt`).
+RECEIPTS_MIGRATION = 290  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:
@@ -867,9 +867,9 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
 
 
 async def _record_completed(run: _Run) -> ErasureRequestOutput:
-    """The terminal rows of a run whose steps all ran: the webhook event, the completed
-    row, the Postgres ledger row and the audit receipt, which a session saga writes
-    before the completed row; then a speaker saga's removal requests."""
+    """The terminal rows of a run whose steps all ran: the webhook event, the audit
+    receipt, the completed row and the Postgres ledger row; then a speaker saga's removal
+    requests."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     # After the census and before the checkpoint: a crash in between reopens the saga,
     # which announces again under the same event id. The event names the erasure only,
@@ -880,16 +880,14 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     census = _census(run.verify)
     verified = run.verify.get("verified_at")
     receipt = (input, row, erasure_id, run.steps, census, run.requested_at, verified, run.run_id)
-    session = input.scope_type == "session"
-    if session:
-        # The ledger drops a session saga's rows 7 days after its request, and then the
-        # receipt is its only record (`loom restore-carry export` reads it): written
-        # before the completed row, one not written fails the run, which runs again.
-        try:
-            await _audit_completed(*receipt, strict=True)
-        except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
-            log.warning("erasure %s: receipt not written: %s", erasure_id, error_summary(e))
-            return await _record_failed(run, ErasureStepError("audit.receipt", e))
+    # The ledger drops a saga's rows with its TTL, a session saga's 7 days after its
+    # request, and then the receipt is its only record (`loom restore-carry export` reads
+    # it): written before the completed row, one not written fails the run, which runs again.
+    try:
+        await _audit_completed(*receipt, strict=True)
+    except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
+        log.warning("erasure %s: receipt not written: %s", erasure_id, error_summary(e))
+        return await _record_failed(run, ErasureStepError("audit.receipt", e))
     # After the receipt: the completed row lands within one insert of its time.
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     await checkpoint(
@@ -903,8 +901,6 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     if pg.enabled():
         await _complete_ledger_row(input.org, erasure_id, completed_at)
 
-    if not session:
-        await _audit_completed(*receipt)
     # After the receipt: the requests the saga answers wait on it, never the other way.
     if input.scope_type == "speaker":
         await speaker_saga.after_saga(input.org, erasure_id)

@@ -610,12 +610,12 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # A process of a build from the session scope's migration to the receipts' that beat
     # since the point: a session erasure it ran may have neither audit row, so the point is
     # refused.
-    from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
+    from server.erasure.app.saga import RECEIPTS_MIGRATION
 
     older = f"restore-carry-drill-{uuid.uuid4()}"
     ch_client.insert(  # beating now, the server's clock
         "loom.instances",
-        [[older, SESSION_RECEIPTS_MIGRATION - 1, 1]],
+        [[older, RECEIPTS_MIGRATION - 1, 1]],
         column_names=["instance_id", "schema_version", "stopped"],
     )
     try:

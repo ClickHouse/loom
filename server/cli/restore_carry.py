@@ -506,8 +506,8 @@ _RECEIPTS = (
     "GROUP BY id, org, scope_type, scope_value"
 )
 # The completed ledger rows but a session's that the live ledger leaves out and its TTL
-# has not dropped yet, the last day of the 90: the receipt of one is written best effort
-# (`saga._audit_completed`). Its scope as stored, which names a mirror the receipt shows as
+# has not dropped yet, the last day of the 90: an older build wrote the receipt of one
+# best effort (`saga.RECEIPTS_MIGRATION`). Its scope as stored, which names a mirror the receipt shows as
 # `-`; a speaker's stored form is never read.
 _LEDGER_LATE = (
     "SELECT toString(id) AS id, org, scope_type, if(scope_type = 'speaker', '', scope_value) "
@@ -588,17 +588,16 @@ _SESSIONS_OPEN = (
     ") GROUP BY id, org, ns, sid HAVING max(open) "
     "ORDER BY started_at SETTINGS join_use_nulls = 0"
 )
-# When a process that may have written a session saga's audit rows best effort last beat,
-# on the server's clock as written: a build from the session scope's migration to the
-# receipts'. An older build erased no session, but one before migration 176 prunes every
-# beat an hour old, so after a rollback past the scope its own beat may be the only one
-# left of that time: it counts when it beat after the scope's migration was applied. One
-# that stopped before then, 1.4's at the full stop, sets no bound.
+# When a process that may have written a saga's receipt best effort last beat, on the
+# server's clock as written: a build before the receipts' migration, whatever its version
+# (every build ran user and namespace sagas), and when this build's first process applied
+# that migration, before which only such a build ran: a build before migration 176 kept
+# only its own beats an hour old.
 _BEST_EFFORT_BEAT = (
-    "SELECT toUnixTimestamp64Milli(max(heartbeat_at)) AS newest_ms "
-    "FROM loom.instances WHERE schema_version < {receipts:UInt32} "
-    "AND (schema_version >= {scope:UInt32} OR heartbeat_at > (SELECT min(applied_at) "
-    "FROM loom._migrations WHERE startsWith(filename, {scope_file:String})))"
+    "SELECT (SELECT toUnixTimestamp64Milli(max(heartbeat_at)) FROM loom.instances "
+    "WHERE schema_version < {receipts:UInt32}) AS newest_ms, "
+    "(SELECT toUnixTimestamp(min(applied_at)) FROM loom._migrations "
+    "WHERE startsWith(filename, {receipts_file:String})) AS applied_s"
 )
 # A later grant replaces the revoked head: FINAL reads only the head.
 _REVOKED = (
@@ -713,11 +712,11 @@ def _add_restore_carry_parser(sub: Any) -> None:
         help="apply although the point is older than the erasures the record holds (its "
         "export less the ledger's 89 days), or than its session erasures (from where the "
         "audit log held every row, under its retention and a shorter one before, with a "
-        "session saga's 7 days after it, and from the last run of a build that wrote their "
-        "audit rows best effort): every other kind is carried, and an erasure "
+        "session saga's 7 days after it), or than the last run of a build that wrote an "
+        "erasure's receipt best effort: every other kind is carried, and an erasure "
         "requested before then is not. The apply names the line of the record that holds "
-        "the refusals of each, says when session erasures may be missing, and exits 3: "
-        "send `erasure.request` for its user, namespace or session again",
+        "the refusals of each, says when erasures may be missing, and exits 3: send "
+        "`erasure.request` for its user, namespace or session again",
     )
     a.add_argument(
         "--checkpoints-after-point",
@@ -1558,30 +1557,28 @@ async def _starts_from(ch: Any, record: tuple[int, list[audit_retention.Note]]) 
 
 
 async def _receipts_from(ch: Any) -> datetime:
-    """From when no session saga runs that may have written its audit rows best effort: the
-    last beat of a process that may have (`_BEST_EFFORT_BEAT`; the leader keeps the newest
-    beat of each schema version for good, `instances._prune`), plus how long it may have
-    taken requests after it, a live window while its beats failed, then its shutdown
-    drain. A session such a saga erased may have neither row once the ledger drops the
-    saga. One it requested that this build runs again writes its start row first
-    (`saga.run_saga`), and its receipt before its completed row."""
+    """From when no saga runs that may have written its receipt best effort: the last beat
+    of a process that may have, or when the receipts' migration was applied when that is
+    later (`_BEST_EFFORT_BEAT`; the leader keeps the newest beat of each schema version for
+    good, `instances._prune`), plus how long it may have taken requests after it, a live
+    window while its beats failed, then its shutdown drain. A session such a saga erased
+    may have neither row once the ledger drops the saga, and another erasure it completed
+    no receipt, which names one requested before the ledger the export reads. One it
+    requested that this build runs again writes its start row first (`saga.run_saga`),
+    and its receipt before its completed row."""
     from server.core import instances
-    from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
-    from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
+    from server.erasure.app.saga import RECEIPTS_MIGRATION
 
-    # The ledger's 6 days of session rows do not narrow it: a saga resumed days after its
-    # request (the recovery worker after an outage, `erasure-re-verify --resume`) completes
-    # after a point the ledger no longer reaches by the export.
-    params = {
-        "receipts": SESSION_RECEIPTS_MIGRATION,
-        "scope": SESSION_ERASURE_MIGRATION,
-        "scope_file": f"{SESSION_ERASURE_MIGRATION:03d}_",
-    }
+    # The ledger's rows do not narrow it: a saga resumed days after its request (the
+    # recovery worker after an outage, `erasure-re-verify --resume`) completes after a
+    # point the ledger no longer reaches by the export.
+    params = {"receipts": RECEIPTS_MIGRATION, "receipts_file": f"{RECEIPTS_MIGRATION:03d}_"}
     row = await ch.query_one(_BEST_EFFORT_BEAT, params)
     if row is None:
         raise ValueError("loom.instances returned no row")
+    newest = max(int(row["newest_ms"]), int(row["applied_s"]) * 1000)
     after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
-    return UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after)
+    return UNIX_EPOCH + timedelta(milliseconds=newest, seconds=after)
 
 
 def _start_line(r: dict[str, Any]) -> str:
@@ -1828,10 +1825,11 @@ async def _apply_refusal(
     if point < receipts_from and not past_window:
         return (
             f"the point {point.isoformat()} is older than the last run of a build that "
-            f"wrote a session erasure's audit rows best effort ({receipts_from.isoformat()}): "
-            "a session it erased may have neither row. Pass --past-erasure-window to carry "
-            "every other kind, then send `erasure.request` again for each session erased "
-            "since the point"
+            f"wrote an erasure's receipt best effort ({receipts_from.isoformat()}): a session "
+            "it erased may have neither audit row, and another erasure it completed, "
+            "requested before the record's erasures, no receipt. Pass --past-erasure-window "
+            "to carry every other kind, then send `erasure.request` again for each session "
+            "erased since the point and each erasure such a build completed since"
         )
     return await _workers_ran(ch)
 
@@ -2128,10 +2126,11 @@ def _uncarried_erasures(path: Path, run: _Apply) -> tuple[int, set[tuple[str, st
 
 
 def _uncarried_sessions(run: _Apply) -> bool:
-    """Whether the point is older than the session erasures the record holds
-    (`--past-erasure-window`), with the lines that say so: a session's erasure records
-    no refusal, so none erased since the point is named, and the receipts of the
-    erasures the record names by them (`_late_erasures`) go with the same retention."""
+    """Whether the point is older than the session erasures the record holds, or than the
+    last run of a build that wrote an erasure's receipt best effort (`--past-erasure-window`),
+    with the lines that say so: a session's erasure records no refusal, so none erased
+    since the point is named, and the receipts of the erasures the record names by them
+    (`_late_erasures`) go with the same retention and that build's writes."""
     lines = []
     if run.point < run.sessions_from:
         lines.append(
@@ -2149,6 +2148,11 @@ def _uncarried_sessions(run: _Apply) -> bool:
             "  the session erasures an older build ran, to "
             f"{run.receipts_from.isoformat()}, are carried only where the ledger or a "
             "receipt still held them: that build wrote their audit rows best effort"
+        )
+        lines.append(
+            "  an erasure requested before the record's erasures that an older build "
+            f"completed, to {run.receipts_from.isoformat()}, is named only where a receipt "
+            "or its ledger row still held it: that build wrote its receipt best effort"
         )
     for line in lines:
         print(line)
@@ -2301,8 +2305,8 @@ class _Apply:
     # When the backup finished (`--backup-end`).
     backup_end: datetime
     # From when the record holds the session erasures the ledger no longer does
-    # (`_sessions_from`), and from when no session saga runs that may have written its
-    # audit rows best effort (`_receipts_from`).
+    # (`_sessions_from`), and from when no saga runs that may have written its receipt
+    # best effort (`_receipts_from`).
     sessions_from: datetime = UNIX_EPOCH
     receipts_from: datetime = UNIX_EPOCH
     # The orgs whose unfinished erasures of the copy it names, None for every org
