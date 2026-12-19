@@ -126,8 +126,12 @@ can stop both when it receives Ctrl-C.
   its store keeps and a start does not read. Once written, the preset chooses one, so a
   repeated start keeps the file's edits and the model it names. When the variable
   writes nothing and no local LLM is chosen, the start says so: it names the option, or,
-  with `LOOM_ENV_FILE` naming another file or empty, that setting. With neither, and not
-  `off`, the same first start asks, on a terminal, while Ollama answers
+  with `LOOM_ENV_FILE` naming another file or empty, that setting. A `LOOM_LLM_PROVIDER`
+  or `LOOM_LLM_MODEL` the environment sets to another LLM, in any letter case, wins over
+  `loom.env`: the start names it to unset, then the option to start with, and the flag
+  refuses (exit 2) ahead of the `LOOM_ENV_FILE` refusal below, since the preset's lines
+  in any file would lose to it. With neither the option nor the variable, and not `off`,
+  the same first start asks, on a terminal, while Ollama answers
   `http://localhost:11434/api/version` and Lite reads the directory's own `loom.env`
   (`LOOM_ENV_FILE` unset or naming that file). A decline, or the end of input, writes
   nothing; the user service and `loom.lite.start` have no terminal

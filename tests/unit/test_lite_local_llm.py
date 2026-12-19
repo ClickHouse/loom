@@ -394,10 +394,133 @@ def test_loom_local_models_writes_nothing_over_another_llm_and_says_so(
     assert code == 0 and len(started) == 2
     assert (data / lite.SETTINGS_FILE).read_text() == before
     out = capsys.readouterr().out
-    assert "! LOOM_LOCAL_MODELS=ollama writes nothing" in out
-    # The option alone, which every launcher of Lite takes.
-    assert "the `--local-llm ollama` option writes the local-LLM preset over it" in out
     assert "`loom" not in out
+    if where == "provider in shell":
+        # The variable to unset first: the option refuses while the shell wins over the
+        # preset it writes, and this start serves the directory, so the variable would not
+        # write on the next.
+        assert (
+            "! LOOM_LOCAL_MODELS=ollama writes nothing: LOOM_LLM_PROVIDER in Lite's environment "
+            "wins over every settings file, so the local-LLM preset would not choose the LLM "
+            "(unset it, then start with the `--local-llm ollama` option)\n"
+        ) in out
+        return
+    # The option alone, which every launcher of Lite takes.
+    assert (
+        "! LOOM_LOCAL_MODELS=ollama writes nothing: the environment or loom.env chooses an LLM "
+        "(the `--local-llm ollama` option writes the local-LLM preset over it)\n"
+    ) in out
+
+
+@pytest.mark.parametrize(
+    ("shell", "before", "said"),
+    [
+        (
+            {"LOOM_LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "sk-ant"},
+            None,
+            "LOOM_LLM_PROVIDER in Lite's environment wins over every settings file, so the "
+            "local-LLM preset would not choose the LLM: unset it",
+        ),
+        (
+            {"LOOM_LLM_MODEL": "llama3.2:3b"},
+            "OPENAI_API_KEY=sk-mine\n",
+            "LOOM_LLM_MODEL in Lite's environment wins over every settings file, so the "
+            "local-LLM preset would not choose the LLM: unset it",
+        ),
+        (
+            {"LOOM_LLM_PROVIDER": ""},
+            "LOOM_LLM_PROVIDER=openai\n",
+            "LOOM_LLM_PROVIDER in Lite's environment wins over every settings file, so the "
+            "local-LLM preset would not choose the LLM: unset it",
+        ),
+        (
+            {"LOOM_LLM_PROVIDER": "openai", "LOOM_LLM_MODEL": "gpt-6-luna"},
+            None,
+            "LOOM_LLM_PROVIDER and LOOM_LLM_MODEL in Lite's environment win over every "
+            "settings file, so the local-LLM preset would not choose the LLM: unset them",
+        ),
+        (
+            {"loom_llm_provider": "anthropic", "ANTHROPIC_API_KEY": "sk-ant"},
+            None,
+            "loom_llm_provider in Lite's environment wins over every settings file, so the "
+            "local-LLM preset would not choose the LLM: unset it",
+        ),
+    ],
+    ids=["provider", "model", "empty provider", "both", "lower case"],
+)
+def test_the_flag_refuses_while_lites_environment_chooses_another_llm(
+    monkeypatch: pytest.MonkeyPatch,
+    data: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    shell: dict[str, str],
+    before: str | None,
+    said: str,
+) -> None:
+    """Fails when the option writes the preset under such a variable: the server would read
+    the shell's provider or model over loom.env's, and run neither LLM it names (an
+    Anthropic call for an Ollama model). An empty provider counts, as the server reads it,
+    and so does a name in another letter case."""
+    data.mkdir()
+    target = data / lite.SETTINGS_FILE
+    if before is not None:
+        target.write_text(before)
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=shell, local_llm="ollama")
+    assert (started, code) == ([], 2)
+    assert capsys.readouterr() == ("", f"✗ {said}, then start again\n")
+    if before is None:
+        assert not target.exists()
+    else:
+        assert target.read_text() == before
+    # Why: under this shell the preset's own lines load another LLM.
+    preset = tmp_path / "preset.env"
+    preset.write_text("".join(f"{k}={v}\n" for k, v in LITE_PRESET.items()))
+    loaded = Settings(_env_file=str(preset), storage="chdb")  # type: ignore[call-arg]
+    assert (loaded.llm_provider, loaded.llm_model) != ("local", MODEL)
+
+
+@pytest.mark.parametrize(
+    "shell",
+    [
+        {"LOOM_LLM_PROVIDER": "local", "LOOM_LLM_MODEL": MODEL},
+        {"LOOM_LLM_PROVIDER": " Local"},
+        {"ANTHROPIC_API_KEY": "sk-ant"},
+    ],
+    ids=["the presets llm", "a spelling of its provider", "a provider key"],
+)
+def test_the_flag_writes_while_lites_environment_leaves_the_llm_to_the_preset(
+    monkeypatch: pytest.MonkeyPatch,
+    data: Path,
+    capsys: pytest.CaptureFixture[str],
+    shell: dict[str, str],
+) -> None:
+    """The server reads these as the preset's LLM, or a key as one the preset's provider
+    overrides, so nothing refuses."""
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=shell, local_llm="ollama")
+    assert code == 0 and len(started) == 2
+    assert _settings_file(data) == LITE_PRESET
+    printed = capsys.readouterr()
+    assert "✗" not in printed.err
+    assert local_llm_preset.CHOSEN.format(model=MODEL) in printed.out.splitlines()
+    env_file = str(data / lite.SETTINGS_FILE)
+    loaded = Settings(_env_file=env_file, storage="chdb")  # type: ignore[call-arg]
+    assert (loaded.llm_provider, loaded.llm_model) == ("local", MODEL)
+
+
+def test_the_environments_llm_is_refused_ahead_of_loom_env_file(
+    monkeypatch: pytest.MonkeyPatch, data: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One refusal per start, the shell's first: LOOM_ENV_FILE's fix, the preset's lines in
+    the file it names, would lose to the shell too."""
+    other = tmp_path / "other.env"
+    other.write_text("# mine\n")
+    env = {"LOOM_ENV_FILE": str(other), "LOOM_LLM_PROVIDER": "anthropic"}
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env, local_llm="ollama")
+    assert (started, code) == ([], 2)
+    err = capsys.readouterr().err
+    assert err.startswith("✗ LOOM_LLM_PROVIDER in Lite's environment wins over every settings")
+    assert "LOOM_ENV_FILE" not in err
+    assert other.read_text() == "# mine\n" and not (data / lite.SETTINGS_FILE).exists()
 
 
 @pytest.mark.parametrize("served", [True, False])

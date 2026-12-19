@@ -536,7 +536,10 @@ lines to set in that file or in Lite's environment and stop the start with exit 
 saved in Models & keys, which a start does not read, so there the variable and
 `local_llm` write nothing, and with no local LLM chosen Lite prints a line naming the
 `--local-llm ollama` option, or `LOOM_ENV_FILE` when that names another file or is
-empty (in `lite.log` for a Lite the SDK starts).
+empty (in `lite.log` for a Lite the SDK starts). Since Lite's environment wins over
+`loom.env`, a `LOOM_LLM_PROVIDER` or `LOOM_LLM_MODEL` set there to another LLM stops a
+start given the option with exit 2, and the variable writes nothing; both then name that
+variable to unset, and the variable's note says to start with the option after.
 
 With neither the option nor the variable, the first start of a new data directory run
 from a terminal asks when Ollama answers on `localhost:11434`, no LLM is chosen and Lite

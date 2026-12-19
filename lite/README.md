@@ -121,7 +121,10 @@ with `--local-llm ollama`: it writes the local-LLM preset, the one `install.sh` 
 for the Docker stack, into `loom.env`, and names the model to pull.
 `LOOM_LOCAL_MODELS=ollama` writes it too, but only on the first start of a new data
 directory with no LLM key, provider or model set, so a start that repeats it keeps your
-edits.
+edits. A `LOOM_LLM_PROVIDER` or `LOOM_LLM_MODEL` that names another LLM in Lite's
+environment wins over `loom.env`, so it stops a `--local-llm ollama` start with exit 2,
+and `LOOM_LOCAL_MODELS=ollama` writes nothing and says to unset it, then start with the
+option.
 
 The first start of a new data directory, run from a terminal, asks when Ollama is
 running and no LLM is set; a start from the SDK, the user service or the background of
