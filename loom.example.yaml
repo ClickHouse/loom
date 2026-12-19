@@ -4042,6 +4042,12 @@ settings:
   # lists everything once a day and misses one turn is still served. [live]
   # knowledge_source_worker_copy_withhold_seconds: 129600
 
+  # Seconds a source's deletion clock (its last complete listing) may age before its
+  # catalogue card reads it behind, and at twice this, for a source shown to every
+  # reader of its namespace, `ops.incidents` lists a `source_contract` incident. A
+  # longer bound a source declares is clamped to it. Serving does not change. [live]
+  # knowledge_source_deletion_lag_max_seconds: 259200
+
   # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
   # turn tries no new file, notes how many as `too_many_documents`, and still updates
   # and retires. No upper bound: a sync turn's reads of a source's stored copies are

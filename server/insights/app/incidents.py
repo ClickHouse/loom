@@ -8,7 +8,9 @@ of the workers this deployment runs (`loom.worker_status`), the org's request fa
 of, named by share alone since any viewer of the org polls it. Beside the incidents it
 names the org's document sources whose last sync failed (their sync states), which are
 the org's to fix, and in the ClickHouse-only mode the org's request objectives from the
-same rollup read; neither makes the answer `degraded`. Nothing names another org: a
+same rollup read; neither makes the answer `degraded`. A source that breaks its contract
+(`source_contract`, from the catalogue's newest clocks rows) is an incident, read with
+the failing sources. Nothing names another org: a
 provider or worker incident carries an error's kind, never its text, and the request
 counts and the sources are those of the org the call acts in, read only by a token over
 every namespace of it (the rollup keeps no namespace or user; a source names its
@@ -354,27 +356,66 @@ async def _requests(org: str, minutes: int) -> _OrgCalls:
     return _OrgCalls(_failing(rows, minutes), _objectives(rows))
 
 
-async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentSources:
+class _SourceReads(NamedTuple):
+    """The org's failing sources, and the incidents of its sources that break their
+    contract, read and cached together."""
+
+    sources: OpsIncidentSources
+    contract: list[OpsIncident]
+
+
+# A contract reason's detail, from the bound it was judged against.
+_CONTRACT_DETAIL = {
+    "deletion_lag": "last complete listing older than twice its {} s deletion bound",
+}
+
+
+async def _contract(org: str, scope: str, params: dict[str, Any]) -> list[OpsIncident]:
+    """The org's sources that break their contract, in the namespaces and collections
+    `scope` admits; none when they could not be read, which `degraded` names."""
+    from server.knowledge.app.catalog import contract_incidents
+
+    try:
+        rows = await contract_incidents(
+            org, scope=scope, scope_params=params, limit=MAX_SOURCE_SAMPLE
+        )
+    except Exception as e:  # noqa: BLE001 — the contract read must not fail the sources' answer
+        degradations.partial("ops.incidents", "source_contract_unread", error_kind(e))
+        return []
+    return [
+        OpsIncident(
+            kind="source_contract",
+            subject=f"{r['namespace']}/{r['source_name']}",
+            severity="warn",
+            detail=_line(f"{r['reason']}: {_CONTRACT_DETAIL[r['reason']].format(r['detail'])}"),
+            age_s=_age_s(r["computed_at"]),
+        )
+        for r in rows
+    ]
+
+
+async def _sources(org: str, scope: str, params: dict[str, Any]) -> _SourceReads:
     """The org's failing document sources in the namespaces and collections `scope`
-    admits: how many, and the latest few."""
+    admits, how many and the latest few, and those that break their contract."""
     from server.knowledge.app.sources import failing_sources
 
     failing, sample = await failing_sources(
         org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params
     )
-    return OpsIncidentSources(
+    sources = OpsIncidentSources(
         failing=failing,
         sample=[OpsFailingSource(**row) for row in sample],
         read="read",
     )
+    return _SourceReads(sources, await _contract(org, scope, params))
 
 
-def _sources_unread(kind: str) -> OpsIncidentSources:
+def _sources_unread(kind: str) -> _SourceReads:
     degradations.partial("ops.incidents", "sources_unread", kind)
-    return OpsIncidentSources()
+    return _SourceReads(OpsIncidentSources(), [])
 
 
-async def _sources_read(org: str) -> OpsIncidentSources:
+async def _sources_read(org: str) -> _SourceReads:
     """The org's failing sources the caller may read. A collection shows only to whom its
     grants reach, org admins included; a platform admin reads every one. The reach is
     resolved first and keys the cache, so callers that read the same collections share
@@ -403,19 +444,19 @@ async def _sources_read(org: str) -> OpsIncidentSources:
         "sources",
         f"{org}\n{reach}",
         lambda: _sources(org, scope, params),
-        OpsIncidentSources(),
+        _SourceReads(OpsIncidentSources(), []),
         ttl=_SOURCES_TTL_S,
     )
     return sources
 
 
-async def _org_reads(org: str, minutes: int) -> tuple[_OrgCalls, OrgRead, OpsIncidentSources]:
+async def _org_reads(org: str, minutes: int) -> tuple[_OrgCalls, OrgRead, _SourceReads]:
     """The org's request incidents and objectives, whether its counts were read, and its
-    failing sources. No single org to read (an org-wide token that named none) is
-    `not_permitted`, as is a token that may not read the whole org."""
+    failing sources and contract incidents. No single org to read (an org-wide token that
+    named none) is `not_permitted`, as is a token that may not read the whole org."""
     whole: OrgRead = await _reads_org_whole(org) if org and org != "*" else "not_permitted"
     if whole != "read":
-        return _OrgCalls([], None), whole, OpsIncidentSources(read=whole)
+        return _OrgCalls([], None), whole, _SourceReads(OpsIncidentSources(read=whole), [])
     (calls, answered), sources = await asyncio.gather(
         _cached("requests", org, lambda: _requests(org, minutes), _OrgCalls([], None)),
         _sources_read(org),
@@ -446,13 +487,20 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
                 detail="SELECT 1 failed; its kind is in degraded as clickhouse_unread",
             )
         )
-    incidents = [*ready, *_providers(minutes * 60.0), *workers, *calls.incidents, *quota]
+    incidents = [
+        *ready,
+        *_providers(minutes * 60.0),
+        *workers,
+        *calls.incidents,
+        *quota,
+        *sources.contract,
+    ]
     incidents.sort(key=lambda i: (i.severity != "error", i.kind, i.subject))
     return OpsIncidentsOutput(
         status="degraded" if incidents else "ok",
         incidents=incidents[:MAX_INCIDENTS],
         window_minutes=minutes,
         requests=requests,
-        sources=sources,
+        sources=sources.sources,
         objectives=calls.objectives,
     )

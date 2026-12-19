@@ -1773,6 +1773,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.bulk_delete", body, **options),
         )
 
+    async def catalog(
+        self, body: _ops.KnowledgeCatalogBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCatalogOutput:
+        """`knowledge.catalog`."""
+        return cast(
+            "_ops.KnowledgeCatalogOutput",
+            await self._agent.call("knowledge.catalog", body, **options),
+        )
+
     async def citations_check(
         self, body: _ops.KnowledgeCitationsCheckBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeCitationsCheckOutput:

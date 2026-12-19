@@ -1,0 +1,694 @@
+"""Each source's card as `knowledge.catalog` answers it (docs/features/knowledge.md,
+Catalogue): its admin fields, its items, how it is read and how current it is, from the
+registry, the card table and the stats rows the catalogue leg writes (`catalog_stats`).
+
+An item of a mirrored source shows under one rule, `catalog_card.visible_item`: in full
+to a reader one of its copies' access lists admits and to a platform admin, by name alone
+to a namespace admin it does not admit, and not at all to anyone else. A mirrored
+source's rows live in its namespace's live mirror. They are read only when the reader is
+an admin or the reader's mirror plan binds the source, after the request is marked, in
+its private scope, and each access list is judged by `ReadPlan.admits`. Every other part
+is computed at read from the registry: nothing read here is written.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Literal, Protocol
+
+from server.auth import authz, sharing
+from server.auth.context import current_auth
+from server.auth.fail_closed import note_answered_unverified
+from server.auth.jwt import AuthInfo
+from server.core import request_work
+from server.core.ch import sequential_reads
+from server.core.datetimes import as_aware_utc, utc_now
+from server.core.diagnostics import private_work
+from server.core.read_envelope import Cut, LegCoverage, present_coverage
+from server.knowledge.api.models_catalog import (
+    CatalogCard,
+    CatalogField,
+    CatalogItem,
+    ClocksView,
+    ClockView,
+    DataSetView,
+    KnowledgeCatalogInput,
+    KnowledgeCatalogOutput,
+    ModeView,
+    RungView,
+    SourceCardSummary,
+    WordView,
+)
+from server.knowledge.app import catalog_admin, catalog_stats, mirrors
+from server.knowledge.app import source_access as access
+from server.knowledge.app.source_access import AccessSet
+from server.knowledge.domain import card_tags, kinds, modes
+from server.knowledge.domain.catalog_card import Viewer, visible_item
+from server.knowledge.domain.coverage_state import source_state
+from server.knowledge.domain.source_contract import (
+    NATIVE_WORDS,
+    PARTIAL_WORDS,
+    DataSet,
+    Terms,
+    capabilities_from,
+)
+from server.knowledge.domain.source_worker_schedule import parsed_time
+from server.knowledge.domain.sources import (
+    NAMESPACE_ACCESS,
+    KnowledgeSource,
+    is_worker_source,
+    json_object,
+    sync_of_state,
+)
+from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import sources as source_store
+from server.knowledge.store.catalog import StatKind, StatRow
+from server.observability import degradations
+from server.observability.metrics import record_catalog_request
+from server.operations.base import Role
+from server.settings import settings
+
+OP = "knowledge.catalog"
+CATALOG_ITEMS_MAX = 5_000  # not a setting: the items one answer carries
+DOCUMENTS_SET = "documents"  # a document source's one data set
+
+
+class CardProvider(Protocol):
+    """Cards of another type (a repository set, a registration) for every answer."""
+
+    async def cards(
+        self, auth: AuthInfo | None, org: str, namespaces: Sequence[str]
+    ) -> list[CatalogCard]: ...
+
+
+_providers: list[CardProvider] = []
+
+
+def register_provider(provider: CardProvider) -> None:
+    _providers.append(provider)
+
+
+@dataclass(frozen=True, slots=True)
+class _Want:
+    """The parts a request fills: every part with no `fields`, else the listed ones."""
+
+    parts: frozenset[CatalogField] | None
+    include_items: bool
+
+    def has(self, part: CatalogField) -> bool:
+        return self.parts is None or part in self.parts
+
+    @property
+    def items(self) -> bool:
+        return self.include_items and self.has("items")
+
+    @property
+    def counts(self) -> bool:
+        """The copies are counted with the items: `fields` without `items` reads none."""
+        return self.has("items")
+
+    @property
+    def kinds(self) -> tuple[StatKind, ...]:
+        """The stats rows the parts need; the clocks row also says whether the count rows
+        stand (`_Stats.counted`)."""
+        wanted: list[StatKind] = ["item"] if self.items else []
+        if self.counts:
+            wanted.append("count")
+        if self.counts or self.has("clocks"):
+            wanted.append("clocks")
+        return tuple(wanted)
+
+
+@dataclass(slots=True)
+class _Stats:
+    """One source's newest generations: its item rows, count rows and clocks row."""
+
+    items: list[StatRow] = field(default_factory=list)
+    counts: list[StatRow] = field(default_factory=list)
+    clocks: StatRow | None = None
+    count_generation: bool = False  # a count generation was read, even an empty one
+
+    @property
+    def counted(self) -> bool:
+        """Whether the count rows stand: a count generation, and the newest refresh did not
+        find more groups than it counts."""
+        if not self.count_generation:
+            return False
+        body = json_object(self.clocks["body"]) if self.clocks else {}
+        return body.get("counts") != "too_many"
+
+
+def _grouped(rows: Iterable[StatRow]) -> dict[str, _Stats]:
+    """{source id: its generations}; an empty generation's marker row is none."""
+    out: dict[str, _Stats] = {}
+    for r in rows:
+        held = out.setdefault(r["source_id"], _Stats())
+        if r["kind"] == "item" and r["item_key"]:
+            held.items.append(r)
+        elif r["kind"] == "count":
+            held.count_generation = True
+            if r["documents"]:
+                held.counts.append(r)
+        elif r["kind"] == "clocks":
+            held.clocks = r
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class _Mirrored:
+    """A namespace's mirrored sources as the reader may see them: their rows by source
+    id, and the access sets that admit the reader."""
+
+    stats: Mapping[str, _Stats] = field(default_factory=dict)
+    admitted: frozenset[AccessSet] = frozenset()
+    unread: bool = False
+
+
+async def _every_reader() -> bool:
+    """The catalogue shows an item's description and tags to whoever sees the item, so
+    every card is read and linted as an admin's; `card_lint` is kept for admins."""
+    return True
+
+
+def _admin(viewer: Viewer) -> bool:
+    return viewer.namespace_admin or viewer.platform_admin
+
+
+async def _viewer(auth: AuthInfo | None, org: str, namespace: str) -> Viewer:
+    """The caller's admin roles on `namespace`: an unverifiable grant is no grant."""
+    return Viewer(
+        namespace_admin=await authz.row_reach(org, namespace, Role.ADMIN) is True,
+        platform_admin=authz.is_platform_admin(auth),
+    )
+
+
+async def _details(
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource]
+) -> dict[str, Any] | None:
+    """{name: sync detail} of the namespace's sources; None when they could not be read."""
+    try:
+        found = await source_store.read_states_of(
+            org, {(namespace, s.name): s.source_id for s in srcs}
+        )
+    except Exception as e:  # noqa: BLE001 — the states must not fail the cards
+        degradations.partial(OP, "sources_unread", e)
+        return None
+    return {name: json_object(row.get("detail", "")) for (_, name), row in found.items()}
+
+
+async def _stats(
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource], want: _Want
+) -> dict[str, _Stats] | None:
+    """The namespace-wide sources' rows; None when they could not be read."""
+    if not srcs or not want.kinds:
+        return {}
+    try:
+        rows = await catalog_store.read_stats(
+            org, [namespace], [s.source_id for s in srcs], want.kinds
+        )
+    except Exception as e:  # noqa: BLE001 — the stats must not fail the cards
+        degradations.partial(OP, "stats_unread", e)
+        return None
+    return _grouped(rows)
+
+
+async def _mirrored(
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource], viewer: Viewer, want: _Want
+) -> _Mirrored:
+    """The rows, in the namespace's live mirror, of the mirrored sources the reader may
+    see some of: every one to an admin, else those its plan binds. The request is marked
+    before the mirror is read, and nothing read leaves the private scope but the
+    admitted sets."""
+    if not srcs or not want.kinds:
+        return _Mirrored()
+    mirror = await mirrors.live_mirror(org, namespace)
+    if not mirror:
+        return _Mirrored()  # no mirror holds a copy of them
+    plan = await access.prepare(org, [namespace])
+    bound = {s.source_id for s in srcs if (mirror, s.source_id) in plan.sources}
+    shown = sorted(
+        s.source_id for s in srcs if _admin(item_viewer(s, viewer)) or s.source_id in bound
+    )
+    if not shown:
+        return _Mirrored(unread=plan.unread or plan.failed)
+    if not (plan.marked or request_work.mark_mirrored()):
+        return _Mirrored(unread=True)  # an unbound direct call reads no mirror
+    try:
+        with sequential_reads(), private_work():
+            rows = await catalog_store.read_stats(org, [mirror], shown, want.kinds)
+    except Exception:  # noqa: BLE001 — a failed mirror read leaves the mirror's items out
+        degradations.partial("knowledge", "mirror_unread")
+        return _Mirrored(unread=True)
+    stats = _grouped(rows)
+    sets = [
+        (r["namespace"], r["source_id"], r["access_json"])
+        for sid in sorted(bound)
+        for r in (stats[sid].counts if sid in stats else ())
+    ]
+    admitted = await plan.admits(sets) if sets and not viewer.platform_admin else frozenset()
+    if plan.failed:
+        degradations.partial("knowledge", "mirror_unread")
+    return _Mirrored(stats, admitted, unread=plan.failed or plan.unread)
+
+
+def _rung(rung: modes.Rung) -> RungView:
+    return RungView(name=rung.name, days=rung.days, ttl_s=rung.ttl_s)
+
+
+def _mode(src: KnowledgeSource) -> tuple[modes.Mode, dict[str, WordView]]:
+    """The source's mode over the words its reader declares, none proven before a
+    qualification report exists: a native kind's words, none for a worker's source. The
+    terms are its kind's ceiling; no admin choice."""
+    worker = is_worker_source(src)
+    declared = frozenset() if worker else NATIVE_WORDS.get(src.kind, frozenset())
+    caps = capabilities_from(declared, None, "", partial=PARTIAL_WORDS.get(src.kind, ()))
+    spec = kinds.spec(src.kind)
+    found = modes.mode(
+        caps,
+        DataSet(DOCUMENTS_SET, declared),
+        spec.ceiling if spec is not None else Terms("allowed"),
+        None,
+        team_namespace=src.credential_mode != "connected"
+        and not sharing.is_personal(src.namespace),
+        permissioned=src.access != NAMESPACE_ACCESS,
+    )
+    words: dict[str, WordView] = {
+        word: WordView(
+            declared=state.declared,
+            proven=state.proven,
+            proven_at=state.proven_at,
+            reason=state.reason,
+        )
+        for word, state in caps.words.items()
+    }
+    return found, words
+
+
+def _mode_view(found: modes.Mode) -> ModeView:
+    return ModeView(
+        computed=_rung(found.computed),
+        capability_ceiling=_rung(found.capability_ceiling),
+        terms_ceiling=_rung(found.terms_ceiling),
+        admin_choice=_rung(found.admin_choice) if found.admin_choice else None,
+        missing=list(found.missing),
+    )
+
+
+def _clock(clock: modes.Clock) -> ClockView:
+    return ClockView(at=clock.at, bound_s=clock.bound_s, state=clock.state)
+
+
+def _clocks(
+    src: KnowledgeSource,
+    stats: _Stats | None,
+    detail: Mapping[str, Any],
+    viewer: Viewer,
+    now: datetime,
+) -> ClocksView | None:
+    """All four clocks from the newest clocks row: a namespace-wide source's to every
+    reader, a mirrored source's (its row in the mirror) to a platform admin. Of a mirrored
+    source, a namespace admin (`item_viewer`) sees the state and bound of the clocks a
+    listing sets, as codes, with no time; and everyone but a platform admin sees its
+    content clock computed from the last sync its namespace row holds, which the source's
+    entry shows them already."""
+    found = catalog_stats.clocks_from_body(stats.clocks["body"]) if stats and stats.clocks else None
+    if src.access == NAMESPACE_ACCESS or viewer.platform_admin:
+        if found is None:
+            return None
+        return ClocksView(
+            content=_clock(found.content),
+            permissions=_clock(found.permissions),
+            discoverability=_clock(found.discoverability),
+            deletion=_clock(found.deletion),
+        )
+    at = parsed_time(sync_of_state(dict(detail)).get("last_synced_at"))
+    bound = catalog_stats.bounds_for(src).content_s
+    state = modes.clock_state(
+        "content", at, bound, now, applies=True, deletion_action="flag", always_withhold=True
+    )
+    shown = ClocksView(content=ClockView(at=at, bound_s=bound, state=state))
+    if viewer.namespace_admin and found is not None:
+        shown.permissions, shown.discoverability, shown.deletion = (
+            ClockView(bound_s=c.bound_s, state=c.state)
+            for c in (found.permissions, found.discoverability, found.deletion)
+        )
+    return shown
+
+
+def item_viewer(src: KnowledgeSource, viewer: Viewer) -> Viewer:
+    """The viewer of a source's mirrored items and clocks. A namespace admin's view of a
+    mirrored item it is not admitted to holds codes of the source's listing, which go to
+    the admins of a source no person owns; a connected source's are its owner's, so there
+    a namespace admin sees what any reader sees."""
+    if src.credential_mode == "connected" and viewer.namespace_admin:
+        return Viewer(namespace_admin=False, platform_admin=viewer.platform_admin)
+    return viewer
+
+
+def _owner(src: KnowledgeSource) -> Literal["namespace", "person", "worker"]:
+    """What kind of owner the copies have: never who."""
+    if is_worker_source(src):
+        return "worker"
+    if src.credential_mode == "connected" or sharing.is_personal(src.namespace):
+        return "person"
+    return "namespace"
+
+
+def _facet_prefixes(src: KnowledgeSource) -> list[str]:
+    """The managed facets of the source's copies, then its kind's own tag prefixes; none
+    for a worker's source, whose tags are its own."""
+    spec = kinds.spec(src.kind)
+    if is_worker_source(src) or spec is None:
+        return []
+    return list(dict.fromkeys((*card_tags.managed_prefixes(src), *spec.kind_tag_prefixes)))
+
+
+def _item(
+    row: StatRow,
+    shown: Sequence[StatRow],
+    visibility: str,
+    summary: SourceCardSummary,
+    counted: bool,
+) -> CatalogItem:
+    """One item: name, states and listing alone when `name_only`; else also its text and
+    the copies of `shown`, the count rows the reader may see."""
+    item = CatalogItem(
+        key=row["item_key"],
+        name=row["item_name"] or row["item_key"],
+        visibility="name_only" if visibility == "name_only" else "full",
+        follow_state=row["follow_state"],
+        confirmation=row["confirmation"],
+        listing_state=row["listing_state"],
+    )
+    if item.visibility == "name_only":
+        return item
+    key = row["item_key"]
+    item.description = (summary.item_descriptions or {}).get(key)
+    item.tags = list((summary.item_tags or {}).get(key, ()))
+    item.content_state = row["content_state"] or None
+    if counted:
+        item.documents = sum(int(r["documents"]) for r in shown)
+        # The table's times come back naive; the wire's are UTC.
+        oldest = [as_aware_utc(r["oldest_at"]) for r in shown if r["oldest_at"] is not None]
+        newest = [as_aware_utc(r["newest_at"]) for r in shown if r["newest_at"] is not None]
+        item.oldest_at = min(oldest, default=None)
+        item.newest_at = max(newest, default=None)
+    return item
+
+
+def _item_order(item: CatalogItem) -> tuple[int, int, str]:
+    """Described items first by name, then by documents descending, then by name."""
+    if item.description:
+        return (0, 0, item.name)
+    return (1, -(item.documents or 0), item.name)
+
+
+@dataclass(frozen=True, slots=True)
+class _Seen:
+    """What one card's reader may see of its source's rows."""
+
+    stats: _Stats | None
+    admitted: frozenset[AccessSet]
+    viewer: Viewer
+
+    def count(self, row: StatRow, mirrored: bool) -> bool:
+        """Whether the reader may see a count row: every row of a namespace-wide source,
+        a mirrored one when its access list admits the reader or to a platform admin."""
+        if not mirrored or self.viewer.platform_admin:
+            return True
+        return (row["namespace"], row["source_id"], row["access_json"]) in self.admitted
+
+
+def _card(
+    src: KnowledgeSource,
+    summary: SourceCardSummary,
+    detail: Mapping[str, Any] | None,
+    seen: _Seen,
+    *,
+    want: _Want,
+    lint: bool,
+    now: datetime,
+) -> CatalogCard:
+    mirrored = src.access != NAMESPACE_ACCESS
+    stats, viewer = seen.stats, seen.viewer
+    counted = stats is not None and stats.counted
+    visible = [r for r in stats.counts if seen.count(r, mirrored)] if counted and stats else []
+    by_item: dict[str, list[StatRow]] = {}
+    for r in visible:
+        by_item.setdefault(r["item_key"], []).append(r)
+    items: list[CatalogItem] = []
+    for row in stats.items if stats and want.items else ():
+        shown = by_item.get(row["item_key"], [])
+        visibility = visible_item(row["item_private"], mirrored, bool(shown), viewer)
+        if visibility != "hidden":
+            items.append(_item(row, shown, visibility, summary, counted))
+    state, _, _ = source_state(
+        src,
+        dict(detail) if detail else None,
+        now=now,
+        sync_interval_s=int(settings.knowledge_source_sync_interval_seconds),
+    )
+    card = CatalogCard(
+        name=src.name,
+        namespace=src.namespace,
+        kind=src.kind,
+        engine="worker" if is_worker_source(src) else "native",
+        authority=summary.authority,
+        owner=_owner(src),
+        state=state,
+        description=summary.description,
+        tags=list(summary.tags),
+        documents=sum(int(r["documents"]) for r in visible) if counted else None,
+        facet_prefixes=_facet_prefixes(src),
+        items=sorted(items, key=_item_order),
+        tags_pending=summary.tags_pending,
+    )
+    if want.has("mode") or want.has("capabilities") or want.has("data_sets"):
+        found, words = _mode(src)
+        shown_mode = _mode_view(found)
+        if want.has("mode"):
+            card.mode = shown_mode
+            card.quality_tier = modes.quality_tier(
+                found.computed, mirrored=mirrored, fetchable=True
+            )
+        if want.has("capabilities"):
+            card.capabilities = words
+        if want.has("data_sets"):
+            card.data_sets = [DataSetView(name=DOCUMENTS_SET, mode=shown_mode)]
+    if want.has("clocks"):
+        card.clocks = _clocks(src, stats, detail or {}, viewer, now)
+    if lint and want.has("card_lint"):
+        card.card_lint = summary.card_lint
+    return card
+
+
+@dataclass(slots=True)
+class _Read:
+    cards: list[CatalogCard] = field(default_factory=list)
+    unread: set[str] = field(default_factory=set)  # coverage reasons of parts left unread
+    lint_ignored: bool = False
+
+
+async def _namespace_cards(
+    auth: AuthInfo | None,
+    org: str,
+    namespace: str,
+    *,
+    sources: Sequence[str],
+    source_kinds: Sequence[str],
+    want: _Want,
+    lint: bool,
+    out: _Read,
+) -> None:
+    srcs = [
+        s
+        for s in await source_store.list_sources(org, namespace)
+        if (not sources or s.name in sources) and (not source_kinds or s.kind in source_kinds)
+    ]
+    if not srcs:
+        return
+    viewer = await _viewer(auth, org, namespace)
+    if lint and not _admin(viewer):
+        out.lint_ignored = True
+    shared = [s for s in srcs if s.access == NAMESPACE_ACCESS]
+    summaries, details, stats = await asyncio.gather(
+        catalog_admin.cards_of(srcs, op=OP, admin=_every_reader, items=want.items),
+        _details(org, namespace, srcs),
+        _stats(org, namespace, shared, want),
+    )
+    if details is None or stats is None:
+        out.unread.add("sources_unread")
+    held, rows = details or {}, stats or {}
+    mirrored = await _mirrored(
+        org, namespace, [s for s in srcs if s.access != NAMESPACE_ACCESS], viewer, want
+    )
+    if mirrored.unread:
+        out.unread.add("reach_unverified")
+    now = utc_now()
+    for src in srcs:
+        own = mirrored.stats if src.access != NAMESPACE_ACCESS else rows
+        seen = _Seen(own.get(src.source_id), mirrored.admitted, item_viewer(src, viewer))
+        summary = summaries.get(src.name) or SourceCardSummary()
+        out.cards.append(
+            _card(
+                src,
+                summary,
+                held.get(src.name),
+                seen,
+                want=want,
+                lint=lint and _admin(viewer),
+                now=now,
+            )
+        )
+
+
+async def _read(
+    auth: AuthInfo | None,
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    sources: Sequence[str] = (),
+    kinds: Sequence[str] = (),
+    include_items: bool = True,
+    lint: bool = False,
+    parts: frozenset[CatalogField] | None = None,
+) -> _Read:
+    out = _Read()
+    want = _Want(parts, include_items)
+    for namespace in namespaces:
+        await _namespace_cards(
+            auth,
+            org,
+            namespace,
+            sources=sources,
+            source_kinds=kinds,
+            want=want,
+            lint=lint,
+            out=out,
+        )
+    return out
+
+
+async def cards_for(
+    auth: AuthInfo | None,
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    sources: Sequence[str] = (),
+    kinds: Sequence[str] = (),
+    include_items: bool = True,
+    lint: bool = False,
+    parts: frozenset[CatalogField] | None = None,
+) -> list[CatalogCard]:
+    """The cards of the active sources of `namespaces` the caller reads, per namespace in
+    name order, narrowed to `sources` and `kinds` when given, filling only `parts` (every
+    part with None). The caller checks it may read each namespace."""
+    read = await _read(
+        auth,
+        org,
+        namespaces,
+        sources=sources,
+        kinds=kinds,
+        include_items=include_items,
+        lint=lint,
+        parts=parts,
+    )
+    return read.cards
+
+
+async def full_card(
+    auth: AuthInfo | None, org: str, namespace: str, source: str
+) -> CatalogCard | None:
+    """The one card of `source`, every part filled; None when it is absent."""
+    found = await cards_for(auth, org, [namespace], sources=[source])
+    return found[0] if found else None
+
+
+async def _namespaces(input: KnowledgeCatalogInput) -> list[str]:
+    """`namespace`, which the gate checked, then each extra one the caller reads: one it
+    cannot read is left out unnamed, as one that does not exist; one whose grant could not
+    be read is left out too, and marks the answer unverified."""
+    out = [input.namespace]
+    for namespace in dict.fromkeys(input.namespaces):
+        if namespace in out:
+            continue
+        reach = await authz.row_reach(input.org, namespace, Role.VIEWER)
+        if reach is True:
+            out.append(namespace)
+        elif reach is None:
+            note_answered_unverified()
+    return out
+
+
+def _bounded(cards: list[CatalogCard]) -> int:
+    """Cut the cards' items to CATALOG_ITEMS_MAX in answer order; the items dropped."""
+    left, dropped = CATALOG_ITEMS_MAX, 0
+    for card in cards:
+        if len(card.items) > left:
+            dropped += len(card.items) - left
+            card.items = card.items[:left]
+        left -= len(card.items)
+    return dropped
+
+
+async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
+    auth = current_auth()
+    namespaces = await _namespaces(input)
+    read = await _read(
+        auth,
+        input.org,
+        namespaces,
+        sources=input.sources,
+        kinds=input.kinds,
+        include_items=input.include_items,
+        lint=input.lint,
+        parts=frozenset(input.fields) or None,
+    )
+    cards = read.cards
+    for provider in _providers:
+        cards += await provider.cards(auth, input.org, namespaces)
+    order = {ns: i for i, ns in enumerate(namespaces)}
+    cards.sort(key=lambda c: (order.get(c.namespace, len(order)), c.name, c.type))
+    dropped = _bounded(cards)
+    reason = min(read.unread) if read.unread else None
+    leg = LegCoverage(leg="catalog", state="partial" if reason else "searched", reason=reason)
+    return KnowledgeCatalogOutput(
+        sources=cards,
+        coverage=present_coverage([leg], empty=not cards, view="summary"),
+        truncated=dropped > 0,
+        cut=Cut(reason="cap", dropped=dropped) if dropped else None,
+        ignored_args=["lint"] if read.lint_ignored else None,
+    )
+
+
+async def handle_catalog(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
+    """Each source's card in the namespaces the caller reads, at most CATALOG_ITEMS_MAX
+    items in all (past it `truncated`, and `cut` names how many were dropped). `lint`
+    from a caller who is no admin of a namespace read is named in `ignored_args`."""
+    try:
+        out = await _answer(input)
+    except Exception:
+        record_catalog_request("failed")
+        raise
+    record_catalog_request("ok")
+    return out
+
+
+async def contract_incidents(
+    org: str, *, scope: str, scope_params: Mapping[str, Any], limit: int
+) -> list[dict[str, Any]]:
+    """The org's active sources that break their contract now (`catalog_store.
+    contract_incidents`): a source removed since its last refresh is none."""
+    rows = await catalog_store.contract_incidents(
+        org, scope=scope, scope_params=scope_params, limit=limit
+    )
+    if not rows:
+        return []
+    namespaces = sorted({str(r["namespace"]) for r in rows})
+    active = {
+        (s.namespace, s.source_id) for s in await source_store.active_sources_in(org, namespaces)
+    }
+    return [r for r in rows if (r["namespace"], r["source_id"]) in active]

@@ -7,10 +7,11 @@ the caller passes the origins, the operation names and the phrases in force."""
 from __future__ import annotations
 
 import functools
+import hashlib
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, NamedTuple, get_args
+from typing import Literal, NamedTuple, Protocol, get_args
 from urllib.parse import urlsplit
 
 from server.core.invisible_chars import HIDDEN, INVISIBLE, strip_invisible
@@ -379,3 +380,54 @@ def merge_card(
         item_tags=_overlay(stored.item_tags, given_tags),
         authority=stored.authority if authority is None else authority,
     )
+
+
+# The mirrored-item rule (docs/architecture/document-sources.md, The catalogue).
+Visibility = Literal["full", "name_only", "hidden"]
+
+
+@dataclass(frozen=True, slots=True)
+class Viewer:
+    namespace_admin: bool  # a verified admin grant on the namespace; an unverified one is none
+    platform_admin: bool
+
+
+def visible_item(item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer) -> Visibility:
+    """What a viewer sees of a catalogue item, the one function that decides it. An item
+    of a source shown to every reader of its namespace: full. A mirrored item: full to a
+    reader its copies' access lists admit (counted from the rows that admit it) and to a
+    platform admin (every row counted); name_only to a namespace admin otherwise (its
+    name, confirmation, follow state and listing state); hidden to anyone else. A private
+    item with no copies is admitted to no one."""
+    if not mirrored and not item_private:
+        return "full"
+    if (mirrored and admitted) or viewer.platform_admin:
+        return "full"
+    return "name_only" if viewer.namespace_admin else "hidden"
+
+
+def access_digest(access_json: str, *, mirrored: bool) -> str:
+    """The key of one access list among a source's count rows: '' for copies shown to every
+    reader of their namespace, else the sha256 of the stored list; a list that admits no
+    one hashes too, so its copies stay one row."""
+    return hashlib.sha256(access_json.encode()).hexdigest() if mirrored else ""
+
+
+class RungLike(Protocol):
+    @property
+    def name(self) -> str: ...
+    @property
+    def days(self) -> int | None: ...
+    @property
+    def ttl_s(self) -> int | None: ...
+
+
+def rung_text(rung: RungLike) -> str:
+    """The one printed form of a rung (sdk/testdata/rung_text_vectors.json): `cache(<ttl>s)`
+    and `rolling(<days>)` with their bound, any other rung, or one without its bound, by its
+    name."""
+    if rung.name == "cache" and rung.ttl_s:
+        return f"cache({rung.ttl_s}s)"
+    if rung.name == "rolling" and rung.days:
+        return f"rolling({rung.days})"
+    return rung.name

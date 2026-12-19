@@ -1390,6 +1390,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # namespace again from what they left.
     ("authority_copy.forget", _step_forget_copy_by_ns),
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
+    ("knowledge_source_stats.delete", ledger_steps.delete_source_stats_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
     ("pg_knowledge_mirrors.forget", _step_forget_pg_knowledge_mirrors_by_ns),
