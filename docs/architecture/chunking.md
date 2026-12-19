@@ -138,12 +138,11 @@ A value stored under one embedder can be past a later one's bound. Such a value 
 at the bound, and the server logs one warning per setting at startup naming the setting,
 the embedder and the bound in force. A default past a small embedder's bound (400 tokens
 against a 256-token local model) is used at the bound without a warning, since no one set
-it. Stored documents keep the windows they were cut with:
-`loom rechunk --org <org> --namespace <namespace> --apply` cuts a namespace's text
-documents again from their stored content, through the current settings and embedder. A
-search narrows a hit to a sentence window of a stored chunk, which a chunk cut under
-another embedder can pass; that window is cut to the limit, counted as
-`loom.embed.inputs_cut{path="span"}` ([input limits](llm-architecture.md#input-limits)).
+it. Stored documents keep the windows they were cut with until they are
+[re-chunked](#re-chunking). A search narrows a hit to a sentence window of a stored
+chunk, which a chunk cut under another embedder can pass; that window is cut to the
+limit, counted as `loom.embed.inputs_cut{path="span"}`
+([input limits](llm-architecture.md#input-limits)).
 
 During a rolling upgrade a build a release behind keeps cutting windows its own way, and
 a chunk it writes carries no `content_class` or `tokens` in its metadata; both builds read
@@ -151,6 +150,37 @@ either kind of row, and each document version is cut one way. A chat or a transc
 build writes keeps windows that do not snap to its turns until its next write or a
 re-chunk. That build knows none of the window settings and refuses `settings.set` of one
 ("no setting is named"), so set them once the rollout is done.
+
+## Re-chunking
+
+`loom rechunk --org <org> --namespace <namespace> --apply` (`--source <name>` for one
+source, `--source-uri <uri>` for one document) cuts stored documents again from their
+text through the current settings and embedder
+([re-chunking](../features/knowledge.md#re-chunking-stored-documents)). It plans each
+document's windows as a write of the same text would, with the head's hidden passages
+and turn map, and compares their embedding-input digests, in order, with those of the
+document's live chunks under the serving model that hold a vector of its size, read in
+one statement for a page of documents that reads no text. Equal digests leave the
+document as it is: no embedding call, no write. Otherwise the document is written again
+through `knowledge.upsert` over the version read, keeping its access list, and each
+window whose digest a live chunk of the namespace holds keeps that chunk's vector
+([vector cost](failure-and-recovery.md#vector-cost)). A dry run counts as re-embedded
+every planned window whose digest the document's own chunks lack, so it is an upper
+bound. A file `knowledge.ingest` stored is skipped and its address printed, since its
+windows come from the file's extracted artifact: only a new ingest of its original cuts
+or embeds it again.
+
+The run pages the documents newest first, reading only their addresses and write times,
+so a rewritten document moves above the page and is not read again. Before the first page,
+and before each page that follows one that spent, it flushes the spend it booked and reads
+the daily spend cap of the namespace the documents live in, failing closed: over the cap,
+or with the cap unread, it stops and exits 3, past the cap by at most one page's spend.
+The spend of a mirror's documents goes to the private ledger, as every private pass's
+does, and is held at the mirror's cap, which falls back to `default_daily_cost_cap_usd`
+as any namespace's does. A run on a mirror writes only its end row in
+`loom.worker_status`, which carries the state alone; any other writes a row as it starts,
+one about every minute and its end. A run that raises ends its row as `failed`, or
+`cancelled` when interrupted, with its counts and spend as they stood then.
 
 ## Limits
 
@@ -189,7 +219,8 @@ re-chunk. That build knows none of the window settings and refuses `settings.set
 | Carried turn maps           | `server/knowledge/app/discussion_writes.py` (`carried_maps`, `head_maps`)                      |
 | Extracted files             | `server/knowledge/domain/extract/structural.py` (`chunk_artifact`)                             |
 | Settings and their bound    | `server/knowledge/app/window_settings.py` (`window_spec`, `stored_shape`, `refuse_past_limit`) |
-| Text writes                 | `server/knowledge/app/writes.py` (`chunk_text`, `plan_text`)                                   |
+| Text writes                 | `server/knowledge/app/writes.py` (`chunk_text`, `plan_text`, `rewrite_plan`)                   |
+| Re-chunking                 | `server/cli/ops.py` (`rechunk_documents`), `server/knowledge/store/chunks.py` (`live_inputs`)  |
 | Ingest                      | `server/knowledge/app/ingest_run.py`                                                           |
 | The refusal at settings.set | `server/insights/app/settings_changes.py` (`change`)                                           |
 | The window draft            | `server/knowledge/app/tune.py`                                                                 |

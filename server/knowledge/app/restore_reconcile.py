@@ -71,9 +71,11 @@ async def reset_document_indexes() -> None:
 
 
 async def held_sources() -> list[dict[str, Any]]:
-    """The held live heads (org, namespace, source_uri): their documents are published
+    """The held live heads (org, namespace, source_uri, and `uploaded` with the
+    `original_filename` for a file knowledge.ingest stored): their documents are published
     again, but their chunks lived in ClickHouse alone, so those written after the point
-    are gone until the source is re-chunked (`loom rechunk`)."""
+    are gone until the source is re-chunked (`loom rechunk`), or an uploaded file, which
+    the command skips, is ingested again."""
     return await pg_documents.held_sources()
 
 

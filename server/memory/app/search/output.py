@@ -51,6 +51,7 @@ from server.memory.domain import code_change, record_kinds
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
+from server.memory.domain.search_sql import hard_tag_filter
 from server.memory.domain.search_types import is_shared_row
 from server.memory.store.entities import RowEntities, row_entities
 from server.observability import degradations as _degradations
@@ -60,6 +61,32 @@ if TYPE_CHECKING:
     from server.memory.domain.retrieval_calibration import RetrievalCalibration
 
 log = logging.getLogger(__package__)
+
+
+def _parked_tag_filter(input: MemorySearchInput) -> list[Any] | None:
+    """The request's hard tag filter as a parked page stores it, `[tags, match, exclude]`,
+    in one spelling per set of rows kept: each list sorted without repeats, and every one
+    of a single tag read as any one; None without one."""
+    tag_filter = hard_tag_filter(input)
+    if tag_filter is None:
+        return None
+    tags = sorted(set(tag_filter.tags))
+    match = tag_filter.match if len(tags) > 1 else "exact_any"
+    return [tags, match, sorted(set(tag_filter.exclude))]
+
+
+def _tag_filter_changed(asked: list[Any] | None, payload: dict[str, Any]) -> bool:
+    """Whether a page call's hard tag filter (`_parked_tag_filter`) differs from the one
+    its parked tail was kept by. A call with none reads the page as parked."""
+    if asked is None:
+        return False
+    if "tag_filter" in payload:
+        return bool(asked != payload["tag_filter"])
+    # Parked by N-1, which stores no filter and applied a hard `tags` as any one of them
+    # (rolling upgrades, rule 523). N cannot tell which tags kept that tail, so it serves
+    # any plain `tags`, as N-1 does, and refuses only what N-1 never applied.
+    _tags, match, exclude = asked
+    return bool(exclude) or match == "exact_all"
 
 
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
@@ -113,6 +140,12 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         # The parked tail holds the rows dated inside the first page's window alone.
         raise ValidationError(
             "since and until cannot change between pages: send the first page's or none"
+        )
+    if _tag_filter_changed(_parked_tag_filter(input), payload):
+        # The parked tail holds the rows the first page's hard tag filter kept alone.
+        raise ValidationError(
+            "tags, tags_every and exclude_tags cannot change between pages: "
+            "send the first page's or none"
         )
     # The ranking's notes, and the note of a failed head read for the tail.
     _degradations.restore(payload.get("degraded"))
@@ -695,6 +728,7 @@ async def _finish_search_output(
                 degraded=[*ctx.pool_degraded, *tail_degraded],
                 reviewed_only=input.reviewed_only,
                 date_window=date_window.parked_window(input),
+                tag_filter=_parked_tag_filter(input),
             )
             _blob_key = await _pages.store_page(
                 get_client(),
@@ -750,6 +784,7 @@ _HARD_FILTERS = (
     "agent",
     "memory_type",
     "tags",
+    "exclude_tags",
     "scope",
     "legs",
     "reviewed_only",

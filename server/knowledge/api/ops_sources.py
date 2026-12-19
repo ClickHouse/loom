@@ -202,8 +202,9 @@ knowledge_source_exclude = Operation(
     audit_subject=exclude_audit_subject,
     person_fields=_exclude_person_fields,
 )
-# An administrator, never the worker subject itself. Not idempotent: an answer is not
-# cached, so each call compares what is stored with what it is sent.
+# An administrator, never the worker subject itself. Not idempotent: each call compares
+# what is stored with what it is sent, and a resend under the same idempotency key is
+# answered with the first call's answer.
 knowledge_source_worker_assign = Operation(
     name="knowledge.source.worker_assign",
     maturity="experimental",
@@ -216,7 +217,8 @@ knowledge_source_worker_assign = Operation(
     audit_subject=worker_assign_audit_subject,
 )
 # The assignment's checks with no write and no audit row. Not idempotent, as the
-# assignment: no answer is cached, and a keyed call at this role would store a replay row.
+# assignment. `replays=False`: the answer is a read under the caller's access now, so a
+# keyed call leaves no replay row and a resend runs the checks again.
 knowledge_source_worker_assign_preview = Operation(
     name="knowledge.source.worker_assign_preview",
     maturity="experimental",
@@ -226,6 +228,7 @@ knowledge_source_worker_assign_preview = Operation(
     idempotent=False,
     required_role=Role.ADMIN,
     audit=False,
+    replays=False,
 )
 # A namespace admin; not on MCP. Not idempotent: a confirm opens a pending change once,
 # and a repeat answers change_pending.

@@ -400,6 +400,9 @@ def administered(owned, monkeypatch):
     # The handler acts for the principal the plan was prepared for.
     monkeypatch.setattr(app, "current_auth", source_access.current_auth)
     monkeypatch.setattr(app.authz, "row_in_scope", owned.grant)
+    # The card read asks the same grant for its own answer (its tests are its own): none
+    # here, so `grant` counts the owner and listing state checks alone.
+    monkeypatch.setattr(app.catalog_admin, "cards_of", AsyncMock(return_value={}))
     monkeypatch.setattr(source_access.settings, "knowledge_mirrored_sources_enabled", True)
     monkeypatch.setattr(
         crawl_sources, "require_operator", AsyncMock(side_effect=crawl_sources.unavailable())
