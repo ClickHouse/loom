@@ -240,7 +240,7 @@ async def _publish(
     owed = await documents.publications_owed(source.org, source.mirror, suffix)
     with sequential_reads():
         copies = await store.every_copy(source.org, *home(source))
-    stored = sync.index_with_room(result, [c for c in copies if c["searchable"]])
+    stored = sync.index_with_room(result, copies)
     people = {person.id: person for person in expansion.people}
     listed = {
         mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file for file in files

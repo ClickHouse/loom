@@ -214,17 +214,16 @@ def test_index_memory_counts_no_figure_the_release_before_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The release before wrote the sum of every graph of the deployment, every org's,
-    into a row it failed for the index cache, and kept the keys it found, this release's
-    `loaded_by` among them; its ready rows hold serialized bytes. Neither figure is the
-    namespace's own, so neither lands in the org's summary until this release's pass
-    records one."""
+    into a row it failed for the index cache; its ready rows hold serialized bytes.
+    Neither figure is the namespace's own, so neither lands in the org's summary until
+    this release's pass records one."""
     deployment = 9 * 2**30
     failed = {"reason": vi.CACHE_TOO_SMALL, vi.GRAPH_BYTES: deployment}
+    # The failed row carries `ready_at` only so that the case reaches `loaded_bytes()`.
     states = [
         _state("team-a", vi.READY, _counted(4096)),
         _state("team-b", vi.FAILED, failed, **{vi.READY_AT: 10}),
-        _state("team-c", vi.FAILED, {**failed, vi.LOADED_BY: budget.OBSERVED}, **{vi.READY_AT: 10}),
-        _state("team-d", vi.READY, {vi.GRAPH_BYTES: 512}),
+        _state("team-c", vi.READY, {vi.GRAPH_BYTES: 512}),
     ]
 
     async def org_build_states(spec: Any, org: str) -> list[IndexState]:

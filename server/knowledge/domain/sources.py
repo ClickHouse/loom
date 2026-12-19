@@ -74,6 +74,15 @@ MAX_BACKFILL_DAYS = 365  # not a setting: the wire bound of backfill_days
 # changed only once every live process runs it, since an older build's sync would run
 # its folder turn on the row.
 SLACK_SOURCE_MIGRATION = 237
+# The migration whose build first reads a document bound above DOCUMENTS_BEFORE_GATE, in
+# `knowledge_source_max_documents` or in an assignment. Until every live process runs
+# it, `settings.set` refuses such a bound (`server.insights.app.setting_gates`), and a
+# repository's documents read it as the older build does
+# (`server.code.app.index.repo_documents`).
+MAX_DOCUMENTS_MIGRATION = 281  # not a setting: the number of the gate migration
+# The largest document bound a build before MAX_DOCUMENTS_MIGRATION reads, in its setting
+# and in an assignment it decodes.
+DOCUMENTS_BEFORE_GATE = 200_000  # not a setting: the bound of the previous release
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -1101,6 +1110,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
@@ -1111,6 +1121,7 @@ __all__ = [
     "LIMIT_LINK_SHARES_NOT_READ",
     "LIMIT_SELECTED_GROUPS_ONLY",
     "MAX_DEPTH",
+    "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
     "MAX_BACKFILL_DAYS",
     "MAX_ITEMS",

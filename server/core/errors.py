@@ -91,12 +91,15 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeTooLargeError(ValidationError):
-    """422 — the scope is too large: a memory.search or memory.search_trace of a namespace
-    past `search_scope_ceiling_rows` vector rows, or a `code.agent_use` or
-    `code.agent_sessions` read past its budget. Narrow a search with read_scope (own_user
-    with user_id, own_session with session_id), user_id, session_id or session_ids, or an
-    agent under scope private; narrow the code read with fewer days (since_days), one
-    branch or one client."""
+    """422 — the scope is too large: a search, a coding-agent report or a source's
+    retention preview would read past its bound. A memory.search or memory.search_trace of
+    a namespace past `search_scope_ceiling_rows` vector rows: narrow it with read_scope
+    (own_user with user_id, own_session with session_id), user_id, session_id or
+    session_ids, or an agent under scope private. A `code.agent_use` or
+    `code.agent_sessions` read past its budget: fewer days (since_days), one branch or one
+    client. A `knowledge.source.set_retention` whose preview would read more than 200,000
+    of the source's documents or chat threads in scope past the cut-off: set a longer
+    retention first and shorten it in steps."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -549,7 +552,8 @@ class PreconditionFailedError(LoomServerError):
     erased people out of later syncs: remove entries no longer needed, then erase again.
     `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
     for a value that waits for every live process to run the release that applies it
-    (`outbound_hosts_mode=enforce`): set it once the rollout ends.
+    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000): set it
+    once the rollout ends.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

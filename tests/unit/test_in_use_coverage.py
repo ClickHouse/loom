@@ -60,6 +60,12 @@ EXEMPT: dict[str, str] = {
         "removal records: an address, its hash and a cause, no content; a record acts only "
         "on the doc_ids it removed, and a later owner's documents carry new ones"
     ),
+    "loom.knowledge_source_archive_imports": (
+        "a source's archive import jobs and the decisions on them: ids, counts, part hashes "
+        "and the deciding principals, no content; a job acts only for the source id it was "
+        "written for, which a later owner's source does not carry, and the namespace "
+        "erasure deletes them"
+    ),
     "loom.knowledge_source_controls": _SOURCE_CONTROLS,
     "loom.knowledge_source_changes": _SOURCE_CONTROLS,
     "loom.knowledge_source_kept_items": _SOURCE_CONTROLS,

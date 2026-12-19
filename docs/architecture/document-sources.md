@@ -1348,25 +1348,74 @@ file-kind filter.
 
 A source holds at most 300 items (a wire contract, not a setting; a `linear` or `notion`
 source keeps its 20 until its turn bounds what it lists), and at most
-`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` documents (default 50,000). The bound counts the
-source's stored documents plus the new ones a turn writes (at most 200,000, since the
-paged read of the stored copies costs about the square of the bound over 10,000). A turn
+`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` documents (default 500,000, with no upper bound).
+The bound counts the source's stored documents plus the new ones a turn writes. A turn
 over it (a listing grown past it, an item swap whose new files are listed before the old
 copies retire, or a lowered setting) holds back new documents only: it finishes its
 listing, rewrites changed lists, retires, and lands its listing row, so its copies drain
 back under the bound and no list goes stale; `inspect` and `loom doctor` show
 `too_many_documents` meanwhile, with the count, for a `namespace` source; for a mirrored
 source, its connected owner sees the code without the count, and a platform admin sees
-both (exception 4). The read of a source's stored copies goes in pages by `source_uri`,
-so it never cuts one off. A listing asks the store about at most 50 parent folders per
-query (not a setting), so a source of many folders lists in several queries; a recursive
-folder's subfolders are walked on every listing, so a new file in a new subfolder
-arrives with the next turn, and files moved in with it (a move keeps a file's change
-time) with the next full listing; a walk the pass deadline cuts leaves the listing
-incomplete, so the turn keeps its stamp. A walk cut at its depth or folder bound still
-lets a full turn retire a file the store reports deleted or trashed, or one of a kind
-`include` no longer names, but never one the listing merely lacks, since it may sit
-below the cut.
+both (exception 4).
+
+A sync turn's reads of a source's stored copies are linear in their number: a full
+listing reads them once, in address ranges, and an incremental turn reads the copies at
+the addresses it lists, and the chunk granules those addresses fall in. A page of the full read (`store.sources._revisions`, 50,000
+addresses) is three statements: the page's addresses, read in key order without `FINAL`,
+so it stops at the page's end; the copies of the closed range up to the last of them,
+under `FINAL`; and the live chunk keys of the same range, whose read of
+`loom.chunk_supersessions` is narrowed to the range too. A full folder listing also
+checks each copy's text for pictures, so it reads the page's copies in ranges of 10,000
+addresses, and no statement holds more text than that. The tag is not part of the sort
+key, so a page also reads the rows of the namespace's other sources between its
+addresses. The turn keeps that read (`TurnResult.copies`), so absence is found in it,
+with no second read; an address the turn wrote, or retired as an item's old one, was
+read before the write and is left alone. A new item of an incremental turn takes its
+room from one count of the source's documents. An incremental turn of a folder or
+`recording` source reads the copies at its listed addresses alone
+(`store.sources.revisions_at`, the addresses sent as an external table), so a file that
+moved is written at its new address as a new file, and the next full listing retires its
+old copy, fetching the file once more when the old address sorts after the new one. The
+other kinds read every copy each turn: a `linear` turn lists every document and retires
+on every complete listing, a `notion` turn reads its copies before it lists, and a
+mirrored, crawled or Slack turn reads every copy's list or day. The reads and the count
+are decision statements: they decide what is absent, the room left and what is
+unchanged. Each turn's statements carry `worker.<worker>.turn st_<id>` as their
+`log_comment`, whose id is the `request_id` of the turn's ledger row that names the
+source, so `system.query_log` gives the rows a turn read, per source; its start's carry
+`worker.<worker>:<source id>`. A mirrored turn's carry none: it runs as private work,
+which sends every statement with an empty `log_comment`.
+
+A source assigned to a worker holds at most 200,000 documents whatever the setting
+(`MAX_ASSIGNED_DOCUMENTS`): each page of `knowledge.source.worker.stored` reads its
+copies to the end of its addresses, and each new document's upload counts them, so its
+reads grow with the square of its copies. An override of the setting above 200,000
+waits for every live process to run the build that reads it (`setting_gates.FLEET_GATED`,
+`machines.fleet_at` of `281_source_max_documents_gate.sql`): until then `settings.set`
+answers 409 `PRECONDITION_FAILED`, `reason: "fleet_not_ready"`, and stores nothing. The
+default and the variable are not gated: each process holds a source to its own value, so
+during the rollout an older process holds back a source's new documents past its own
+default, 50,000, while a newer one takes the new default at once. A repository's
+documents read a bound above 200,000 as 50,000 until the rollout ends
+([repositories](../features/code-index/repositories.md)). An older process refuses to
+start with the variable above 200,000, so set `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` that
+high only after the rollout, and before rolling back past this build set the override
+back to 200,000 or less, which an older build reads.
+
+A retention preview reads at most 200,000 of a source's documents in scope past the
+cut-off (`source_governance.PLAN_ROWS`), and only counts those with no item time:
+`knowledge.source.set_retention` on a source with more answers 422 `SCOPE_TOO_LARGE` and
+changes nothing, so such a source sets a longer retention first and shortens it in steps
+([source governance](source-governance.md#preview-confirm-and-the-pending-hour)).
+
+A listing asks the store about at most 50 parent folders per query (not a setting), so a
+source of many folders lists in several queries; a recursive folder's subfolders are
+walked on every listing, so a new file in a new subfolder arrives with the next turn,
+and files moved in with it (a move keeps a file's change time) with the next full
+listing; a walk the pass deadline cuts leaves the listing incomplete, so the turn keeps
+its stamp. A walk cut at its depth or folder bound still lets a full turn retire a file
+the store reports deleted or trashed, or one of a kind `include` no longer names, but
+never one the listing merely lacks, since it may sit below the cut.
 
 A probe checks a bounded sample: every item while there are at most 20, otherwise the 20
 items added last, and the answer says `sampled: true` with the number checked, which is
@@ -2919,6 +2968,50 @@ never from metadata; a message past the text the sweep reads counts unchecked fo
 source's reaction is still set, or when the source is gone or no longer active, cancels
 it once the reaction was cleared, and keeps it waiting while the controls cannot be read.
 
+### Archive import
+
+An archive import loads a Slack workspace export, held as upload parts, into the
+addresses live sync writes. No op starts one. Loom holds what every live process must run
+before a job exists: the job table, the rule that reads a job's state, the hold on a job's
+upload parts and the guard that keeps live sync off an imported copy.
+
+**Jobs.** `loom.knowledge_source_archive_imports`
+(`server/knowledge/store/archive_imports.py`) holds one `job` row per job, one row per
+decision a person makes on it (`preview`, `confirm`, `cancel`, `undo_preview`, `undo`),
+and an `index` row with the thread index of the channel the import reads, which no job
+read returns. Each row key has one writer, so a progress write never replaces a decision.
+One rule reads a job's state from these rows (`archive_jobs.effective_state`): it folds in
+the decisions the worker has not acted on (a confirm on a preview reads `queued`, a cancel
+of a run `cancelling`, an undo `undo_queued`), expires an unconfirmed preview 24 hours
+after it ended, reads a job waiting on the worker that has not moved for seven days as
+`stalled`, and ends a job at once on the cancel a source's removal writes. A state a
+later build writes counts as active, open and holding until it stalls
+(`archive_jobs.is_active`, `is_open`, `holds_parts`). `archive_import.require_fleet` is
+the gate for writing a job: it refuses until every live process runs the table's
+migration. A namespace erasure deletes its jobs, and a user erasure blanks the user's name
+on the decisions they made (`archive_imports.delete`).
+
+**Upload parts.** The originals sweep keeps the upload parts of a job that is
+previewing, previewed and unexpired, queued, running or cancelling
+(`archive_imports.ARCHIVE_HELD_SQL`, in both storage modes, since the job table is
+ClickHouse's), so a job outlives its uploads' expiry. The hold ends when the job ends, or
+once it has not moved for seven days.
+
+**Archived copies and live sync.** A copy an archive import wrote carries the job's id
+in its metadata (`source_import_job`, set only by the sync worker), which `every_copy`
+reads back as `import_job`. Live sync never reads such a copy again item by item: the
+reply rounds and the below-floor thread checks skip it, and its day stays out of the
+turn's day map, so the walk floor never drops to it and no listing rewrites or retires
+it from a partial answer. A `store_deleted` removal of it that rests only on the API no
+longer returning an old message is dropped and counted, and the turn logs the count. A
+message Slack shows deleted (its tombstone, or a thread it returns with nothing left to
+write) removes it as it removes any copy. Evidence about the channel still reaches it: a
+channel turned private or shared, or deleted, has its archived copies removed with the
+rest, a channel dropped from the source has them retired, and the opt-out reaction, the
+exclusion rules, retention, privacy removal and an admin's delete reach them as they
+reach any copy. A live write of the address drops the key, and the address is live
+sync's from then on.
+
 ### Token lanes
 
 A pass turns its sources in the rotation's order. Each run of consecutive Slack sources
@@ -3343,18 +3436,18 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 
 ## Settings
 
-| Setting                                              | Default | Meaning                                                                                                      |
-| ---------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
-| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600    | a source's listing or group members row older than this admits nobody                                        |
-| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 50000   | a source's stored documents plus the new ones a turn writes, at most 200,000; at it a turn tries no new file |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected and worker sources in one namespace                                                     |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected and worker sources                                                                   |
-| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false   | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                  |
-| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40      | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound   |
-| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10    | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired      |
-| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset   | the shared-folder store's OAuth client; unset, those connections are off                                     |
-| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset   | the page store's public integration                                                                          |
-| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset   | the project tracker's OAuth application                                                                      |
+| Setting                                              | Default | Meaning                                                                                                    |
+| ---------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600    | a source's listing or group members row older than this admits nobody                                      |
+| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 500000  | a source's stored documents plus the new ones a turn writes; at it a turn tries no new file                |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected and worker sources in one namespace                                                   |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected and worker sources                                                                 |
+| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false   | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                |
+| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40      | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound |
+| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10    | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired    |
+| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset   | the shared-folder store's OAuth client; unset, those connections are off                                   |
+| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset   | the page store's public integration                                                                        |
+| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset   | the project tracker's OAuth application                                                                    |
 
 The redirect URI to register with each store is
 `<LOOM_PUBLIC_BASE_URL>/v1/connect/<kind>/callback`.
