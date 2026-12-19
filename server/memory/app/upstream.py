@@ -65,6 +65,7 @@ from server.memory.domain.upstream import (
     lineage,
     moved_out,
     reference_time,
+    reinstated_changes,
     rows_at,
     state_changes,
     state_reference,
@@ -528,6 +529,7 @@ def _row_notes(
         if found is None:
             return _UNKNOWN
         found += state_changes(edge, rows, state_reference(edge, run, own_start), now, cut=cut_rows)
+        found += reinstated_changes(edge, rows, own[-1], since, now)
         if found:
             notes.append(Note(run[0], edge, since, tuple(found)))
     return RowNotes("changed" if notes else "unchanged", tuple(notes), held=run[0].held)

@@ -6,6 +6,8 @@ builds the tools/list descriptors.
 
 from __future__ import annotations
 
+from server.core.read_envelope import ABSENCE_SENTENCE
+
 # The first step's one exception, in agent-instructions.md's words; each text naming the
 # step uses it.
 FIRST_STEP_HOOK = "a Loom hook already put Loom's context in this session"
@@ -91,6 +93,10 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
     "memory.list": ("known_as_of", "cursor"),
 }
 
+
+# What a search tool's description says of an empty answer, in one wording: its coverage
+# summary says what the search read and left out.
+EMPTY_RESULT_RULE = f"{ABSENCE_SENTENCE} Read coverage.summary before saying nothing exists."
 
 # On every text that serves decisions: a meeting or chat decision no person confirmed is a
 # lead, and the person confirms it from the decision itself (a queue page of the default

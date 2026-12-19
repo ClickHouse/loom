@@ -83,7 +83,13 @@ class ValidationError(LoomServerError):
     for one without the field its kind names its item by or with one its kind does not
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
-    for a revision that is not its item's current one."""
+    for a revision that is not its item's current one.
+    `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
+    `checks` (each check's number, verdict, sentence and the statement that fixes it) for
+    a check the target failed, `check_timeout` for a checklist past its bound, and
+    `engine_unavailable` for an engine this build does not serve; `live.source.add` with
+    `credential_required` for a call that must send the credential. Nothing was stored, and
+    a rotate keeps the stored credential."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -109,15 +115,18 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeTooLargeError(ValidationError):
-    """422 — the scope is too large: a search, a coding-agent report or a source's
-    retention preview would read past its bound. A memory.search or memory.search_trace of
-    a namespace past `search_scope_ceiling_rows` vector rows: narrow it with read_scope
-    (own_user with user_id, own_session with session_id), user_id, session_id or
-    session_ids, or an agent under scope private. A `code.agent_use` or
+    """422 — the scope is too large: a search, a coding-agent report, a source's retention
+    preview or a cost summary by group would read past its bound. A memory.search or
+    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows: narrow
+    it with read_scope (own_user with user_id, own_session with session_id), user_id,
+    session_id or session_ids, or an agent under scope private. A `code.agent_use` or
     `code.agent_sessions` read past its budget: fewer days (since_days), one branch or one
     client. A `knowledge.source.set_retention` whose preview would read more than 200,000
     of the source's documents or chat threads in scope past the cut-off: set a longer
-    retention first and shorten it in steps."""
+    retention first and shorten it in steps. A `cost.summary` grouped by `idp_group` under
+    the Postgres authority, for an org whose groups hold more than
+    `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
+    group by other dimensions."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -575,12 +584,14 @@ class PreconditionFailedError(LoomServerError):
     `erasure.request` with a `speaker` scope answers it with `reason: "preview_stale"` and
     `documents` (each `{namespace, source_uri}`) when the person's words in a selected
     document changed since the preview: show the person's documents again and preview
-    again; and with `reason: "suppressions_full"` when a namespace already keeps 10,000
-    erased people out of later syncs: remove entries no longer needed, then erase again.
+    again; and with `reason: "suppressions_full"`, `namespace` and `setting` when a
+    namespace already keeps `erasure_keep_out_max_entries` erased people out of later
+    syncs: remove entries no longer needed, or have a platform admin raise the setting,
+    then erase again.
     `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
     for a value that waits for every live process to run the release that applies it
-    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000): set it
-    once the rollout ends.
+    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
+    `erasure_keep_out_max_entries` above 10,000): set it once the rollout ends.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1067,9 +1078,10 @@ class DirectoryReconcilingError(LoomServerError):
 
 class OrgRegistryUnavailableError(LoomServerError):
     """503 — the org ops need the router's org directory, which the first cell of a router
-    serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its
-    `remove_org_admin`. Here an org is the claim its tokens carry. Not retried: only the
-    deployment's configuration changes it."""
+    serves (`LOOM_CELL` set, under the Postgres authority), an org's own cell for its
+    `remove_org_admin`, and `org.scim.*` the Postgres authority, which holds an org's SCIM
+    tokens. Here an org is the claim its tokens carry. Not retried: only the deployment's
+    configuration changes it."""
 
     code = "ORG_REGISTRY_UNAVAILABLE"
     status_code = 503
@@ -1159,7 +1171,8 @@ class ErasureRunningError(LoomServerError):
     namespace's sources. Retry once the erasure finishes (`erasure.status`). A knowledge
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
-    request began."""
+    request began, and a live source's add, rotate or remove while an erasure of its
+    namespace is."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -1303,9 +1316,15 @@ class OverloadedError(LoomServerError):
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
     source rule or control, a source card, a legal hold on a mirrored source or a
     repository's documents, a `namespace.register_ontology` that sends a relation field,
-    and an archive import (`knowledge.source.import_archive`); an archive import while the
+    an archive import (`knowledge.source.import_archive`), and a live source's add, rotate
+    or remove while a live replica lacks the live source tables; a live source's add,
+    rotate or remove while another change of the namespace's live sources holds their
+    claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
-    `retry_after_s` 60; nothing was written).
+    `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
+    the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
+    such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
+    `retry_after_s` 1).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1323,7 +1342,8 @@ class OverrideBusyError(OverloadedError):
 
 class RateLimitedError(LoomServerError):
     """429 — the caller is over one of its admission limits (the org's in-flight requests,
-    memory vector scans or knowledge.grep calls), or the assistant's share of the
+    memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the
+    Postgres authority, `reason: "group_reads_org_busy"`), or the assistant's share of the
     namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
     3600); `retry_after_s` is the hint the SDK's retry layer honours."""
 
@@ -1648,6 +1668,12 @@ def caller_text(e: BaseException) -> str:
     if isinstance(e, LoomServerError):
         return f"{e.code}: {e.message}" if e.message else e.code
     return type(e).__name__
+
+
+def error_code(e: BaseException) -> str:
+    """An error's code as a coverage leg names it: a Loom error's own, else
+    `INTERNAL_ERROR`, whose text stays in the server log."""
+    return e.code if isinstance(e, LoomServerError) else "INTERNAL_ERROR"
 
 
 def error_kind(e: BaseException) -> str:

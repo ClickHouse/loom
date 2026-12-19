@@ -1414,6 +1414,23 @@
     "id": "server.code.workers.coverage_import:run_pass"
    },
    "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 240.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_seconds": null,
+   "name": "live_registration_check",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.live.workers.checks:run_pass"
+   },
+   "sharded": false
   }
  ],
  "defaults": [
@@ -2453,6 +2470,23 @@
     "id": "server.code.workers.coverage_notify:run_pass"
    },
    "sharded": true
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 240.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_seconds": null,
+   "name": "live_registration_check",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.live.workers.checks:run_pass"
+   },
+   "sharded": false
   }
  ],
  "postgres_cell": [
@@ -4159,6 +4193,23 @@
     "id": "server.code.workers.coverage_import:run_pass"
    },
    "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 240.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_seconds": null,
+   "name": "live_registration_check",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.live.workers.checks:run_pass"
+   },
+   "sharded": false
   }
  ],
  "production": [
@@ -5370,6 +5421,23 @@
     "id": "server.code.workers.coverage_notify:run_pass"
    },
    "sharded": true
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 240.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_seconds": null,
+   "name": "live_registration_check",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.live.workers.checks:run_pass"
+   },
+   "sharded": false
   }
  ]
 }

@@ -1717,11 +1717,11 @@ def test_a_crash_between_the_registration_and_its_first_turn(
     retire = source_sync.retire
     retired: list[str] = []
 
-    async def crashing(src: Any, uri: str) -> bool:
+    async def crashing(src: Any, uri: str, **kw: Any) -> bool:
         if retired:
             raise RuntimeError("the process stopped inside the sweep")
         retired.append(uri)
-        return await retire(src, uri)
+        return await retire(src, uri, **kw)
 
     async def swept() -> Any:
         held, _, _ = await _held(org)

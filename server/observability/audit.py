@@ -233,8 +233,10 @@ async def emit_many(
         rows = [
             audit_row(event_type, org, namespace, actor, s, request_id=request_id) for s in subjects
         ]
-        insert_settings = batched_insert_settings() if wait else unawaited_insert_settings()
-        await get_client().insert("loom.audit_log", rows, settings=insert_settings)
+        if wait:
+            await get_client().insert("loom.audit_log", rows, settings=batched_insert_settings())
+        else:
+            await get_client().insert("loom.audit_log", rows, settings=unawaited_insert_settings())
         pg_pipeline.record_insert("audit_log", len(rows))
     except Exception as e:  # fail open: an audit write never fails the op it records
         _count_dropped(event_type, len(subjects))

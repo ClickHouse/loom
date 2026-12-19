@@ -27,15 +27,16 @@ DELETED_REASONS: Final[tuple[DeletedReason, ...]] = get_args(DeletedReason)
 # page's tombstones.
 RETIREMENT_MATCH: Final = timedelta(seconds=60)
 # `subject.reason` of a source retirement's knowledge.delete row -> deleted_reason
-# (server/knowledge/store/source_retirements.py REMOVED, EXPIRED, REVOKED;
-# source_worker_turns._REPORTED). `excluded` is not here: only the exclusion list as read
-# now says `excluded`, so a copy let back in since reads by its other facts.
+# (server/knowledge/store/source_retirements.py REMOVED, EXPIRED, REVOKED, REPORTED,
+# KEPT_OUT). `excluded` is not here: only the exclusion list as read now says `excluded`,
+# so a copy let back in since reads by its other facts.
 RETIREMENT_REASONS: Final[MappingProxyType[str, DeletedReason]] = MappingProxyType(
     {
         "removed": "source_retired",
         "expired": "copy_expired",
         "revoked": "copy_expired",
         "reported": "store_retired",
+        "kept_out": "store_retired",
     }
 )
 

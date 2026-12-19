@@ -37,7 +37,8 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
-from server.cli._ch import OrgFree, reads, run_connected, writes
+from server.cli._ch import ClickHouseUnreachable, OrgFree, reads, run_connected, writes
+from server.core.retirement import unfinished
 
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
@@ -129,18 +130,22 @@ def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
             )
         return 0
 
+    step = "check" if args.dry_run else "cleanup"
     try:
         return run_connected(_go, org_free=_restore_cleanup_org_free(args))
-    except Exception as e:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
+    except ClickHouseUnreachable as e:  # a SystemExit, which `except Exception` misses
+        reason = str(e).strip().removeprefix("✗ ")  # the address tried and the driver's reason
+    except Exception as e:  # maintenance errors must not print credentials or stored metadata
+        if unfinished(e):
+            raise  # the command ran; `loom` prints the shutdown's line and its remedy
         from server.knowledge.app.connected_restore import failure_text
 
-        step = "check" if args.dry_run else "cleanup"
-        print(
-            f"connected-account or crawl restore {step} failed: {failure_text(e)}; "
-            "keep the deployment stopped",
-            file=sys.stderr,
-        )
-        return 1
+        reason = failure_text(e)
+    print(
+        f"connected-account or crawl restore {step} failed: {reason}; keep the deployment stopped",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _restore_cleanup_org_free(args: argparse.Namespace) -> OrgFree:
@@ -623,11 +628,11 @@ async def _copy_access_heads(ch: Any, steps: list[StepTime]) -> None:
     went back. A Postgres restored to before a head's copy ended copies again the
     ClickHouse rows that copy left, frozen; nothing reads those rows but the copy, so a
     ClickHouse restore leaves them as it finds them."""
-    from server.boot import COPY_COLLECTIONS, COPY_GRANTS, COPY_GROUPS
+    from server.boot import COPY_COLLECTIONS, COPY_GROUPS
     from server.core import mode_steps, pg_grants, pg_groups
 
     copies = {
-        COPY_GRANTS: pg_grants.copy_step(ch),
+        pg_grants.STEP: pg_grants.copy_step(ch),
         COPY_GROUPS: pg_groups.groups_copy_step(ch),
         COPY_COLLECTIONS: pg_groups.collections_copy_step(ch),
     }

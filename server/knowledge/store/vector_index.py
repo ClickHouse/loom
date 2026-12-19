@@ -27,7 +27,13 @@ from server.core.vectors.index.domain import (
 )
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX, INDEX_COLUMNS
-from server.knowledge.store.chunks import SERVED_SQL
+from server.knowledge.store.chunks import (
+    MOVED_SQL,
+    SERVED_SQL,
+    RevisionMove,
+    moves_params,
+    moves_parts,
+)
 
 
 class _SearchReader(Protocol):
@@ -82,6 +88,18 @@ COPY_REVISION = _copy_revision(_INDEXABLE)
 # A re-flagged copy (`chunks.copy_revision` with flags): the chunks its flags leave
 # visible, whatever the copied rows held.
 COPY_REVISION_SHOWN = _copy_revision(f"{_OF_MODEL} AND has({{shown:Array(UInt32)}}, chunk_idx)")
+
+# The index rows of the chunks `chunks.copy_revisions` copies, as `COPY_REVISION` gives
+# one document's: one row per (address, chunk), the newest ingestion's.
+COPY_REVISIONS = (
+    f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} "
+    "SELECT org, namespace, embedding_model, source_uri, chunk_idx, "
+    "{to_vs:Array(UInt64)}[indexOf({uris:Array(String)}, source_uri)], "
+    "agent, user_id, session_id, embedding FROM loom.chunks "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    f"AND {MOVED_SQL} AND {_INDEXABLE} "
+    "ORDER BY source_uri, chunk_idx, doc_version DESC LIMIT 1 BY source_uri, chunk_idx"
+)
 
 # The index rows of a document's ingestions that hold none yet: a version retired
 # before its namespace took the method has no row, and one written under it kept its
@@ -299,6 +317,26 @@ async def copy_revision_rows(
         },
         settings=INDEX_INSERT_SETTINGS,
     )
+
+
+async def copy_revisions_rows(
+    org: str,
+    namespace: str,
+    moves: Sequence[RevisionMove],
+    *,
+    model: str,
+    dim: int,
+    ch: _CHClient | None = None,
+) -> None:
+    """The index rows of the chunks `chunks.copy_revisions` copies, inside ClickHouse: one
+    statement for every list of moves one set of parameters carries."""
+    client = ch or _default_client()
+    for part in moves_parts(moves):
+        await client.execute(
+            COPY_REVISIONS,
+            params=moves_params(part) | {"org": org, "ns": namespace, "model": model, "dim": dim},
+            settings=INDEX_INSERT_SETTINGS,
+        )
 
 
 async def fill_versions(

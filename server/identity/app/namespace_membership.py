@@ -782,7 +782,7 @@ _PG_MEMBERSHIP_OWNED_SQL = f"""
             visibility, kind, title, description, owner_email, tags, classification,
             1 AS owned
      FROM loom.namespaces
-     WHERE org = $1 AND owner_email = $3 AND $4 = ANY(tags) AND active
+     WHERE org = $1 AND {pg_registry.exactly("owner_email", "$3")} AND $4 = ANY(tags) AND active
      LIMIT {_OWNED_CAP})
     ORDER BY owned, joined_at DESC
 """

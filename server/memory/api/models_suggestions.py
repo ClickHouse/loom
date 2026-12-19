@@ -32,7 +32,8 @@ from server.operations.base import MCP_HIDDEN
 class MemorySuggestionsInput(BaseModel):
     """Pending link and kind suggestions in the caller's read scope, newest first.
 
-    Those naming a row the caller cannot read are counted, never listed."""
+    Those naming a row the caller cannot read, or one that changed or was deleted since the
+    suggestion was made, are counted in `hidden`, never listed."""
 
     org: str
     namespace: str
@@ -130,7 +131,7 @@ class MemorySuggestionsOutput(BaseModel):
     # Send it as `cursor` to read the next page; "" when the list ended.
     next_cursor: str = ""
     # The suggestions this page read past that name a row the caller cannot read, or one
-    # whose text changed since the suggestion was made; they are never named.
+    # that changed or was deleted since the suggestion was made; they are never named.
     hidden: int = 0
     # Why no new suggestions are being made: `off` (switched off, or no model call can be
     # made) or `cost_cap` (the pass's share of the day's cost cap, the rest of the cap, or

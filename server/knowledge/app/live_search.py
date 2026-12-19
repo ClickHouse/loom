@@ -20,9 +20,7 @@ from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.auth.session_protection import protected_for
-from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess
-from server.clients._vendor import RateLimited
 from server.core import request_tail, request_work
 from server.core.background import bounded_gather, gather_or_cancel, retrieve_task
 from server.core.ch import set_query_tag
@@ -69,6 +67,8 @@ class Contribution:
     named: tuple[str, str] | None = None
     # The live leg that searched the source.
     leg_id: str = ""
+    # Whom the leg drew its upstream budget as, which the renewal of its hits draws as.
+    principal: str = field(kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -105,11 +105,18 @@ class LiveResult:
     async def _renew(self, part: Contribution) -> bool:
         """True when the account still stands and every hit of `part` is still in its
         source; False when the provider says one is not. The first renewal to raise
-        cancels the others."""
+        cancels the others. Its calls draw on the budget its leg drew on."""
         source = part.authority.source
+        credential_id, upstream = source_draw.key_parts(source)
 
         async def verify(access: CheckedAccess) -> bool:
-            with source_draw.live_scope(source, deadline=self.deadline):
+            with broker.budget_scope(
+                _registration(source),
+                principal=part.principal,
+                deadline=self.deadline,
+                credential_id=credential_id,
+                upstream=upstream,
+            ):
                 renewed = await bounded_gather(
                     _REVALIDATE_CONCURRENCY,
                     (
@@ -214,7 +221,12 @@ def _lost_outcome(outcome: Outcome, status: str, reason: str) -> Outcome:
 
 def _unserved(leg: LegResult, state: LegState, reason: str | None) -> LegResult:
     """`leg` with none of its hits served."""
-    return replace(leg, state=state, reason=reason, rows=0, items=(), locators=())
+    return replace(leg, state=state, reason=reason, rows=0, bytes=0, items=(), locators=())
+
+
+def _hit_bytes(hits: Sequence[live_provider_search.LiveProviderHit]) -> int:
+    """The bytes a leg counts for `hits`: their titles and texts."""
+    return sum(len(hit.title) + len(hit.content) for hit in hits)
 
 
 @dataclass
@@ -321,7 +333,7 @@ def _connected_runner(
     """The runner of `ask`'s leg: the source's native answer through the asker's own
     account, kept in `parts` for the renewal before the reply. The account is resolved
     until the search's `deadline`, which its renewal shares; the native call stops at
-    the leg's."""
+    the leg's and draws on the budget scope the broker opened for the leg."""
     source = ask.source
 
     async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
@@ -340,28 +352,23 @@ def _connected_runner(
             raise LegFailure("unavailable", None, breaker=False)
 
         async def native(access: CheckedAccess) -> live_provider_search.ProviderPage:
-            with source_draw.live_scope(authority.source, deadline=ctx.deadline):
-                return await live_provider_search.search(
-                    authority.source,
-                    access,
-                    leg.query or "",
-                    top_k=ask.top_k,
-                    deadline=ctx.deadline,
-                )
+            return await live_provider_search.search(
+                authority.source,
+                access,
+                leg.query or "",
+                top_k=ask.top_k,
+                deadline=ctx.deadline,
+            )
 
         try:
             page = await authority.run(native)
-        except RateLimited as e:
-            denied = upstream_draw.denial(e)
-            retry = denied.retry_after_s if denied is not None else None
-            raise LegFailure("rate_limited", None, retry_after_s=retry, breaker=False) from None
         except ValidationError:  # the account's standing changed during the search
             raise LegFailure("unavailable", None, breaker=False) from None
         hits = tuple(page.hits[: ask.top_k])
-        parts[leg.id] = Contribution(authority, hits, ask.named, leg.id)
+        parts[leg.id] = Contribution(authority, hits, ask.named, leg.id, principal=ctx.principal)
         return EngineAnswer(
             items=tuple(_item(source, hit) for hit in hits),
-            bytes=sum(len(hit.title) + len(hit.content) for hit in hits),
+            bytes=_hit_bytes(hits),
             unplaceable=page.unplaceable,
         )
 
@@ -369,6 +376,8 @@ def _connected_runner(
 
 
 def _leg(ask: _Ask, query: str, runner: Runner) -> Leg:
+    """`ask`'s leg, which draws on the budget its source's sync turns draw on."""
+    credential_id, upstream = source_draw.key_parts(ask.source)
     return Leg(
         id=ask.leg_id,
         registration=_registration(ask.source),
@@ -376,6 +385,8 @@ def _leg(ask: _Ask, query: str, runner: Runner) -> Leg:
         runner=runner,
         query=query,
         named=ask.named is not None,
+        credential_id=credential_id,
+        upstream=upstream,
     )
 
 
@@ -413,9 +424,10 @@ def _fill(
     results: Sequence[LegResult], parts: dict[str, Contribution], budget: int, *, named: bool
 ) -> tuple[list[Contribution], list[LegResult]]:
     """The hits served, `budget` at most, taken leg by leg in order, and each leg as
-    served: it keeps its state with the hits served, none when earlier legs filled the
-    budget. A named source whose hits were all displaced reads `cut_off` with `hits`;
-    an unnamed one was searched as asked, since its quota only shares out the budget."""
+    served: it keeps its state with the hits served and their bytes, none when earlier
+    legs filled the budget. A named source whose hits were all displaced reads `cut_off`
+    with `hits`; an unnamed one was searched as asked, since its quota only shares out
+    the budget."""
     kept: list[Contribution] = []
     legs: list[LegResult] = []
     left = budget
@@ -428,7 +440,9 @@ def _fill(
                 kept.append(replace(part, hits=take))
             if take or not named:
                 n = len(take)
-                r = replace(r, rows=n, items=r.items[:n], locators=r.locators[:n])
+                r = replace(
+                    r, rows=n, bytes=_hit_bytes(take), items=r.items[:n], locators=r.locators[:n]
+                )
             else:
                 r = _unserved(r, "cut_off", "hits")
         legs.append(r)

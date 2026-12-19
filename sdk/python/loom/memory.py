@@ -701,10 +701,15 @@ class MemorySearchResult(list[MemorySearchHit]):
         store read or a gate), each ``source: effect (kind)``, such as
         ``rerank: input_order_kept (ReadTimeout)``; empty when nothing was noted.
       • ``next`` — inside a run, how to report the hits the agent relied on.
-      • ``coverage`` — on a search at another time, what the answer covers: the
-        time read, the one namespace searched, ``complete``, the ``gaps`` and
-        what is today's (the ranking, the vectors, the access check). None on
-        a search with no time field.
+      • ``coverage`` — what the answer covers, on every search: the ``legs``
+        searched, each with its state and reason (the memory leg is partly
+        searched when a limit left readable namespaces unread), ``complete``,
+        and a ``summary`` sentence to read before saying nothing exists. The
+        ``summary`` view (the default) stays within 1,000 characters;
+        ``coverage="full"`` lists every namespace. On a search at another time
+        it is the past-time block instead: the time read, the one namespace
+        searched, ``complete``, the ``gaps`` and what is today's (the ranking,
+        the vectors, the access check).
       • ``taken_up_results`` — ``namespace_scope="taken_up"`` only: up to three
         hits of the namespaces the caller took up, highest similarity first,
         each with its ``namespace`` and ``author``. They are apart from the
@@ -2913,6 +2918,7 @@ class MemoryClient:
         include_duplicates: bool = False,
         exclude_keys: builtins.list[str] | None = None,
         explain: bool | None = None,
+        coverage: Literal["summary", "full"] | None = None,
         **extra: Any,
     ) -> MemorySearchResult:
         """Search the namespace's memories: ranked hits over the searchable types
@@ -2959,12 +2965,12 @@ class MemoryClient:
         among those recorded by `known_as_of` (now when it is not sent);
         `as_of_basis="knowledge_time"` (through `**extra`) reads `as_of` as a
         record time. `stated_dates_only=True` leaves out a hit whose writer
-        stated no date. The result then carries `coverage`, and each hit
-        `matched_on` (`vector` or `words`), `recorded_at` and `since`. The
-        ranking is one fusion of the stored vectors and the words; nothing is
-        touched or credited; `namespace_scope="all_mine"` or `"taken_up"` and
-        the options only today's state answers are refused (422
-        PAST_TIME_UNSUPPORTED).
+        stated no date. The result's `coverage` is then the past-time block, and
+        each hit carries `matched_on` (`vector` or `words`), `recorded_at` and
+        `since`. The ranking is one fusion of the stored vectors and the words;
+        nothing is touched or credited; `namespace_scope="all_mine"` or
+        `"taken_up"` and the options only today's state answers are refused
+        (422 PAST_TIME_UNSUPPORTED).
 
         `since` and `until` (timezone-aware) keep the rows dated inside the
         window, both bounds inclusive: a row's date is its `valid_at` (when the
@@ -2981,7 +2987,9 @@ class MemoryClient:
 
         Returns a `MemorySearchResult`: the hits plus the response envelope.
         Check `abstain` before answering from weak hits, and branch on
-        `abstain_code`, not the free-text `abstain_reason`. `paging=True`
+        `abstain_code`, not the free-text `abstain_reason`. Every result carries
+        `coverage`; `coverage="full"` lists every namespace it names, where the
+        server's default `summary` view stays short. `paging=True`
         (through `**extra`) asks for a handle, which the result's `next_page`
         holds; `page=<handle>` serves the next slice with no retrieval.
         """
@@ -3031,6 +3039,7 @@ class MemoryClient:
             # is cut, so the window is still top_k long.
             exclude_keys=exclude_keys,
             explain=explain,
+            coverage=coverage,
         )
         _time_fields(payload, known_as_of, None, None, stated_dates_only)
         # Any further server field rides the body as-is; see

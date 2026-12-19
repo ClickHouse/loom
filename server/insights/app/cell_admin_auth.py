@@ -278,9 +278,11 @@ async def verify_registered_bot(auth: AuthInfo | None) -> RegisteredBot:
     try:
         thumbprint = _registered(await machines.get(name), name, auth)
         subjects = [auth.subject, auth.token_id]
-        if await revocation.subjects_revoked(subjects, issued_at=cast(int, auth.issued_at)) or any(
-            [await revocation.revoked_outright(subject) for subject in subjects]
-        ):
+        # A cell admin bot is no person an org's own SCIM token provisions.
+        revoked = await revocation.subjects_revoked(
+            subjects, issued_at=cast(int, auth.issued_at), org=""
+        )
+        if revoked or any([await revocation.revoked_outright(subject) for subject in subjects]):
             raise _refuse("automation_revoked")
     except (
         UnicodeError,

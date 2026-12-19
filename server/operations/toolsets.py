@@ -24,6 +24,8 @@ CREDENTIAL_INPUT_OPS: frozenset[str] = frozenset(
         "knowledge.source.add",
         "knowledge.source.push_confirm",
         "knowledge.source.rotate",
+        "live.source.add",
+        "live.source.rotate",
         "org.sso.set",
         "tracker.source.add",
         "tracker.source.inspect",
@@ -67,6 +69,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person confirms a decision or withdraws their confirmation: an agent on their
         # token is them, and a confirm says the person read it.
         "decision.review",
+        # A person removes a live source and its stored credential.
+        "live.source.remove",
         # A person decides a deletion of stored documents; an agent reads the state with
         # knowledge.source.inspect.
         "knowledge.source.set_retention",
@@ -144,6 +148,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # An org admin's org admins, from the dashboard, the API or an SDK, never an agent's.
         "org.admin.add",
         "org.admin.remove",
+        # An org admin's SCIM token, from the API or an SDK: the issue answers a credential.
+        "org.scim.issue",
+        "org.scim.revoke",
         # A platform admin's billing read of every org's meters, from the API or an SDK.
         "usage.month",
         # History policy: rules are an operator surface; the dry run

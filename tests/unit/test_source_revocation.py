@@ -164,6 +164,7 @@ class _World:
 
         async def privacy_remove(org: str, ns: str, uris: Sequence[str], **kw: Any) -> RemoveResult:
             assert (org, ns, kw["source"], kw["actor"]) == (ORG, NS, SRC, SYNC_WORKER_ACTOR)
+            assert kw["decided"] == removals.Decided("revocation")
             self.calls.append((kw["cause"], list(uris)))
             out = RemoveResult()
             for uri in uris:

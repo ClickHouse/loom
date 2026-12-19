@@ -547,6 +547,39 @@ describe("AddSourceDialog", () => {
     edit(EDITED);
     expect(screen.queryByLabelText("Author tags")).toBeNull();
   });
+
+  // A first sync without the comments asked for would wait for each file's next change to
+  // add them; a box shown for a connected account's source would offer what is refused.
+  it("sends the comments choice on a shared Drive add only when ticked", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const box = screen.getByRole("checkbox", { name: "Comments" });
+    expect(box).not.toBeChecked();
+    expect(screen.getByText(/ends with its comments and their replies, at most 500/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("kind_options");
+    await userEvent.click(box);
+    // The check did not read the option: the add stays on.
+    expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ kind_options: { include_comments: true }, dry_run: false });
+    expect(unlabeledControls(document.body)).toEqual([]);
+    cleanup();
+
+    vi.mocked(addKnowledgeSource).mockClear();
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).not.toHaveProperty("kind_options");
+    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    expect(screen.queryByRole("checkbox", { name: "Comments" })).toBeNull();
+  });
 });
 
 const MINING = "Mine decisions from these documents";

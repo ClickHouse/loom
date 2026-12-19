@@ -54,7 +54,12 @@ from server.memory.api.models_lifecycle import (
 )
 from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
 from server.memory.api.models_trust import CheckFlagOut, Confirmation, Origin
-from server.memory.app import curator_citing, upstream_worklist, user_corrections_worklist
+from server.memory.app import (
+    curator_citing,
+    link_suggestions,
+    upstream_worklist,
+    user_corrections_worklist,
+)
 from server.memory.app import definition_disputes as disputes_app
 from server.memory.app import stewardship as stewardship_app
 from server.memory.app import worklist as worklist_app
@@ -72,6 +77,7 @@ from server.memory.domain.worklist import (
     EVIDENCE_CHANGED,
     GRADED_COVERS,
     KINDS,
+    LINK_SUGGESTION,
     LISTING_ROLES,
     OWNER_SETTLES,
     RUNS_EXAMINED,
@@ -83,6 +89,7 @@ from server.memory.domain.worklist import (
 from server.memory.store import curator as curator_store
 from server.memory.store import learnings as learnings_store
 from server.memory.store import lifecycle, receipt_reads
+from server.memory.store import link_suggestions as suggestions_store
 from server.memory.store import review_queue as review_queue_store
 from server.memory.store import user_corrections as user_corrections_store
 from server.memory.store import worklist as worklist_store
@@ -188,6 +195,7 @@ FIXED_ORDER = [
     "review",
     "discussion_decision",
     "proposal",
+    "link_suggestion",
     "duplicate",
     "learning",
     "curator_draft",
@@ -440,6 +448,21 @@ def _open_row(n: int) -> OpenRow:
         clears=(("m-1", "k-1"),),
         keeps_open=(),
     )
+
+
+@pytest.fixture(autouse=True)
+def no_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace's pending link and kind suggestions, as the suggestion store counts
+    and pages them: none."""
+
+    async def count(org: str, namespace: str, **_: Any) -> int:
+        return 0
+
+    async def page(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(suggestions_store, "pending_count", count)
+    monkeypatch.setattr(suggestions_store, "pending_page", page)
 
 
 @pytest.fixture(autouse=True)
@@ -949,6 +972,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "stale_verification",
         "discussion_decision",
         "proposal",
+        "link_suggestion",
         "duplicate",
         "learning",
         "curator_draft",
@@ -1050,6 +1074,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("stale_verification", 0),
         ("discussion_decision", 0),
         ("proposal", 1),
+        ("link_suggestion", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
@@ -1224,6 +1249,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("review", 0),
         ("discussion_decision", 0),
         ("proposal", 0),
+        ("link_suggestion", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
@@ -1634,6 +1660,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A memory resting on a changed upstream is every reader's to see and a writer's
         # to settle by writing its link again.
         "upstream_changed": ("viewer", "memory.link", "writer", 1),
+        # A suggestion is every reader's to see and a writer's to accept or reject.
+        LINK_SUGGESTION: ("viewer", "memory.suggestion_decide", "writer", 1),
         # A question is every reader's to see, for them or for anyone, and a writer's to
         # answer.
         "question": ("viewer", "question.answer", "writer", 1),
@@ -1654,10 +1682,12 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # A lister that reads its caller counts a caller below admin less than an admin, so
     # the stored count of its kind is shown to an admin alone. The upstream kind reads its
     # caller for an entry's count of other writers' rows alone: its total is the
-    # namespace's whoever reads.
-    assert "upstream_changed" not in worklist_app.ANY_CALLER
+    # namespace's whoever reads. The suggestion kind reads its caller for the held rows it
+    # sees, as the proposals do, whatever its role.
+    assert {"upstream_changed", LINK_SUGGESTION}.isdisjoint(worklist_app.ANY_CALLER)
+    assert worklist_app.LISTERS[LINK_SUGGESTION] is link_suggestions.waiting_for_worklist
     assert worklist_rules.NARROWED_BELOW_ADMIN == (
-        set(worklist_app.LISTERS) - worklist_app.ANY_CALLER - {"upstream_changed"}
+        set(worklist_app.LISTERS) - worklist_app.ANY_CALLER - {"upstream_changed", LINK_SUGGESTION}
     )
 
 
@@ -2390,6 +2420,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("review", 0),
         ("discussion_decision", 0),
         ("proposal", 1),
+        ("link_suggestion", 0),
         ("duplicate", 0),
         ("learning", 0),
         ("curator_draft", 0),
@@ -2546,6 +2577,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "review",
         "discussion_decision",
         "proposal",
+        "link_suggestion",
         "duplicate",
         "learning",
         "curator_draft",
@@ -3238,13 +3270,14 @@ def test_the_stewardship_derivation_is_read_once_a_call(monkeypatch: pytest.Monk
     assert (reads, [_stewards(i) for i in out.items]) == (["n"], [named])
 
 
-def test_a_report_on_a_memory_names_the_steward_of_its_key_under_any_agent(
-    monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
+@pytest.mark.parametrize("kind", ["report", LINK_SUGGESTION])
+def test_a_report_or_a_suggestion_names_the_steward_of_its_key_under_any_agent(
+    kind: str, monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
 ) -> None:
-    """A report names a memory by its key alone. Fails when its entry names nobody for a
-    key whose row has a steward under an agent, names one steward where the key's rows
-    under two agents have different ones, or names anybody for a key nobody looks
-    after."""
+    """A report and a suggestion name a memory by its key alone. Fails when such an entry
+    names nobody for a key whose row has a steward under an agent, names one steward where
+    the key's rows under two agents have different ones, or names anybody for a key nobody
+    looks after."""
     _as(monkeypatch, "admin")
     under_stewardship.extend(
         [
@@ -3261,7 +3294,8 @@ def test_a_report_on_a_memory_names_the_steward_of_its_key_under_any_agent(
     )
 
     class _OnMemory(_Lister):
-        """A lister whose entries name memories by key, with no agent, as a report does."""
+        """A lister whose entries name memories by key, with no agent, as a report and a
+        suggestion do."""
 
         keys = ("billing/plan", "deploy/window", "unheld/key")
 
@@ -3278,12 +3312,12 @@ def test_a_report_on_a_memory_names_the_steward_of_its_key_under_any_agent(
                 ],
             )
 
-    monkeypatch.setitem(worklist_app.LISTERS, "report", _OnMemory("report", total=3))
+    monkeypatch.setitem(worklist_app.LISTERS, kind, _OnMemory(kind, total=3))
     _ch([]).install(monkeypatch)
     out = _run()
-    assert {e.target_key: _stewards(e) for e in out.entries if e.kind == "report"} == {
+    assert {e.target_key: _stewards(e) for e in out.entries if e.kind == kind} == {
         "billing/plan": ("ana@example.com", "ana@example.com", ""),
-        # Two rows of the key, two stewards: no one steward is the report's.
+        # Two rows of the key, two stewards: no one steward is the entry's.
         "deploy/window": (None, None, None),
         "unheld/key": ("", "", ""),
     }
@@ -4004,6 +4038,8 @@ def test_the_conflict_kind_gives_its_open_conflicts(
     name each other are one conflict, as conflicts.list counts them), when it gives that
     count as `groups_total`, which a released CLI prints as changed upstreams, or when the
     count reads the caller's captures again or reads sequentially."""
+    # The memory-row kinds alone: a lister's own read of the captures is not the count's.
+    _table(monkeypatch)
     _as(monkeypatch, "viewer")
     _ch([_row("conflict", 1, total=4)]).install(monkeypatch)
     captures.visible_to = "human:ann"
@@ -4189,3 +4225,44 @@ def test_the_discussion_kind_is_unavailable_while_a_replica_reads_no_review_reco
         (n.kind, n.cause, n.code) for n in out.not_listed
     ]
     assert decision_queue.limits == []
+
+
+def test_the_suggestion_kind_says_why_no_suggestion_is_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `link_suggestion` kind leaves out why the pass makes no suggestion,
+    when another kind says it, when a call reads it more than once, or when a call that
+    counts no suggestion reads it."""
+    asked: list[tuple[str, str]] = []
+
+    async def paused(org: str, namespace: str) -> str | None:
+        asked.append((org, namespace))
+        return "cost_cap"
+
+    monkeypatch.setattr(link_suggestions, "paused_reason", paused)
+    _as(monkeypatch, "viewer")
+    _ch([]).install(monkeypatch)
+    out = _run(kinds=[])
+    assert [(k.kind, k.paused_reason) for k in out.kinds if k.paused_reason is not None] == [
+        (LINK_SUGGESTION, "cost_cap")
+    ]
+    counted = _run(kinds=[LINK_SUGGESTION], count_only=True)
+    assert [(k.kind, k.total, k.paused_reason) for k in counted.kinds] == [
+        (LINK_SUGGESTION, 0, "cost_cap")
+    ]
+    # Listed, the kind's entries read no paused reason of their own: one read a call.
+    listed = _run(kinds=[LINK_SUGGESTION])
+    assert [(k.kind, k.paused_reason) for k in listed.kinds if k.paused_reason is not None] == [
+        (LINK_SUGGESTION, "cost_cap")
+    ]
+    assert asked == [("o", "n")] * 3
+    # A count of other kinds alone does not read it, nor does a kind that could not be read.
+    _run(kinds=["proposal"], count_only=True)
+
+    async def fails(org: str, namespace: str, **_: Any) -> int:
+        raise BackendUnavailableError("the store is away")
+
+    monkeypatch.setattr(suggestions_store, "pending_count", fails)
+    unread = _run(kinds=[LINK_SUGGESTION], count_only=True)
+    assert (unread.kinds, [n.kind for n in unread.not_listed]) == ([], [LINK_SUGGESTION])
+    assert len(asked) == 3
