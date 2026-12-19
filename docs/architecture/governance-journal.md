@@ -145,11 +145,12 @@ hold every table it deletes from, and fails for a path that no `removal`,
 
 The scan does not follow a loop over a tuple of tables built at import, as the authority
 migration's deletes are, so `tests/unit/test_authority_mover.py` and
-`tests/unit/test_authority_copy.py` check the path each of them runs on: a scope's copy
-(`authority_mover.copy_scope`) deletes on the mover's path, `authority.move`, and a
-namespace's removal from the pre-copy (`authority_copy._forget`) on `authority.copy_forget`,
-both naming exactly `authority_copy.SCOPE_TABLES`, and an org's removal from it
-(`authority_copy.forget_org`) runs on `org.delete`, whose tables are every content table.
+`tests/unit/test_authority_copy.py` check that each of them runs inside a journal path
+naming exactly the tables it deletes: a scope's copy (`authority_mover.copy_scope`) runs on
+`authority.move` and a namespace's removal from the pre-copy (`authority_copy._forget`) on
+`authority.copy_forget`, the two paths naming `authority_copy.SCOPE_TABLES`, and an org's
+removal from it (`authority_copy.forget_org`) on `org.delete`, whose tables are every
+content table.
 
 ## No journal store
 

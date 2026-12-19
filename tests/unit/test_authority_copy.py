@@ -198,7 +198,8 @@ async def test_a_removal_deletes_the_namespaces_from_every_copied_table_under_th
     deleted = [s.split()[2] for s in sql if s.startswith("DELETE")]
     assert deleted == [f"loom.{t}" for t in authority_copy.SCOPE_TABLES]
     assert all(args == ("o", ["a", "b"]) for s, args in statements if s.startswith("DELETE"))
-    # Each delete runs on the `authority.copy_forget` path, whose tables are those deleted.
+    # Each delete runs inside a journal path naming exactly the tables deleted, as
+    # `authority.copy_forget` does.
     rule = governance_journal.REMOVAL_PATHS["authority.copy_forget"]
     assert conn.delete_scopes == [rule.tables] * len(deleted)
     assert rule.tables == {f"pg:{t}" for t in deleted}
@@ -442,8 +443,8 @@ async def test_an_orgs_removal_deletes_all_its_rows_and_refusals_a_batch_at_a_ti
     org's rows after it; when a transaction deletes more than a batch, which the pass's
     deadline would cut short every pass on a namespace of millions of revisions; when a
     batch does not go on past the last key the one before it removed; when it holds its long
-    Postgres place between transactions; or when a batch runs off the org deletion's journal
-    path, `org.delete`."""
+    Postgres place between transactions; or when a batch runs outside a journal path naming
+    every content table, as the org deletion's `org.delete` does."""
     monkeypatch.setattr(settings, "org_delete_batch_rows", 100)
     # The refusals one row short of a batch: that batch is their last.
     rows = {"memory_current": 250, "memory_revisions": 100, "memory_refusals": 99}
@@ -453,7 +454,7 @@ async def test_an_orgs_removal_deletes_all_its_rows_and_refusals_a_batch_at_a_ti
     await authority_copy.forget_org(COPY, "o", lambda: 1.0)
     assert all(n == 0 for n in conn.rows.values())
     transactions = conn.transactions()
-    # Each batch runs on the org deletion's path, whose tables are every content table.
+    # Each batch runs inside a journal path naming every content table, as org.delete does.
     assert conn.delete_scopes == [frozenset({governance_journal.ALL})] * len(transactions)
     # A long place a transaction, free between them for an erasure's, a redaction's or a
     # privacy purge's removal, which would otherwise wait for the org's whole share of the
