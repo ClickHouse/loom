@@ -1921,6 +1921,7 @@ def embedder_refusal() -> Exception | None:
     from server.embedding.embedder import (
         LOCAL_EXTRA_FIX,
         key_refusal,
+        local_extra_lacking,
         local_extra_missing,
         provider_for,
     )
@@ -1933,10 +1934,7 @@ def embedder_refusal() -> Exception | None:
     if refused is not None:
         return refused
     if local_extra_missing(provider_for(model)):
-        return EmbedderRefused(
-            f"The local embedder (LOOM_EMBEDDING_MODEL={model}) runs on the fastembed "
-            f"package, which this environment lacks. {LOCAL_EXTRA_FIX}"
-        )
+        return EmbedderRefused(f"{local_extra_lacking(model)}. {LOCAL_EXTRA_FIX}")
     return None
 
 
