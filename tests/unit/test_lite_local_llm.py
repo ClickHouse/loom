@@ -436,12 +436,15 @@ class _Tty:
         ("no controlling terminal", False),
         ("windows", True),
         ("piped", False),
+        ("no stdin", False),
+        ("no stdout", False),
     ],
 )
 def test_only_a_foreground_process_on_a_terminal_is_asked(
     monkeypatch: pytest.MonkeyPatch, case: str, asks: bool
 ) -> None:
-    """A read from a background job (`clickhouse-loom-lite &`) would stop it until `fg`."""
+    """A read from a background job (`clickhouse-loom-lite &`) would stop it until `fg`.
+    pythonw, which the Windows login service runs, starts with neither stream."""
 
     def foreground_group(fd: int) -> int:
         assert fd == 0 and case != "windows"
@@ -452,9 +455,9 @@ def test_only_a_foreground_process_on_a_terminal_is_asked(
     stdin = _Tty()
     if case == "piped":
         monkeypatch.setattr(stdin, "isatty", lambda: False)
-    monkeypatch.setattr(lite.sys, "stdin", stdin)
-    monkeypatch.setattr(lite.sys, "stdout", _Tty())
-    monkeypatch.setattr(lite, "_WINDOWS", case == "windows")
+    monkeypatch.setattr(lite.sys, "stdin", None if case == "no stdin" else stdin)
+    monkeypatch.setattr(lite.sys, "stdout", None if case == "no stdout" else _Tty())
+    monkeypatch.setattr(lite, "_WINDOWS", case in ("windows", "no stdin", "no stdout"))
     monkeypatch.setattr(lite.os, "tcgetpgrp", foreground_group, raising=False)
     monkeypatch.setattr(lite.os, "getpgrp", lambda: 100, raising=False)
     assert lite._on_terminal() is asks

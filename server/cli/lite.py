@@ -496,8 +496,9 @@ def _prepare_data(data: Path) -> None:
 def _on_terminal() -> bool:
     """Whether a person at a terminal can answer: stdin and stdout are one, and on POSIX
     this process is in its foreground group, since a read from a background job
-    (`clickhouse-loom-lite &`) stops it until `fg`."""
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    (`clickhouse-loom-lite &`) stops it until `fg`. pythonw, which the Windows login
+    service runs, starts with neither stream."""
+    if not all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stdout)):
         return False
     if _WINDOWS:
         return True
@@ -606,7 +607,9 @@ def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | No
     start of a new directory with no LLM chosen, so a repeated start keeps the file's
     edits and the model it names. `off` never asks. Whether the file changed; None once
     a refusal is said."""
-    choice = args.local_llm or os.environ.get("LOOM_LOCAL_MODELS") or ""
+    # Absent from the Windows login service's arguments, as `service_stop` is from the CLI's.
+    flag = getattr(args, "local_llm", None)
+    choice = flag or os.environ.get("LOOM_LOCAL_MODELS") or ""
     if choice not in ("", *local_llm_preset.CHOICES):
         print(f"✗ LOOM_LOCAL_MODELS takes ollama or off: {choice}", file=sys.stderr)
         return None
@@ -614,7 +617,7 @@ def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | No
         return False
     target = data / SETTINGS_FILE
     named = _env_file(data)
-    if not args.local_llm and (kept := _llm_kept(settings, named, data)):
+    if not flag and (kept := _llm_kept(settings, named, data)):
         # Quiet once a local LLM is chosen, as after the preset's own write.
         if choice and settings.llm_provider != "local":
             print(f"! LOOM_LOCAL_MODELS=ollama writes nothing: {kept}")
