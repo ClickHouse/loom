@@ -3338,10 +3338,12 @@ rows it was shown ([standing](#standing-of-a-retiring-row)). A pin, a lock, and 
 of another person or session still stay live, and the suggestion stays pending; the pass
 suggests no older decision the new decision's writer may not retire, nor one whose key
 holds another live decision inside the writer's read scope
-(`decision_supersede.shared_keys`, the same read as the accept's). An older decision
-already behind the new one still binds the suggestion: an accept that failed after the
-retirement is sent again, `supersede_keys` answers the key as superseded and closes its
-record, and the edge is written.
+(`decision_supersede.shared_keys`, the same read as the accept's), nor one under any key
+but a decision key, which `supersede_keys` never reads (`decision_supersede.named_keys`):
+a memory adopted as a decision keeps its own key, so it may replace a decision and is
+never suggested replaced. An older decision already behind the new one still binds the
+suggestion: an accept that failed after the retirement is sent again, `supersede_keys`
+answers the key as superseded and closes its record, and the edge is written.
 
 The flow has three tables ([storage layout](storage-layout.md)):
 
