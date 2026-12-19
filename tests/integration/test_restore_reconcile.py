@@ -998,6 +998,50 @@ async def test_a_postgres_restore_replay_keeps_a_users_name_on_a_held_document_a
     assert await _protectors(api.org, "knowledge_heads") == {held: erased, free: erased}
 
 
+async def test_a_postgres_restore_replay_rewrites_a_users_name_on_a_head_its_erasure_does_not_wait_on(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The replay of a user erasure after a Postgres restore puts `<erased>` in the
+    user's place in the restored head and owed row of a held document the erasure does
+    not wait on, as in those of a document no hold covers: the erasure holds no
+    `waiting` row at its address, and ClickHouse holds no row of it that names the user.
+    The delivery of the owed row then publishes `<erased>`. The owed row is parked until
+    the replay ran, so no delivery worker takes it before."""
+    from tests.integration.test_erasure_legal_holds import _place, _release
+
+    api, ns, user, plain, owed = await _protected_with_an_owed_row(
+        control_plane_url, mint_test_token, stores, monkeypatch, "restoreheldlater"
+    )
+    org = api.org
+    name, erased = f"human:{user}", "<erased>"
+    copy = await _copy_authority_rows(org)
+    point = datetime.now(UTC)
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    rewritten = ({plain: erased, owed: erased}, {owed: erased})
+    assert await _stored_protectors(org) == rewritten
+    assert _ch_protector(ch_client, org, ns, owed) == [(erased,)]
+
+    assert _place(api, owed) == "H-1"
+    assert _waits(ch_client, org) == set()  # the completed erasure waits on no document
+    await _put_back(org, copy)
+    # The restore brought the name back, with an owed row no delivery settled.
+    assert await _stored_protectors(org) == ({plain: name, owed: name}, {owed: name})
+
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    assert await _stored_protectors(org) == rewritten
+    assert _waits(ch_client, org) == set()
+
+    await _publish_owed(org)
+    assert _ch_protector(ch_client, org, ns, owed) == [(erased,)]
+    assert api.ok("knowledge.get", source_uri=owed)["protected_by"] == erased
+    _release(api, "H-1")
+
+
 # The ClickHouse tables one org's documents, legal holds and wait rows live in.
 _CH_DOCUMENT_TABLES = ("documents", "chunks", "chunk_terms", "legal_holds", "erasure_hold_waits")
 

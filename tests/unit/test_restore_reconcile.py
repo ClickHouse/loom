@@ -2122,11 +2122,13 @@ def _postgres_replay(
         return [user_id, "u@x"]
 
     async def held(
-        org: str, scope_type: str, user_id: str, *, spellings: Any, **_k: Any
+        org: str, scope_type: str, user_id: str, *, erasure_id: str, spellings: Any, **_k: Any
     ) -> DocFilter:
         # Under the user id alone the read misses a held document that names the user
         # under another spelling, and the rewrite takes its name.
         assert list(spellings) == [user_id, "u@x"]
+        # The wait rows that keep a head a delivery still owes are this erasure's.
+        assert erasure_id == _open([])["id"]
         order.append("holds")
         if fail == "holds":
             raise HoldsUnreadable("ValueError")
@@ -2856,6 +2858,105 @@ def test_a_replay_whose_holds_cannot_be_read_fails_its_first_document_step_befor
     assert [c.get("status") for c in checkpoints] == (
         ["failed"] if restored == "clickhouse" else []
     )
+
+
+_OWED = ("legal", "doc://owed")  # held, and listed only by a head a delivery still owes
+_REPLAYED = "00000000-0000-0000-0000-000000000001"  # the erasure `_completed` replays
+_ANOTHER = "00000000-0000-0000-0000-000000000002"
+
+
+def _an_owed_held_head(
+    monkeypatch: pytest.MonkeyPatch, waits: list[tuple[str, str, str, str]]
+) -> list[dict[str, Any]]:
+    """The erasure's own read of its held scope, over a ClickHouse that lists one held
+    document of the scope (`doc://held`) and a Postgres whose only other held head is one
+    a delivery still owes (`_OWED`). `waits` are the stored wait rows: (erasure,
+    namespace, address, state). The parameters of each read of the wait rows."""
+    from server.erasure.app import saga_steps
+    from server.erasure.store import hold_waits as wait_store
+    from server.erasure.store import steps_held
+
+    reads: list[dict[str, Any]] = []
+
+    async def scope_holders(*_a: Any, **_k: Any) -> tuple[list[str], dict[str, str]]:
+        return ["legal"], {}
+
+    async def read(sql: str, params: Any, **_k: Any) -> list[dict[str, Any]]:
+        if "argMax(tags, version)" in sql:  # the held documents ClickHouse lists
+            row = {"namespace": "legal", "source_uri": "doc://held", "k": 11}
+            return [{**row, "stag": "source:plans"}]
+        return [{"k": 12}] if "cityHash64(p.1, p.2)" in sql else []
+
+    async def unpublished(*_a: Any, **_k: Any) -> list[tuple[str, str, str, str, str]]:
+        return [(*_OWED, "plans", "", "")]
+
+    class _Waits:
+        async def query_all(self, sql: str, params: Any = None, **_k: Any) -> list[Any]:
+            assert "FROM loom.erasure_hold_waits FINAL" in sql and "state = 'waiting'" in sql
+            asked = [tuple(p) for p in params["pairs"]]
+            reads.append({**params, "pairs": asked})
+            return [
+                {"namespace": ns, "source_uri": uri}
+                for erasure, ns, uri, state in waits
+                if erasure == str(params["eid"]) and state == "waiting" and (ns, uri) in asked
+            ]
+
+    async def spellings(_org: str, user: str) -> list[str]:
+        return [user]
+
+    monkeypatch.setattr(steps_held, "scope_holders", scope_holders)
+    monkeypatch.setattr(steps_held, "_read", read)
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    monkeypatch.setattr(wait_store, "_default_client", _Waits)
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(replay, "folded_spellings", spellings)
+    return reads
+
+
+@pytest.mark.legal_holds
+@pytest.mark.parametrize("scope_type, scope_value", _HELD_SCOPES[:2])
+@pytest.mark.parametrize(
+    "waits, waited_on",
+    [
+        ([], False),
+        ([(_REPLAYED, *_OWED, "waiting")], True),
+        ([(_ANOTHER, *_OWED, "waiting")], False),
+        ([(_REPLAYED, *_OWED, "done")], False),
+        # A held document ClickHouse lists is left out with or without a row.
+        ([(_REPLAYED, "legal", "doc://held", "waiting")], False),
+    ],
+    ids=["no-row", "waiting", "of-another-erasure", "done", "a-row-of-the-listed"],
+)
+def test_a_postgres_replay_leaves_out_a_head_a_delivery_owes_only_where_its_erasure_waits_on_it(
+    monkeypatch: pytest.MonkeyPatch,
+    scope_type: str,
+    scope_value: str,
+    waits: list[tuple[str, str, str, str]],
+    waited_on: bool,
+) -> None:
+    """A replay after a Postgres restore reads, under its erasure's id, the wait rows at
+    the held addresses that only a head a delivery still owes lists. It leaves such a
+    head out of its Postgres statements where a `waiting` row of that erasure names the
+    address. With no row, a `done` row or another erasure's row, its two document steps
+    and a user's name rewrite run over the head as over any document outside the holds.
+    A held document ClickHouse lists is left out whatever the wait rows say, and no read
+    asks for it."""
+    reads = _an_owed_held_head(monkeypatch, waits)
+    seen = _filters_seen(monkeypatch)
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    status, _ = _recorded_replay(
+        monkeypatch, "postgres", scope_type=scope_type, scope_value=scope_value
+    )
+    assert status == "completed"
+    left_out = (("legal", "doc://held"), *((_OWED,) if waited_on else ()))
+    by_address = DocFilter(mode="exclude", docs=left_out, namespaces=("legal",))
+    beside = {name: f for name, f in seen.items() if f is not None}
+    steps = {"pg_knowledge.delete", "pg_document_catalog.delete"}
+    if scope_type == "user_id":
+        steps.add("document_people.scrub")
+    assert beside == dict.fromkeys(steps, by_address)
+    # One read a step, under the replayed erasure's id, of the owed address alone.
+    assert reads == [{"org": "o", "eid": _REPLAYED, "pairs": [_OWED]}] * len(steps)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

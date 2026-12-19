@@ -221,7 +221,8 @@ the user as their publisher, protector or hidden-passage reviewer with a name se
 the census: ClickHouse's versions, but those of every document under legal hold, and,
 under the Postgres authority, the heads and owed rows, but those of a held document
 with a row of the user in ClickHouse (a version that names them is one) and of a held
-head a delivery still owes. With `--resume` it rewrites them to `<erased>` under the
+head the erasure waits on that a delivery still owes. With `--resume` it rewrites them
+to `<erased>` under the
 saga's `document_people.scrub`, the heads and owed rows first, when either store counts
 one. The line's `rewrote` adds ClickHouse's versions and the values rewritten in
 Postgres, one per person column of a head or owed row, so it can be larger than the

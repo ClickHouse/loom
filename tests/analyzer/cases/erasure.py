@@ -566,12 +566,14 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _hold_waits(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The hold-wait rows: an erasure's stored rows, the release leg's discovery, free
-    rows, expired `done` keys and their delete, the status's grouped counts and its rows
-    at held addresses, the vectors a rebuild left, and the org-wide view's namespaces."""
+    """The hold-wait rows: an erasure's stored rows and the addresses it waits on, the
+    release leg's discovery, free rows, expired `done` keys and their delete, the status's
+    grouped counts and its rows at held addresses, the vectors a rebuild left, and the
+    org-wide view's namespaces."""
     from server.erasure.store import hold_waits
 
     await hold_waits.stored_rows(ORG, "n", _ID, ["doc://a"], ch=ch)
+    await hold_waits.waiting_addresses(ORG, _ID, [("n", "doc://a")], ch=ch)
     await hold_waits.waiting_versions(days=30, ch=ch)
     await hold_waits.free_waiting_rows(ORG, "n", 100, ch=ch)
     await hold_waits.expired_done_keys(ORG, "n", days=30, limit=100, ch=ch)

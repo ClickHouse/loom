@@ -1669,6 +1669,68 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
 
 
 @pytest.mark.legal_holds
+@pytest.mark.parametrize("waited_on", [True, False])
+async def test_completed_since_leaves_out_a_head_a_delivery_owes_only_where_its_saga_waits_on_it(
+    monkeypatch, capsys, waited_on
+) -> None:
+    """The re-verify of a user saga under the Postgres authority counts the heads and
+    owed rows that name the user under the filter by address of that saga: a held
+    address that only a head a delivery still owes lists is left out where a `waiting`
+    row of the saga names it, and counted where none does. The wait rows are read under
+    the saga's id, through the command's client, for that address alone."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+    from server.erasure.domain.held_scope import DocFilter, HeldScope
+    from server.erasure.store import hold_waits as wait_store
+    from server.erasure.store import steps_held, steps_pg
+
+    since = datetime(2026, 10, 17, 8, 0)
+    owed = ("legal", "doc://owed")
+    held = HeldScope(
+        namespaces=("legal",),
+        docs=(("legal", "doc://held", "plans"), (*owed, "plans")),
+        doc_keys=(11, 12),
+        unpublished=(owed,),
+    )
+    wait_reads: list[Any] = []
+    counted_under: list[Any] = []
+    client = object()
+
+    async def no_versions(org, folded, *, verified_at, ch=None):
+        return 0
+
+    async def pg_counted(org, folded, *, before):
+        counted_under.append(erasure_mutations.current_doc_filter())
+        return 1
+
+    async def holders(*_a, ch=None):
+        return ["legal"], {}
+
+    async def held_scope(*_a, **_k):
+        return held
+
+    async def waiting_addresses(org, erasure_id, addresses, *, ch=None):
+        wait_reads.append((org, erasure_id, list(addresses), ch))
+        return {owed} if waited_on else set()
+
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
+    monkeypatch.setattr(living_steps, "count_document_people_before", no_versions)
+    monkeypatch.setattr(steps_pg, "count_pg_document_people", pg_counted)
+    monkeypatch.setattr(steps_held, "scope_holders", holders)
+    monkeypatch.setattr(steps_held, "held_scope", held_scope)
+    monkeypatch.setattr(wait_store, "waiting_addresses", waiting_addresses)
+    row = {"org": "o", "id": "c1"}
+    left = await hygiene._document_people_left(
+        client, row, "user_id", "alice", ["alice"], since, resume=False
+    )
+    assert left == 1
+    left_out = (("legal", "doc://held"), *((owed,) if waited_on else ()))
+    assert counted_under == [DocFilter(mode="exclude", docs=left_out, namespaces=("legal",))]
+    assert wait_reads == [("o", "c1", [owed], client)]
+
+
+@pytest.mark.legal_holds
 async def test_completed_since_reads_no_document_naming_the_user_while_the_holds_are_unread(
     monkeypatch,
 ) -> None:

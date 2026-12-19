@@ -964,11 +964,12 @@ async def _document_people_left(
     a head still naming the user would carry the name into the next version written from
     it. ClickHouse's count leaves out every document a hold covers, and its rewrite runs
     through `beside_holds`. The Postgres count and rewrite leave out, by address, the
-    held documents with a ClickHouse row of the user and the held heads a delivery still
-    owes (`held_by_address`, read once for the count, the rewrite and the recount). The
-    line's `rewrote` adds ClickHouse's versions and the values rewritten in Postgres,
-    one per person column of a head or owed row, so it can be larger than the count. How
-    many are left; 0 for a namespace, whose documents are erased whole."""
+    held documents with a ClickHouse row of the user and the held heads this saga waits
+    on that a delivery still owes (`held_by_address`, read once for the count, the
+    rewrite and the recount). The line's `rewrote` adds ClickHouse's versions and the
+    values rewritten in Postgres, one per person column of a head or owed row, so it can
+    be larger than the count. How many are left; 0 for a namespace, whose documents are
+    erased whole."""
     from server.erasure.app.saga_steps import (
         DOCUMENT_PEOPLE_STEP,
         beside_holds,
@@ -982,7 +983,9 @@ async def _document_people_left(
     if scope_type == "namespace":
         return 0
     org, user = str(row["org"]), _held_user(scope_type, scope)
-    held = await held_by_address(org, "user_id", user, spellings=spellings, ch=ch)
+    held = await held_by_address(
+        org, "user_id", user, erasure_id=str(row["id"]), spellings=spellings, ch=ch
+    )
 
     async def count() -> int:
         versions = await steps_living_documents.count_document_people_before(

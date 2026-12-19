@@ -118,6 +118,9 @@ class HeldScope:
     # (mirror, namespace) of each mirror of `namespaces`, which its namespace's holds keep
     mirrors: tuple[tuple[str, str], ...] = ()
     docs: tuple[tuple[str, str, str], ...] = ()  # (namespace, source_uri, source_name)
+    # (namespace, source_uri) of the `docs` that only a head not published yet lists:
+    # ClickHouse holds no held row of the scope there. No filter carries them.
+    unpublished: tuple[tuple[str, str], ...] = ()
     doc_keys: tuple[int, ...] = ()  # cityHash64(namespace, source_uri) of `docs`, read with them
     version_ids: tuple[int, ...] = ()  # chunk versions of the held documents
     blobs: tuple[tuple[str, str], ...] = ()  # originals the held heads name

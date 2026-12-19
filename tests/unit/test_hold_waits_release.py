@@ -539,3 +539,49 @@ def test_discovery_reads_no_final_and_pages_by_key(monkeypatch: pytest.MonkeyPat
     out = asyncio.run(store.waiting_versions(days=90, ch=Paged()))  # type: ignore[arg-type]
     assert out == {("a", "x"): 1, ("a", "y"): 2, ("b", "x"): 3}
     assert [(p["a_org"], p["a_ns"]) for p in seen] == [("", ""), ("a", "y")]
+
+
+def _wait_row(namespace: str, erasure_id: str, uri: str, state: str, version: int) -> str:
+    return f"('{ORG}', '{namespace}', '{erasure_id}', '{uri}', 'test', [1], '{state}', {version})"
+
+
+def test_an_erasure_waits_on_the_asked_addresses_that_hold_a_waiting_row_of_it() -> None:
+    """Of the addresses asked, in any namespace, an erasure waits on those whose newest
+    row of it reads `waiting`: not one whose row is `done`, one only another erasure
+    waits on, one with no row, or one that was not asked."""
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    rows = [
+        _wait_row(NS, E1, "doc://waiting", "waiting", 1),
+        _wait_row("open", E1, "doc://waiting", "waiting", 1),
+        _wait_row(NS, E1, "doc://finished", "waiting", 1),
+        _wait_row(NS, E1, "doc://finished", "done", 2),
+        _wait_row(NS, E2, "doc://of-another", "waiting", 1),
+        _wait_row(NS, E1, "doc://not-asked", "waiting", 1),
+    ]
+    ch = LocalCH(
+        ddl("erasure_hold_waits"),
+        "INSERT INTO loom.erasure_hold_waits (org, namespace, erasure_id, source_uri, "
+        f"scope_type, hold_ids, state, version) VALUES {', '.join(rows)}",
+    )
+    asked = [
+        (NS, "doc://waiting"),
+        ("open", "doc://waiting"),
+        (NS, "doc://finished"),
+        (NS, "doc://of-another"),
+        (NS, "doc://no-row"),
+    ]
+    waited = asyncio.run(store.waiting_addresses(ORG, E1, asked, ch=ch))  # type: ignore[arg-type]
+    assert waited == {(NS, "doc://waiting"), ("open", "doc://waiting")}
+    assert asyncio.run(store.waiting_addresses(ORG, E2, asked, ch=ch)) == {  # type: ignore[arg-type]
+        (NS, "doc://of-another")
+    }
+    assert asyncio.run(store.waiting_addresses("another-org", E1, asked, ch=ch)) == set()  # type: ignore[arg-type]
+
+
+def test_no_address_asked_reads_no_wait_row() -> None:
+    ch = _CH([])
+    assert asyncio.run(store.waiting_addresses(ORG, E1, [], ch=ch)) == set()  # type: ignore[arg-type]
+    assert ch.reads == []

@@ -2087,7 +2087,7 @@ on other writers' documents (`document_people.scrub`) marks nothing: the replay 
 Postgres restore runs its Postgres side whatever the restored row marks, on the heads
 and owed rows that name the user with a name set up to the second the erasure completed
 in, but those of a held document with a row of the user in ClickHouse and of a held head
-a delivery still owes
+the erasure waits on that a delivery still owes
 ([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
 
 The audit trail outlives the memory, and the erasure does not wait for ClickHouse to

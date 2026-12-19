@@ -11,6 +11,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -37,6 +38,7 @@ from server.core.vectors.index.domain import (
 from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
+from server.erasure.store import hold_waits as wait_store
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import speaker_suppressions
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
@@ -62,6 +64,7 @@ from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app import source_claims
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_frozen_sources, retire_sources_of
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import kind_status, run_feedback
 from server.memory.app.code_links import queue_lease
@@ -732,19 +735,24 @@ async def held_by_address(
     scope_type: str,
     scope: str | Sequence[str],
     *,
+    erasure_id: str,
     spellings: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> DocFilter | None:
     """The filter that leaves a scope's held documents out of a Postgres statement, by
-    address (`HeldScope.by_address`): a user's (`scope_type` "user_id") or a namespace
-    scope's ("namespace"). A caller reads it once and hands it to every statement it
-    runs for one step, so each leaves out the same documents. None with no held
-    namespace, and without the Postgres authority, where no such statement runs and no
-    hold is read. The held documents are `held_scope`'s: those with a ClickHouse row of
-    the scope (a document a completed erasure skipped keeps its rows), and the held
-    heads a delivery still owes. HoldsUnreadable when the holds cannot be read.
-    `spellings`: the user's, when the caller read them. `ch`: the client the hold reads
-    go through."""
+    address (`HeldScope.by_address`), for a run of the completed erasure `erasure_id`:
+    a user's (`scope_type` "user_id") or a namespace scope's ("namespace"). A caller
+    reads it once and hands it to every statement it runs for one step, so each leaves
+    out the same documents. None with no held namespace, and without the Postgres
+    authority, where no such statement runs and no hold is read. The held documents are
+    `held_scope`'s: those with a ClickHouse row of the scope (a document a completed
+    erasure skipped keeps its rows), whatever the wait rows say, and of the held heads
+    that only a delivery still owes, those the erasure waits on: a `waiting` row of it
+    names their address (`hold_waits.waiting_addresses`, one read, and none for a scope
+    with no such head). Such a head the erasure does not wait on is left to the
+    statement, as a document outside the holds. HoldsUnreadable when the holds or the
+    wait rows cannot be read. `spellings`: the user's, when the caller read them. `ch`:
+    the client the reads go through."""
     if not pg.enabled():
         return None
     holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
@@ -762,22 +770,36 @@ async def held_by_address(
         holders=holders,
         ch=ch,
     )
-    return held.by_address()
+    by_address = held.by_address()
+    if not held.unpublished:
+        return by_address
+    try:
+        waited = await wait_store.waiting_addresses(org, erasure_id, held.unpublished, ch=ch)
+    except Exception as e:  # an unread wait row may be the erasure's: its head stays held
+        raise HoldsUnreadable(type(e).__name__) from e
+    left = set(held.unpublished) - waited
+    return replace(by_address, docs=tuple(d for d in by_address.docs if d not in left))
 
 
 async def beside_holds_by_address(
-    org: str, scope_type: str, scope: str | Sequence[str], run: Callable[[], Awaitable[int]]
+    org: str,
+    scope_type: str,
+    scope: str | Sequence[str],
+    run: Callable[[], Awaitable[int]],
+    *,
+    erasure_id: str,
 ) -> int:
     """Run a document step whose statements are all Postgres's so that it skips the
-    documents a legal hold covers, by address (`held_by_address`), for the replay of a
-    completed erasure after a Postgres restore (`replay.replay`): once, however many
-    documents are held. `beside_holds` past one filter runs a page of the scope's
-    addresses in ClickHouse that no hold covers, and a completed erasure left none, so
-    no page would reach the restored heads of a held namespace. A catalog row or upload
-    record of a held namespace stays whole: the originals only an erased document named
-    are read from ClickHouse rows the erasure removed. HoldsUnreadable, before any
-    statement, when the holds cannot be read."""
-    with doc_filter_scope(await held_by_address(org, scope_type, scope)):
+    documents a legal hold covers, by address (`held_by_address`, for the erasure
+    `erasure_id`), for the replay of a completed erasure after a Postgres restore
+    (`replay.replay`): once, however many documents are held. `beside_holds` past one
+    filter runs a page of the scope's addresses in ClickHouse that no hold covers, and a
+    completed erasure left none, so no page would reach the restored heads of a held
+    namespace. A catalog row or upload record of a held namespace stays whole: the
+    originals only an erased document named are read from ClickHouse rows the erasure
+    removed. HoldsUnreadable, before any statement, when the holds or the wait rows
+    cannot be read."""
+    with doc_filter_scope(await held_by_address(org, scope_type, scope, erasure_id=erasure_id)):
         return await run()
 
 
