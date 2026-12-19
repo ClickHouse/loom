@@ -212,7 +212,8 @@ function readConfig(ts, checkout, file) {
     // them (extends included): a key outside the project's directory says
     // its documents may leave it, whether or not a file matched yet.
     wildcardDirectories: Object.keys(parsed.wildcardDirectories || {}).map(rel),
-    declaresFiles: !declaresNoFiles,
+    // A config that inherits its include lists files whatever its own `files` says.
+    declaresFiles: !declaresNoFiles || (parsed.fileNames || []).length > 0,
     parsed: true,
     outputs,
     errors: diagnostics,

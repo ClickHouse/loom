@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -565,7 +566,18 @@ def test_explicit_tsconfig_file_is_passed_to_the_indexer(tmp_path: Path) -> None
     assert not (repo / "packages/app/tsconfig.scip.json").exists()
 
 
+def _ownership_is_known(repo: Path) -> bool:
+    """Whether the harness finds a compiler here to read the configs with."""
+    script = (
+        "import sys, pathlib; sys.path.insert(0, sys.argv[1]); import scip_ts_projects as m;"
+        " sys.exit(1 if m.load_tree(pathlib.Path(sys.argv[2])).fallback else 0)"
+    )
+    argv = [sys.executable, "-c", script, str(_SCRIPT.parent), str(repo)]
+    return subprocess.run(argv, capture_output=True, check=False).returncode == 0
+
+
 def test_delta_with_owned_and_unowned_typescript_indexes_only_the_owner(tmp_path: Path) -> None:
+    """With an owner map only `app` runs. Without one `outside.ts` may be any member's."""
     repo = _repo(tmp_path)
     (repo / "outside.ts").write_text("export const o = 1;\n")
     _git(repo, "add", "-A")
@@ -577,7 +589,30 @@ def test_delta_with_owned_and_unowned_typescript_indexes_only_the_owner(tmp_path
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mixed")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
-    assert _targets(_runs(log)) == ["packages/app"]
+    everything = ["packages/app", "packages/lib"]
+    assert _targets(_runs(log)) == (["packages/app"] if _ownership_is_known(repo) else everything)
+
+
+def test_a_window_that_removes_an_input_writes_the_delta_of_a_full_pass(tmp_path: Path) -> None:
+    """The file leaves `app`'s config and stays on disk. The delta has to retire its rows,
+    so its output is compared with a full pass over the same head, not its selection."""
+    repo = _repo(tmp_path)
+    (repo / "packages/app/src/old.ts").write_text("export const old = 1;\n")
+    _git(repo, "add", "-A")
+    commit = ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm")
+    _git(repo, *commit, "old")
+    base = _git(repo, "rev-parse", "HEAD")
+    config = {"include": ["src"], "exclude": ["src/old.ts"]}
+    (repo / "packages/app/tsconfig.json").write_text(json.dumps(config))
+    _git(repo, "add", "-A")
+    _git(repo, *commit, "exclude old")
+    head = _git(repo, "rev-parse", "HEAD")
+    written = []
+    for start in (base, "--full"):
+        _run(tmp_path, repo, start, head, {"REAL_CONVERT": "1"})
+        written.append(json.loads((tmp_path / "delta.json").read_text()))
+        (tmp_path / "delta.json").unlink()
+    assert written[0] == written[1]
 
 
 def test_delta_with_only_an_unowned_typescript_path_runs_no_indexer(tmp_path: Path) -> None:
@@ -595,9 +630,12 @@ def test_delta_with_only_an_unowned_typescript_path_runs_no_indexer(tmp_path: Pa
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "edit tools")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
+    assert (tmp_path / "delta.json").is_file()
+    if not _ownership_is_known(repo):
+        assert _targets(_runs(log)) == ["packages/app", "packages/lib"]  # it may be either's
+        return
     assert _runs(log) == []
     assert "--changed-files" in _convert_args(log)
-    assert (tmp_path / "delta.json").is_file()
 
 
 def test_member_path_with_a_space_survives_full_and_delta_passes(tmp_path: Path) -> None:

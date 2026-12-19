@@ -208,13 +208,13 @@ def _selection(
     base_rev: str,
     changed: list[str],
     deleted: list[str] | None = None,
-) -> tuple[list[str], list[str], list[str], Any, Any]:
+) -> tuple[list[str], list[str], Any, Any]:
     tree = _MOD.load_tree(root)
     base_tree = _MOD.build_base_tree(root, base_rev)
     members = _MOD.discover_umbrella_projects(root, tree=tree)
     expanded = _MOD.expanded_config_paths(root, tree=tree)
     selected = _MOD.select_projects_for_delta(members, changed, expanded, tree, root, base_tree)
-    return members, selected, [], tree, base_tree
+    return members, selected, tree, base_tree
 
 
 def _oracle(checkout: Path, typescript: str | None, *configs: str) -> dict[str, Any]:
@@ -423,7 +423,7 @@ def test_a_config_change_selects_its_project_and_its_referrers(
         json.dumps({"include": ["src"], "compilerOptions": {"strict": True}}),
     )
     _commit(tmp_path, "change a config")
-    _members, selected, _dropped, _tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    _members, selected, _tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert selected == ["a", "b"]
     tree_a = _MOD.load_tree(tmp_path)
     assert tree_a.configs["a/tsconfig.json"]["parsed"]
@@ -684,7 +684,7 @@ def test_removing_a_file_from_a_members_last_files_list_reindexes_every_member(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
     head = _commit(tmp_path, "drop last owner")
-    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert selected == members
     full = _merged(tmp_path, members, members, tree)
     assert set(full["kept"]) == {"a/local.ts", "b/local.ts"}
@@ -742,9 +742,7 @@ def test_a_member_file_outside_its_directory_is_kept_by_its_emitter(
     base = _git(tmp_path, "rev-parse", "HEAD")
     (tmp_path / "b/shared.ts").write_text("export const s = 2;\n")
     head = _commit(tmp_path, "touch shared")
-    _members, selected, _dropped, head_tree, _base_tree = _selection(
-        tmp_path, base, ["b/shared.ts"]
-    )
+    _members, selected, head_tree, _base_tree = _selection(tmp_path, base, ["b/shared.ts"])
     assert selected == ["a"]
     partial = _merged(tmp_path, selected, members, head_tree)
     assert partial["kept"]["b/shared.ts"] == "a"
@@ -924,9 +922,7 @@ def test_sibling_configs_sharing_a_scope_keep_the_same_winner(
         json.dumps({"files": ["shared.ts"], "compilerOptions": {"strict": False}}),
     )
     head = _commit(tmp_path, "change strict")
-    _members, selected, _dropped, tree, _base = _selection(
-        tmp_path, base, ["pkg/tsconfig.app.json"]
-    )
+    _members, selected, tree, _base = _selection(tmp_path, base, ["pkg/tsconfig.app.json"])
     assert selected == members
     partial = _merged(tmp_path, selected, members, tree)
     head_full = _merged(tmp_path, members, members, tree)
@@ -962,7 +958,7 @@ def test_a_referenced_emitter_is_selected_through_its_members_closure(
     base = _git(tmp_path, "rev-parse", "HEAD")
     (tmp_path / "shared.ts").write_text("export const s = 2;\n")
     head = _commit(tmp_path, "touch shared")
-    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["shared.ts"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["shared.ts"])
     assert selected == ["a"]
     partial = _merged(tmp_path, selected, members, tree)
     assert partial["kept"]["shared.ts"] == "aa"
@@ -993,7 +989,7 @@ def test_a_projects_first_files_list_shrinks_membership_to_dropped_files(
         json.dumps({"compilerOptions": {"composite": True}, "files": ["local.ts"]}),
     )
     head = _commit(tmp_path, "first files list")
-    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert selected == members
     head_full = _merged(tmp_path, members, members, tree)
     assert set(head_full["kept"]) == {"a/local.ts", "b/local.ts"}
@@ -1023,7 +1019,7 @@ def test_removing_a_file_from_an_extended_base_config_is_dropped(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "a/tsconfig.base.json", json.dumps({"files": ["a.ts"]}))
     head = _commit(tmp_path, "drop from base")
-    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.base.json"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["a/tsconfig.base.json"])
     assert selected == ["a", "b"]
     head_full = _merged(tmp_path, ["a", "b"], ["a", "b"], tree)
     assert set(head_full["kept"]) == {"a/a.ts", "b/b.ts"}
@@ -1058,9 +1054,7 @@ def test_an_extended_base_change_selects_every_extending_project(
         json.dumps({"include": [], "compilerOptions": {"strict": True}}),
     )
     head = _commit(tmp_path, "change base")
-    _members, selected, _dropped, tree, _base = _selection(
-        tmp_path, base, ["packages/tsconfig.base.json"]
-    )
+    _members, selected, tree, _base = _selection(tmp_path, base, ["packages/tsconfig.base.json"])
     assert selected == members
     delta = _merged(tmp_path, selected, members, tree)
     assert {"packages/a/src/a.ts", "packages/b/src/b.ts"} <= set(delta["kept"])
@@ -1120,7 +1114,7 @@ def test_a_base_config_named_other_than_tsconfig_is_followed(tmp_path: Path, com
         json.dumps({"compilerOptions": {"strict": True, "allowJs": True}}),
     )
     head = _commit(tmp_path, "allow js")
-    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["packages/base.json"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["packages/base.json"])
     assert selected == ["packages/app", "packages/lib"]
     delta = _merged(tmp_path, selected, members, tree)
     assert set(delta["kept"]) == {"packages/app/src/a.js", "packages/lib/src/l.js"}
@@ -1180,7 +1174,7 @@ def test_an_allow_js_change_keeps_the_remaining_emitter(tmp_path: Path, compiler
         json.dumps({"compilerOptions": {"allowJs": False}, "include": ["src", "../shared"]}),
     )
     head = _commit(tmp_path, "allowjs off")
-    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert selected == ["a", "b"]
     head_full = _merged(tmp_path, members, members, tree)
     delta = _merged(tmp_path, selected, members, tree)
@@ -1208,9 +1202,8 @@ def test_a_config_dir_base_files_entry_selects_the_other_emitter(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
     head = _commit(tmp_path, "drop shared")
-    _members, selected, dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert selected == ["a", "b"]
-    assert dropped == []
     head_full = _merged(tmp_path, members, members, tree)
     delta = _merged(tmp_path, selected, members, tree)
     assert head_full["kept"]["shared.ts"] == delta["kept"]["shared.ts"] == "b"
@@ -1244,7 +1237,7 @@ def test_an_extends_change_adds_the_new_js_files(tmp_path: Path, compiler: str) 
         ),
     )
     head = _commit(tmp_path, "allow js")
-    _members, selected, _dropped, tree, _base = _selection(
+    _members, selected, tree, _base = _selection(
         tmp_path, base, ["packages/app/tsconfig.base.json"]
     )
     assert selected == ["packages/app", "packages/lib"]
@@ -1275,7 +1268,7 @@ def test_a_manifest_change_does_not_change_the_shared_winner(tmp_path: Path, com
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "b/package.json", json.dumps({"name": "b", "version": "1.0.1"}))
     head = _commit(tmp_path, "bump")
-    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["b/package.json"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["b/package.json"])
     assert selected == ["b"]
     delta = _merged(tmp_path, selected, members, tree)
     assert full["kept"]["shared.ts"] == "a"
@@ -1310,9 +1303,7 @@ def test_a_mixed_window_does_not_flip_the_shared_winner(tmp_path: Path, compiler
     )
     _write(tmp_path, "b/src/y.ts", "export const y = 2;\n")
     head = _commit(tmp_path, "mixed")
-    _members, selected, _dropped, tree, _base = _selection(
-        tmp_path, base, ["c/tsconfig.json", "b/src/y.ts"]
-    )
+    _members, selected, tree, _base = _selection(tmp_path, base, ["c/tsconfig.json", "b/src/y.ts"])
     assert selected == members
     delta = _merged(tmp_path, selected, members, tree)
     assert delta["kept"]["shared/s.ts"] == full["kept"]["shared/s.ts"] == "a"
@@ -1544,9 +1535,8 @@ def test_a_dropped_file_still_emitted_by_a_referenced_config_is_not_deleted(
     )
     _commit(tmp_path, "drop p from a")
     members = _MOD.discover_umbrella_projects(tmp_path)
-    _members, selected, dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert selected == ["a"]
-    assert dropped == []
     merged = _merged(tmp_path, selected, members, tree)
     assert set(merged["kept"]) == {"a/local.ts", "b/p.ts"}
 
@@ -1572,7 +1562,7 @@ def test_a_source_dropped_with_a_member_reference_is_not_emitted(
     _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["src"]}))
     _commit(tmp_path, "drop ref c")
     members = _MOD.discover_umbrella_projects(tmp_path)
-    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert selected == members
     delta = _merged(tmp_path, selected, members, tree)
     assert "c/src/c.ts" not in delta["kept"]
@@ -1599,9 +1589,8 @@ def test_an_exclude_change_keeps_the_remaining_emitter(tmp_path: Path, compiler:
     )
     _commit(tmp_path, "exclude a")
     members = _MOD.discover_umbrella_projects(tmp_path)
-    _members, selected, dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert selected == ["a", "b"]
-    assert dropped == []
     merged = _merged(tmp_path, selected, members, tree)
     assert merged["kept"]["a/src/a.ts"] == "b"
 
@@ -1668,7 +1657,7 @@ def test_a_source_reached_through_a_symlinked_directory_reindexes_everything(
     _write(tmp_path, "real/src/x.ts", "export const x = 2;\n")
     _commit(tmp_path, "touch real target")
     members = _MOD.discover_umbrella_projects(tmp_path)
-    _members, selected, _dropped, tree, base_tree = _selection(tmp_path, base, ["real/src/x.ts"])
+    _members, selected, tree, base_tree = _selection(tmp_path, base, ["real/src/x.ts"])
     assert _MOD.reindex_everything(members, ["real/src/x.ts"], tree, base_tree, tmp_path)
     assert selected == ["a"]
     full = _merged(tmp_path, members, tree=tree)
@@ -1722,7 +1711,7 @@ def test_two_symlinked_spellings_of_one_file_keep_one_owner(tmp_path: Path, comp
     assert full["kept"] == {"link/src/x.ts": "a"}
     _write(tmp_path, "real/src/x.ts", "export const x = 2;\n")
     _commit(tmp_path, "touch real target")
-    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["real/src/x.ts"])
+    _members, selected, tree, _base = _selection(tmp_path, base, ["real/src/x.ts"])
     assert selected == members
     delta = _merged(tmp_path, selected, members, tree)
     assert delta["kept"] == {"link/src/x.ts": "a"}
@@ -1792,7 +1781,7 @@ def test_a_reference_project_shared_by_two_members_runs_once(tmp_path: Path, com
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "c/src/c.ts", "export const c = 2;\n")
     _commit(tmp_path, "touch shared reference")
-    _members, selected, _dropped, tree, _base_tree = _selection(tmp_path, base, ["c/src/c.ts"])
+    _members, selected, tree, _base_tree = _selection(tmp_path, base, ["c/src/c.ts"])
     assert selected == ["a", "b"]
     partial = _merged(tmp_path, selected, members, tree)
     assert partial["kept"] == full["kept"]
@@ -1816,7 +1805,7 @@ def test_moving_a_source_between_members_selects_both(tmp_path: Path, compiler: 
     (tmp_path / "a/src/move.ts").unlink()
     _write(tmp_path, "b/src/move.ts", "export const m = 2;\n")
     _commit(tmp_path, "move source between members")
-    _members, selected, _dropped, tree, _base_tree = _selection(
+    _members, selected, tree, _base_tree = _selection(
         tmp_path, base, ["a/src/move.ts", "b/src/move.ts"]
     )
     assert set(selected) == {"a", "b"}
@@ -1846,7 +1835,7 @@ def test_a_config_dir_base_files_entry_does_not_select_unrelated_members(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
     _commit(tmp_path, "drop shared from first files list")
-    members, selected, _dropped, _tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
+    members, selected, _tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert selected == members
 
 
@@ -1877,7 +1866,7 @@ def test_a_transitively_referenced_project_is_indexed_through_the_closure(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "c/src/c.ts", "export const c = 2;\n")
     _commit(tmp_path, "touch transitive reference")
-    _members, selected, _dropped, tree, _base_tree = _selection(tmp_path, base, ["c/src/c.ts"])
+    _members, selected, tree, _base_tree = _selection(tmp_path, base, ["c/src/c.ts"])
     assert selected == ["a"]
     partial = _merged(tmp_path, selected, members, tree)
     assert partial["kept"] == full["kept"]
@@ -1908,9 +1897,7 @@ def test_an_unreferenced_config_does_not_steal_a_members_document(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "shared/s.ts", "export const s = 2;\n")
     _commit(tmp_path, "touch shared outside member")
-    _members, selected, _dropped, head_tree, _base_tree = _selection(
-        tmp_path, base, ["shared/s.ts"]
-    )
+    _members, selected, head_tree, _base_tree = _selection(tmp_path, base, ["shared/s.ts"])
     assert selected == ["b"]
     delta = _merged(tmp_path, selected, members, head_tree)
     assert delta["kept"] == full["kept"]
@@ -1938,7 +1925,7 @@ def test_a_partial_merge_keeps_the_full_member_sets_shared_winner(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "b/src/b.ts", "export const b = 2;\n")
     _commit(tmp_path, "change b only")
-    _members, selected, _dropped, tree, _base_tree = _selection(tmp_path, base, ["b/src/b.ts"])
+    _members, selected, tree, _base_tree = _selection(tmp_path, base, ["b/src/b.ts"])
     assert selected == ["b"]
     partial = _merged(tmp_path, selected, members, tree)
     assert "shared/s.ts" not in partial["kept"]
@@ -2090,9 +2077,7 @@ def test_a_config_with_a_diagnostic_does_not_win_ownership(tmp_path: Path, compi
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "shared/s.ts", "export const s = 2;\n")
     _commit(tmp_path, "touch shared")
-    _members, selected, _dropped, head_tree, _base_tree = _selection(
-        tmp_path, base, ["shared/s.ts"]
-    )
+    _members, selected, head_tree, _base_tree = _selection(tmp_path, base, ["shared/s.ts"])
     assert selected == ["b"]
     delta = _merged(tmp_path, selected, members, head_tree)
     assert delta["kept"]["shared/s.ts"] == "b"
@@ -2468,18 +2453,15 @@ def test_a_residual_manifest_change_selects_only_its_member(tmp_path: Path, comp
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "pkg/package.json", json.dumps({"name": "pkg", "version": "1.0.1"}))
     _commit(tmp_path, "bump pkg manifest")
-    members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
+    members, selected, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
     assert members == ["pkg/child", "pkg"]
     assert selected == ["pkg"]
-    assert dropped == []
     full = _merged(tmp_path, members, tree=tree)
     delta = _merged(tmp_path, selected, members, tree)
     assert full["kept"]["pkg/src/r.ts"] == delta["kept"]["pkg/src/r.ts"] == "pkg"
 
 
-def test_a_retained_non_typescript_file_is_not_in_the_dropped_list(
-    tmp_path: Path, compiler: str
-) -> None:
+def test_dropping_a_non_typescript_file_selects_its_member(tmp_path: Path, compiler: str) -> None:
     _repo(
         tmp_path,
         {
@@ -2492,9 +2474,8 @@ def test_a_retained_non_typescript_file_is_not_in_the_dropped_list(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
     _commit(tmp_path, "drop non-ts from files")
-    _members, selected, dropped, _tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
+    _members, selected, _tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert selected == ["a"]
-    assert dropped == []
 
 
 def test_an_edit_to_a_referenced_projects_extended_base_reindexes_every_member(
@@ -2523,9 +2504,7 @@ def test_an_edit_to_a_referenced_projects_extended_base_reindexes_every_member(
         json.dumps({"files": ["x.ts", "y.ts"]}),
     )
     _commit(tmp_path, "grow referenced base files")
-    members, selected, _dropped, tree, _base_tree = _selection(
-        tmp_path, base, ["aa/tsconfig.base.json"]
-    )
+    members, selected, tree, _base_tree = _selection(tmp_path, base, ["aa/tsconfig.base.json"])
     assert selected == members
     delta = _merged(tmp_path, selected, members, tree)
     assert delta["kept"]["aa/y.ts"] == "aa"
@@ -2552,7 +2531,7 @@ def test_a_config_that_changes_the_winning_emitter_selects_the_new_owner(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["src"]}))
     _commit(tmp_path, "drop reference to aa")
-    members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
+    members, selected, tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
     assert selected == members
     full = _merged(tmp_path, members, tree=tree)
     delta = _merged(tmp_path, selected, members, tree)
@@ -2576,10 +2555,9 @@ def test_a_generated_member_selects_a_source_edit_in_its_directory(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "plug/a.js", "module.exports = 2;\n")
     _commit(tmp_path, "edit generated member source")
-    members, selected, dropped, _tree, _base_tree = _selection(tmp_path, base, ["plug/a.js"])
+    members, selected, _tree, _base_tree = _selection(tmp_path, base, ["plug/a.js"])
     assert members == ["app", "plug"]
     assert selected == ["plug"]
-    assert dropped == []
 
 
 def _diff_change_shared_manifest(root: Path) -> None:
@@ -2899,9 +2877,8 @@ def test_an_enclosing_package_manifest_edit_selects_its_member_users(
     )
     members = _MOD.discover_umbrella_projects(tmp_path)
     assert members == ["pkg/app", "pkg/ref"]
-    _members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
+    _members, selected, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
     assert selected == members
-    assert dropped == []
     full = _merged(tmp_path, members, tree=tree)
     delta = _merged(tmp_path, selected, members, tree)
     assert delta["kept"] == full["kept"]
@@ -2946,9 +2923,8 @@ def test_a_deleted_enclosing_package_manifest_selects_its_base_member_users(
     assert _resolve_package_import(tmp_path, compiler, "pkg/app/a.ts", "#shared") == "UNRESOLVED"
     members = _MOD.discover_umbrella_projects(tmp_path)
     assert members == ["pkg/app", "pkg/ref"]
-    _members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
+    _members, selected, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
     assert selected == members
-    assert dropped == []
     full = _merged(tmp_path, members, tree=tree)
     delta = _merged(tmp_path, selected, members, tree)
     assert delta["kept"] == full["kept"]
@@ -3031,9 +3007,8 @@ def test_a_resolution_manifest_edit_selects_a_nested_member_that_uses_it(
     )
     members = _MOD.discover_umbrella_projects(tmp_path)
     assert members == ["pkg/sub", "pkg"]
-    _members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
+    _members, selected, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
     assert selected == members
-    assert dropped == []
     full = _merged(tmp_path, members, tree=tree)
     delta = _merged(tmp_path, selected, members, tree)
     assert delta["kept"] == full["kept"]
@@ -3298,9 +3273,8 @@ def test_a_manifest_change_outside_the_config_dir_selects_the_compiling_member(
     ) == ("pkg/sub/two.ts")
     members = _MOD.discover_umbrella_projects(tmp_path)
     assert members == ["a"]
-    _members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
+    _members, selected, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
     assert selected == ["a"]
-    assert dropped == []
 
 
 def test_a_deleted_manifest_outside_the_config_dir_selects_the_compiling_member(
@@ -3315,9 +3289,7 @@ def test_a_deleted_manifest_outside_the_config_dir_selects_the_compiling_member(
     assert _resolve_manifest_import(
         tmp_path, compiler, "a/tsconfig.json", "pkg/sub/a.ts", "#shared"
     ) == ("UNRESOLVED")
-    _members, selected, _dropped, _tree, _base_tree = _selection(
-        tmp_path, base, ["pkg/package.json"]
-    )
+    _members, selected, _tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
     assert selected == ["a"]
 
 
@@ -3624,7 +3596,7 @@ def test_an_ordinary_source_edit_selects_only_its_owners(tmp_path: Path, compile
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "a/src/a.ts", "export const a = 2;\n")
     _commit(tmp_path, "edit a")
-    members, selected, _dropped, tree, base_tree = _selection(tmp_path, base, ["a/src/a.ts"])
+    members, selected, tree, base_tree = _selection(tmp_path, base, ["a/src/a.ts"])
     assert selected == ["a"]
     assert not _MOD.reindex_everything(members, ["a/src/a.ts"], tree, base_tree, tmp_path)
 
@@ -3691,7 +3663,7 @@ def _links_fixture(root: Path) -> str:
             "pkg/manifest.json": json.dumps({"imports": {"#shared": "./one.js"}}),
             "real.ts": "export const r = 1;\n",
             "real/x.ts": "export const x = 1;\n",
-            "lone/y.ts": "export const y = 1;\n",
+            "gen/y.ts": "export const y = 1;\n",
             "NOTES.md": "notes\n",
         },
     )
@@ -3709,15 +3681,17 @@ def _links_fixture(root: Path) -> str:
         ("pkg/manifest.json", True),
         ("real.ts", True),
         ("real/x.ts", True),
-        ("lone/y.ts", False),
+        ("gen/y.ts", False),
         ("NOTES.md", False),
     ],
 )
 def test_a_changed_file_behind_a_tracked_link_reindexes_everything(
-    tmp_path: Path, compiler: str, with_compiler: bool, changed: str, full: bool
+    tmp_path: Path, request: pytest.FixtureRequest, with_compiler: bool, changed: str, full: bool
 ) -> None:
     """The window names the file, never the link to it, so the link is what says that a
     member reads the file under another name."""
+    if with_compiler:
+        request.getfixturevalue("compiler")
     base = _links_fixture(tmp_path)
     _write(tmp_path, changed, "{}\n" if changed.endswith(".json") else "// changed\n")
     _commit(tmp_path, "edit")
@@ -3732,10 +3706,12 @@ def test_a_changed_file_behind_a_tracked_link_reindexes_everything(
 
 @pytest.mark.parametrize("with_compiler", [True, False], ids=["compiler", "no compiler"])
 def test_the_order_of_import_conditions_steers_resolution(
-    tmp_path: Path, compiler: str, with_compiler: bool
+    tmp_path: Path, request: pytest.FixtureRequest, with_compiler: bool
 ) -> None:
     """The compiler takes the first condition that matches, so reversing two keys moves an
     import to another source while the mapping still compares equal."""
+    if with_compiler:
+        request.getfixturevalue("compiler")
     _manifest_outside_fixture(tmp_path)
     conditions = [("types", "./sub/one.js"), ("default", "./sub/two.js")]
 
@@ -3799,3 +3775,153 @@ def test_a_changed_config_reindexes_everything_without_the_compiler(tmp_path: Pa
         assert _MOD.reindex_everything(members, [changed], tree, base_tree, tmp_path) is full, (
             changed
         )
+
+
+@pytest.mark.parametrize("with_compiler", [True, False], ids=["compiler", "no compiler"])
+@pytest.mark.parametrize("changed", ["shared/build.json", "config/opts.json"])
+def test_a_changed_config_behind_a_link_reindexes_everything(
+    tmp_path: Path, request: pytest.FixtureRequest, with_compiler: bool, changed: str
+) -> None:
+    """A member config may be a link, and a config may extend one through a linked
+    directory. Neither target has to be named `tsconfig`, so any JSON behind a link counts."""
+    if with_compiler:
+        request.getfixturevalue("compiler")
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "app/build.json"}]}
+            ),
+            "a/tsconfig.json": json.dumps(
+                {"extends": "./cfg/opts.json", "include": ["*.ts", "*.js"]}
+            ),
+            "a/one.ts": "export const one = 1;\n",
+            "a/two.js": "export const two = 2;\n",
+            "app/x.ts": "export const x = 1;\n",
+            "config/opts.json": json.dumps({"compilerOptions": {"allowJs": False}}),
+            "shared/build.json": json.dumps({"include": ["*.ts"]}),
+        },
+    )
+    os.symlink("../config", tmp_path / "a/cfg")
+    os.symlink("../shared/build.json", tmp_path / "app/build.json")
+    base = _commit(tmp_path, "links")
+    _write(tmp_path, changed, json.dumps({"compilerOptions": {"allowJs": True}}))
+    _commit(tmp_path, "edit")
+    if with_compiler:
+        tree, base_tree = _MOD.load_tree(tmp_path), _MOD.build_base_tree(tmp_path, base)
+    else:
+        tree, base_tree = (_MOD._Tree(configs={}, fallback="no compiler") for _ in range(2))
+        base_tree.rev = base
+    members = ["a", "app/build.json"]
+    assert _MOD.reindex_everything(members, [changed], tree, base_tree, tmp_path)
+
+
+def test_a_config_that_inherits_its_sources_stays_a_member(tmp_path: Path, compiler: str) -> None:
+    """`files: []` beside references reads as an umbrella, but the base it extends includes
+    `src`: the compiler lists those files, so `a` emits them and an edit selects it."""
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps(
+                {"files": [], "extends": "./base.json", "references": [{"path": "../b"}]}
+            ),
+            "a/base.json": json.dumps({"include": ["src"]}),
+            "a/src/x.ts": "export const x = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "b/b.ts": "export const b = 1;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "a/src/x.ts", "export const x = 2;\n")
+    _commit(tmp_path, "edit x")
+    members, selected, _tree, _base_tree = _selection(tmp_path, base, ["a/src/x.ts"])
+    assert "a" in members
+    assert selected == ["a"]
+
+
+def _chain_of_configs() -> dict[str, str]:
+    files = {
+        f"p{i}/build.json": json.dumps(
+            {"files": [], "references": [{"path": f"../p{i + 1}/build.json"}]}
+        )
+        for i in range(1, 7)
+    }
+    return {
+        **files,
+        "tsconfig.json": json.dumps({"files": [], "references": [{"path": "p1/build.json"}]}),
+        "p7/build.json": json.dumps({"include": ["src"]}),
+        "p7/src/y.ts": "export const y = 1;\n",
+    }
+
+
+@pytest.mark.parametrize(
+    ("files", "changed", "member"),
+    [
+        (
+            {
+                "tsconfig.json": json.dumps({"files": [], "references": [{"path": ".storybook"}]}),
+                ".storybook/tsconfig.json": json.dumps({"include": ["src"]}),
+                ".storybook/src/x.ts": "export const x = 1;\n",
+            },
+            ".storybook/src/x.ts",
+            ".storybook",
+        ),
+        (_chain_of_configs(), "p7/src/x.ts", "p7/build.json"),
+        (
+            {
+                "tsconfig.json": json.dumps(
+                    {"files": [], "references": [{"path": "app/tsconfig.scip.json"}]}
+                ),
+                "app/tsconfig.scip.json": json.dumps({"include": ["src"]}),
+                "app/src/x.ts": "export const x = 1;\n",
+            },
+            "app/src/x.ts",
+            "app/tsconfig.scip.json",
+        ),
+    ],
+    ids=["hidden directory", "long chain", "tracked scip config"],
+)
+def test_a_source_no_read_config_holds_selects_the_member_of_its_directory(
+    tmp_path: Path, compiler: str, files: dict[str, str], changed: str, member: str
+) -> None:
+    """The tree can miss a config the full pass runs. Its member is known all the same, and
+    the directory says which one a file nobody claims belongs to."""
+    _repo(tmp_path, files)
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, changed, "export const x = 2;\n")
+    _commit(tmp_path, "edit")
+    members, selected, _tree, _base_tree = _selection(tmp_path, base, [changed])
+    assert members == [member]
+    assert selected == [member]
+
+
+def test_a_source_outside_every_member_reindexes_everything_without_the_compiler(
+    tmp_path: Path,
+) -> None:
+    """A config may list `../outside.ts`. With no owner map nothing says whose file it is."""
+    _repo(tmp_path, {"a/a.ts": "export const a = 1;\n", "outside.ts": "export const o = 1;\n"})
+    tree, base_tree = (_MOD._Tree(configs={}, fallback="no compiler") for _ in range(2))
+    base_tree.rev = _git(tmp_path, "rev-parse", "HEAD")
+    assert _MOD.reindex_everything(["a"], ["a/a.ts", "outside.ts"], tree, base_tree, tmp_path)
+    assert not _MOD.reindex_everything(["a"], ["a/a.ts"], tree, base_tree, tmp_path)
+
+
+def test_a_source_a_read_config_leaves_out_selects_nothing(tmp_path: Path, compiler: str) -> None:
+    """The directory decides only for a member the tree did not read. `a` was read and leaves
+    `a/tools` out, so an edit there costs no indexer run."""
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["src"]}),
+            "a/src/x.ts": "export const x = 1;\n",
+            "a/tools/t.ts": "export const t = 1;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "a/tools/t.ts", "export const t = 2;\n")
+    _commit(tmp_path, "edit a tool")
+    members, selected, _tree, _base_tree = _selection(tmp_path, base, ["a/tools/t.ts"])
+    assert members == ["a"]
+    assert selected == []

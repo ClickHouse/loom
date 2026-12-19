@@ -1557,12 +1557,13 @@ def directory_links(checkout: Path) -> list[str]:
 
 
 def _window_reaches_link(checkout: Path, paths: list[str]) -> bool:
-    """Whether a tracked symlink leads to a changed source or manifest, or to a directory
+    """Whether a tracked symlink leads to a changed source or JSON file, or to a directory
     above one. A compiler may read the file under the link's name, which the window does
-    not hold, so the link alone decides: no list of compiled files is complete here."""
+    not hold, so the link alone decides: no list of compiled files is complete here. A
+    config may have any name, so every JSON file counts."""
 
     def steers(path: str) -> bool:
-        return is_typescript_path(path) or is_project_config_change(path)
+        return is_typescript_path(path) or path.endswith(".json")
 
     changed = set(paths)
     above = {str(up) for path in paths if steers(path) for up in PurePosixPath(path).parents}
@@ -1613,7 +1614,13 @@ def reindex_everything(
             or _window_reaches_link(checkout, paths)
         ):
             return True
-        if tree.fallback and any(_names_config(path, projects, expanded) for path in paths):
+        if tree.fallback and any(
+            _names_config(path, projects, expanded)
+            or (is_typescript_path(path) and not _scope_owners(projects, path))
+            for path in paths
+        ):
+            # No owner map: a config may reach any member, and a source outside every
+            # member's directory may be any member's.
             return True
     if tree.fallback:
         return False
@@ -1651,7 +1658,13 @@ def select_projects_for_delta(
     assert base_tree is not None
     head_owners = ownership_of(tree, checkout, projects) or {}
     base_owners = ownership_of(base_tree, checkout, projects) or {}
-    generated_members = [p for p in projects if _is_generated_member(p, checkout)]
+    # A generated config, one that did not parse, or one the tree did not reach: only the
+    # member's directory says which files are its own.
+    unread = [
+        project
+        for project in projects
+        if not ((entry := tree.entry(_member_config(project, checkout))) and entry["parsed"])
+    ]
     selected: list[str] = []
 
     def add(project: str) -> None:
@@ -1666,7 +1679,7 @@ def select_projects_for_delta(
                     for project in _select_owner_members(owner_tree, owner, projects, checkout):
                         add(project)
             if path not in head_owners and path not in base_owners:
-                for project in generated_members:
+                for project in unread:
                     if project_owns(project, path):
                         add(project)
         elif is_shared_change(path):
