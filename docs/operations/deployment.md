@@ -1019,17 +1019,17 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   process keeping their fused order as `busy`. A `code.search`
   `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
   `partial_reason`. Text dense in tokens costs more than prose: identifiers, hashes and
-  symbols run to a token every character or two. Both aliases' tokenizer reads a table
-  rule in a few tokens, so docs with tables and code cost less than prose. On one thread,
-  as in a pod of two CPUs and two web workers, `jina-v1-tiny` took 1.0 s for 30 excerpts
-  of 300 characters of prose and 0.8 s for docs with tables and code, 2.4 s and 1.8 s for
-  knowledge.search's 30 of 800, and 6.3 s with every excerpt at the model's 512-token
-  limit; `jina-v1-turbo` takes about one and a half times as long (9.4 s at that limit),
-  and four threads under a third of the time. So on one thread `jina-v1-turbo` can pass
-  knowledge.search's 8 s rerank timeout when most excerpts are dense, and the search then
-  serves its fused order with a partial note in `degraded`. To serve it, give each web
-  process more threads (fewer web workers per pod, or more CPUs) or raise
-  `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
+  symbols run to a token every character or two, and code is denser than prose too. Both
+  aliases' tokenizer reads a table rule in a few tokens, so docs with tables cost less
+  than prose. On one thread, as in a pod of two CPUs and two web workers, `jina-v1-tiny`
+  took 1.0 s for 30 excerpts of 300 characters of prose and 0.8 s for docs with tables,
+  2.4 s and 1.8 s for knowledge.search's 30 of 800, and 6.3 s with every excerpt at the
+  model's 512-token limit; `jina-v1-turbo` takes about one and a half times as long
+  (9.4 s at that limit), and four threads under a third of the time. So on one thread
+  `jina-v1-turbo` can pass knowledge.search's 8 s rerank timeout when most excerpts are
+  dense, and the search then serves its fused order with a partial note in `degraded`. To
+  serve it, give each web process more threads (fewer web workers per pod, or more CPUs)
+  or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then

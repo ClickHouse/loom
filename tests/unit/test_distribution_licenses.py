@@ -90,10 +90,13 @@ def test_the_jvm_toolchain_in_the_image_has_its_notices(notices: Path) -> None:
 def test_the_reranker_the_image_carries_has_its_notice(notices: Path) -> None:
     """The image's `local-models` stage fetches each reranker it carries; a new one needs
     an entry of its own."""
-    from server.settings.catalog import LOCAL_RERANK_MODELS
+    from server.settings.catalog import DEFAULT_LOCAL_RERANK_MODEL, LOCAL_RERANK_MODELS
 
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert re.findall(r"local_models fetch-reranker ([\w-]+)", dockerfile) == ["jina-v1-tiny"]
+    # the image carries the default, whatever it is named
+    assert re.findall(r"local_models fetch-reranker ([\w-]+)", dockerfile) == [
+        DEFAULT_LOCAL_RERANK_MODEL
+    ]
     entry = _notice_entry(
         notices.read_text(encoding="utf-8"), "Jina Reranker v1 Tiny English reranking model"
     )

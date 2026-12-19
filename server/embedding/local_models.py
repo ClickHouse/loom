@@ -110,8 +110,8 @@ PINNED: dict[str, PinnedModel] = {
 
 # Each alias of the rerank choice `builtin:local:<alias>` (`LOCAL_RERANK_MODELS`), pinned
 # as the embedders are; a new revision lands as a new alias. A reranker is pinned only when
-# its card's license allows redistribution and commercial use and its training data is not
-# licensed for non-commercial use alone: no cross-encoder trained on MS MARCO alone, whose
+# its card's license allows redistribution and commercial use and the card names no training
+# data whose terms forbid commercial use: no cross-encoder trained on MS MARCO alone, whose
 # terms allow non-commercial research only.
 PINNED_RERANKERS: dict[str, PinnedModel] = {
     "jina-v1-tiny": PinnedModel(
