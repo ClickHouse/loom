@@ -884,7 +884,7 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     # request, and then the receipt is its only record (`loom restore-carry export` reads
     # it): written before the completed row, one not written fails the run, which runs again.
     try:
-        await _audit_completed(*receipt, strict=True)
+        await _audit_completed(*receipt)
     except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
         log.warning("erasure %s: receipt not written: %s", erasure_id, error_summary(e))
         return await _record_failed(run, ErasureStepError("audit.receipt", e))
@@ -945,11 +945,9 @@ async def _audit_completed(
     requested_at: datetime,
     verified_at: datetime | None,
     run_id: str,
-    *,
-    strict: bool = False,
 ) -> None:
-    """The durable receipt is safe for the namespace administrator who reads it. `strict`
-    raises when its row is not written. `verified_at` is when the census found the scope
+    """The durable receipt is safe for the namespace administrator who reads it, and raises
+    when its row is not written. `verified_at` is when the census found the scope
     empty: a session's turns written after it stay (`restore_carry._erasure`). `run_id`
     names the run whose start it closes (`audit_started`); an apply's, which ran no step,
     names none. One the apply wrote in its own process says so (`restore_carry_apply`)."""
@@ -968,8 +966,7 @@ async def _audit_completed(
     }
     if _IN_APPLY.get():
         receipt["restore_carry"] = True
-    emit = audit.emit_strict if strict else audit.emit
-    await emit(
+    await audit.emit_strict(
         event_type="erasure.completed",
         org=input.org,
         namespace=audit_namespace(input.scope_type, input.scope_value),
@@ -1009,9 +1006,7 @@ async def _complete_carried(
     checkpointed, which ran no step in this store: the row names every step and the census
     time; returns its `completed_at`."""
     requested = row["requested_at"]
-    await _audit_completed(
-        input, row, erasure_id, [], None, requested, verified_at, "", strict=True
-    )
+    await _audit_completed(input, row, erasure_id, [], None, requested, verified_at, "")
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     await checkpoint(
         row=row,

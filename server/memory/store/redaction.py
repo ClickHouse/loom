@@ -399,14 +399,14 @@ _HISTORY_FROM_HEAD = (
 
 async def keep_history_row(
     key: IdentityKey, memory_id: str, version: int, *, ch: _CHClient | None = None
-) -> bool:
+) -> None:
     """Write the history row of `key`'s head `(memory_id, version)` from its loom.memory
     row, as `memory_versions_mv` copies it, when loom.memory_versions holds none: a backup
     copies its tables one after another, so a restored copy can hold a head whose history
     row it lacks. `loom restore-carry apply` writes it for a head it kept with what it
-    cleared beside the value (`scrub_beside_value`), which a later export reads from that
-    row, once a later write replaced the head too (`restore_carry._KEPT_HEADS`). Returns
-    whether it wrote one."""
+    cleared beside the value (`scrub_beside_value`), and for a head it scrubbed in place or
+    found marked, which a later export reads from that row, once a later write replaced
+    the head too (`restore_carry._KEPT_HEADS`, `restore_carry._REDACTIONS`)."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     params = {
@@ -420,10 +420,8 @@ async def keep_history_row(
         "v": version,
     }
     held = await ch.query_one(_HISTORY_HELD, params)
-    if held is not None and int(held["n"]):
-        return False
-    await ch.execute(_HISTORY_FROM_HEAD, params)
-    return True
+    if held is None or not int(held["n"]):
+        await ch.execute(_HISTORY_FROM_HEAD, params)
 
 
 async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CHClient) -> None:

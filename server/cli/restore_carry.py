@@ -2663,9 +2663,11 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     # Scrubbed by an earlier entry's call in this run, read in a later batch, and not
     # ended by an apply's row yet.
     if redacted and not held["done"] and (org, memory_id, version) in run.scrubbed:
+        await _keep_history(run, e, held)
         return await _scrubbed_with_earlier(e)
     again = _scrub_again(run, e, held)
     if not again and redacted:
+        await _keep_history(run, e, held)
         return "skipped: redacted in the copy"
     if not again and not run.apply and _listed_as_copy(run, e, held):
         return SCRUBBED_WITH
@@ -2693,6 +2695,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if target is None:
         return "skipped: the copy does not hold the version"
     if target.redacted_at is not None and not again and (org, memory_id, version) in run.scrubbed:
+        await _keep_history(run, e, held, target)
         return await _scrubbed_with_earlier(e)
     reason, _, by = str(e["redaction_reason"]).rpartition("|")
     out, copies = await redact_version_with_copies(
@@ -2713,8 +2716,26 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     )
     versions = [(memory_id, v) for v in (version, *copies)] + built
     run.scrubbed.update((org, str(m), int(v)) for m, v in versions)
+    await _keep_history(run, e, held, target)
     await _redacted(e)
     return ISSUED
+
+
+async def _keep_history(
+    run: _Apply, e: dict[str, Any], held: dict[str, Any], target: HistoryTarget | None = None
+) -> None:
+    """The version's history row, when the copy holds the version as a head without one,
+    as the head holds it now, marked (`keep_history_row`): a later export reads the mark
+    from that row alone (`_REDACTIONS`), once a later write replaced the head too. A head
+    the apply keeps gets its row in `_scrub_beside`."""
+    import server.memory.store as memory_repo
+
+    if not run.apply or not held["head"] or held["history"]:
+        return
+    org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
+    target = target or await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
+    if target is not None:
+        await memory_repo.keep_history_row(_target_key(org, target), memory_id, version, ch=run.ch)
 
 
 async def _scrub_beside(

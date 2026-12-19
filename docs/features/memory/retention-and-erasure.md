@@ -553,9 +553,9 @@ writes the receipt and the completed row only and keeps the turns, and one that 
 completed row of the apply writes nothing. A build from migration
 `205_session_erasure.sql` to 292 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds session erasures from the last time such a build ran, or an older build ran after
-migration 205: a later build writes the start row of a session saga such a build
-requested before running it again.
+holds erasures from the last time any build before migration `293_erasure_receipts.sql`
+ran, or from when that migration was applied when that is later: a later build writes the
+start row of a session saga such a build requested before running it again.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).
@@ -847,10 +847,9 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`293_erasure_receipts.sql` wrote it after the completed row on a best-effort basis, except
-for a session erasure's. When the requester got no answer (a
-saga the recovery worker finished, one run detached, a call that timed out), read
-`erasure.status` within 89 days.
+`293_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+the requester got no answer (a saga the recovery worker finished, one run detached, a call
+that timed out), read `erasure.status` within 89 days.
 
 #### Sources left without a reader
 

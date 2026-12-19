@@ -2912,8 +2912,10 @@ def test_a_kept_head_the_copy_held_without_its_history_row_is_kept_again_by_a_se
             "ALTER TABLE loom.memory UPDATE evidence = '', entities = [] "
             "WHERE memory_key = 'k1' SETTINGS mutations_sync = 2"
         )
-        assert await redaction.keep_history_row(key, _M, 2, ch=ch) is True
-        assert await redaction.keep_history_row(key, _M, 2, ch=ch) is False
+        for _ in range(2):
+            await redaction.keep_history_row(key, _M, 2, ch=ch)
+        held = "SELECT count() AS n FROM loom.memory_versions WHERE memory_key = 'k1'"
+        assert (await ch.query_one(held))["n"] == 1
         (cleared,) = await ch.query_all(copy_heads, {"org": "o", "pairs": [(_M, 2)]})
         later = _version_row("ns1", "k1", _M, 6, "b" * 64, evidence="a later quote")
         ch.create(*(_insert(t, later) for t in ("memory", "memory_versions")))
@@ -2934,6 +2936,56 @@ def test_a_kept_head_the_copy_held_without_its_history_row_is_kept_again_by_a_se
 
 
 _TABLES = ("memory", "memory_versions", "audit_log")
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_a_head_scrubbed_in_place_without_its_history_row_is_redacted_in_a_later_export(
+    tmp_path: Path,
+) -> None:
+    """On clickhouse-local. The copy holds k1's head, version 4, marked by the apply's scrub
+    in place, without its history row: the redactions read names it once the apply wrote
+    that row (`keep_history_row`), after a later write replaced the head too, so the next
+    record carries the redaction to a second restore of that backup."""
+    from server.memory.domain.expire_reasons import (
+        ANONYMIZED_REASON,
+        ANONYMIZED_SHA,
+        ANONYMIZED_VALUE,
+    )
+    from server.memory.store import redaction
+    from server.memory.store.sql import SERVED_VALUE
+    from tests.unit import clickhouse_local
+
+    mark = {"redacted_at": "2026-01-02 00:00:00", "redaction_reason": "leak|human:erin"}
+    scrubbed = _version_row("ns1", "k1", _M, 4, "a" * 64, **mark)
+    sql = restore_carry._REDACTIONS.format(
+        served=SERVED_VALUE,
+        quotes=redaction.QUOTES_DIGEST,
+        terms=redaction.TERMS_DIGEST,
+        ends=restore_carry._REDACTION_ENDS,
+    )
+    params = {
+        "org": "o",
+        "anonymized": ANONYMIZED_REASON,
+        "anonymized_sha": ANONYMIZED_SHA,
+        "anonymized_value": json.dumps(ANONYMIZED_VALUE),
+    }
+
+    async def export() -> tuple[list[Any], list[Any]]:
+        ch = clickhouse_local.KeptCH(tmp_path, *(clickhouse_local.ddl(t) for t in _TABLES))
+        ch.create(_insert("memory", scrubbed))
+        before = await ch.query_all(sql, params)
+        await redaction.keep_history_row(("o", "ns1", "a", "u", "-", "k1"), _M, 4, ch=ch)
+        later = _version_row("ns1", "k1", _M, 5, "b" * 64)
+        ch.create(*(_insert(t, later) for t in ("memory", "memory_versions")))
+        return before, await ch.query_all(sql, params)
+
+    before, after = asyncio.run(export())
+    assert before == []
+    (got,) = after
+    assert (int(got["version"]), got["redaction_reason"]) == (4, "leak|human:erin")
 
 
 def test_a_kept_head_s_history_row_takes_the_columns_the_history_view_copies() -> None:
@@ -4379,7 +4431,10 @@ def test_a_copy_s_head_without_its_history_row_is_scrubbed_by_its_own_mark(
     """A backup copies its tables one after another: the copy can hold a live head whose
     history row it lacks. The store replaced that version and redacted it, so the head is
     scrubbed in place; it is read by its own mark, and one that holds the store's mark,
-    which ended before the backup, is redacted in the copy."""
+    which ended before the backup, is redacted in the copy. Either way the head gets its
+    history row, marked, which a later export reads the mark from once a write replaced
+    the head (`_REDACTIONS`)."""
+    import server.memory.store as memory_repo
     from server.memory.app import curation
 
     ended = BEFORE - timedelta(hours=1)
@@ -4397,15 +4452,30 @@ def test_a_copy_s_head_without_its_history_row_is_scrubbed_by_its_own_mark(
         scrubbed.append(kwargs)
         return SimpleNamespace(redacted=True, refused_head=False), ()
 
+    kept: list[tuple[Any, ...]] = []
+
+    async def target(org: str, memory_id: str, version: int, **_: Any) -> Any:
+        at = NOW if marked else None
+        return SimpleNamespace(memory_id=memory_id, namespace="n", redacted_at=at, **_KEY)
+
+    async def keep(key: Any, memory_id: str, version: int, **_: Any) -> None:
+        kept.append((*key, memory_id, version))
+
     monkeypatch.setattr(curation, "redact_version_with_copies", redact)
+    monkeypatch.setattr(memory_repo, "find_history_target", target)
+    monkeypatch.setattr(memory_repo, "keep_history_row", keep)
     entry = _redaction(AFTER) | {"ended_at": _iso(ended)}
-    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    path = _record(tmp_path, entry)
+    assert _run(path, apply=False, ch=copy.ch) == 0 and kept == []
+    capsys.readouterr()
+    assert _run(path, apply=True, ch=copy.ch) == 0
     out = capsys.readouterr().out
     if marked:
         assert scrubbed == [] and ": skipped: redacted in the copy\n" in out
     else:
         (kwargs,) = scrubbed
         assert kwargs["scrub_head"] is True and ": issued\n" in out
+    assert kept == [("o", "n", *_KEY.values(), entry["memory_id"], 4)]
 
 
 @pytest.mark.parametrize("history", [False, True])
@@ -4454,9 +4524,8 @@ def test_a_kept_head_without_its_history_row_gets_one_once_cleared(
         cleared.append(kwargs)
         return 1
 
-    async def keep(key: Any, memory_id: str, version: int, **_: Any) -> bool:
+    async def keep(key: Any, memory_id: str, version: int, **_: Any) -> None:
         kept.append((*key, memory_id, version))
-        return True
 
     async def nothing(*_: Any, **__: Any) -> Any:
         return 0
