@@ -1183,7 +1183,17 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await B.find_active_pattern(_UUID, org=ORG if f else None, ch=ch)
     await B.list_for_scope(ORG, NS, scope="namespace" if f else None, ch=ch)
-    await B.tombstone_pattern(_UUID, _DT, ch=ch)
+    # A found row as find_active_pattern returns it; the recording client answers that read
+    # with none.
+    found = {
+        "pattern_id": _UUID,
+        "org": ORG,
+        "namespace": NS,
+        "scope": "namespace",
+        "pattern": "secret",
+        "pattern_type": "substring",
+    }
+    await B.tombstone_pattern(found, _DT, ch=ch)
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)
     await W.last_writes(ORG, [NS, "n2"], planes=("memory", "record"), ch=ch)
@@ -1500,13 +1510,13 @@ async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
     )
 
 
-async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    from server.tasks.store import budget_notifications
+async def _inbox_notice_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    from server.tasks.store import inbox_notices
 
-    await budget_notifications.event_seqs(ORG, "warnings", _UUID, ch=ch)
-    row = {"org": ORG, "inbox": "warnings", "task_id": _UUID, "seq": 1}
-    await budget_notifications.insert_event(row, ch=ch)
-    await budget_notifications.remove_event(row, ch=ch)
+    await inbox_notices.event_seqs(ORG, "warnings", _UUID, "budget.warning", ch=ch)
+    row = {"org": ORG, "inbox": "warnings", "task_id": _UUID, "seq": 1, "event": "budget.warning"}
+    await inbox_notices.insert_event(row, ch=ch)
+    await inbox_notices.remove_event(row, ch=ch)
 
 
 async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -3555,9 +3565,9 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
-            "budget_warnings.events",
-            "server.tasks.store.budget_notifications",
-            _budget_warning_events,
+            "inbox_notices.events",
+            "server.tasks.store.inbox_notices",
+            _inbox_notice_events,
             {},
         )
     )

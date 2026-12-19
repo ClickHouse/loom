@@ -2936,6 +2936,12 @@ type LiveSourceAddInput = wire.LiveSourceAddInput
 // LiveSourceAddOutput is the response from live.source.add.
 type LiveSourceAddOutput = wire.LiveSourceAddOutput
 
+// LiveSourceCheckInput is the request to live.source.check.
+type LiveSourceCheckInput = wire.LiveSourceCheckInput
+
+// LiveSourceCheckOutput is the response from live.source.check.
+type LiveSourceCheckOutput = wire.LiveSourceCheckOutput
+
 // LiveSourceListInput is the request to live.source.list.
 type LiveSourceListInput = wire.LiveSourceListInput
 
@@ -4175,6 +4181,18 @@ type OrgRetentionInput = wire.OrgRetentionInput
 // OrgRetentionOutput is the response from org.retention.
 type OrgRetentionOutput = wire.OrgRetentionOutput
 
+// OrgScimIssueInput is the request to org.scim.issue.
+type OrgScimIssueInput = wire.OrgScimIssueInput
+
+// OrgScimIssueOutput is the response from org.scim.issue.
+type OrgScimIssueOutput = wire.OrgScimIssueOutput
+
+// OrgScimRevokeInput is the request to org.scim.revoke.
+type OrgScimRevokeInput = wire.OrgScimRevokeInput
+
+// OrgScimRevokeOutput is the response from org.scim.revoke.
+type OrgScimRevokeOutput = wire.OrgScimRevokeOutput
+
 // OrgSetModelCallsInput is the request to org.set_model_calls.
 type OrgSetModelCallsInput = wire.OrgSetModelCallsInput
 
@@ -5191,6 +5209,9 @@ type SourceDecisions = wire.SourceDecisions
 
 // SourceJobs is a model used by Loom operations.
 type SourceJobs = wire.SourceJobs
+
+// SourceNote is a model used by Loom operations.
+type SourceNote = wire.SourceNote
 
 // SourceRef is a model used by Loom operations.
 type SourceRef = wire.SourceRef
@@ -9993,6 +10014,20 @@ func (s LiveService) SourceAdd(ctx context.Context, name string, opts ...Option[
 	return callOperation[LiveSourceAddOutput](s.client, ctx, "live.source.add", in)
 }
 
+// SourceCheck calls live.source.check.
+// Use WithInput to supply additional request fields.
+func (s LiveService) SourceCheck(ctx context.Context, name string, opts ...Option[LiveSourceCheckInput]) (*LiveSourceCheckOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[LiveSourceCheckOutput](s.client, ctx, "live.source.check", in)
+}
+
 // SourceList calls live.source.list.
 // Use WithInput to supply additional request fields.
 func (s LiveService) SourceList(ctx context.Context, opts ...Option[LiveSourceListInput]) (*LiveSourceListOutput, error) {
@@ -12170,6 +12205,26 @@ func (s OrgService) Retention(ctx context.Context, opts ...Option[OrgRetentionIn
 	return callOperation[OrgRetentionOutput](s.client, ctx, "org.retention", in)
 }
 
+// ScimIssue calls org.scim.issue.
+// Use WithInput to supply additional request fields.
+func (s OrgService) ScimIssue(ctx context.Context, opts ...Option[OrgScimIssueInput]) (*OrgScimIssueOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgScimIssueOutput](s.client, ctx, "org.scim.issue", in)
+}
+
+// ScimRevoke calls org.scim.revoke.
+// Use WithInput to supply additional request fields.
+func (s OrgService) ScimRevoke(ctx context.Context, opts ...Option[OrgScimRevokeInput]) (*OrgScimRevokeOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgScimRevokeOutput](s.client, ctx, "org.scim.revoke", in)
+}
+
 // SetModelCalls calls org.set_model_calls.
 // Use WithInput to supply additional request fields.
 func (s OrgService) SetModelCalls(ctx context.Context, enabled bool, opts ...Option[OrgSetModelCallsInput]) (*OrgSetModelCallsOutput, error) {
@@ -14038,6 +14093,7 @@ var operationPolicies = map[string]operationPolicy{
 	"learnings.quality":                      {idempotent: true, readOnly: true, replays: true},
 	"learnings.review":                       {idempotent: true, readOnly: false, replays: true},
 	"live.source.add":                        {idempotent: false, readOnly: false, replays: true},
+	"live.source.check":                      {idempotent: false, readOnly: false, replays: true},
 	"live.source.list":                       {idempotent: true, readOnly: true, replays: true},
 	"live.source.remove":                     {idempotent: false, readOnly: false, replays: true},
 	"live.source.rotate":                     {idempotent: false, readOnly: false, replays: true},
@@ -14201,6 +14257,8 @@ var operationPolicies = map[string]operationPolicy{
 	"org.list":                               {idempotent: true, readOnly: false, replays: true},
 	"org.model_calls":                        {idempotent: true, readOnly: false, replays: true},
 	"org.retention":                          {idempotent: true, readOnly: false, replays: true},
+	"org.scim.issue":                         {idempotent: false, readOnly: false, replays: false},
+	"org.scim.revoke":                        {idempotent: true, readOnly: false, replays: true},
 	"org.set_model_calls":                    {idempotent: true, readOnly: false, replays: true},
 	"org.set_retention":                      {idempotent: true, readOnly: false, replays: true},
 	"org.sso.delete":                         {idempotent: true, readOnly: false, replays: true},

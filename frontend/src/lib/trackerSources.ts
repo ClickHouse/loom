@@ -783,7 +783,8 @@ export function templatesFile(cat: TrackerContractCatalogue, tables: readonly st
     `-- Views Loom reads, in ${cat.database}. Replace <your_table> with the table each record lives in,`,
     "-- map every column marked MUST map, keep a default only where you have no data, then run this",
     "-- in your ClickHouse and choose Check in Loom.",
-    "-- Keep DEFINER (Loom's user reads the views, not your tables) and loom_uuid5 (the ids Loom computes).",
+    "-- Keep DEFINER (Loom's user reads the views, not your tables) and the loom_item_id and loom_uuid5",
+    "-- functions (the ids Loom computes).",
     "",
   ].join("\n");
   // The read-only user, as the last statement

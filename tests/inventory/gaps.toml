@@ -10,7 +10,6 @@
 "cli:export-actions" = { owner = "platform", reason = "No test invokes this command." }
 "cli:import-recall" = { owner = "platform", reason = "No test invokes this command." }
 "cli:recalibrate" = { owner = "platform", reason = "No test invokes this command." }
-"cli:tracker-dupcheck-fit" = { owner = "platform", reason = "No test invokes this command." }
 "cli:tracker-probe" = { owner = "platform", reason = "No test invokes this command." }
 "sdk-py:RateLimit" = { owner = "platform", reason = "No test uses this export." }
 "sdk-py:TokenClaims" = { owner = "platform", reason = "No test uses this export." }

@@ -32,12 +32,14 @@ from server.core.errors import OverloadedError, ValidationError
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
+    catalog_tags,
     extractors,
     legal_holds,
     source_gate,
     source_gdrive_items,
     source_sync,
     source_sync_slack,
+    suppression,
     writes,
 )
 from server.knowledge.app import sources as source_ops
@@ -300,7 +302,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return []
 
     monkeypatch.setattr(repo_registry, "refresh_db_repos", _registry)
-    monkeypatch.setattr(source_sync, "_repo_tag", lambda src: "repo:abc")
+    monkeypatch.setattr(catalog_tags, "trunk_repo_tag", lambda src: "repo:abc")
+
+    async def _no_cards(keys: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(catalog_tags.catalog_store, "read_card_tags", _no_cards)
 
     @contextlib.asynccontextmanager
     async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
@@ -566,7 +573,7 @@ def test_a_first_turn_lists_everything_and_writes_each_kind(world: _World) -> No
     deck, actor = by_uri["https://docs.example.com/presentation/d/deck1/edit"]
     assert actor == SYNC_WORKER_ACTOR
     assert deck.content.startswith("# Slide 1: Why a planner pass")
-    assert deck.tags == ["source-kind:design_doc", "repo:abc", "source:decks"]
+    assert deck.tags == ["source-kind:design_doc", "source:decks", "repo:abc"]
     assert deck.source_class == "imported"
     assert deck.metadata["source_revision"] == "2026-01-02T00:00:00.000Z"
     assert deck.original_bytes_b64 is None
@@ -592,9 +599,9 @@ def test_a_written_file_carries_its_creation_time_and_first_owner(world: _World)
     first = by_uri["https://docs.example.com/document/d/doc1/edit"]
     assert first.metadata["source_created_at"] == "2025-12-30T09:15:00+00:00"
     assert first.metadata["source_author"] == "Ann Lee"
-    # A plain file has no item type, and the write itself adds no author tag.
+    # A plain file has no item type, which the source's `author_tags` covers.
     assert "source_item_type" not in first.metadata
-    assert not [t for t in first.tags if t.startswith("author:")]
+    assert [t for t in first.tags if t.startswith("author:")] == ["author:Ann Lee"]
     # An owner named by an email address, and a file listed without a creation time.
     second = by_uri["https://docs.example.com/document/d/doc2/edit"]
     assert "source_author" not in second.metadata
@@ -1317,7 +1324,7 @@ def test_a_busy_sources_lease_ends_the_turn_before_it_starts(
     # The second source's turn ran and recorded itself; the first listed and wrote
     # nothing, and its request waits for the next pass.
     assert _detail(world, "bbb")["status"] == "ok" and len(_listings(world)) == 1
-    assert [inp.tags[-1] for inp, _ in world.upserts] == ["source:bbb"]
+    assert [_source_tag(inp.tags) for inp, _ in world.upserts] == ["source:bbb"]
     assert world.states["aaa"] == {"state_value": "", "detail": asked}
     assert (result.synced, result.failed) == (1, 1)
     assert result.errors == [f"{ORG}/{NS}/aaa: OverloadedError"]
@@ -1644,6 +1651,10 @@ def test_a_changed_address_retires_the_old_one_at_the_next_full_listing(world: _
     assert result.removed == 1
 
 
+def _source_tag(tags: list[str]) -> str:
+    return next(t for t in tags if t.startswith("source:"))
+
+
 def test_two_sources_sharing_a_folder_do_not_take_each_other_s_documents(
     world: _World,
 ) -> None:
@@ -1651,7 +1662,7 @@ def test_two_sources_sharing_a_folder_do_not_take_each_other_s_documents(
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
     asyncio.run(source_sync.run_sync())
     asyncio.run(source_sync.run_sync(full=True))
-    assert world.docs[_uri("doc1")]["tags"][-1] == "source:aaa"
+    assert _source_tag(world.docs[_uri("doc1")]["tags"]) == "source:aaa"
     assert len(world.upserts) == 1
     assert _detail(world, "bbb")["skipped"] == 1
     assert world.audits == []
@@ -1670,7 +1681,7 @@ def test_a_second_source_with_only_docx_adds_a_folder_s_docx_files_and_nothing_e
     ]
     asyncio.run(source_sync.run_sync())
     asyncio.run(source_sync.run_sync(full=True))
-    tags = {uri: d["tags"][-1] for uri, d in world.docs.items()}
+    tags = {uri: _source_tag(d["tags"]) for uri, d in world.docs.items()}
     assert tags == {_uri("doc1"): "source:aaa", _uri("docx1", "file"): "source:bbb"}
     assert len(world.upserts) == 2
     assert world.audits == []
@@ -3242,10 +3253,10 @@ def test_only_a_trunk_source_tags_its_documents_with_the_repository(
         )
 
     entries = [entry("code-acme-app", "main"), entry("code-acme-app-dev", "dev")]
-    monkeypatch.setattr(source_sync, "configured_repos", lambda: entries)
-    assert source_sync._repo_tag(_source(namespace="code-acme-app")).startswith("repo:")
-    assert source_sync._repo_tag(_source(namespace="code-acme-app-dev")) == ""
-    assert source_sync._repo_tag(_source(namespace="team-notes")) == ""
+    monkeypatch.setattr(catalog_tags, "configured_repos", lambda: entries)
+    assert catalog_tags.trunk_repo_tag(_source(namespace="code-acme-app")).startswith("repo:")
+    assert catalog_tags.trunk_repo_tag(_source(namespace="code-acme-app-dev")) == ""
+    assert catalog_tags.trunk_repo_tag(_source(namespace="team-notes")) == ""
 
 
 # ---- items -------------------------------------------------------------------
@@ -4778,6 +4789,7 @@ def test_write_document_decides_what_its_fetch_reads_and_records_the_rule_fields
         {},
         rules=rules_domain.RuleSet(tuple(rules), kind="notion"),
         rules_version=1,
+        suppressor=suppression.Suppressor.of(src.org, ()),
     )
 
     def f(n: int) -> dict[str, str]:
@@ -4906,6 +4918,7 @@ def test_a_later_turn_s_write_at_a_noted_address_takes_the_note_away(
             rules=rules_domain.RuleSet((rule,), kind="notion"),
             rules_version=1,
             stale_before=stale_before,
+            suppressor=suppression.Suppressor.of(src.org, ()),
         )
 
     def write(gate: source_gate.Gate, text: str, revision: str) -> bool:
@@ -5227,9 +5240,6 @@ def test_sixteen_lanes_of_one_namespace_start_and_write_their_states_within_the_
     monkeypatch.setattr(source_sync, "SLACK_LANE_LEASE_WAIT_S", wait_s)
     monkeypatch.setattr(source_sync_slack, "lane_of", lambda s: s.name)
 
-    async def _no_retag(src: Any, state: Any, turn: Any) -> None:
-        return None
-
     async def _turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
         await lease.started.wait()  # every lane reached its start
         lease.now = 112.5  # every turn's budget ends at the pass's start window
@@ -5237,7 +5247,6 @@ def test_sixteen_lanes_of_one_namespace_start_and_write_their_states_within_the_
         turn.kind_state["slack_purge_whole"] = {f"slack://T1/C1/day/{src.name}": ["d", "t"]}
         return turn
 
-    monkeypatch.setattr(source_sync, "_retag", _no_retag)
     monkeypatch.setattr(source_sync_slack, "turn", _turn)
     start = time.monotonic()
     run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)

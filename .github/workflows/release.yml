@@ -1043,7 +1043,7 @@ jobs:
         run: |
           ls "dist/clickhouse_loom_server-$VERSION-py3-none-any.whl" \
             "dist/clickhouse_loom_lite-$VERSION-py3-none-any.whl"
-          rm dist/lite-requirements.txt
+          rm dist/lite-requirements.txt dist/windows-service.txt
       - name: Publish (trusted publishing)
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:

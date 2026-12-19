@@ -699,14 +699,16 @@ def test_an_ingest_reads_stored_vectors_at_its_own_address_once_it_holds_a_docum
     reusing = vector_reuse.embed_reusing
 
     async def recorded(*args: Any, **kwargs: Any) -> Any:
-        seen.append((*args[:2], kwargs["source_uris"], kwargs["path"]))
+        seen.append((*args[:2], kwargs["source_uris"], kwargs["copies_of"], kwargs["path"]))
         return await reusing(*args, **kwargs)
 
     monkeypatch.setattr(vector_reuse, "embed_reusing", recorded)
     _run(world, _ingest(world, _upload(world)))
     _run(world, _ingest(world, _upload(world)))
-    # A new source's address holds no live chunk, so the first ingest reads none.
-    assert seen == [("o", "ns", [], "ingest"), ("o", "ns", ["repo://retention.sql"], "ingest")]
+    # A new source's address holds no live chunk, so the first ingest reads none; both
+    # name it as the address whose copies a mirror would read.
+    uri = "repo://retention.sql"
+    assert seen == [("o", "ns", [], [uri], "ingest"), ("o", "ns", [uri], [uri], "ingest")]
 
 
 def test_an_extractor_that_cannot_be_reached_leaves_the_job_to_retry(
@@ -753,6 +755,42 @@ def test_a_file_that_cannot_be_published_fails_with_its_code(
     job = world.job(job_id)
     assert job is not None and job["error_code"] == code
     assert world.documents == [] and world.chunks == []
+
+
+def test_a_version_a_keep_out_entry_holds_fails_suppressed_and_publishes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload is published at an address a person erasure erased whole
+    while its text writes one of the person's forms, or when a text that writes none is
+    held. The entry is read by the address's hash alone."""
+    from server.erasure.app import speaker_entries
+    from server.erasure.domain import speaker_match as sm
+    from server.erasure.domain.person_hash import person_hash
+    from server.knowledge.app.removal_audit import address_sha256
+
+    at = address_sha256("repo://retention.sql")
+    entry = sm.SuppressionEntry(
+        entry_id="sx_7", erasure_id="er_7", reference="",
+        person=sm.HashedPerson("o", frozenset(), frozenset(), frozenset()),
+        retitle_later=False, retitled=frozenset(), selected={}, kept_titles=frozenset(),
+        decision_reach=None, include_naming_decisions=None, state="active",
+        added=frozenset({at}), forms=frozenset({person_hash("o", "form", "ana@acme.com")}),
+    )  # fmt: skip
+    reads: list[str] = []
+
+    async def erased_whole_at(org: str, ns: str, address: str) -> tuple[sm.SuppressionEntry, ...]:
+        reads.append(address)
+        return (entry,) if address == at else ()
+
+    monkeypatch.setattr(speaker_entries, "erased_whole_at", erased_whole_at)
+    named = b"-- raw events, owned by ana@acme.com\nSELECT 1;\n"
+    job_id = _ingest(world, _upload(world, named))
+    assert _run(world, job_id) == "failed"
+    job = world.job(job_id)
+    assert job is not None and job["error_code"] == "suppressed"
+    assert "sx_7" in job["error_message"] and "ana" not in job["error_message"]
+    assert world.documents == [] and world.chunks == [] and reads == [at]
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
 
 
 def test_an_incomplete_extraction_publishes_as_partial_when_allowed(world: World) -> None:

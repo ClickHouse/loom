@@ -446,7 +446,7 @@ export const MINE_DECISIONS_HELP =
 
 /** A shared source of a native kind's options; each null takes the kind's default. */
 export interface KnowledgeSourceKindOptions {
-  /** Whether the source's documents are to be tagged `author:<name>`: the stored choice. */
+  /** Whether the source's documents are tagged `author:<name>` from their stamped author. */
   author_tags?: boolean | null;
   /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
   include_comments?: boolean | null;
@@ -457,7 +457,7 @@ export interface KnowledgeSourceKindOptions {
 export type AuthorTagsChoice = "default" | "on" | "off";
 export const AUTHOR_TAGS_LABEL = "Author tags";
 export const AUTHOR_TAGS_HELP =
-  "On: each document is to be tagged author:<name>, the person who created it. Loom stores the choice; no sync writes the tag. Kind default: no author tag.";
+  "On: each document is tagged author:<name>, the person who created it, and documents already copied are retagged. Kind default: no author tag.";
 const AUTHOR_TAGS_CHOICES: readonly { value: AuthorTagsChoice; label: string }[] = [
   { value: "default", label: "Kind default" },
   { value: "on", label: "On" },

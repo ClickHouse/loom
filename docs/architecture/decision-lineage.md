@@ -32,7 +32,10 @@ name from its `source:<name>` tag, the uploader of the cited revision (`doc_user
 when unknown), up to six verified quotes (`quotes`, JSON, outcome quote first, each at
 most 600 characters), the support check's flags, and the edge's `state`, `cause`,
 `kept_by`, `pass_id` and `judged_version`. Bloom filters on `source_uri` and `memory_id`
-serve "the decisions of a document" and "the edge of a row".
+serve "the decisions of a document" and "the edge of a row". The columns of a decision's
+versions are read and copied by every rewrite and written by no writer yet:
+`said_at`, `speaker` and `speaker_keys`, `record_ids`, `scope` and `stance`
+([versions and their sources](#versions-and-their-sources)).
 
 | State     | Meaning                                                                                                                 |
 | --------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -428,7 +431,9 @@ pass apart before trusting a count above 0.
 
 ## Erasure
 
-Quotes are document text, so the erasure census counts the table:
+Quotes are document text, and `speaker` and `speaker_keys` are the label and person keys
+of whoever said the outcome quote, so the erasure census counts the table, an edge holding
+any of them:
 
 - **Namespace** (`decision_sources.delete`): every edge of the namespace's decisions is
   deleted, then the edges of other namespaces' decisions that quote its documents are
@@ -439,8 +444,8 @@ Quotes are document text, so the erasure census counts the table:
   `doc_user_id`, and through `loom.documents` (every version) while the documents exist,
   so an edge written before its uploader was known still counts.
 
-A stamp rewrites the head as stored with no quote, flag or section and `cause =
-'erasure'`, keeping its state and `changed_at`, at a version at least 1 second above every
+A stamp rewrites the head as stored with no quote, flag, section, speaker or speaker keys
+and `cause = 'erasure'`, keeping its state and `changed_at`, at a version at least 1 second above every
 version its round read, then deletes the older versions. Keys are chosen from every version, not
 the `FINAL` head, so a head stamped over older text-bearing versions (a step stopped
 between its insert and its delete, or a stale rewrite that landed under the stamp) is
@@ -449,6 +454,15 @@ again. No extractor write or backfill rewrites an edge stamped `erasure`. The st
 no decision row: a decision in another namespace mined from an erased document stays, as
 [extract decisions from a document](../features/tasks-and-decisions.md#extract-decisions-from-a-document)
 says of `--into repo`.
+
+`loom.decision_proposals` holds versions a source stated, with their quotes and each
+quote's speaker: `decision_proposals.delete` deletes every version of the proposals of
+the namespace's decisions and of those quoting its documents, and
+`decision_proposals.delete_by_user` those quoting a document the user wrote, found as the
+edges are. The speaker scope does not count the table: a speaker erasure reaches a
+proposal only through its key, whose purge deletes the key's proposals. No writer stores
+a proposal yet, and one needs the speaker erasure to judge a proposal by its own quotes
+first.
 
 `loom erasure-re-verify --completed-since <time> --resume` repairs an erasure that a
 build with no step for the table completed: it counts the edges the census would count
@@ -461,11 +475,13 @@ deleted.
 
 ## Purge
 
-A document removed for privacy (its retention ran out, its store deleted it, a rule or
-a channel change excluded it, its author opted out, an erasure reached it) leaves every
-read at once and loses every version and copy within 24 hours, under both storage
-authorities. A document a legal hold covers is not removed: its record is `deferred` and
-the document stays, restorable, until the hold's release decides.
+A document removed for privacy (its retention ran out, its store deleted it, a rule or a
+channel change excluded it, its author opted out, an erasure reached it) leaves every read
+at once and loses every version and copy within 24 hours, under both storage authorities,
+and under the ClickHouse authority leaves a `loom authority migrate` pre-copy too
+([authority migration](authority-migration.md)). A document a legal hold covers is not
+removed: its record is `deferred` and the document stays, restorable, until the hold's
+release decides.
 
 ### Removal records
 
@@ -592,11 +608,17 @@ Otherwise its `loom.documents` delete is skipped when the check before step 6 fi
 written since, and a write that lands after the transaction, or under the ClickHouse
 authority after the read, can lose its chunks and parses until it is written again.
 
+Under the ClickHouse authority, a `loom authority migrate` pre-copy holds the documents'
+heads and dataset catalog too: after its deletes, a purge that named an address takes its
+namespace out of the pre-copy (`authority_copy.forget`), a purge that then raised too, to be
+copied again, purged, by the next pass ([authority migration](authority-migration.md) says
+when). A purge that cannot reach the pre-copy raises, and its batch is left.
+
 Each delete names literal keys or a floor read before the first delete, so a repeat is a
-no-op. `document_purge.residue_by_uri` counts what is left by the same floors in
-ClickHouse and Postgres; a record stays `removed`, counted `left`, until its residue reads
-clean. `tests/unit/test_document_purge_coverage.py` fails when a table with a
-`source_uri` column is in neither `PURGED_TABLES` nor `NOT_DOCUMENT_CONTENT`.
+no-op. `document_purge.residue_by_uri` counts what is left by the same floors in ClickHouse,
+Postgres and a pre-copy; a record stays `removed`, counted `left`, until its residue reads
+clean. `tests/unit/test_document_purge_coverage.py` fails when a table with a `source_uri`
+column is in neither `PURGED_TABLES` nor `NOT_DOCUMENT_CONTENT`.
 
 ### Vector copies
 
@@ -650,7 +672,8 @@ namespace, in groups of at most 500 keys:
    deletes by key what that send landed, then confirms.
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
-transaction, every pair in one statement (`jobs.scrub_memories`).
+transaction, every pair in one statement (`jobs.scrub_memories`). The keys' proposals go
+with the by-id references, every version.
 
 `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so their
 deletes are `ALTER TABLE ... DELETE` mutations that nothing waits for. The history names
@@ -678,7 +701,7 @@ served as it is.
 
 | Field          | Meaning                                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Ordinal        | The distinct record ids `loom.memory_record_versions` holds at the key. Each `decision.record` and each `decision.outcome` writes one, a re-record of the same text included.                                                                 |
+| Ordinal        | The highest `revision` a record of the key stores, else the distinct record ids `loom.memory_record_versions` holds at the key. Each `decision.record` and each `decision.outcome` writes one, a re-record of the same text included.         |
 | Claims digest  | 32 hex of a sha256 over the current record's scenario, outcome and reasoning and its alternatives in sorted order, each NFKC-normalized with every whitespace run one space and case kept (`server/memory/domain/decision_digest.py`).        |
 | Outcome digest | The same over the realized outcome and `success`.                                                                                                                                                                                             |
 | Live           | A decision row at the key is standing and neither ended nor expired; the shell an `anonymize` expiry leaves is not live. Under the Postgres memory authority a head the history does not hold yet counts as live, and the state says it lags. |
@@ -687,7 +710,12 @@ served as it is.
 Stage, tags, a pin, a verification, the confidence, the decision maker, the run and
 whitespace are outside both digests, so a change to them changes neither. The current
 record is the key's active one, else the last one it held, so a withdrawn or superseded
-decision keeps the digests of its last record. Liveness and departures follow the
+decision keeps the digests of its last record. The record history
+(`records.decision_record_history`) reads each record's latest row and answers the newest
+record: the active one, else the one said latest (its `valid_at`, else when it was
+written), then the one first written latest, with the version it was first written at.
+A rewrite in place keeps that version, and keeps the ordinal unless it changes the
+record's stored `revision`. Liveness and departures follow the
 upstream rule (`server/memory/domain/upstream.py`), the one memory notes use: a row that
 lapsed in a span it was live in expired, else the version that ended it superseded or
 retired it. A fingerprint over the versions read (each row version, the Postgres heads,
@@ -777,6 +805,72 @@ Python, TypeScript, Go, Rust and Ruby SDKs do by default for a 5xx of an idempot
 op) gets the resend's answer, which names none of them: `memory.backlinks` on the key
 lists them.
 
+## Versions and their sources
+
+A decision key's versions are the records of its writer: the active one and the
+superseded ones, each with its `valid_at` (when it was said) and when it was written.
+They are ordered by said time, the write time standing in for a version with none, then
+by write time, as the record history orders a key's records. The current version is the
+active record, the one the record history answers as the key's newest.
+
+| Store                                                        | What it holds                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Record keys (`SCHEMA_FIELDS`, optional)                      | `decision_maker_basis`, `decision_maker_ref`, `owner`, `owner_basis`, `owner_ref`, `due`, `due_basis`, `due_text`; `scope`, `origin_item`, `source_gone`, `rederived_from`, `scrubbed`, `revision`. A namespace's schema gains them on its next decision write.                      |
+| `loom.decision_sources` columns                              | `said_at` (the latest time the source said the decision), `speaker` and `speaker_keys` (the outcome quote's speaker as the source holds it, and the speaker's person keys), `record_ids` (the versions it supports), `scope`, `stance`. Each quote may name the version it supports. |
+| `loom.decision_proposals`                                    | A version a source stated that waits for a reviewer: the record it would supersede, the proposed record, the source and its quotes, its state. A key holds at most one pending proposal.                                                                                             |
+| People tags (`decision:owner:<key>`, `decision:maker:<key>`) | One per person key of the current record's owner and decision maker, on the decision's memory row. Reserved tags: a caller's are dropped in any case and the stored row's kept.                                                                                                      |
+
+A person is stored as a name in the plain field and as a compact JSON string
+`{name, keys, group}` in its `*_ref` field: the person keys (keyed hashes, never an
+address) and, for a team, its group's entity address. A basis says how the field is known:
+`stated` (quoted from a source), `field` (read from a source's own field), `asserted`
+(sent with no support), `reviewed` (sent by a person signed in) or `self` (the writing
+agent, for the decision maker only). A read (`decision_people.read_people`) serves a
+decision maker equal to the extractor (`loom-decisions`) as no one, one equal to the
+writing agent with no stored basis as `self`, and a ref it cannot parse as the name alone.
+
+Two reads serve every consumer, each as a decision statement (`ch.decision_reads`):
+
+- `decision_versions_read.versions` answers every version of a key held by an active
+  record, oldest first, keys in batches of 1,000: its texts, its people fields, its edges
+  (those whose `record_ids` or quotes name it; an edge that names none supports the active
+  version) and the memory versions that hold its text (every one stating it, and the one
+  written with its record when no record states that one,
+  `redaction_lineage.versions_of_records`, over every version its writer holds of the
+  key), and optionally the key's pending proposals after them.
+- `decision_people_read.naming` answers the decision keys of some namespaces whose rows
+  not deleted carry a people tag of any of a set of person keys, with the fields that
+  matched, by `(namespace, key)` after a keyset cursor, served by the `tags_skip` bloom
+  index, 500 namespaces a statement. An expired row, or one whose stated end passed,
+  counts: an erasure of the person must reach it, and a read that serves decisions applies
+  its own liveness to the keys.
+
+Two record writers sit beside `write_record`. `write_closed_record` inserts a version
+that is not the key's active one and supersedes nothing. `restamp_records` rewrites
+records of one key in place: each is written again under its id at a version above the
+one read, with every field row, and lands only while the record is still at the version
+its caller read; a record moved since is left for its caller to read again. Without
+`scrub` that insert is the whole write: both record tables serve the new row under
+`FINAL`, no mutation is queued, and the record-time history keeps the earlier rows, so a
+read at an earlier time serves what it served then. With `scrub`, the erasure form, the
+records' rows below the new version in the three record tables and the conflict rows
+naming them are then deleted, one lightweight `DELETE` per table for the call, and an
+emptied required field is written `absent`. A change that would leave the key two active
+records is refused, and a call that sets a status lands whole or leaves every record: its
+insert lands only while every record still stands at the version read, judged in that one
+statement, so a swap of the active record never lands half over a write that landed
+before it. ClickHouse holds no lock of the key, so a writer that takes none, such as
+`decision.record`, can still land inside the statement, as it can between two writes of
+its own; a caller that sets a status serialises its writes of the key. Under the Postgres
+memory authority the key's held head and the pending `record.publish` rows of the records
+are rewritten first, under the key's record lock, and a record the authority holds at
+another version than the one read, or one made active while the head is a record the call
+leaves, is left for its caller to read again. `decision_sources.stamp_versions` empties
+the quotes that support only some versions (a quote naming no version supports its edge's
+versions, or the key's active record on an edge that names none) and, on an edge left
+with no quote or supporting no other version, the speaker and its person keys; an edge
+the stamp would not change is not rewritten.
+
 ## Storage and rolling upgrades
 
 The table is in ClickHouse under both memory authorities. The extractor's edge writes and
@@ -786,4 +880,5 @@ nor writes the table, and the worker backfills the rows N-1 mined
 ClickHouse under both authorities; the removal records, the document purge and the purge
 window are N's (rule 311). The cascade, the deleted list and the decisions a restore
 brings back are N's (rule 320). `supersedes` and the resting documents of an answer are N's
-(rule 368).
+(rule 368). The version columns, the proposals table, the record keys and the people tags
+are N's (rule 537).

@@ -1299,6 +1299,20 @@ def _reader_option_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _tags_pending_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose copies do not all carry its card's tags yet: that they
+    are being retagged. An answer without the field, an older server's, names none."""
+
+    def lines_of(source: dict[str, Any], _sync: dict[str, Any]) -> list[str]:
+        card = source.get("card")
+        if not isinstance(card, dict) or card.get("tags_pending") is not True:
+            return []
+        name = _one_line(str(source.get("name") or ""))
+        return [f"{name}: tags pending; its copies are being given the card's tags."]
+
+    return _source_lines(out, lines_of)
+
+
 def _utc_minute(raw: Any) -> str:
     """An ISO time of an answer as `2026-12-13 15:05 UTC`; as sent when it does not read."""
     try:
@@ -1372,6 +1386,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             + _revoked_lines(args, out)
             + _paused_lines(out)
             + _reader_option_lines(out)
+            + _tags_pending_lines(out)
             + _governance_lines(args, out)
         )
 

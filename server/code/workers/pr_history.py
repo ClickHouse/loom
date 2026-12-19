@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.code.app import pr_decision_queue, run_links
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
+from server.code.app.pr_keep_out import WORKER_ACTOR, KeepOut
 from server.code.domain.index import git_history
 from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now
@@ -164,12 +165,13 @@ async def _run(result: CodePrHistoryResult) -> None:
                 result.note = f"{cfg.label}: no git_head watermark yet; run `loom code backfill`"
                 continue
             async with _entry_lease(cfg):
+                keep = KeepOut(cfg, WORKER_ACTOR)
                 if cfg.pr_source == "git":
                     await sync_git(cfg, repo, result)
-                elif await _sync_repo(cfg, repo, result):
+                elif await _sync_repo(cfg, repo, result, keep):
                     walkable.append(cfg)
                 if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
-                    await _sync_items(cfg, repo, result)
+                    await _sync_items(cfg, repo, result, keep)
                     await _fill_pr_heads(cfg, repo, result)
                 # After the ledger and the PR heads are current; the trunk entry's alone.
                 await run_links.resolve_pending(cfg, repo, result)
@@ -309,6 +311,7 @@ async def walk_window(
     stop: Callable[[], bool] = lambda: False,
     progress: Callable[[str], None] = lambda _line: None,
     wrote: Callable[[int], None] = lambda _prs: None,
+    actor: str = WORKER_ACTOR,
 ) -> WindowStep:
     """GitHub's merged PRs one calendar day at a time, backward from `pr_backfill_date`
     (today on the first step) to the window's oldest day. merged_at is immutable, so the
@@ -317,10 +320,13 @@ async def walk_window(
     charged to this process's hour as it is read, whatever its write does; `wrote` hears
     each write's count. The step reads at most `max_prs` PRs and asks `stop` between
     them: a day cut by either, or by a GitHub error, writes the PRs it read, and the
-    next step reads the rest. One token's search requests are paced to GitHub's search limit."""
+    next step reads the rest. One token's search requests are paced to GitHub's search
+    limit. A PR whose author a keep-out entry holds is written without its text
+    (`KeepOut`, whose audit rows `actor` writes)."""
     from server.clients.github import GitHubError, merged_prs_window
 
     org, ns, token = cfg.org, cfg.namespace, cfg.github_token
+    keep = KeepOut(cfg, actor)
     oldest = naive_utc_now().date() - timedelta(days=30 * months)
     cursor = await repo.get_state(org, ns, "pr_backfill_date")
     day = date.fromisoformat(cursor) if cursor else naive_utc_now().date()
@@ -353,11 +359,13 @@ async def walk_window(
             out.error = e
         if read:
             rows = await pr_rows(repo, org, ns, read, repository=cfg.repo)
+            await keep.blank("code_pr_history", rows)
             pass_context.check_stop()  # after the reads: a lost lease writes nothing
             # While the full bodies are in hand: the ledger keeps an excerpt.
             marks = await run_links.record_trailers(cfg, read)
-            queued = await pr_decision_queue.enqueue_reads(cfg, read)
+            queued = await pr_decision_queue.enqueue_reads(cfg, await keep.readable(read))
             await repo.insert_rows("code_pr_history", rows)
+            await keep.audit()
             out.trailer_markers += marks.written
             out.trailers_ambiguous += marks.ambiguous
             out.pr_reads_queued += queued.queued
@@ -660,8 +668,9 @@ async def _authors(git_dir: str, shas: list[str]) -> dict[str, str]:
     return dict(r.strip().split("\x1f", 1) for r in text.split("\x00") if "\x1f" in r)
 
 
-async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
-    """The PRs merged since the cursor; False when the forge did not answer."""
+async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: KeepOut) -> bool:
+    """The PRs merged since the cursor, those whose author `keep` holds without their
+    text; False when the forge did not answer."""
     global _warned_no_token
     from server.clients.github import GitHubError, RateLimited
 
@@ -708,11 +717,13 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
         return True
 
     rows = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
+    await keep.blank("code_pr_history", rows)
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
     # While the full bodies are in hand: the ledger keeps an excerpt.
     marks = await run_links.record_trailers(cfg, prs)
-    queued = await pr_decision_queue.enqueue_reads(cfg, prs)
+    queued = await pr_decision_queue.enqueue_reads(cfg, await keep.readable(prs))
     await repo.insert_rows("code_pr_history", rows)
+    await keep.audit()
     result.trailer_markers += marks.written
     result.trailers_ambiguous += marks.ambiguous
     result.pr_reads_queued += queued.queued
@@ -720,7 +731,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
     result.prs_upserted += len(rows)
     if token and settings.code_pr_reviews_enabled and cfg.pr_source == "github":
         result.reviews_upserted += await _sync_reviews(
-            cfg, repo, org, ns, [pr.number for pr in prs]
+            cfg, repo, org, ns, [pr.number for pr in prs], keep
         )
     new_cursor = max(pr.updated_at for pr in prs).isoformat()
     await repo.set_state(org, ns, "pr_cursor", new_cursor)
@@ -728,10 +739,13 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
     return True
 
 
-async def _sync_reviews(cfg: Any, repo: Any, org: str, ns: str, pr_numbers: list[int]) -> int:
-    """Inline review comments for these PRs → loom.code_pr_reviews. One
-    request per PR; a rate limit stops the batch (the PR rows are already
-    written, the backfill CLI catches up). Errors never fail the pass."""
+async def _sync_reviews(
+    cfg: Any, repo: Any, org: str, ns: str, pr_numbers: list[int], keep: KeepOut
+) -> int:
+    """Inline review comments for these PRs → loom.code_pr_reviews, a comment whose
+    author `keep` holds without its text. One request per PR; a rate limit stops the
+    batch (the PR rows are already written, the backfill CLI catches up). Errors never
+    fail the pass."""
     from server.clients.github import GitHubError, RateLimited, pr_review_comments
     from server.code.store.pr_reviews_rows import review_rows
 
@@ -753,15 +767,17 @@ async def _sync_reviews(cfg: Any, repo: Any, org: str, ns: str, pr_numbers: list
     # One insert for the batch's PRs (the table is ReplacingMergeTree, so a
     # retried pass rewrites the same rows).
     if rows:
+        await keep.blank("code_pr_reviews", rows)
         pass_context.check_stop()
         await repo.insert_rows("code_pr_reviews", rows)
+        await keep.audit()
     return written
 
 
-async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult) -> None:
-    """Issues + PRs in any state updated since the cursor → loom.code_gh_items.
-    Cursor = max GitHub updated_at seen; a GitHub error
-    leaves it unmoved. Skipped without a token (the 60 req/h anonymous
+async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: KeepOut) -> None:
+    """Issues + PRs in any state updated since the cursor → loom.code_gh_items, an item
+    whose author `keep` holds without its title. Cursor = max GitHub updated_at seen; a
+    GitHub error leaves it unmoved. Skipped without a token (the 60 req/h anonymous
     budget belongs to the PR list)."""
     if not settings.code_gh_items_enabled or not cfg.github_token:
         return
@@ -810,8 +826,10 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult) -> None:
         )
         for it in items
     ]
+    await keep.blank("code_gh_items", rows)
     pass_context.check_stop()
     await repo.insert_rows("code_gh_items", rows)
+    await keep.audit()
     nxt = items_cursor(items)
     if nxt is not None:
         await repo.set_state(org, ns, "gh_items_cursor", nxt.isoformat())

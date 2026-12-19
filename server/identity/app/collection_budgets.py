@@ -18,7 +18,7 @@ from server.identity.api.models_collections import (
 from server.identity.store import collections as collections_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.observability import budget
-from server.tasks.app.budget_notifications import inbox_owned_by
+from server.tasks.app.inbox_notices import inbox_owned_by
 
 _FIELDS = ("daily_cost_cap_usd", "daily_user_cost_cap_usd", "budget_alert_inbox")
 

@@ -1,109 +1,33 @@
+# ruff: noqa: F811 — the fixtures are imported and named in signatures
 """Live source registration on the test's own ClickHouse, through the real HTTP router in
 this process: a read-only user registers `pending` and is listed without its credential, a
 wrong password stores nothing, another namespace's admin reads a registered name as one
-nobody registered, a namespace erasure leaves no row in either table, and the approved
-hosts come only from a target whose spec passed there.
-
-In this process, since the private host list is read at startup: the registration host is
-the test's ClickHouse on a loopback address, listed for the test alone."""
+nobody registered (a check too), a namespace erasure leaves no row in either table, and
+the approved hosts come only from a target whose spec passed there."""
 
 from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-import pytest_asyncio
 
-from tests.integration import _in_process
-from tests.integration._resources import ch_target, unique_org
+from tests.integration._live_targets import head as _head
+from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
+    live_targets,
+    live_user,
+    served,
+    store,
+)
+from tests.integration._live_targets import post as _post
+from tests.integration._live_targets import token as _token
+from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.lite_differs(
     "creates ClickHouse users; chDB runs every statement as its one user"
 )
-
-
-def _host() -> str:
-    """The test ClickHouse's host as the event-loop resolver reads it: no /etc/hosts."""
-    host = str(ch_target()["host"])
-    return "127.0.0.1" if host == "localhost" else host
-
-
-@pytest_asyncio.fixture
-async def store() -> AsyncIterator[Any]:
-    async with _in_process.stores() as ch:
-        yield ch
-
-
-@pytest.fixture
-def live_user(ch_client: Any) -> Iterator[dict[str, Any]]:
-    """A read-only user of a database of its own, dropped by name afterwards."""
-    suffix = uuid.uuid4().hex[:10]
-    database, user = f"live_db_{suffix}", f"live_reader_{suffix}"
-    password = uuid.uuid4().hex
-    try:
-        ch_client.command(f"CREATE DATABASE {database}")
-        ch_client.command(f"CREATE TABLE {database}.events (day Date, n UInt64) ENGINE = Memory")
-        ch_client.command(f"CREATE USER {user} IDENTIFIED BY '{password}' SETTINGS readonly = 1")
-        ch_client.command(f"GRANT SELECT ON {database}.events TO {user}")
-        target = ch_target()
-        yield {
-            "host": _host(),
-            "port": int(target["port"]),
-            "secure": bool(target["secure"]),
-            "database": database,
-            "login": user,
-            "credential": password,
-            "objects": [f"{database}.events"],
-        }
-    finally:
-        ch_client.command(f"DROP USER IF EXISTS {user}")
-        ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
-
-
-@pytest_asyncio.fixture
-async def served(store: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
-    """The real operations, gates and handlers on a server that requires a token, in this
-    process, with the test ClickHouse's host listed for live sources."""
-    import httpx
-    from fastapi import FastAPI
-
-    from server.auth import revocation
-    from server.auth.context import set_current_auth
-    from server.settings import settings
-    from server.transport import http as http_transport
-
-    monkeypatch.setattr(settings, "auth_required", True)
-    monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(settings, "live_private_hosts", _host())
-    await revocation.refresh()  # what every process loads before it verifies a token
-    app = FastAPI()
-    app.include_router(http_transport.build_router())
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client
-    set_current_auth(None)
-
-
-def _token(mint: Any, org: str, ns: str, role: str) -> str:
-    return mint(org=org, namespaces=[ns], roles=[role], subject=f"{role}-{ns}@example.com")
-
-
-async def _post(client: Any, token: str, op: str, body: dict[str, Any]) -> Any:
-    return await client.post(
-        f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=60.0
-    )
-
-
-async def _head(org: str, ns: str, name: str) -> dict[str, Any] | None:
-    from server.core.ch import own_write_reads
-    from server.live.store import sources
-
-    with own_write_reads():
-        return await sources.head(org, ns, name)
 
 
 async def test_a_good_user_registers_pending_and_is_listed_without_its_credential(
@@ -123,7 +47,8 @@ async def test_a_good_user_registers_pending_and_is_listed_without_its_credentia
     assert added.status_code == 200, added.text[:500]
     answer = added.json()
     assert answer["check_state"] == "pending" and answer["generation"] == 0
-    assert [(c["item"], c["ok"]) for c in answer["checks"]] == [(1, True), (2, True), (3, True)]
+    assert [(c["item"], c["ok"]) for c in answer["checks"]] == [(n, True) for n in range(1, 11)]
+    assert answer["serving"] == "pending" and answer["check_expires_at"]
     assert live_user["credential"] not in added.text
 
     row = await _head(org, ns, "events")
@@ -161,7 +86,7 @@ async def test_a_good_user_registers_pending_and_is_listed_without_its_credentia
         "generation": 0,
         "replica_hosts": [],
         "objects": live_user["objects"],
-        "objects_json": "[]",
+        "objects_json": row["objects_json"],
         "attested_objects": [],
         "value_columns": [],
         "ad_hoc_sql": 0,
@@ -180,6 +105,12 @@ async def test_a_good_user_registers_pending_and_is_listed_without_its_credentia
         "source_class": "asserted",
     }
     assert json.loads(row["limits_json"])["max_series"] == 500
+    [described] = json.loads(row["objects_json"])
+    assert described["object"] == live_user["objects"][0] and described["total_rows"] is None
+    assert [(c["name"], c["comment"]) for c in described["columns"]] == [
+        ("day", "the day"),
+        ("n", "events that day"),
+    ]
     assert row["server_version"] and int(row["version"]) > 0
 
     listed = await _post(served, admin, "live.source.list", {"org": org, "namespace": ns})
@@ -272,6 +203,23 @@ async def test_live_source_remove_out_of_reach_answers_as_missing(
         served, _token(mint_test_token, org, ns_a, "admin"), "live.source.remove", body
     )
     assert done.status_code == 200 and done.json()["removed"] is True, done.text[:300]
+
+
+async def test_live_source_check_out_of_reach_answers_as_missing(
+    served: Any, live_user: dict[str, Any], mint_test_token: Any
+) -> None:
+    """B's admin checking A's source is refused as for a name nobody registered there, and
+    A's registration stays as it was; A's admin checks it."""
+    org, ns_a, ns_b = await _registered(served, mint_test_token, live_user, "live-leak-check")
+    body = {"org": org, "namespace": ns_a, "name": "events"}
+    await _same_as_missing(
+        served, _token(mint_test_token, org, ns_b, "admin"), "live.source.check", body, org, ns_a
+    )
+    own = await _post(
+        served, _token(mint_test_token, org, ns_a, "admin"), "live.source.check", body
+    )
+    assert own.status_code == 200, own.text[:300]
+    assert (own.json()["check_state"], own.json()["serving"]) == ("pending", "pending")
 
 
 async def test_live_source_list_out_of_reach_answers_as_missing(

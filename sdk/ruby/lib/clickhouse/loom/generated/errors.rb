@@ -170,11 +170,6 @@ module ClickHouse
       CODE = "BAD_NAMESPACE"
     end
 
-    # `BAD_ORG`: Server code
-    class BadOrg < Error
-      CODE = "BAD_ORG"
-    end
-
     # `BAD_PATTERN`: Server code
     class BadPattern < Error
       CODE = "BAD_PATTERN"
@@ -885,7 +880,7 @@ module ClickHouse
       CODE = "ORG_REGISTRY_REQUIRED"
     end
 
-    # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its `remove_org_admin`.
+    # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), an org's own cell for its `remove_org_admin`, and…
     class OrgRegistryUnavailable < Error
       CODE = "ORG_REGISTRY_UNAVAILABLE"
     end
@@ -1450,7 +1445,6 @@ module ClickHouse
       "BAD_MAPPING" => BadMapping,
       "BAD_NAME" => BadName,
       "BAD_NAMESPACE" => BadNamespace,
-      "BAD_ORG" => BadOrg,
       "BAD_PATTERN" => BadPattern,
       "BAD_REPO" => BadRepo,
       "BAD_REQUEST" => BadRequest,

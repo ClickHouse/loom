@@ -37,6 +37,8 @@ from server.settings import Settings
         ),
         ({"cell": "c1"}, "LOOM_CELL"),
         ({"replica_count": 2}, "LOOM_REPLICA_COUNT"),
+        # chDB has no second compute for insights.query.
+        ({"ch_analyst_host": "analyst.example.com"}, "LOOM_CH_ANALYST_HOST"),
         ({"web_workers": 2}, "set LOOM_WEB_WORKERS=1"),
         # auto workers in the deployment run in a child process by default (Lite's
         # default, on, runs them in the server's)

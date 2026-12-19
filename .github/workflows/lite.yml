@@ -181,6 +181,13 @@ jobs:
           unzip -p dist/clickhouse_loom_lite-*.whl '*/METADATA' \
             | sed -n 's/^Requires-Dist: //p' | grep -v '^clickhouse-loom-server' > dist/lite-requirements.txt
           wc -l dist/lite-requirements.txt
+      # The service test runs with the server's dependencies even before Lite's engine ships.
+      - name: Pin the Windows service install to the lock and the built wheels
+        shell: bash
+        run: |
+          uv export --locked --no-emit-project > dist/windows-service.txt
+          sha256sum dist/clickhouse_loom_{server,lite}-*.whl \
+            | awk '{print $2 " --hash=sha256:" $1}' >> dist/windows-service.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lite-dist
@@ -244,8 +251,7 @@ jobs:
       - name: Install the wheel for this user and read a failed start's log
         shell: bash
         run: |
-          python -m pip install --user --only-binary :all: dist/clickhouse_loom_server-*.whl
-          python -m pip install --user --no-deps dist/clickhouse_loom_lite-*.whl
+          python -m pip install --user --require-hashes --only-binary=:all: --no-deps -r dist/windows-service.txt
           python -c 'from pathlib import Path; data = Path("service data"); data.mkdir(mode=0o700); (data / "loom.env").write_text("LOOM_ADOPTION_TELEMETRY_ENABLED=invalid\n")'
           lite=$(python -c 'import sysconfig; from pathlib import Path; print((Path(sysconfig.get_path("scripts", scheme="nt_user")) / "clickhouse-loom-lite.exe").as_posix(), end="")')
           test ! -e "$USERPROFILE/.loom/service/windows.json"

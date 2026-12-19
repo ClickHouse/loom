@@ -129,11 +129,14 @@ def _score(stored: float) -> float:
 
 
 def _participant(p: Participant) -> dict[str, Any]:
-    """A participant as the row's JSON holds it; `non_human` only when set, so a map
-    without a bot is written as a build that does not know the key writes it."""
+    """A participant as the row's JSON holds it; `non_human` and `store_kind` only when
+    set, so a map without them is written as a build that does not know the keys writes
+    it."""
     out: dict[str, Any] = {"name": p.name, "email": p.email, "store_id": p.store_id}
     if p.non_human:
         out["non_human"] = True
+    if p.store_kind:
+        out["store_kind"] = p.store_kind
     return out
 
 
@@ -201,6 +204,7 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
             str(p.get("email") or ""),
             str(p.get("store_id") or ""),
             non_human=bool(p.get("non_human")),
+            store_kind=str(p.get("store_kind") or ""),
         )
         for p in json.loads(row.get("participants") or "[]")
     )

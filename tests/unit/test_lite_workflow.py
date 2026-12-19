@@ -47,6 +47,23 @@ def test_lite_publishes_nothing_on_its_own_events() -> None:
     assert "tags" not in lite[True]["push"] and "workflow_call" in lite[True]
 
 
+def test_windows_service_installs_only_hashed_wheels() -> None:
+    (install,) = [
+        line.split()
+        for step in _jobs()["windows-service"]["steps"]
+        for line in step.get("run", "").splitlines()
+        if "pip install" in line
+    ]
+    assert {"--user", "--require-hashes", "--only-binary=:all:", "--no-deps"} <= set(install)
+    # The test's requirements travel with the wheels but must stay out of the release.
+    requirements = install[install.index("-r") + 1]
+    assert any(
+        line.startswith("rm ") and requirements in line.split()
+        for step in _jobs("release.yml")["pypi-lite"]["steps"]
+        for line in step.get("run", "").splitlines()
+    )
+
+
 def test_a_final_release_publishes_both_wheels_after_the_release_is_out() -> None:
     jobs = _jobs("release.yml")
     assert jobs["lite"]["uses"] == "./.github/workflows/lite.yml"
