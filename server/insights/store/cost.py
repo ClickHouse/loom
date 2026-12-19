@@ -6,7 +6,6 @@ rows."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
@@ -149,9 +148,7 @@ GROUP_JOIN: Final = """
         WHERE org = {org:String} AND NOT deleted
     ) AS g ON g.member = e.subject
 """
-# The same under the Postgres authority, whose head holds the groups (the ClickHouse rows
-# stopped at its copy): the head's memberships, sent beside the statement as the table
-# `memberships` (`scan_table`).
+# Under the Postgres authority: the head's memberships, which `scan_table` sends.
 HEAD_GROUP_JOIN: Final = """
     LEFT JOIN (
         SELECT member, concat('group:', group_id) AS idp_group FROM memberships
@@ -181,11 +178,9 @@ async def scan_table(org: str, dims: Sequence[str]) -> ExternalData | None:
     limit bounds and the query log does not keep."""
     if "idp_group" not in dims or not pg.enabled():
         return None
-    pairs = await pg_groups.memberships(org)
-    data = "".join(json.dumps({"member": m, "group_id": g}) + "\n" for m, g in pairs)
     return ExternalData(
         file_name="memberships",
-        data=data.encode(),
+        data=(await pg_groups.memberships(org)).encode(),
         fmt="JSONEachRow",
         structure=["member String", "group_id String"],
     )

@@ -25,6 +25,10 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 NOW = datetime.now(UTC)
 TODAY = NOW.date()
 ALICE, BOB, CAROL = "alice@example.com", "bob@example.com", "carol@example.com"
+# The head's groups as `pg_groups.memberships` returns them, in Postgres's spacing.
+HEAD_MEMBERSHIPS = (
+    f'{{"member" : "{ALICE}", "group_id" : "eng"}}\n{{"member" : "{CAROL}", "group_id" : "sre"}}'
+)
 DOCS_ID = "5f0c1d2e-0000-4000-8000-000000000001"
 OTHER_ID = "5f0c1d2e-0000-4000-8000-000000000002"
 
@@ -151,9 +155,9 @@ def test_by_group_under_postgres_the_groups_are_the_heads(
     """The head holds the groups and the ClickHouse rows stopped at its copy: Bob left eng
     and Carol joined sre after it, in the head alone."""
 
-    async def memberships(org: str) -> list[tuple[str, str]]:
+    async def memberships(org: str) -> str:
         assert org == "acme"
-        return [(ALICE, "eng"), (CAROL, "sre")]
+        return HEAD_MEMBERSHIPS
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_groups, "memberships", memberships)
@@ -174,8 +178,8 @@ def test_by_group_and_model_under_postgres_the_groups_are_the_heads(
 ) -> None:
     """The scan by model joins the head's memberships as the plain scan does."""
 
-    async def memberships(org: str) -> list[tuple[str, str]]:
-        return [(ALICE, "eng"), (CAROL, "sre")]
+    async def memberships(org: str) -> str:
+        return HEAD_MEMBERSHIPS
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_groups, "memberships", memberships)
@@ -191,8 +195,8 @@ def test_by_group_and_model_under_postgres_the_groups_are_the_heads(
 def test_by_group_under_postgres_an_org_with_no_live_group_reads_one_row(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    async def memberships(org: str) -> list[tuple[str, str]]:
-        return []
+    async def memberships(org: str) -> str:
+        return ""
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_groups, "memberships", memberships)

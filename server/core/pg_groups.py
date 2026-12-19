@@ -188,15 +188,18 @@ async def groups_with_members(org: str) -> list[str]:
     return [str(r["group_id"]) for r in found]
 
 
-async def memberships(org: str) -> list[tuple[str, str]]:
-    """Each (member, group id) of the live groups of `org`."""
+async def memberships(org: str) -> str:
+    """Each (member, group id) of the live groups of `org`, a JSON object a line ('' for
+    none), as one text Postgres builds, so the server does no work per pair."""
     found = await pg.fetch_rows(
-        "SELECT m.member, m.group_id FROM loom.principal_group_members m"
+        "SELECT coalesce(string_agg(json_build_object('member', m.member,"
+        " 'group_id', m.group_id)::text, chr(10)), '') AS body"
+        " FROM loom.principal_group_members m"
         " JOIN loom.principal_groups g ON g.org = m.org AND g.group_id = m.group_id"
         " WHERE m.org = $1 AND NOT g.deleted",
         org,
     )
-    return [(str(r["member"]), str(r["group_id"])) for r in found]
+    return str(found[0]["body"]) if found else ""
 
 
 _UPSERT_GROUP = (

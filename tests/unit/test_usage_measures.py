@@ -543,9 +543,13 @@ def test_compute_by_group_under_postgres_joins_the_heads_memberships(
     """The head holds the groups and the ClickHouse rows stopped at its copy: Bob left eng
     and Carol joined sre after it, in the head alone, and the compute rows follow the head."""
 
-    async def memberships(org: str) -> list[tuple[str, str]]:
+    async def memberships(org: str) -> str:
         assert org == "acme"
-        return [(ALICE, "eng"), (CAROL, "sre")]
+        # As Postgres writes the text.
+        return (
+            f'{{"member" : "{ALICE}", "group_id" : "eng"}}\n'
+            f'{{"member" : "{CAROL}", "group_id" : "sre"}}'
+        )
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_groups, "memberships", memberships)
