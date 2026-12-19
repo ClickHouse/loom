@@ -3865,7 +3865,7 @@ export interface ContextDiscussion {
 }
 
 export interface DiscussionHit {
-  /** meeting for a transcript; chat for a Slack thread or channel-day, or an issue with its comments. */
+  /** meeting for a transcript; chat for a Slack thread or channel-day, an issue with its comments, or an email thread. */
   kind: "meeting" | "chat";
   /** The document's title. */
   title?: string;
@@ -7752,7 +7752,7 @@ export interface HiddenPassageOut {
 }
 
 export interface DiscussionDocument {
-  /** meeting for a transcript; chat for a Slack thread or channel-day, or an issue with its comments. */
+  /** meeting for a transcript; chat for a Slack thread or channel-day, an issue with its comments, or an email thread. */
   kind: "meeting" | "chat";
   /** The document's title. */
   title?: string;

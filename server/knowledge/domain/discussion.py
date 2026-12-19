@@ -31,8 +31,12 @@ ITEM_TYPES = (
     "slack_thread",
     "slack_channel_day",
     "issue_thread",
+    "email_thread",
     "other_document",
 )
+# The item types of a written thread whose turns are its messages: chat discussions,
+# whatever store they come from.
+THREAD_ITEM_TYPES = ("issue_thread", "email_thread")
 # The item types whose participants' store ids are Slack member ids.
 SLACK_ITEM_TYPES = frozenset({"slack_thread", "slack_channel_day"})
 # Who wrote a turn: a person, a bot (an integration, app or webhook account) or an agent.
@@ -228,13 +232,13 @@ class DiscussionSource(Protocol):
 
 
 def discussion_kind(doc_metadata: Mapping[str, Any]) -> Kind | Literal[""]:
-    """`meeting` for a transcript, `chat` for a Slack document or an issue thread, else
-    '': the one test of whether a document is a discussion."""
+    """`meeting` for a transcript, `chat` for a Slack document, an issue thread or an email
+    thread, else '': the one test of whether a document is a discussion."""
     if doc_metadata.get("ingested_format") == "transcript":
         return "meeting"
     if (
         doc_metadata.get("source_kind") == "slack"
-        or doc_metadata.get(source_fields.ITEM_TYPE_KEY) == "issue_thread"
+        or doc_metadata.get(source_fields.ITEM_TYPE_KEY) in THREAD_ITEM_TYPES
     ):
         return "chat"
     return ""
@@ -244,7 +248,7 @@ def discussion_kind(doc_metadata: Mapping[str, Any]) -> Kind | Literal[""]:
 DISCUSSION_DOC_SQL = (
     "(JSONExtractString(metadata, 'ingested_format') = 'transcript' "
     "OR JSONExtractString(metadata, 'source_kind') = 'slack' "
-    "OR JSONExtractString(metadata, 'source_item_type') = 'issue_thread')"
+    "OR JSONExtractString(metadata, 'source_item_type') IN ('issue_thread', 'email_thread'))"
 )
 
 
@@ -437,6 +441,7 @@ __all__ = [
     "MAX_HIT_TURNS",
     "PASSCODE_PARAMS",
     "SLACK_ITEM_TYPES",
+    "THREAD_ITEM_TYPES",
     "TIME_PRECISIONS",
     "TURNS_CURSOR_CHARS",
     "TURNS_PAGE",

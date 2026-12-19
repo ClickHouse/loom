@@ -4122,6 +4122,20 @@
           "type": "number",
           "description": "Seconds for the whole optional live search, final membership checks included, when a request names no deadline (`search.query` `live_deadline_ms`). At most knowledge_live_search_timeout_max_s; provider credential deadlines may shorten it, and under `search.query` the search's section deadline does too. An admin limit: raise it only after every replica runs a build without the old bound of 5."
         },
+        "knowledge_mail_messages_per_thread_max": {
+          "default": 1000,
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Messages one mail thread document holds; a longer thread continues in a further document that names the one before it."
+        },
+        "knowledge_mail_thread_window_days": {
+          "default": 30,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a mail reply may follow the message it answers and still join its thread; a later reply starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it."
+        },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
           "type": "boolean",

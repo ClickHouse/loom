@@ -15,17 +15,19 @@ read serves it. The sources that write maps are in
 
 A discussion document has a kind:
 
-| Kind      | Documents                                                             | Test                                                              |
-| --------- | --------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload | `ingested_format` is `transcript`                                 |
-| `chat`    | a Slack thread or channel-day, or an issue with its comments          | `source_kind` is `slack`, or `source_item_type` is `issue_thread` |
+| Kind      | Documents                                                                     | Test                                                                                |
+| --------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload         | `ingested_format` is `transcript`                                                   |
+| `chat`    | a Slack thread or channel-day, an issue with its comments, or an email thread | `source_kind` is `slack`, or `source_item_type` is `issue_thread` or `email_thread` |
 
 `discussion_kind(metadata)` is the one test of whether a document is a discussion; any
 other document has no map and reads no `discussion` field.
 
 A **turn** is one speaker's contiguous speech, or one chat message. In an issue thread
 the issue's body is one turn, cited by the issue's link, and each comment is one more,
-cited by its own link when the tracker gives one. A turn holds:
+cited by its own link when the tracker gives one. In an [email thread](#email-threads)
+each message is one turn, cited by its own link when the mail store gives one. A turn
+holds:
 
 - `speaker`: the label the text shows, `''` when the store gives none, and
   `speaker_ref`, the index of the one participant whose name is the label's (`-1` for
@@ -85,6 +87,51 @@ Zoom, and a `.transcript.json` file from its turns. A Meet export is stored as e
 `drive_export_turn_map` finds its paragraphs without rewriting it, and answers no map for
 a text it does not recognize, which is then written with a `section` map.
 
+### Email threads
+
+The mail composer (`server/knowledge/domain/kinds/mail.py`) groups messages into threads
+and composes each thread as one document with a turn map;
+`server/knowledge/domain/mail_upload.py` reads an `.eml` file as one message and an
+mboxrd `.mbox` file as its messages, at most 50,000 of them. A message's text is its
+plain-text body. A message sent only as HTML keeps that body as received, and the
+document extractor reads it as text before the thread is composed: the server parses no
+markup, and the composer refuses a message whose HTML body was not read.
+
+- **Threads.** A message joins the upstream's conversation when it names one (thread key
+  `c:<conversation id>`). Any other message joins the thread of the message it answers, by
+  `In-Reply-To`, else by the last of its `References` read with it, when that message was
+  sent at most `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` before it; else it starts a thread
+  keyed `r:<its message id>`, as a forward does whatever it references. A message read
+  twice counts once.
+- **Automated mail.** A message with `Auto-Submitted` other than `no`, an `X-Autoreply`
+  or `X-Autorespond` header, a no-reply or mailer address, or a delivery report
+  (`multipart/report`) is automated, and so is bulk, junk or list mail (`Precedence`) in
+  a thread where nobody answered. By default it is left out and counted; a thread of only
+  automated mail makes no document. Composed with `automated_senders: include`, it is a
+  bot's turn.
+- **Turns.** The text is `# <subject>` (without reply prefixes), a `Participants:` line
+  with every sender and visible recipient (never a blind copy), then per message, oldest
+  first, `<name> <address> wrote at <UTC time>:` over the message's own text and a line
+  naming its attachments with their sizes. Each block is one turn: the sender's name,
+  the send time, the message's link, and the sender's address as the participant's
+  email, which the speaker erasure matches. Attachment content is never read, so an
+  attachment's text is not searchable. An encrypted body keeps its turn with the line
+  `Body not stored: the message is encrypted.`, and a body the source's terms leave out
+  with `Body not stored: the sender is outside the organization.`
+- **Stripping.** A message's own text is its body without the history it quotes: the
+  copy of the message it answers that ends the body (words compared whole, so a rewrapped
+  copy matches), with the `From:` and `Sent:` lines above it; everything from a forwarded
+  or original-message separator, or from a reply header (`On <when>, <who> wrote:`) that
+  no inline answer follows; and trailing `>` lines. Then everything after the signature
+  delimiter `-- ` goes. Only a body's first 200,000 characters are read. A message left
+  with nothing says `(no new text)`, and the lines of text left out are counted as the
+  thread's stripped quotes.
+- **Continuations.** A thread past `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX`
+  messages, or whose messages span more than the window from a part's first, continues in
+  a further part whose head names the part before it (`Continues: <thread key>#<part>`).
+  Past the document bound, the oldest messages after the first leave the text and one line
+  counts them, as in an issue thread.
+
 ### Low-confidence spans
 
 A transcript whose vendor scored its words (a `.transcript.json` upload) keeps the
@@ -116,15 +163,15 @@ A store of meetings or chats is read through the `DiscussionSource` contract:
 `ItemMeta` is what a listing and a per-item read say of one item before its text is
 fetched:
 
-| Fields                                                             | What they hold                                                                                                                            |
-| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `item_id`, `address`, `item_type`                                  | the store's id, the document's address, and `meeting_transcript`, `slack_thread`, `slack_channel_day`, `issue_thread` or `other_document` |
-| `item_time`, `starts_at`                                           | when the item happened (the document's source date) and a meeting instance's start                                                        |
-| `title`, `topic`                                                   | the document's title and the meeting's topic as the store names it, `''` for none                                                         |
-| `participant_emails`, `participant_slack_ids`, `participant_names` | who took part, as the store names them                                                                                                    |
-| `participants_known`                                               | whether the store has participant data for the item (below)                                                                               |
-| `meeting_id`, `channel_id`, `thread_ts`, `reactions`               | the store's own keys of the item, and a chat's first message's reactions                                                                  |
-| `first_line`, `item_rules_only`                                    | a chat's first 200 characters, and true for a channel-day judged by item rules alone; neither is stored                                   |
+| Fields                                                             | What they hold                                                                                                                                            |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_id`, `address`, `item_type`                                  | the store's id, the document's address, and `meeting_transcript`, `slack_thread`, `slack_channel_day`, `issue_thread`, `email_thread` or `other_document` |
+| `item_time`, `starts_at`                                           | when the item happened (the document's source date) and a meeting instance's start                                                                        |
+| `title`, `topic`                                                   | the document's title and the meeting's topic as the store names it, `''` for none                                                                         |
+| `participant_emails`, `participant_slack_ids`, `participant_names` | who took part, as the store names them                                                                                                                    |
+| `participants_known`                                               | whether the store has participant data for the item (below)                                                                                               |
+| `meeting_id`, `channel_id`, `thread_ts`, `reactions`               | the store's own keys of the item, and a chat's first message's reactions                                                                                  |
+| `first_line`, `item_rules_only`                                    | a chat's first 200 characters, and true for a channel-day judged by item rules alone; neither is stored                                                   |
 
 `participants_known` is true when the participant fields hold the store's participant
 data. A store sets it false when it has none for the credential: none readable, none
@@ -393,5 +440,5 @@ no `turn_author_kind`, which reads as unknown, and ignores a participant's `non_
 it also renders a Slack message's text alone, so while it runs Slack turns beside a
 newer build, a channel-day whose attachments or blocks add a line is written again by
 each in turn ([rule 511](rolling-upgrades.md#the-rules)). Readers know the `issue_thread`
-item type before any source writes one, so a build that predates it never meets an
-issue thread's map.
+and `email_thread` item types before any source writes one, so a build that predates
+them never meets an issue or email thread's map.
