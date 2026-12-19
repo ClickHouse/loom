@@ -238,6 +238,12 @@ async def test_a_restore_an_export_and_an_import_carry_the_types_through_postgre
             _stored(_type(org, "team", "note", dedup_threshold=None)),
         ]
 
+        # The export reads the tables a first boot copied, its steps recorded as passed.
+        await _fetch(
+            dsn,
+            "INSERT INTO loom.mode_step_passes (step, passed_at) SELECT unnest($1::text[]), now()",
+            list(boot.MODE_STEPS),
+        )
         bundle = tmp_path / "bundle"
         async with BundleWriter(bundle) as w:
             pairs = {org: ["team"]}
@@ -287,14 +293,17 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
         leaving,
     )
     try:
-        step = boot.MODE_STEPS[boot.COPY_TYPES](client, Unfinished())
-        assert await mode_steps.run_once(boot.COPY_TYPES, step) >= 3
-        odd = _stored({**rows[3], "memory_type": "odd"})
-        assert await _types(dsn, kept, "team") == [_stored(rows[0]), _stored(rows[2]), odd]
-        assert await _types(dsn, leaving, "team") == []
-        # A second boot finds the step passed.
-        again = boot.MODE_STEPS[boot.COPY_TYPES](client, Unfinished())
-        assert await mode_steps.run_once(boot.COPY_TYPES, again) == 0
+        # Tagged as the boot tags the step, the one sender the moved-table check lets read
+        # the ClickHouse table once the step passed (tests/integration/_moved_tables.py).
+        with query_tag(f"boot.{boot.COPY_TYPES}"):
+            step = boot.MODE_STEPS[boot.COPY_TYPES](client, Unfinished())
+            assert await mode_steps.run_once(boot.COPY_TYPES, step) >= 3
+            odd = _stored({**rows[3], "memory_type": "odd\ufffd"})
+            assert await _types(dsn, kept, "team") == [_stored(rows[0]), _stored(rows[2]), odd]
+            assert await _types(dsn, leaving, "team") == []
+            # A second boot finds the step passed.
+            again = boot.MODE_STEPS[boot.COPY_TYPES](client, Unfinished())
+            assert await mode_steps.run_once(boot.COPY_TYPES, again) == 0
         assert (await namespace_types.get_type_config(kept, "team", "fact")).retention_days == 30
     finally:
         await client.execute(

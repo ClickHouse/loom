@@ -477,7 +477,7 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
         ("acme", "b", "fact"),
         ("zeta", "a", "fact"),
     ]
-    assert db.rows[("acme", "a", "fact")]["conflict_policy"] == "x"
+    assert db.rows[("acme", "a", "fact")]["conflict_policy"] == "x\ufffd"
     assert db.rows[("acme", "a", "note")]["dedup_threshold"] is None
     assert db.rows[("acme", "b", "fact")]["created_at"] == _AT.replace(tzinfo=UTC)
     assert db.rows[("zeta", "a", "fact")]["retention_days"] == 99
@@ -506,7 +506,11 @@ async def test_a_memory_type_with_a_nul_ends_a_page_and_the_copy_goes_on(
     )
     copied = await _run(namespace_types.copy_step(ch, _none_retired), db)
     assert copied == 3
-    assert sorted(db.rows) == [("acme", "a", "fact"), ("acme", "a", "nte"), ("zeta", "a", "fact")]
+    assert sorted(db.rows) == [
+        ("acme", "a", "fact"),
+        ("acme", "a", "n\ufffdte"),
+        ("zeta", "a", "fact"),
+    ]
     assert [r["mt"] for r in ch.reads] == ["", "n\x00te"]
 
 

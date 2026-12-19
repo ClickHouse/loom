@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import pg
+from server.core import boot_copies, pg
 
 COLUMNS = (
     "org",
@@ -137,12 +137,12 @@ async def in_orgs(orgs: Sequence[str]) -> list[dict[str, Any]]:
 
 async def copy_rows(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
     """Insert a page of the upgrade's copy, each type not stored yet. Text Postgres cannot
-    store loses its NUL characters rather than the row."""
+    store is copied with U+FFFD in its place (`boot_copies.storable_text`), not left out."""
     stored = [
         {
             **r,
-            "memory_type": pg.storable_text(str(r["memory_type"])),
-            "conflict_policy": pg.storable_text(str(r["conflict_policy"])),
+            "memory_type": boot_copies.storable_text(str(r["memory_type"])),
+            "conflict_policy": boot_copies.storable_text(str(r["conflict_policy"])),
         }
         for r in rows
     ]
