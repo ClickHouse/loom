@@ -82,13 +82,13 @@ def load_model(alias: str, path: Path, threads: int) -> _CrossEncoder:
 
 
 def batch_for(threads: int) -> int:
-    """The pairs to an inference run for a model on `threads` threads: one up to
+    """The pairs per ONNX run for a model on `threads` threads: one up to
     ONE_PAIR_MAX_THREADS, MANY_THREADS_BATCH above."""
     return 1 if threads <= ONE_PAIR_MAX_THREADS else MANY_THREADS_BATCH
 
 
 def score(model: _CrossEncoder, query: str, passages: list[str], batch: int) -> list[float]:
-    """One score per passage, in input order, `batch` pairs to an inference run."""
+    """One score per passage, in input order, `batch` pairs per ONNX run."""
     return [float(s) for s in model.rerank(query, passages, batch_size=batch)]
 
 
@@ -117,7 +117,9 @@ class _Turns:
     rerank (the namespace's `rerank_endpoint`, `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`): the
     second to reach the slot would usually find the first's inference running. `rate`
     holds each alias's seconds per character in its last inference here, each pair counting
-    PAIR_CHARS beside its text."""
+    PAIR_CHARS beside its text. Every org the process serves takes turns at the slot and
+    the one wait, with no share per org: one org's steady searches can leave another's
+    keeping their order (`Busy`)."""
 
     def __init__(self) -> None:
         self.slot = asyncio.Semaphore(1)
