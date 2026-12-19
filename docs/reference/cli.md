@@ -1159,7 +1159,7 @@ python scripts/codegen/docs_reference.py
 | `loom upgrade check` | On production, before upgrading ClickHouse: refuse a target below Loom's floor or below a running replica, without a restorable backup of every group from the last 24 hours, or without a staging soak… | `--target`, `--soak-record`, `--soak-days` |
 | `loom upgrade window` | During and after a roll: check that every replica pins compatibility to the oldest running line while releases are mixed, and say until when to keep the pin (24 hours after the last replica started)… | `--from` |
 | `loom authority` | The deployment's memory authority. |  |
-| `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
+| `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--abort`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
 | `loom org-usage` | Each org's usage counters under Postgres. |  |
 | `loom org-usage recount` | Count one org's live memories and sources with no time bound and correct its usage counters; the org's limit is checked from then on. | `--org` |
 | `loom router` | The router in front of a deployment's cells. |  |
