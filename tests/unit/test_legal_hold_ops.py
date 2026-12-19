@@ -550,7 +550,7 @@ def test_a_remote_that_names_no_repository_is_refused_naming_no_user_info(
     world: HoldsWorld,
 ) -> None:
     """Fails when the refusal of a repository target holds the user info of the remote it
-    was sent, on a dry run or a write, or when a statement is sent before it."""
+    was sent, on a dry run or a write, or when a store or source read is sent before it."""
     for dry_run in (True, False):
         with pytest.raises(ValidationError) as e:
             place(_repo("https://ci:made-up@git.example/api.git"), dry_run=dry_run)
