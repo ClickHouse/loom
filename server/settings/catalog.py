@@ -6878,7 +6878,9 @@ class RuntimeSettings(BaseModel):
     # Seconds shutdown's stop write waits for the control-state sweep task to drain: past
     # it the stop row is written whatever the sweep is still doing (a cancelled sweep
     # stuck in its read). server/core/instances.py `stop`.
-    control_state_sweep_drain_timeout_s: float = Field(default=5.0, ge=0)
+    control_state_sweep_drain_timeout_s: float = Field(
+        default=5.0, gt=0, le=60, allow_inf_nan=False
+    )
     # auto mode: where the lease holder runs the workers. child = a separate
     # process it starts and stops with the lease, so the passes do not share
     # the event loop that serves requests; inline = in the serving process.
