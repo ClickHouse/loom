@@ -90,7 +90,8 @@ async def refuses_subject(
     `@`, no `sa:`) is the account `home` holds under it: `org` admits it only through one
     owner of its own active accounts that holds, verified, an address that account holds
     verified, and only while every address of both owners qualifies. An account of `org`
-    that only shares the name admits no one. An address is decided alike in every org."""
+    that only shares the name admits no one. An address is decided by the same rule in
+    every org, with the account and the SCIM users of `org`."""
     from server.auth import authz, login, scim
 
     try:

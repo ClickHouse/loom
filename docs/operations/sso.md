@@ -317,10 +317,12 @@ org opens to every member
 On a cell that requires SCIM provisioning, a platform admin whose subject is a handle
 acts in an org other than the one they signed in to only where that org holds an account
 with their verified email, under any name, and every email of both accounts is
-provisioned. An account there with only the same name is another person's and admits no
-one. A person whose accounts in two orgs share a name and no verified email signs in to
-each org on its own. A platform admin whose subject is their provisioned email is decided
-by that email in every org. A `--platform-admin` bot acts in every org.
+provisioned for that org: by the deployment's SCIM, or by
+[that org's own SCIM token](#an-orgs-own-scim-token). An account there with only the same
+name is another person's and admits no one. A person whose accounts in two orgs share a
+name and no verified email signs in to each org on its own. A platform admin whose
+subject is their email is decided by that email in every org, provisioned for that org
+the same way. A `--platform-admin` bot acts in every org.
 
 A platform admin administers every org, so keep the group to as few people as
 you can. Loom matches the name exactly as the provider sends it, so pick a

@@ -696,9 +696,10 @@ account holds verified, under any name; no such owner refuses, and so do two. Ev
 address of both owners is mandatory. The positive witnesses are the verified addresses
 of the owner in the org asked, and that owner itself where it is an address. An account
 of the org asked that only shares the name is another person's and admits no one. An
-address is decided alike in every org, and a personal service-account row is read in
-the token's org. A token of no one org (`*`), which only the host mints, names no
-account, so each org decides it by the name.
+address is decided by the same rule in every org, with the account and the SCIM users
+of the org asked, and a personal service-account row is read in the token's org. A
+token of no one org (`*`), which only the host mints, names no account, so each org
+decides it by the name.
 
 Exemptions are closed: an active registered bot and its agents, including machine or
 workload exchanges backed by that registration, and a signed end user whose issuer
