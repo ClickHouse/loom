@@ -787,9 +787,10 @@ def test_tenant_quota_set_stores_every_unit_under_the_postgres_authority(
 def test_tenant_quota_list_answers_each_orgs_limits_beside_its_usage(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every unit of each org named, its own and default limit, the usage counted and the
-    repositories registered, each read once for every org; a count that is not read is a
-    null usage marked unread, and the list still answers."""
+    """Every unit of each org named, its own limit as stored and its default, the usage
+    counted and the repositories registered, each read once for every org; a count that is
+    not read is a null usage marked unread, stored limits that are not read are this
+    process's, and the list still answers."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import repo_registry
@@ -801,7 +802,11 @@ def test_tenant_quota_list_answers_each_orgs_limits_beside_its_usage(
     monkeypatch.setattr(settings, "org_default_max_documents", 1000)
     monkeypatch.setattr(settings, "org_default_max_memories", 0)
     monkeypatch.setattr(settings, "code_self_service_max_repos", 20)
-    org_quota.set_limit("acme", "documents", 5)
+    # Another process took the set; this one has not adopted it yet.
+    org_quota.set_limit("acme", "documents", 9)
+    monkeypatch.setattr(
+        org_quota, "stored_limits", AsyncMock(return_value={("acme", "documents"): 5})
+    )
     tags: list[str] = []
 
     async def counted(orgs: list[str]) -> dict[tuple[str, str], int | None]:
@@ -838,9 +843,9 @@ def test_tenant_quota_list_answers_each_orgs_limits_beside_its_usage(
     assert (beta["documents"]["usage"], beta["documents"]["usage_unread"]) == (None, False)
     assert usages.await_args.args == repos.await_args.args == (["acme", "beta"],)
     assert tags == ["admin.tenant_quota_list"]
-    monkeypatch.setattr(
-        org_quota, "counted_usages", AsyncMock(side_effect=RuntimeError("postgres down"))
-    )
+    down = AsyncMock(side_effect=RuntimeError("postgres down"))
+    monkeypatch.setattr(org_quota, "counted_usages", down)
+    monkeypatch.setattr(org_quota, "stored_limits", down)
     r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["acme"]})
     assert r.status_code == 200
     (acme_org,) = r.json()["orgs"]
@@ -857,7 +862,7 @@ def test_tenant_quota_list_answers_each_orgs_limits_beside_its_usage(
     (acme_org,) = r.json()["orgs"]
     assert [(u["unit"], u["usage"], u["usage_unread"], u["limit"]) for u in acme_org["units"]] == [
         ("memories", None, True, 0),
-        ("documents", None, True, 5),
+        ("documents", None, True, 9),
         ("code_repos", None, True, 20),
     ]
     for bad in ({"orgs": []}, {"orgs": [""]}, {"orgs": ["o"] * 201}, {}):
@@ -876,6 +881,7 @@ def test_tenant_quota_list_on_clickhouse_only_holds_only_the_repository_limit(
     org_quota.reset()
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={"acme": 3}))
+    monkeypatch.setattr(org_quota, "stored_limits", AsyncMock(return_value={}))
     r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["acme"]})
     assert r.status_code == 200
     body = r.json()

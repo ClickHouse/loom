@@ -1,9 +1,10 @@
 """An org's limits through the admin routes: a platform admin sets, lists and clears them
-(`/v1/admin/tenant_quota.set`, `/v1/admin/tenant_quota.list`), every process serves the
-limit once the override refresh has passed, an org admin may do neither, a ClickHouse-only
-server refuses a documents limit and changes nothing, and under the Postgres authority the
-list shows a counted org's usage, `ops.incidents` lists the org near its limit, a write
-past it is refused, and a revision, a delete and an erasure at the limit go through."""
+(`/v1/admin/tenant_quota.set`, `/v1/admin/tenant_quota.list`), every process lists the
+stored limit at once and holds the org to it once the override refresh has passed, an org
+admin may do neither, a ClickHouse-only server refuses a documents limit and changes
+nothing, and under the Postgres authority the list shows a counted org's usage,
+`ops.incidents` lists the org near its limit, a write past it is refused, and a revision,
+a delete and an erasure at the limit go through."""
 
 from __future__ import annotations
 
@@ -55,11 +56,10 @@ async def _authority(url: str) -> str:
 
 
 async def _set(c: httpx.AsyncClient, headers: dict[str, str], body: dict[str, Any]) -> Any:
-    """`tenant_quota.set`'s answer, once every process serves the change: the one that took
-    it at once, the others at their next override refresh."""
+    """`tenant_quota.set`'s answer. The process that took it holds the org to it at once,
+    the others at their next override refresh (`overrides_adopted`)."""
     r = await c.post("/v1/admin/tenant_quota.set", json=body, headers=headers)
     assert r.status_code == 200, r.text[:300]
-    await overrides_adopted()
     return r.json()
 
 
@@ -79,7 +79,7 @@ async def test_a_platform_admin_sets_lists_and_clears_an_orgs_repository_limit(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     """The repository limit holds in both modes: set, every process lists it as the org's
-    own once the refresh has passed; cleared, the default applies again."""
+    own at once, from the stored limits; cleared, the default applies again."""
     org = unique_org("quota-repos")
     admin = _bearer(mint_test_token(org=org, roles=["platform_admin"]))
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
@@ -172,6 +172,7 @@ async def test_under_postgres_a_counted_org_near_its_documents_limit_is_listed_a
 
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         await _set(c, admin, {"org": org, "unit": "documents", "limit": 5})
+        await overrides_adopted()
         for i in range(4):
             assert (await add(c, i)).status_code == 200
         # The recount worker counts the org; the workers are off here.

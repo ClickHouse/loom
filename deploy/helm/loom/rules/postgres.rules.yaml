@@ -199,5 +199,5 @@ groups:
           job: __JOB__
         annotations:
           summary: "{{ $value }} org(s) hold 80% or more of their {{ $labels.unit }} limit"
-          description: "At its limit an org's new {{ $labels.unit }} answer 409 QUOTA_EXCEEDED and its connected sources hold new files back. Find the orgs on Orgs or with loom call /v1/admin/tenant_quota.list, then raise the limit with /v1/admin/tenant_quota.set or have the org delete what it no longer needs."
+          description: "At its limit an org's new {{ $labels.unit }} answer 409 QUOTA_EXCEEDED. Find the orgs on Orgs or with loom call /v1/admin/tenant_quota.list, then raise the limit with /v1/admin/tenant_quota.set or have the org delete what it no longer needs."
           runbook_url: __RUNBOOK_URL__#loomquotanear

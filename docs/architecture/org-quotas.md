@@ -157,8 +157,11 @@ sets or clears an org's own limit through `/v1/admin/tenant_quota.set`.
 
 The page reads the column from `POST /v1/admin/tenant_quota.list`, one page of orgs (at
 most 200) a call: for each org the caller may read, each unit's own and default limit, the
-limit in force, the usage and its ratio, and whether the limit holds here. An org that
-refuses the caller is left out. A count that cannot be read answers a null usage with
+limit in force, the usage and its ratio, and whether the limit holds here. The own limits
+are read from the stored overrides, so the page shows a set as soon as it answers, from
+any process, while the other processes adopt it at their next refresh; if the overrides
+cannot be read, the answering process lists the limits it holds. An org that refuses the
+caller is left out. A count that cannot be read answers a null usage with
 `usage_unread` set, and the rest still answers. On a ClickHouse-only deployment the
 answer's `authority` is `clickhouse`: the column says that org memory and document limits
 need the Postgres memory authority, and Set limit… offers only `code_repos`. A server that

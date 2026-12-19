@@ -77,6 +77,13 @@ def test_an_own_limit_replaces_the_default_and_the_default_is_limit_with_none(
     org_quota.set_limit("acme", DOCS, 5)
     (s,) = [s for s in org_quota.standings(["acme"], {("acme", DOCS): 4}, {}) if s.unit == DOCS]
     assert (s.own, s.default, s.limit, s.usage, s.near) == (5, 50, 5, 4, True)
+    # The stored limits, when given, stand in for this process's.
+    got = org_quota.standings(["acme"], {("acme", DOCS): 4}, {}, {("acme", REPOS): 2})
+    assert [(s.unit, s.own, s.limit) for s in got] == [
+        (MEMS, None, 0),
+        (DOCS, None, 50),
+        (REPOS, 2, 2),
+    ]
 
 
 def test_standings_list_every_unit_and_a_counted_unit_holds_only_under_postgres(
@@ -116,9 +123,13 @@ async def test_counted_usages_reads_many_orgs_at_once_and_none_without_postgres(
     ((sql, args),) = db.sent
     assert "org = ANY($1::text[])" in sql and args == (["a", "b"],)
     assert await org_quota.counted_usages([]) == {}
+    # One org's count in one unit is the same read.
+    assert await org_quota.counted_usage("a", DOCS) == 7
+    assert await org_quota.counted_usage("a", MEMS) is None
+    assert db.sent[-1] == (sql, (["a"],))
     monkeypatch.setattr(pg, "enabled", lambda: False)
     assert await org_quota.counted_usages(["a"]) == {}
-    assert len(db.sent) == 1
+    assert len(db.sent) == 3
 
 
 @pytest.mark.asyncio

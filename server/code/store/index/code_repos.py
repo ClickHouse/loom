@@ -56,18 +56,10 @@ class CodeReposMixin(CodeRepoBase):
         return rows
 
     async def active_code_repo_count(self, org: str) -> int:
-        if pg.enabled():
-            return await pg_code_repos.active_count(org)
-        row = await self._ch.query_one(
-            # An operator entry's access row is not a repository the org added.
-            "SELECT count() AS n FROM loom.code_repos FINAL"
-            " WHERE org = {org:String} AND active AND row_kind != 'access'",
-            params={"org": org},
-        )
-        return int((row or {}).get("n") or 0)
+        return (await self.active_code_repo_counts([org]))[org]
 
     async def active_code_repo_counts(self, orgs: Sequence[str]) -> dict[str, int]:
-        """`active_code_repo_count` of each of `orgs`, in one statement: 0 for one with
+        """The active repositories of each of `orgs`, in one statement: 0 for one with
         none, and no read for no org."""
         counts = dict.fromkeys(orgs, 0)
         if not counts:
@@ -76,6 +68,7 @@ class CodeReposMixin(CodeRepoBase):
             counts.update(await pg_code_repos.active_counts(list(counts)))
             return counts
         rows = await self._ch.query_all(
+            # An operator entry's access row is not a repository the org added.
             "SELECT org, count() AS n FROM loom.code_repos FINAL"
             " WHERE org IN {orgs:Array(String)} AND active AND row_kind != 'access'"
             " GROUP BY org",

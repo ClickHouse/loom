@@ -708,8 +708,9 @@ At least one org has held 80% or more of its `memories` or `documents` limit for
 minutes (gauge `loom.quota.orgs_near`, by `unit`). The limits hold under the Postgres
 memory authority only, and the `org_usage_recount` worker counts the orgs near one every
 5 minutes; the gauge counts orgs and never names one. At its limit an org's new memories or
-documents answer 409 `QUOTA_EXCEEDED`, and its connected sources hold new files back, while
-revisions, deletes and erasures still go through ([org quotas](../architecture/org-quotas.md)).
+documents answer 409 `QUOTA_EXCEEDED`, and at its documents limit its connected sources hold
+new files back, while revisions, deletes and erasures still go through
+([org quotas](../architecture/org-quotas.md)).
 
 First steps:
 

@@ -349,8 +349,7 @@ async def test_clickhouse_only_never_reaches_the_head(monkeypatch: pytest.Monkey
     async def refuse(*a: Any, **k: Any) -> Any:
         raise AssertionError("no Postgres statement under ClickHouse-only")
 
-    names = ("registry_rows", "active_count", "active_counts", "row", "is_registered", "put")
-    for name in (*names, "deactivate"):
+    for name in ("registry_rows", "active_counts", "row", "is_registered", "put", "deactivate"):
         monkeypatch.setattr(pg_code_repos, name, refuse)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     sent: list[str] = []
@@ -371,7 +370,7 @@ async def test_clickhouse_only_never_reaches_the_head(monkeypatch: pytest.Monkey
     await repo.registry_rows()
     await repo.code_repo_row(ORG, "n")
     await repo.is_registered_repository(ORG, "n")
-    assert await repo.active_code_repo_counts([ORG]) == {ORG: 0}
+    assert await repo.active_code_repo_count(ORG) == 0
     await repo.insert_code_repo_row({"org": ORG, "namespace": "n"})
     assert not await repo.deactivate_code_repo(ORG, "n")
     assert sum("FROM loom.code_repos FINAL" in s for s in sent) == 5
@@ -391,7 +390,6 @@ async def test_every_statement_refuses_until_the_step_has_passed(
     monkeypatch.setattr(mode_steps, "open_steps", open_steps)
     calls = (
         pg_code_repos.registry_rows(),
-        pg_code_repos.active_count(ORG),
         pg_code_repos.active_counts([ORG]),
         pg_code_repos.row(ORG, "n"),
         pg_code_repos.is_registered(ORG, "n"),

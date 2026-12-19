@@ -163,8 +163,12 @@ def _quota_orgs(monkeypatch: pytest.MonkeyPatch, orgs: list[str]) -> Any:
     async def repos(named: list[str]) -> dict[str, int]:
         return dict.fromkeys(named, 0)
 
+    async def stored() -> dict[tuple[str, str], int]:
+        return {}
+
     monkeypatch.setattr(org_quota, "counted_usages", counted)
     monkeypatch.setattr(repo_registry, "active_counts", repos)
+    monkeypatch.setattr(org_quota, "stored_limits", stored)
     return _client().post("/v1/admin/tenant_quota.list", json={"orgs": orgs}, headers=_as_admin())
 
 

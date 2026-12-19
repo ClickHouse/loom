@@ -888,8 +888,10 @@ async def admin_tenant_quota_list(
     """Each named org's limits beside what it holds, of the orgs the caller may read
     (docs/architecture/org-quotas.md).
 
-    An org that refuses the caller is left out, as if it were not named. A count that cannot
-    be read is answered as a null usage marked `usage_unread`: memories and documents when
+    An org that refuses the caller is left out, as if it were not named. The own limits are
+    read from the stored overrides, so a list that follows a set shows it whichever process
+    answers; when they cannot be read, this process's limits answer. A count that cannot be
+    read is answered as a null usage marked `usage_unread`: memories and documents when
     Postgres does not answer, code_repos when the repository registry does not.
     """
     from server.code.app.index import repo_registry
@@ -897,16 +899,17 @@ async def admin_tenant_quota_list(
 
     set_query_tag("admin.tenant_quota_list")
     readable = await admitted_orgs(info, input.orgs)
-    counted, registered = await asyncio.gather(
+    counted, registered, own = await asyncio.gather(
         _unless_unread(org_quota.counted_usages(readable), "org usage counts"),
         _unless_unread(repo_registry.active_counts(readable), "repository counts"),
+        _unless_unread(org_quota.stored_limits(), "stored org limits"),
     )
     unread = {
         *(org_quota.COUNTED_UNITS if counted is None else ()),
         *((org_quota.CODE_REPOS,) if registered is None else ()),
     }
     units: dict[str, list[TenantQuotaStanding]] = {org: [] for org in readable}
-    for s in org_quota.standings(readable, counted or {}, registered or {}):
+    for s in org_quota.standings(readable, counted or {}, registered or {}, own):
         units[s.org].append(
             TenantQuotaStanding(
                 unit=s.unit,
@@ -930,7 +933,7 @@ async def _unless_unread[T](read: Awaitable[T], what: str) -> T | None:
     """What `read` answers, or None when it fails."""
     try:
         return await read
-    except Exception as e:  # noqa: BLE001 — an unread count leaves usage null; the limits answer
+    except Exception as e:  # noqa: BLE001 — an unread count or stored limit must not fail the list
         log.warning("admin: the %s were not read (%s)", what, type(e).__name__)
         return None
 

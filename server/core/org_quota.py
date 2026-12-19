@@ -57,9 +57,20 @@ _hints: dict[tuple[str, str], None] = {}
 
 
 def adopt(snapshot: ro.Snapshot) -> None:
-    """Take the org limits of a `runtime_overrides.load()` snapshot; a row that is not
-    `{"limit": n}` with n >= 1 for a known unit is skipped with one warning."""
+    """Take the org limits of a `runtime_overrides.load()` snapshot (`_usable`)."""
     global _limits
+    _limits = _usable(snapshot)
+
+
+async def stored_limits() -> dict[tuple[str, str], int]:
+    """(org, unit) → the org's own limit as stored, a set made on another process
+    included before this one adopts it."""
+    return _usable(await ro.load())
+
+
+def _usable(snapshot: ro.Snapshot) -> dict[tuple[str, str], int]:
+    """The org limits of a `runtime_overrides.load()` snapshot; a row that is not
+    `{"limit": n}` with n >= 1 for a known unit is skipped with one warning."""
     limits: dict[tuple[str, str], int] = {}
     for key, value in snapshot.get(ro.TENANT_QUOTA, {}).items():
         try:
@@ -73,7 +84,7 @@ def adopt(snapshot: ro.Snapshot) -> None:
                 log.warning("tenant.quota override %r is not usable (%s); skipped", key, e)
             continue
         limits[(org, unit)] = n
-    _limits = limits
+    return limits
 
 
 def set_limit(org: str, unit: str, limit: int) -> None:
@@ -151,16 +162,19 @@ def standings(
     orgs: Sequence[str],
     usages: Mapping[tuple[str, str], int | None],
     repo_counts: Mapping[str, int],
+    own: Mapping[tuple[str, str], int] | None = None,
 ) -> list[Standing]:
     """Each org's standing in every unit, in `orgs` then `UNITS` order: memories and
     documents usage from `usages` (`counted_usages`), code_repos from `repo_counts`; an
-    org missing from either has no usage there."""
+    org missing from either has no usage there. The own limits are `own`
+    (`stored_limits`), or this process's with None."""
     counted = pg.enabled()
+    limits = _limits if own is None else own
     return [
         Standing(
             org=org,
             unit=unit,
-            own=_limits.get((org, unit)),
+            own=limits.get((org, unit)),
             default=default_limit(unit),
             usage=repo_counts.get(org) if unit == CODE_REPOS else usages.get((org, unit)),
             enforced=counted or unit == CODE_REPOS,
@@ -173,20 +187,6 @@ def standings(
 COUNT_SQL = (
     "SELECT coalesce(sum(n), 0)::bigint FROM loom.org_usage_counts WHERE org = $1 AND unit = $2"
 )
-_COUNTED_SQL = (
-    "SELECT coalesce(sum(n), 0)::bigint AS n, max(counted_at) IS NOT NULL AS counted "
-    "FROM loom.org_usage_counts WHERE org = $1 AND unit = $2"
-)
-
-
-async def counted_usage(org: str, unit: str) -> int | None:
-    """The org's count of `unit` (`server.core.usage_counts`) in one primary-key read;
-    None while the org is not counted, when its commits check nothing either and the sum
-    may be off either way."""
-    row = await pg.fetchrow(_COUNTED_SQL, org, unit)
-    return int(row["n"]) if row["counted"] else None
-
-
 # Every unit of each org named: the table holds only the counted units.
 _USAGES_SQL = (
     "SELECT org, unit, sum(n)::bigint AS n, max(counted_at) IS NOT NULL AS counted "
@@ -195,13 +195,19 @@ _USAGES_SQL = (
 
 
 async def counted_usages(orgs: Sequence[str]) -> dict[tuple[str, str], int | None]:
-    """`counted_usage` of each org's memories and documents, in one primary-key read: an
-    org not counted in a unit is None there, or absent when it never committed one. {}
-    on a ClickHouse-only deployment, which reads nothing."""
+    """Each org's count of memories and of documents (`server.core.usage_counts`), in one
+    primary-key read: None in a unit while the org is not counted there, when its commits
+    check nothing either and the sum may be off either way, and absent when it never
+    committed one. {} on a ClickHouse-only deployment, which reads nothing."""
     if not pg.enabled() or not orgs:
         return {}
     rows = await pg.fetch(_USAGES_SQL, pg.storable(orgs))
     return {(str(r["org"]), str(r["unit"])): int(r["n"]) if r["counted"] else None for r in rows}
+
+
+async def counted_usage(org: str, unit: str) -> int | None:
+    """`counted_usages` of one org in one unit: None while it is not counted."""
+    return (await counted_usages([org])).get((org, unit))
 
 
 # The counted orgs of the units in `$1` at or above their unit's floor: `$2` for memories,
