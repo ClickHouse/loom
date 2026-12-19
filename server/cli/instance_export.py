@@ -284,11 +284,12 @@ async def revocations(ch: Any, named: Collection[tuple[str, str]]) -> list[dict[
                 refused.setdefault((org, email), "the contact of a revoked row")
     wanted = set(keys)
     out: dict[tuple[str, str], str] = {}
-    # An operator's and SCIM's rows of one subject fold to one, in whatever order the store
-    # returns them: the least reason keeps the bundle the same on every run.
-    for r in sorted(revoked, key=lambda r: (str(r["subject"]), str(r["reason"]))):
+    for r in revoked:
         if r["subject"] in wanted:
-            out.setdefault(("", str(r["subject"])), str(r["reason"]))
+            pair, why = ("", str(r["subject"])), str(r["reason"])
+            # An operator's and SCIM's rows of one subject fold to one: the least reason
+            # keeps the bundle the same whatever order the store returns them in.
+            out[pair] = min(out.get(pair, why), why)
     out |= {pair: why for pair, why in by_org.items() if pair in own}
     for pair, why in refused.items():
         out.setdefault(pair, why)

@@ -62,8 +62,8 @@ def _cmd_export(args: argparse.Namespace) -> int:
     from server.cli.instance_export import export
 
     async def _run(ch: Any) -> dict[str, Any]:
-        # Under the Postgres authority the first boot's one-time steps copied much of what
-        # it reads: it refuses before its first read while one has not passed.
+        # The export reads much of what the first boot's one-time steps copied, so it
+        # refuses before its first read while one has not passed.
         await check_mode_steps()
         # SIGTERM unwinds the export too, so its writer removes what it wrote.
         return await cancel_on_sigterm(
@@ -86,8 +86,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def _cmd_import(args: argparse.Namespace) -> int:
-    from server.auth import revocation, scim, sso_links
-    from server.cli._ch import check_acceptance, run_connected
+    from server.cli._ch import check_acceptance, check_mode_steps, run_connected
     from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
     from server.cli.instance_import import apply, plan_import
     from server.core import org_quota
@@ -106,12 +105,10 @@ def _cmd_import(args: argparse.Namespace) -> int:
         raise SystemExit(str(e)) from None
 
     async def _run(ch: Any) -> int:
-        # Its check of the bundle's people against the target's revocations and SCIM
-        # deactivations would miss one not yet copied, and its grants' match of a person
-        # by a verified email a link not yet copied.
-        await revocation.require_copied()
-        await scim.require_copied()
-        await sso_links.require_copied()
+        # The plan decides what to write from much of what the first boot's one-time steps
+        # copied: a revoked grant not yet copied would read as absent and be written live.
+        # So the import refuses before its first read while one has not passed.
+        await check_mode_steps()
         # Every read sees the target's latest writes, on whichever replica it lands: what a
         # rerun must not write again is decided by them. No request waits on the run, so
         # the blacklist checks each value whole rather than within a request's budget.

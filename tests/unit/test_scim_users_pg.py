@@ -12,17 +12,15 @@ Postgres statements run on a real Postgres in tests/integration/test_scim_users_
 
 from __future__ import annotations
 
-import asyncio
 import time
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server import boot
-from server.auth import login, pg_scim, revocation, scim, scim_people
-from server.cli import cell_scim, instance, instance_export, instance_import
+from server.auth import login, pg_scim, scim, scim_people
+from server.cli import cell_scim, instance_export
 from server.core import cell_ch, governance_journal, mode_steps, pg
 from server.settings import settings
 
@@ -422,29 +420,6 @@ async def test_the_export_reads_who_scim_deactivated_from_postgres(
 
 async def _copied() -> None:
     return None
-
-
-def test_the_instance_import_refuses_before_reading_while_the_copy_is_pending(
-    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
-    """The export checks every one-time step at its entry instead (`test_mode_steps`)."""
-
-    async def never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("read past the refusal")
-
-    async def run(fn: Any) -> Any:
-        return await fn(object())
-
-    postgres.answers["FROM loom.mode_step_passes"] = []
-    monkeypatch.setattr(revocation, "require_copied", _copied)
-    monkeypatch.setattr(instance_import, "plan_import", never)
-    monkeypatch.setattr("server.cli._ch.run_connected", lambda fn, **_: asyncio.run(run(fn)))
-    monkeypatch.setattr("server.cli.instance_bundle.Bundle.open", lambda _path: object())
-    args = SimpleNamespace(bundle=tmp_path / "b", map=None)
-    with pytest.raises(mode_steps.StepOpen, match=scim.STEP):
-        instance._cmd_import(args)  # type: ignore[arg-type]
-    assert [args for sql, args in postgres.sent if "mode_step_passes" in sql] == [([scim.STEP],)]
-    assert [args for sql, args in postgres.sent if "mode_step_passes" in sql] == [([scim.STEP],)]
 
 
 async def test_the_scim_check_refuses_while_the_copy_is_pending(

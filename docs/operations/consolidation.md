@@ -85,7 +85,8 @@ vector search once the worker's walk over every memory reaches them, one slice o
    writes no audit row per memory it reads.
 
 4. Plan, on the target. The dry run reads the target, prints each decision and refuses
-   the plan while anything is unresolved:
+   the plan while anything is unresolved. Under the Postgres memory authority the import
+   refuses, like the export, until the upgrade's one-time steps have passed:
 
    ```bash
    loom instance import --bundle ./acme-bundle --map map.yaml
