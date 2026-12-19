@@ -10598,7 +10598,7 @@ export interface KnowledgeSourceUpdateInput {
   kind_options?: KnowledgeSourceKindOptions | null;
   /** slack only: true says the caller posted the notice in each channel added or read again, or in every channel when backfill_days widens the window; required with  */
   members_notified?: boolean | null;
-  /** slack only: a new backfill window, 0-3,650 days; default unchanged. A wider one changes the notice, so it needs members_notified, and its older threads are read */
+  /** slack only: a new backfill window, 0-3,650 days, default unchanged; a wider one needs members_notified. */
   backfill_days?: number | null;
   /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
   read_again?: string[];

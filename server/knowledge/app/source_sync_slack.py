@@ -220,6 +220,8 @@ class _Window:
     none_below: str = ""
     # The ts of a message Slack returned: a copy newer than it has history below it.
     some_below: str = ""
+    # A probe failed: no other is asked this turn, and nothing it would answer is decided.
+    failed: bool = False
 
 
 @dataclass(slots=True)
@@ -961,15 +963,19 @@ async def _list_recent(t: _Turn, cid: str, phase: PassBudget) -> str:
 
 
 def _hand_to_walk(t: _Turn, cid: str, *, top: datetime) -> None:
-    entry = t.entries[cid]
+    entry, ts = t.entries[cid], slack_domain.ts_of(top)
     if not entry["before"]:
-        _begin_walk(t, cid)
-    entry["before"] = max(entry["before"], slack_domain.ts_of(top), key=slack_domain.ts_key)
+        _begin_walk(t, cid, ts)
+    for key in ("before", "walk_top"):
+        entry[key] = max(entry[key], ts, key=slack_domain.ts_key)
 
 
-def _begin_walk(t: _Turn, cid: str) -> None:
-    """Start a channel's walk; each of its given-up items gets one more try."""
-    t.entries[cid].update(walk_started_at=slack_domain.iso_second(t.now), walk_oldest="")
+def _begin_walk(t: _Turn, cid: str, top: str) -> None:
+    """Start a channel's walk down from `top` (a ts); each of its given-up items gets one
+    more try."""
+    t.entries[cid].update(
+        before=top, walk_top=top, walk_started_at=slack_domain.iso_second(t.now), walk_oldest=""
+    )
     sync.grant_retries(
         t.result, lambda file_id, reason: file_id.startswith(f"{cid}/") and reason != "too_large"
     )
@@ -993,8 +999,7 @@ def _start_walk_if_due(t: _Turn, cid: str) -> None:
             return
     elif not _walk_due(t, entry):
         return
-    entry["before"] = slack_domain.ts_of(_day_start_at(t.now))
-    _begin_walk(t, cid)
+    _begin_walk(t, cid, slack_domain.ts_of(_day_start_at(t.now)))
 
 
 async def _walks(t: _Turn) -> None:
@@ -1034,17 +1039,18 @@ async def _walk(t: _Turn, cid: str) -> str:
         entry["before"] = got.committed_before or _give_up_day(t, cid, entry["before"], lo)
     if (below := await _live_below(t, cid)) != "done":
         return below
-    walked = entry["walk_started_at"] or slack_domain.iso_second(t.now)
     oldest = entry["walk_oldest"]
-    # With nothing returned, every copy the walk's days held is below Slack's history.
-    top = slack_domain.parse_ts(oldest) or _day_start_at(parse_iso_aware(walked) or t.now)
+    # With nothing returned, every copy of the days the walk listed is below Slack's
+    # history; leg 1 lists the days above its top.
+    top = slack_domain.parse_ts(oldest or entry["walk_top"])
     entry.update(
         before="",
-        walked_at=walked,
+        walked_at=entry["walk_started_at"] or slack_domain.iso_second(t.now),
         walk_started_at="",
         walk_oldest="",
+        walk_top="",
         oldest_seen=oldest,
-        beyond_api_window=str(_beyond_count(t, cid, lo, top)),
+        beyond_api_window=str(_beyond_count(t, cid, lo, top) if top is not None else 0),
     )
     return "done"
 
@@ -1943,11 +1949,16 @@ async def _absence_is_evidence(t: _Turn, cid: str, first_ts: str) -> bool | None
     if (known := _history_below(t, cid, first_ts)) is not None:
         return known
     w, k = t.windows[cid], slack_domain.ts_key(first_ts)
+    if w.failed:
+        return None
     try:
         # `latest` is exclusive: the newest message older than the copy, if Slack has one.
         page = await slack.history(t.token, cid, oldest=_EARLIEST_TS, latest=first_ts, limit=1)
     except slack.VendorError as e:
         _raise_unless_channel(e)
+        if _channel_error(e):
+            _channel_failed(t, cid, e)
+        w.failed = True
         return None
     older = [ts for m in page.messages if slack_domain.ts_key(ts := str(m.get("ts") or "")) < k]
     if older:
@@ -1974,11 +1985,14 @@ async def _missing_thread(t: _Turn, cid: str, ts: str, uri: str) -> str:
     """A stored thread whose parent the listing did not show: removed when Slack has no
     such thread and returns older history of its channel. Below the oldest message the
     last completed walk saw, the history probe goes first: one probe answers every such
-    thread of the channel, where a replies call per thread learns nothing."""
+    thread of the channel, where a replies call per thread learns nothing. After a failed
+    probe nothing is asked: no answer could remove the copy this turn."""
     known = _history_below(t, cid, ts)
     seen = t.entries[cid]["oldest_seen"]
-    if known is None and seen and slack_domain.ts_key(ts) < slack_domain.ts_key(seen):
-        known = await _absence_is_evidence(t, cid, ts)
+    below = bool(seen) and slack_domain.ts_key(ts) < slack_domain.ts_key(seen)
+    if known is None and (below or t.windows[cid].failed):
+        if (known := await _absence_is_evidence(t, cid, ts)) is None:
+            return "channel" if cid in t.unreadable else ""
     if known is False:
         t.beyond.add(uri)  # older than all Slack returns
         return ""
@@ -1986,6 +2000,7 @@ async def _missing_thread(t: _Turn, cid: str, ts: str, uri: str) -> str:
         await slack.replies(t.token, cid, ts, limit=1)
     except slack.ThreadNotFound:
         await _remove_absent(t, cid, uri, ts)
+        return "channel" if cid in t.unreadable else ""
     except slack.VendorError as e:
         _raise_unless_channel(e)
         if _channel_error(e):
@@ -2048,7 +2063,7 @@ async def _missing_day(t: _Turn, cid: str, d: date, copy: dict[str, str]) -> str
     if not parents:
         first = parse_iso_aware(copy.get("first_message_at")) or slack_domain.day_start(d)
         await _remove_absent(t, cid, uri, slack_domain.ts_of(first))
-        return ""
+        return "channel" if cid in t.unreadable else ""
     got = await _stored_ts(t, uri)
     if got is None:
         return ""  # unsure: asked again at the day's next listing
@@ -2545,7 +2560,7 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
             return "removed"
         if gone == "absent" and await _remove_absent(t, cid, uri, ts):
             return "removed"
-        return "unchanged"
+        return "channel" if cid in t.unreadable else "unchanged"
     except slack.TooLarge:
         return "skipped"
     except slack.VendorError as e:

@@ -10690,6 +10690,7 @@ in ClickHouse as before.
      options, and the sources take their kinds' defaults.
      `tests/unit/test_knowledge_source_kind_options.py` checks the gate; the mixed-version
      gate does not.
+
 519. **Single sign-on links in Postgres** (`loom.sso_links`, Postgres migration
      `120_sso_links.sql`): under the Postgres authority N reads and writes every single
      sign-on link in Postgres, each link and unlink in the transaction that moves the org's
@@ -10881,10 +10882,11 @@ in ClickHouse as before.
      `backfill_days` in `ignored_args`, so a client says it was not applied. The answer
      fields (`read_floor_days`, and each channel's `read_floor`, `oldest_seen` and
      `beyond_api_window`) are additive, and the channel entry keys N writes
-     (`oldest_seen`, `walk_oldest`, `beyond_api_window`) and the state key
+     (`oldest_seen`, `walk_oldest`, `walk_top`, `beyond_api_window`) and the state key
      `slack_beyond_kept` are kept by N-1's state writes, which keep keys they do not know.
      A walk N-1 starts and N finishes may carry an older `walk_oldest`, which only lowers
-     `oldest_seen` and so skips fewer threads. Rolled back to N-1, a source with a window
+     `oldest_seen` and so skips fewer threads, and has no `walk_top`, so one that listed
+     nothing counts no copy beyond Slack's history. Rolled back to N-1, a source with a window
      above 365 reads from each channel's `read_from`, and N-1's absence removals have no
      history-window guard, so a copy older than what Slack still returns is removed at its
      channel's next walk or reply round; set every window to 365 or less before a

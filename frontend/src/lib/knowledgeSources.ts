@@ -362,8 +362,9 @@ export interface KnowledgeSource {
    *  them; absent on any other source and from an older server. */
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
-  /** How many days before each channel's `read_from` its threads are read: the backfill
-   *  window, or the source retention when shorter. */
+  /** The backfill window in days, or the source retention when shorter, which counts back
+   *  from today, not from a channel's `read_from`; each channel's `read_floor` is the day it
+   *  reads back to. */
   read_floor_days?: number | null;
   notice?: string;
   /** A slack source's opt-out reaction, the emoji name without colons; "" when none and on

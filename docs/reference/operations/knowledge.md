@@ -1510,7 +1510,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read, and for a mirrored source, whose list is withheld. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only, to a caller shown the items: each channel with its name, status and when reading started; [] otherwise. |
 | `backfill_days` | `int \| None` | Slack only, to a caller shown the items: how many days before each channel was added its threads are also read; None otherwise. |
-| `read_floor_days` | `int \| None` | Slack only, to a caller shown the items: how many days before a channel's read_from its threads are read, the backfill window or the source retention when shorter; None otherwise. |
+| `read_floor_days` | `int \| None` | Slack only, to a caller shown the items: the backfill window in days, or the source retention when shorter, which counts back from today, not from a channel's read_from; each channel's read_floor is the day it reads back to. |
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
 | `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of its documents any hold preserves (by the source or by address), and per… |
 | `hold_ids` | `list[str] \| None` |  |
@@ -1831,7 +1831,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | `None` | Shared source of a native kind only: the options to set, each null or absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value its option refuses); default unchanged. |
 | `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added or read again, or in every channel when backfill_days widens the window; required with add_items, add_links, read_again or a wider backfill_days on a slack source… |
-| `backfill_days` | `int \| None` | `None` | slack only: a new backfill window, 0-3,650 days; default unchanged. |
+| `backfill_days` | `int \| None` | `None` | slack only: a new backfill window, 0-3,650 days, default unchanged; a wider one needs members_notified. |
 | `read_again` | `list[str]` | *(computed)* | slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, deleted, archived or the app was removed. |
 | `optout_reaction` | `str \| None` | `None` | slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that carries it is left out of its day. |
 | `recording_links` | `bool \| None` | `None` | Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. |
@@ -1860,7 +1860,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel as now stored, with its name, status and when reading started; [] for other kinds. |
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel was added its threads are read, as in force after the call; None for other kinds. |
-| `read_floor_days` | `int \| None` | Slack only: how many days before a channel's read_from its threads are read after the call, the backfill window or the source retention when shorter; None for other kinds. |
+| `read_floor_days` | `int \| None` | Slack only: the backfill window in days after the call, or the source retention when shorter, which counts back from today, not from a channel's read_from; each channel's read_floor is the day it reads back to. |
 | `notice` | `str` | Slack only: the notice to post in each channel as it reads after the update, so a client can tell when it changed; '' for other kinds, and when it could not be built. |
 | `optout_reaction` | `str \| None` | Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other kinds. |

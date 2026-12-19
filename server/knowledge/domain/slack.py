@@ -63,8 +63,9 @@ TITLE_SEPARATOR = " · "
 # (`since`, a Slack ts), the exclusive top of the pending walk (`before`), when that walk
 # and the last completed one started, whether a stopped channel's documents are all
 # handed to removal (`removal` "done"), the ts of the oldest message Slack returned to the
-# last completed walk (`oldest_seen`) and to the pending walk so far (`walk_oldest`), and
-# how many stored copies below `oldest_seen` that walk kept (`beyond_api_window`, decimal).
+# last completed walk (`oldest_seen`) and to the pending walk so far (`walk_oldest`), the
+# highest top the pending walk listed from (`walk_top`), and how many stored copies below
+# `oldest_seen` that walk kept (`beyond_api_window`, decimal).
 ENTRY_DEFAULTS = {
     "read_from": "",
     "name": "",
@@ -77,6 +78,7 @@ ENTRY_DEFAULTS = {
     "removal": "",
     "oldest_seen": "",
     "walk_oldest": "",
+    "walk_top": "",
     "beyond_api_window": "",
 }
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -284,21 +286,20 @@ def notice_text(
     mining: bool = True,
 ) -> str:
     """The notice the person adding a channel posts in it before saying its members were
-    told: what Loom reads and from when (the read floor: the window, or the retention
-    when shorter), who can search it, whether a language model reads it, how long it is
-    kept, and how to have a thread excluded. A number has no thousands separator: a
-    notice members were shown hashes as it did."""
+    told: what Loom reads and from when, who can search it, whether a language model
+    reads it, how long it is kept, and how to have a thread excluded. It names the
+    window, not a shorter retention's read floor: a retention cleared later, which asks
+    nobody, must not read further back than the members were told."""
     who = (
         f"so that people and agents with access to {namespace_title} in Loom can search "
         "and cite them."
     )
-    days = read_floor_days(backfill_days, retention_days)
-    if days == 0:
+    if backfill_days == 0:
         sentences = [
             f"Loom now reads the public messages of this channel posted from now on, {who}"
         ]
     else:
-        window = "the day" if days == 1 else f"the {days} days"
+        window = "the day" if backfill_days == 1 else f"the {backfill_days} days"
         sentences = [
             "Loom now reads the public messages of this channel, including threads started "
             f"in {window} before today, {who}"

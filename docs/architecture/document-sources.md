@@ -2860,14 +2860,18 @@ config holds `backfill_days` (0 to 3,650, 30 by default) and the workspace's `te
 thread is read when its first message is at most `backfill_days` before its channel's
 `read_from`, and after the retention's cut-off when the source has one: that day is the
 channel's read floor (`slack_domain.channel_floor`), and `read_floor_days` is the window
-or the retention when shorter.
+or the retention when shorter, which counts back from today. The notice names the window,
+not that floor: a retention change asks for no new notice, so a retention cleared later
+never reads further back than the members were told.
 
 An update changes `backfill_days` with no new `read_from`, so every channel's floor moves
 by the difference. A wider window changes the notice and needs `members_notified`, as an
 added channel does; without it the call answers the notice and every kept readable
 channel with the probed ones in `detail.channels`, and writes nothing. A changed window
-writes the row's config, the state's `slack_config` copy, and a full sync request, so
-every channel's next walk lists down to the new floor; a narrower one removes nothing.
+writes the row's config and the state's `slack_config` copy. One that moves a channel's
+floor down (`_deepens`: a wider window, unless the retention is every floor before and
+after) also writes a full sync request, so every channel's next walk lists down to the
+new floor; a narrower one removes nothing.
 A window above 365 days is gated on `SLACK_BACKFILL_MIGRATION`
 (`source_gates.gate_of`), on add and on update, since a process a release behind bounds it
 at 365.
@@ -3023,15 +3027,18 @@ absence alone (`_missing_thread`, `_missing_day` and `_recheck_thread`), the tur
 for the newest message older than the copy (`conversations.history` with `latest` the
 copy's first message, which is exclusive, and `limit` 1). An answer holding one removes
 the copy; an empty answer keeps it (`_remove_absent`), counted in the turn's
-`slack_beyond_kept` and one log line; a failed probe decides nothing. Each channel's
-answers are cached for the turn (`_Window`: the ts below which Slack returned nothing,
-and the ts below which it returned a message), so one probe answers every older copy of
-the channel. Below the oldest message the last completed walk saw, the probe goes before
+`slack_beyond_kept` and one log line; a failed probe decides nothing, and no other probe
+or `conversations.replies` call for the channel's absent copies is sent that turn, while a
+channel error on it ends the channel's legs as on any call. Each channel's answers are
+cached for the turn (`_Window`: the ts below which Slack returned nothing, the ts below
+which it returned a message, and a failed probe), so one probe answers every older copy
+of the channel. Below the oldest message the last completed walk saw, the probe goes before
 the `conversations.replies` call, which would learn nothing. A removal on what Slack
 returned (a thread read empty, a day whose listing shows its parents) and a stopped
 channel's removals are not guarded. A completed walk records on the channel's entry the
 oldest message it listed (`oldest_seen`) and how many stored copies below it Slack no
-longer returns (`beyond_api_window`); list and inspect serve both per channel, beside the
+longer returns (`beyond_api_window`; below the highest top the walk listed from,
+`walk_top`, when it listed nothing, since leg 1 lists the days above); list and inspect serve both per channel, beside the
 `read_floor`, for the entry made for the item's `read_from`. The guard cannot tell a
 deletion of the oldest thread Slack returns, with nothing older left, from the history
 limit, and keeps that copy; an exclusion rule, retention, a privacy removal or a

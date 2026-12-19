@@ -98,6 +98,9 @@ The notice follows the source's options:
 - Without a retention period, Loom keeps the messages while they are in Slack, as above.
   With one, the sentence reads "Loom keeps a thread for 90 days after its last message,
   and removes any message deleted here."
+- With a retention period shorter than `backfill_days`, the first sentence still names
+  `backfill_days`, though reading stops at the retention's cut-off: a retention changed
+  later asks for no new notice, so Loom never reads further back than the notice says.
 - With an opt-out reaction, the notice adds "To exclude a thread from Loom, add the
   :no_entry_sign: reaction to its first message."
 
@@ -215,8 +218,10 @@ one without `members_notified: true` is answered `BAD_CONFIG` `members_not_notif
 stored `backfill_days` and `read_floor_days`.
 
 Each channel keeps the time reading started (`read_from`), so its window moves by the
-difference. A wider window is read over the next daily reads, down to the new floor. A
-narrower one stops reading older threads and removes none that Loom holds.
+difference. A wider window is read over the next daily reads, down to the new floor; under
+a retention shorter than both windows every floor stays at the retention's cut-off, and
+nothing more is read. A narrower one stops reading older threads and removes none that
+Loom holds.
 
 ### How far back each channel reads
 
@@ -226,7 +231,7 @@ retention's cut-off when that is later. `knowledge.source.list` and
 
 | Field                          | What it says                                                                                         |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `read_floor_days`              | The window, or the retention when shorter.                                                           |
+| `read_floor_days`              | The window, or the retention when shorter, which counts back from today.                             |
 | `channels[].read_floor`        | The UTC day the channel reads back to.                                                               |
 | `channels[].oldest_seen`       | The oldest UTC day Slack returned for the channel in its last completed daily read; `""` before one. |
 | `channels[].beyond_api_window` | Copies older than what Slack still returns that Loom keeps, as that read counted them.               |
@@ -448,14 +453,22 @@ a pass, its follow times fall behind, and the alert `LoomSlackFollowBehind` fire
   more sources per token;
 - lower `knowledge_source_sync_full_interval_seconds`, so each channel's daily read
   starts sooner;
-- set a retention period: a channel's daily read then lists only the days it keeps.
+- set a retention period, or keep `backfill_days` short: a channel's daily read lists
+  only the days down to its read floor.
 
-A channel's daily read lists every message since the channel was added, or since the
-retention's cut-off, so an old, busy source without retention needs more turns for it as
-it ages. Writes count against
-`knowledge_source_sync_documents_per_pass` (40 by default) with every other source's: a
+A channel's daily read lists every message down to its read floor, `backfill_days` before
+the channel was added or the retention's cut-off when later, so a long window, or an old,
+busy source without retention, needs more turns for it as it ages. A history call returns
+at most 999 messages: a channel with 25 messages a day and a 3,650-day window without
+retention lists about 91,000 messages every day, some 90 calls where a channel added
+today with a 30-day window takes one. A daily read that does not finish within
+`knowledge_source_sync_full_interval_seconds` goes on in later turns, so the next one
+starts late, `slack_changes_reflected_at` falls behind, and the Sources row warns once it
+is more than 26 hours old. Set a retention period to bound such a source's daily reads.
+Writes count against `knowledge_source_sync_documents_per_pass` (40 by default) with
+every other source's: a
 busy thread is rewritten at most once an hour, and the first reading of a channel's
-earlier threads writes them all, as does the reading a wider window starts. Set it to what the other sources need plus about 20
-for each busy Slack source, and about N / 60 more while the first reading of N earlier
-threads and days runs. When sources stop at the per-pass document limit (`cut_reason`
-`documents`), raise it.
+earlier threads writes them all, as does the reading a wider window starts. Set it to what
+the other sources need plus about 20 for each busy Slack source, and about N / 60 more
+while the first reading of N earlier threads and days runs. When sources stop at the
+per-pass document limit (`cut_reason` `documents`), raise it.

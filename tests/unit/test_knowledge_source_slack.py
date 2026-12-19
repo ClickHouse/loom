@@ -1074,13 +1074,18 @@ def test_list_and_inspect_answer_a_ten_year_read_floor_per_channel(world: _World
         assert "the 3650 days before today" in entry.notice
 
 
-def test_a_shorter_retention_is_the_read_floor_and_the_notice_s_window(world: _World) -> None:
+def test_a_shorter_retention_is_the_read_floor_and_the_notice_keeps_the_window(
+    world: _World,
+) -> None:
+    """Fails when the notice names the retention's read floor instead of the window: a
+    retention cleared later, which asks nobody, would read further back than members
+    were told."""
     src = _added(world, backfill_days=3650)
     world.set_controls(src, retention_days=400)
     for entry in _listed(world):
         assert (entry.backfill_days, entry.read_floor_days) == (3650, 400)
         assert entry.channels[0].read_floor == (T0 - timedelta(days=400)).date().isoformat()
-        assert "the 400 days before today" in entry.notice
+        assert "the 3650 days before today" in entry.notice
         assert "keeps a thread for 400 days after its last message" in entry.notice
 
 
@@ -1124,12 +1129,40 @@ def test_a_wider_window_needs_the_attestation_and_asks_for_a_full_pass(world: _W
     assert world.slack.requests == []
 
 
+def _asked(world: _World) -> tuple[Any, Any]:
+    """The source's pending sync request: its stamp and whether it is a full pass."""
+    state = _detail(world)
+    return state.get("requested_at"), state.get("full")
+
+
+def test_a_wider_window_under_a_shorter_retention_is_attested_and_reads_nothing_more(
+    world: _World,
+) -> None:
+    """Fails when a wider window the retention keeps every floor from following asks for
+    a full pass, or skips the attestation of the notice that names it."""
+    src = _added(world)
+    world.set_controls(src, retention_days=7)
+    asked = _asked(world)
+    detail = _refusal(app.handle_knowledge_source_update(_update(backfill_days=60)))
+    assert detail["reason"] == "members_not_notified"
+    assert "the 60 days before today" in detail["notice"]
+    out = asyncio.run(
+        app.handle_knowledge_source_update(_update(backfill_days=60, members_notified=True))
+    )
+    assert (out.backfill_days, out.read_floor_days) == (60, 7)
+    assert _detail(world)["slack_config"]["backfill_days"] == 60
+    assert _asked(world) == asked
+
+
 def test_a_narrower_window_needs_no_attestation_and_removes_nothing(world: _World) -> None:
     src = _added(world, backfill_days=90)
+    asked = _asked(world)
     out = asyncio.run(app.handle_knowledge_source_update(_update(backfill_days=7)))
     assert (out.backfill_days, out.read_floor_days, out.removed) == (7, 7, [])
     assert _stored(world).items == src.items and _stored(world).config["backfill_days"] == 7
+    # Its config copy is written; no floor moves down, so no pass is asked.
     assert _detail(world)["slack_config"]["backfill_days"] == 7
+    assert _asked(world) == asked
     # The same window again changes nothing.
     out = asyncio.run(app.handle_knowledge_source_update(_update(backfill_days=7)))
     assert out.backfill_days == 7

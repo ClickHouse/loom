@@ -414,18 +414,12 @@ def channels_answer(
     """The source's channels in item order, each with its read floor, and the name, status
     and last completed walk of its sync entry while that entry is the item's (the same
     `read_from`), else its name and `ok`."""
-    stored = detail.get("slack_channels")
-    entries = stored if isinstance(stored, dict) else {}
+    entries = _stored_entries(detail)
     now = utc_now()
     answer = []
     for item in src.items:
         channel, read_from = str(item.get("id") or ""), str(item.get("read_from") or "")
-        raw = entries.get(channel)
-        entry = slack_domain.channel_entry(raw if isinstance(raw, dict) else None)
-        current = entry["read_from"] == read_from
-        status = entry["status"] if current else "ok"
-        if status not in slack_domain.CHANNEL_STATUSES:
-            status = "ok"
+        entry, current = _entry_of(entries, item)
         floor = slack_domain.channel_floor(read_from, backfill_days, retention_days, now)
         seen = slack_domain.parse_ts(entry["oldest_seen"]) if current else None
         beyond = entry["beyond_api_window"] if current else ""
@@ -433,7 +427,7 @@ def channels_answer(
             KnowledgeSourceChannel(
                 id=channel,
                 name=entry["name"],
-                status=status,
+                status=_shown_status(entry, current),
                 read_from=read_from,
                 read_floor=floor.isoformat() if floor is not None else "",
                 oldest_seen=slack_domain.utc_day(seen).isoformat() if seen is not None else "",
@@ -441,6 +435,25 @@ def channels_answer(
             )
         )
     return answer
+
+
+def _stored_entries(detail: dict[str, Any]) -> dict[str, Any]:
+    stored = detail.get("slack_channels")
+    return stored if isinstance(stored, dict) else {}
+
+
+def _entry_of(entries: dict[str, Any], item: dict[str, Any]) -> tuple[dict[str, str], bool]:
+    """A channel item's sync entry, defaults filled, and whether it is the item's (made for
+    the same `read_from`): another one shows only its name."""
+    raw = entries.get(str(item.get("id") or ""))
+    entry = slack_domain.channel_entry(raw if isinstance(raw, dict) else None)
+    return entry, entry["read_from"] == str(item.get("read_from") or "")
+
+
+def _shown_status(entry: dict[str, str], current: bool) -> str:
+    """The status a channel shows: its entry's while that entry is the item's, else `ok`."""
+    status = entry["status"] if current else "ok"
+    return status if status in slack_domain.CHANNEL_STATUSES else "ok"
 
 
 def check_summary(found: source_probes.Probe) -> str:
@@ -512,10 +525,23 @@ class _Change(NamedTuple):
     probe: KnowledgeSourceProbe
     # The kind options the update sets, parsed; the write lays them over the stored ones.
     options: dict[str, Any]
-    # Whether it sets a new backfill window, and whether that one is wider: a wider one
-    # changes the notice, so without the attestation it is the update's check too.
-    backfill_changed: bool
-    widens: bool
+    # The source's sync-state detail as the change read it.
+    detail: dict[str, Any]
+    # The backfill window before the update, and whether `config`'s moves a channel's read
+    # floor down: the write then asks for a full pass.
+    held_backfill: int
+    deepens: bool
+
+    @property
+    def backfill_changed(self) -> bool:
+        return int(self.config["backfill_days"]) != self.held_backfill
+
+    @property
+    def widens(self) -> bool:
+        """Whether it sets a wider window. The notice names the window, so without the
+        attestation the update is a check, even while a shorter retention bounds every
+        channel's reading."""
+        return int(self.config["backfill_days"]) > self.held_backfill
 
 
 async def _change(
@@ -565,38 +591,48 @@ async def _change(
         raise BadConfigError("that removes every channel; knowledge.source.remove ends a source")
     if len(kept) + len(new) > MAX_SLACK_CHANNELS:
         raise BadConfigError(f"at most {MAX_SLACK_CHANNELS} channels for a slack source")
-    read = await source_ops._read_state(src)
-    config = config_of(src, domain.json_object(read.get("detail", "")))
-    days, held_days = input.backfill_days, config["backfill_days"]
-    changed, widens = days is not None and days != held_days, days is not None and days > held_days
-    if changed:
+    detail = domain.json_object((await source_ops._read_state(src)).get("detail", ""))
+    config = config_of(src, detail)
+    held_days = config["backfill_days"]
+    if input.backfill_days is not None:
         # Each channel keeps its read_from: its floor moves by the difference.
-        config = {**config, "backfill_days": days}
-    dropped = [held[i["id"]] for i in removed]
+        config = {**config, "backfill_days": input.backfill_days}
+    change = _Change(
+        new=new,
+        again=again,
+        adds=bool(added),
+        removed=[held[i["id"]] for i in removed],
+        kept=kept,
+        repo=repo,
+        config=config,
+        found=None,
+        probe=KnowledgeSourceProbe(),
+        options=options,
+        detail=detail,
+        held_backfill=held_days,
+        deepens=await _deepens(src, held_days, config["backfill_days"]),
+    )
     if not new and not again:
-        return _Change(
-            new,
-            again,
-            bool(added),
-            dropped,
-            kept,
-            repo,
-            config,
-            None,
-            KnowledgeSourceProbe(),
-            options,
-            changed,
-            widens,
-        )
+        return change
     probed = new + [{"type": "channel", "id": i} for i in again]
     credential = source_ops._stored_credential(src)
     with source_ops._store_refusals():
         found = await source_probes.probe("slack", config, credential, items=probed)
     require_channels_readable(found, [i["id"] for i in probed])
     probe = source_ops._probe_answer(found, len(probed), len(probed))
-    return _Change(
-        new, again, True, dropped, kept, repo, config, found, probe, options, changed, widens
-    )
+    return change._replace(adds=True, found=found, probe=probe)
+
+
+async def _deepens(src: KnowledgeSource, held: int, days: int) -> bool:
+    """Whether a window of `days` moves a channel's read floor below where `held` put it:
+    a wider one does, unless a retention no longer than `held` makes its cut-off every
+    floor before and after. Unreadable controls count as no retention."""
+    if days <= held:
+        return False
+    controls = await _controls(src)
+    retention = controls.retention_days if controls is not None else 0
+    before = slack_domain.read_floor_days(held, retention)
+    return slack_domain.read_floor_days(days, retention) > before
 
 
 async def _require_attested_update(
@@ -611,25 +647,23 @@ async def _require_attested_update(
     if not (change.adds or change.widens) or input.members_notified is True:
         return
     mining = domain.mines(src) if input.mine_decisions is None else input.mine_decisions
-    days = change.config["backfill_days"]
     notice = _source_notice(
         await _title(src.org, src.namespace),
         await _controls(src),
-        backfill_days=days,
+        backfill_days=change.config["backfill_days"],
         mining=mining,
     )
     channels = [{"id": c.id, "name": c.name, "status": c.status} for c in change.probe.channels]
     if change.widens:
         # A wider window reads further back in every kept channel: its members are told too.
         named = {c["id"] for c in channels}
-        kept = {i["id"] for i in change.kept} - named
-        detail = domain.json_object((await source_ops._read_state(src)).get("detail", ""))
-        held = channels_answer(src, detail, backfill_days=days)
-        channels = [
-            {"id": c.id, "name": c.name, "status": c.status}
-            for c in held
-            if c.id in kept and c.status == "ok"
-        ] + channels
+        entries = _stored_entries(change.detail)
+        reading = []
+        for item in change.kept:
+            entry, current = _entry_of(entries, item)
+            if item["id"] not in named and _shown_status(entry, current) == "ok":
+                reading.append({"id": item["id"], "name": entry["name"], "status": "ok"})
+        channels = reading + channels
     raise BadConfigError(
         MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice, channels=channels
     )
@@ -715,8 +749,9 @@ async def _write(
     state's detail. Added channels start with their entries and a sync request; a
     channel read again keeps its entry, which its new `read_from` makes the next turn
     start over (keeping when it was last seen stopped). A new opt-out reaction (`optout`,
-    None when unchanged) asks for a turn too, so stored threads that carry it leave, and a
-    new backfill window asks for a full pass with its config copy."""
+    None when unchanged) asks for a turn too, so stored threads that carry it leave. A new
+    backfill window writes its config copy, and asks for a full pass when it moves a
+    channel's read floor down."""
     async with source_ops.sources_lease(src.org, src.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -763,11 +798,14 @@ async def _write(
             }
             detail["slack_channels"] = keys["slack_channels"]
         if change.backfill_changed:
-            # A full pass: each channel's walk lists down to the new floor.
             keys["slack_config"] = config_copy(updated.config)
-        if change.found is not None or optout or change.backfill_changed:
-            asked = source_ops._asked(full=change.backfill_changed)
-            await source_ops._update_state(updated, state, {**keys, **asked})
+        asked = change.found is not None or bool(optout) or change.deepens
+        if asked:
+            # A full pass when a floor moved down: each channel's walk lists down to it.
+            keys |= source_ops._asked(full=change.deepens)
+        if keys:
+            await source_ops._update_state(updated, state, keys)
+        if asked:
             await source_ops.start_soon(updated, state)
     return updated, detail
 
