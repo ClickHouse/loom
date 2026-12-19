@@ -1233,15 +1233,18 @@ that document is unpublished, its vectors are read from the stage its commit wro
 one ClickHouse's copy gives), with no wait: one statement for the measured keys, where a
 copy is served by the newest earlier stage row of its memory with its content hash
 (`pg_memory.staged_vectors`). A key with no stage row to read waits until ClickHouse holds
-every search document its gap revisions owe and every retirement of older vectors they owe,
-then is measured on ClickHouse's copy. A copy's memory row is not waited for, as the measure
-reads no memory row. The delivery that publishes a document deletes its stage row, so a key
-whose document is published finds nothing to wait for and is read at once. A key whose stage
-a crash emptied, a stub, and a key whose newest revision is a delete or serves no document
-wait for those sends, then are read from ClickHouse. Other keys' revisions are not waited
-for, so another writer's unpublished write to another key does not hold the wait, which ends
-with 503 `PROJECTION_BEHIND` at the write's admission deadline
-(`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from a batch's first commit).
+every search document its gap revisions owe, then is measured on ClickHouse's copy. The
+delivery that publishes a document deletes its stage row, so a key whose document is
+published finds nothing to wait for and is read at once; a key whose stage a crash emptied,
+or whose stage row is a stub, waits for its documents. Nothing else is waited for: not a
+copy's memory row, as the measure reads none, and not a retirement of older vectors, which
+tombstones only the versions below its own, never a newer document's vectors. A key whose
+newest revision is a delete or serves no document is not looked up on the stage: it is read
+from ClickHouse once its other gap revisions' documents are there, and its answer cannot
+make it a peer. Other keys' revisions are not waited for, so another writer's unpublished
+write to another key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the
+write's admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from
+a batch's first commit).
 
 Writes that are each other's peers therefore commit one at a time, each seeing the
 ones before it. A namespace whose admissions cannot keep up answers 503

@@ -373,7 +373,7 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
     assert await clear(set()) == {("o", "*"): 0, ("o", "n"): 12}
     assert measured == [["new"], ["new"]]
     # The measured row's search document alone, by the batch's deadline.
-    assert waited == [(12, pg_memory.DOCUMENT, [12], 1234.5)] * 2
+    assert waited == [(12, pg_memory.SEARCH_DOC, [12], 1234.5)] * 2
 
     # An accept copies the proposal's content, so its key's vector in ClickHouse is the
     # proposal's search document: the wait covers both revisions, though only the accept
@@ -383,7 +383,7 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
     gap = [proposal, accept]
     waited.clear()
     assert await clear(set()) == {("o", "*"): 0, ("o", "n"): 12}
-    assert waited == [(12, pg_memory.DOCUMENT, [11, 12], 1234.5)]
+    assert waited == [(12, pg_memory.SEARCH_DOC, [11, 12], 1234.5)]
 
 
 def test_a_set_gap_never_clears_a_change_to_one_of_its_peers() -> None:
@@ -10351,13 +10351,13 @@ def _gap_publication(
     *,
     lands_on_help: int | None,
     vector: Callable[[], list[float]] | None = None,
-    copies: frozenset[int] = frozenset(),
+    owes: dict[int, int] | None = None,
 ) -> list[object]:
-    """Fakes for an absorb over `gap`: the `unpublished` seqs owe ClickHouse their memory
-    row, audit row and search document, or for those in `copies` (an unpin, a status change)
-    the first two alone, until the help pass numbered `lands_on_help` (None: never)
-    publishes the ones it is asked for; ClickHouse holds `vector()` for each key measured
-    (when given). Returns the seqs each help pass was asked for."""
+    """Fakes for an absorb over `gap`: the `unpublished` seqs owe ClickHouse the targets
+    `owes` maps them to, by default their memory row, audit row and search document, until
+    the help pass numbered `lands_on_help` (None: never) publishes the ones it is asked for;
+    ClickHouse holds `vector()` for each key measured (when given). Returns the seqs each
+    help pass was asked for."""
     from server.memory.app import pg_delivery
     from server.memory.store import embeddings
 
@@ -10367,8 +10367,8 @@ def _gap_publication(
         return gap
 
     def _targets(seq: int) -> int:
-        plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
-        return plain if seq in copies else plain | pg_memory.SEARCH_DOC
+        searched = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW | pg_memory.SEARCH_DOC
+        return (owes or {}).get(seq, searched)
 
     async def _backlog(org: str, ns: str, through: int, owed: int, *, seqs: Any = None) -> bool:
         return any(
@@ -10614,7 +10614,33 @@ async def test_a_published_key_is_measured_at_once_past_an_unsent_copy(
     pinned = _gap_peer("near", version=2, pinned=1, seq=11)
     last = _gap_peer("near", version=3, memory_id=pinned["memory_id"], pinned=last_pinned, seq=12)
     helped = _gap_publication(
-        monkeypatch, [pinned, last], {copy}, lands_on_help=None, copies=frozenset({copy})
+        monkeypatch,
+        [pinned, last],
+        {copy},
+        lands_on_help=None,
+        owes={copy: pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW},
+    )
+    reads = _staging(monkeypatch, {})
+    asked = _clickhouse_reads(monkeypatch, [1.0, 0.0])
+
+    out = await _absorb_gap(time.monotonic() + 0.5)
+    assert out is not None
+    assert [r["memory_key"] for r in out[1]] == ["near"]
+    assert reads == [[("near", 3)]]
+    assert helped == [] and asked == [["near"]]
+
+
+async def test_a_published_key_is_measured_at_once_past_an_owed_retirement_of_older_vectors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 'high' relabel owes the retirement of the vectors below its version, which
+    tombstones only those: a later revision's published document keeps its vectors either
+    way, so the key is read from ClickHouse at once, with no help pass, while the retirement
+    is owed."""
+    high = _gap_peer("near", version=2, sensitivity="high", seq=11)
+    value = _gap_peer("near", version=3, memory_id=high["memory_id"], seq=12)
+    helped = _gap_publication(
+        monkeypatch, [high, value], {11}, lands_on_help=None, owes={11: pg_memory.OLD_VECTORS}
     )
     reads = _staging(monkeypatch, {})
     asked = _clickhouse_reads(monkeypatch, [1.0, 0.0])

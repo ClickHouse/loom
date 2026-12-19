@@ -298,19 +298,19 @@ async def _measure(
 
     A key whose document is still staged (`loom.memory_vector_stage`, written by its commit
     and deleted once ClickHouse holds the document) is measured on the stage, with no wait.
-    For the other keys the write waits until ClickHouse holds what their gap revisions change
-    in its search documents (`pg_memory.DOCUMENT`: a new document, or the retirement of the
-    vectors below one that has none), then reads ClickHouse's copy. A key published since
-    owes none of it, so it is read at once; a copy's memory row is not waited for, and
-    neither are other keys' revisions. ProjectionBehindError when the write's admission
-    `deadline` passes first."""
+    For the other keys the write waits until ClickHouse holds every search document their
+    gap revisions owe, then reads ClickHouse's copy: a key published since owes none and is
+    read at once. Nothing else is waited for: not a copy's memory row, not a retirement of
+    older vectors (it tombstones only the versions below its own), not other keys'
+    revisions. ProjectionBehindError when the write's admission `deadline` passes first."""
     from server.embedding import get_embedder
 
     model = get_embedder().model_name
     newest = _newest_by_key(gap)
     keys = list(dict.fromkeys(key_in_namespace(r) for r in rows))
-    # A delete, a 'high' or a redacted revision serves no document: its key waits for
-    # publication and is read from ClickHouse.
+    # A delete, a 'high' or a redacted revision serves no document, so its key is not looked
+    # up on the stage: it is read from ClickHouse once its other gap revisions' documents
+    # are there, and its answer cannot make the row a peer.
     served = [
         k for k in keys if newest[k].get("tombstoned_at") is None and pg_memory.embedded(newest[k])
     ]
@@ -320,7 +320,7 @@ async def _measure(
     if unstaged:
         seqs = [int(g["seq"]) for g in gap if key_in_namespace(g) in unstaged]
         await wait_searchable(
-            org, namespace, through, owed=pg_memory.DOCUMENT, seqs=seqs, deadline=deadline
+            org, namespace, through, owed=pg_memory.SEARCH_DOC, seqs=seqs, deadline=deadline
         )
         vectors.update(await embeddings.live_vectors(org, namespace, list(unstaged), model=model))
     return [vectors.get(key_in_namespace(r)) for r in rows]
