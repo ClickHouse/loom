@@ -47,6 +47,7 @@ FILLER = {
 INTERNAL = {
     r"(?<![\w.])/(home|Users)/[\w.-]+|(?<![\w.])/root/": "a home directory path",
     # Two package managers' install prefixes are public: a text about a user's `PATH` names them.
+    # So any path under either prefix passes.
     r"(?<![\w.])/opt/(?!(?:homebrew|local)(?![\w-]|\.\w))[\w.-]+": "a host path",
     r"\b(10\.\d+|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+\b": "a private IP address",
     r"\b[\w.-]+\.(internal|corp|lan)\b": "an internal host name",
