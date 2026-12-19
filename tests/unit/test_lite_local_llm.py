@@ -586,6 +586,30 @@ def test_a_settings_file_lite_does_not_own_is_never_written(
     assert "--local-llm" not in out and lite.SETTINGS_FILE + " chooses" not in out
 
 
+def test_the_variable_stops_a_start_whose_named_settings_file_chooses_no_llm(
+    monkeypatch: pytest.MonkeyPatch,
+    data: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With no LLM chosen the variable asks for a write Lite cannot make: the file
+    LOOM_ENV_FILE names is not the directory's, so the start stops and prints the lines."""
+    other = tmp_path / "other.env"
+    other.write_text("# no LLM chosen here\n")
+    env = {"LOOM_ENV_FILE": str(other), "LOOM_LOCAL_MODELS": "ollama"}
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env)
+    assert (started, code) == ([], 2)
+    err = capsys.readouterr().err
+    assert (
+        f"✗ LOOM_ENV_FILE names {other}, and Lite writes the local-LLM preset only into "
+        f"{data / lite.SETTINGS_FILE}: unset LOOM_ENV_FILE, or set these lines in the file "
+        "it names:\n"
+    ) in err
+    assert f"  LOOM_LLM_MODEL={MODEL}" in err
+    assert other.read_text() == "# no LLM chosen here\n"
+    assert not (data / lite.SETTINGS_FILE).exists()
+
+
 def test_a_lite_holding_the_directory_gets_the_preset_and_a_restart_note(
     monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
