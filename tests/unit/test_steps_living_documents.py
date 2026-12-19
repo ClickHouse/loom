@@ -421,7 +421,8 @@ async def test_the_documents_naming_the_user_are_read_once_each_under_the_filter
             version("team", "kb://a.md", 1, published_by="human:user:ana@example.com"),
             version("docs", "kb://erased.md", 1, protected_by="<erased>"),
             version("docs", "kb://bo.md", 1, protected_by="human:bo@example.com"),
-            version("docs", "kb://a.md", 1, org="other", protected_by=ana),
+            # An address `acme` has no document at: a read across orgs would list it.
+            version("docs", "kb://elsewhere.md", 1, org="other", protected_by=ana),
         ],
         [
             version("docs", "kb://a.md", 2, protected_by=ana, published_by=ana),
