@@ -1,14 +1,17 @@
 """The one client builder for another ClickHouse sends `readonly = 2` by default and none
-when asked, and fixes no transport setting on the client."""
+when asked, and fixes no transport setting on the client; a failure against such a
+ClickHouse is read from the driver's exception type and code, never its text."""
 
 from __future__ import annotations
 
 from typing import Any
 
+import aiohttp
 import clickhouse_connect
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
-from server.core.remote_ch import connect
+from server.core.remote_ch import connect, failure
 
 
 @pytest.fixture
@@ -49,3 +52,26 @@ async def test_readonly_none_sends_none(built: list[dict[str, Any]]) -> None:
     await _connect(readonly=None)
     assert built[0]["settings"] == {}
     assert "transport_settings" not in built[0]
+
+
+def _transport_error(cause: BaseException) -> OperationalError:
+    e = OperationalError("Network Error: reader@203.0.113.10")
+    e.__cause__ = cause
+    return e
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        (TimeoutError(), "unreachable"),
+        (DatabaseError("Code: 516. reader: bad password", code=516), "auth"),
+        (DatabaseError("Code: 192. unknown user reader", code=192), "auth"),
+        (_transport_error(aiohttp.ClientConnectionError("refused")), "unreachable"),
+        (_transport_error(TimeoutError()), "unreachable"),
+        (OperationalError("HTTP driver received HTTP status 502"), None),
+        (DatabaseError("Code: 60. unknown table", code=60), None),
+        (RuntimeError("reader:s3cret@203.0.113.10"), None),
+    ],
+)
+def test_a_failure_is_read_from_its_type_and_code(error: BaseException, kind: str | None) -> None:
+    assert failure(error) == kind

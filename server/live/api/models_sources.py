@@ -7,7 +7,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 from server.core.input_bounds import ClosedModel
 from server.live.domain.model import (
@@ -15,17 +15,33 @@ from server.live.domain.model import (
     NAME_PATTERN,
     OBJECT_PATTERN,
     VALUE_COLUMN_PATTERN,
+    CheckState,
+    CredentialMode,
 )
 from server.operations.base import CREDENTIAL
 from server.operations.read_projection import ProjectedRow
+from server.settings.catalog import ascii_host
 
 # A name another part of the live plane keeps for itself.
 RESERVED_NAMES: Final = frozenset({"composite"})
 # not a setting: the stored lists and the checks that read them are sized for it
 OBJECTS_MAX: Final = 256
 
+
+def _spelled_host(host: str) -> str:
+    """`host` as `ascii_host` spells it, the form `live_private_hosts` lists: a change of
+    case or a trailing dot is no other target."""
+    try:
+        spelled = ascii_host(host)
+    except ValueError:  # IDNA cannot encode it
+        spelled = ""
+    if not spelled:
+        raise ValueError(f"{host[:64]!r} is not a host name or IP literal")
+    return spelled
+
+
 _Object = Annotated[str, Field(pattern=OBJECT_PATTERN)]
-_Host = Annotated[str, Field(min_length=1, max_length=253)]
+_Host = Annotated[str, Field(min_length=1, max_length=253), AfterValidator(_spelled_host)]
 
 
 class LiveLimits(ClosedModel):
@@ -71,7 +87,7 @@ class LiveSourceAddInput(BaseModel):
     namespace: str
     name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
     engine: Literal["clickhouse"] = Field(default="clickhouse", description="The database engine.")
-    credential_mode: Literal["service", "connected", "obo", "none"] = Field(
+    credential_mode: CredentialMode = Field(
         default="service", description="Whose credential the source reads with; default service."
     )
     host: _Host | None = Field(default=None, description="The database's host name or IP literal.")
@@ -193,7 +209,7 @@ class LiveSourceRow(ProjectedRow):
     credential_mode: str
     # Raised by every re-add and rotate.
     generation: int
-    check_state: Literal["pending", "ready", "refused"]
+    check_state: CheckState
     checked_at: datetime | None = None
     # When every check last passed; null when none has.
     check_ok_at: datetime | None = None

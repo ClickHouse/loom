@@ -14,7 +14,9 @@ The host must resolve to public addresses. A host on a private network (RFC 1918
 local addresses) or on loopback is accepted only when the operator lists it in
 `LOOM_LIVE_PRIVATE_HOSTS`, a comma-separated list of host names or IP literals read at
 startup. No host is ever reached on a link-local, multicast or instance-metadata address,
-listed or not.
+listed or not. Loom stores each host lower-case, without a trailing dot and a Unicode name
+in its IDNA form, as it reads the list, so `DB.example.com.` matches a listed
+`db.example.com` and names the same target.
 
 Under `outbound_hosts_mode` `enforce`, list the host in `outbound_hosts_allowlist` first
 ([outbound hosts](../architecture/security.md#outbound-hosts)).

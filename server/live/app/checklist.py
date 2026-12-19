@@ -11,16 +11,16 @@ login and the address.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
 from dataclasses import dataclass
 from typing import Any
 
-import aiohttp
-from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
+from clickhouse_connect.driver.exceptions import DatabaseError
 
+from server.core import remote_ch
 from server.core.errors import ValidationError
-from server.core.schema.preflight import AUTH_FAILED
 from server.live.app import registrations
 from server.live.domain import checks
 from server.live.domain.checks import CheckResult
@@ -84,29 +84,24 @@ def candidate_of(row: SourceRow) -> Candidate:
     )
 
 
-def _login_refusal(e: DatabaseError | TimeoutError) -> str:
-    if isinstance(e, TimeoutError):
-        return checks.LOGIN_UNREACHABLE
-    if e.code in AUTH_FAILED:
-        return checks.LOGIN_REFUSED
-    # The driver raises OperationalError from its transport's error for an address with no
-    # route, a refused or dropped connection, a failed TLS handshake and a timeout.
-    if isinstance(e, OperationalError) and isinstance(
-        e.__cause__, aiohttp.ClientConnectionError | TimeoutError
-    ):
-        return checks.LOGIN_UNREACHABLE
+def _login_refusal(e: BaseException) -> str:
+    match remote_ch.failure(e):
+        case "auth":
+            return checks.LOGIN_REFUSED
+        case "unreachable":
+            return checks.LOGIN_UNREACHABLE
     return checks.LOGIN_FAILED
 
 
 async def run_connect_checks(c: Candidate, password: str) -> tuple[list[CheckResult], str, str]:
     """Items 1 to 3: (results, the server's version, the address the login reached),
-    stopping at the first failure."""
-    addresses: list[str] = []
-    for host in (c.host, *c.replica_hosts):
-        refusal, address = await registrations.vet(c.org, host)
-        if refusal:
-            return [checks.result("host", False, detail=refusal)], "", ""
-        addresses.append(address)
+    stopping at the first failure. The hosts are vetted at once, so a slow resolver costs
+    the slowest lookup, and the first refusal in host order fails item 1."""
+    hosts = (c.host, *c.replica_hosts)
+    vetted = await asyncio.gather(*(registrations.vet(c.org, h) for h in hosts))
+    if refusal := next((r for r, _ in vetted if r), ""):
+        return [checks.result("host", False, detail=refusal)], "", ""
+    addresses = [address for _, address in vetted]
     results = [checks.result("host", True)]
     if not (c.secure or all(ipaddress.ip_address(a).is_loopback for a in addresses)):
         return [*results, checks.result("tls", False)], "", ""

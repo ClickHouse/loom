@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Final
 
-from server.core.ch import decision_reads, decision_settings, sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version as _next_version
 from server.live.domain.model import SourceRow
@@ -64,11 +64,10 @@ async def head(
     org: str, namespace: str, name: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
     """The registration's newest row, a removed one included; None when none was written."""
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_SELECT} FROM {TABLE} FINAL WHERE {_KEY} LIMIT 1",
             params={"org": org, "ns": namespace, "name": name},
-            settings=decision_settings(),
         )
     return rows[0] if rows else None
 

@@ -468,6 +468,46 @@ async def test_readd_without_credential_same_target_bumps_generation(store: Stor
     assert new["source_id"] == "src-1"
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("host", "db2.example.com"),
+        ("port", 9440),
+        ("secure", False),
+        ("login", "other"),
+        ("replica_hosts", ["db2.example.com"]),
+    ],
+)
+async def test_readd_without_credential_to_other_target_refused(
+    store: Store, field: str, value: Any
+) -> None:
+    store.seed()
+    e = await _refusal(handlers.handle_add(_add(**{field: value})))
+    assert isinstance(e, ValidationError) and e.status_code == 422
+    assert e.message == (
+        "send the credential again to change where or as whom this source connects"
+    )
+    assert e.extra["reason"] == handlers.CREDENTIAL_REQUIRED
+    assert store.connects == [] and store.vetted == [] and len(store.rows) == 1
+
+
+async def test_hosts_are_stored_as_a_host_list_spells_them(store: Store) -> None:
+    await handlers.handle_add(
+        _first(host="DB.Example.com.", replica_hosts=["Replica.EXAMPLE.com."])
+    )
+    row = store.rows[-1]
+    assert (row["host"], row["replica_hosts"]) == ("db.example.com", ["replica.example.com"])
+    assert store.vetted == [("acme", "db.example.com"), ("acme", "replica.example.com")]
+    # A change of case or a trailing dot names the same target: no credential is needed.
+    await handlers.handle_add(_add(host="DB.EXAMPLE.COM."))
+    assert (store.rows[-1]["host"], store.rows[-1]["generation"]) == ("db.example.com", 1)
+    for host in ("\u2603.example.com", " "):
+        with pytest.raises(pydantic.ValidationError, match="is not a host name"):
+            _first(host=host)
+        with pytest.raises(pydantic.ValidationError, match="is not a host name"):
+            _first(replica_hosts=[host])
+
+
 async def test_readd_raced_by_change_refused(store: Store) -> None:
     store.seed()
     for fields in ({}, {"credential": "s3cret"}):
@@ -528,14 +568,23 @@ async def test_readd_keeps_unsent_fields(store: Store, monkeypatch: pytest.Monke
 
 
 async def test_mode_follows_options(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A fake engine whose mode follows an option: cluster reads read as the service.
     monkeypatch.setitem(
         engines.ENGINES,
         "clickhouse",
-        _adapter(modes=frozenset({"none"}), mode_of=lambda i: "none", needs_secret=lambda c: False),
+        _adapter(
+            modes=frozenset({"none", "service"}),
+            mode_of=lambda i: "service" if i.cluster_reads else "none",
+            needs_secret=lambda c: False,
+        ),
     )
     await handlers.handle_add(_first(credential=None))
     assert store.rows[-1]["credential_mode"] == "none"
     assert store.rows[-1]["credential_enc"] == ""
+    # A re-add that changes the option and leaves the mode out stores the derived mode,
+    # though the head's mode is merged in.
+    await handlers.handle_add(_add(cluster_reads=True))
+    assert store.rows[-1]["credential_mode"] == "service"
     connects = len(store.connects)
     e = await _refusal(handlers.handle_add(_first(name="other", credential_mode="service")))
     assert "does not match" in e.message and len(store.connects) == connects
@@ -910,6 +959,27 @@ async def test_registration_hosts_vet_through_one_function(store: Store) -> None
     ]
     assert callers == ["server/live/app/registrations.py"]
     assert (ROOT / "server/live/app/registrations.py").read_text().count("vet_host(") == 1
+
+
+async def test_hosts_are_vetted_at_once(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    hosts = ["db.example.com", "db2.example.com", "db3.example.com"]
+    started: list[str] = []
+    every = asyncio.Event()
+
+    async def vet(org: str, host: str) -> tuple[str, str]:
+        # Each lookup waits for every other to start: one at a time, the first never ends.
+        started.append(host)
+        if len(started) == len(hosts):
+            every.set()
+        await asyncio.wait_for(every.wait(), 1)
+        return ("" if host == hosts[0] else f"{host} is refused"), PUBLIC
+
+    monkeypatch.setattr(registrations, "vet", vet)
+    e = await _refusal(handlers.handle_add(_first(replica_hosts=hosts[1:])))
+    assert started == hosts
+    # The first refusal in host order fails item 1.
+    assert e.message == "The host is refused: db2.example.com is refused."
+    assert store.connects == [] and store.rows == []
 
 
 async def test_add_and_rotate_checklist_bounded(

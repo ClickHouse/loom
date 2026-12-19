@@ -220,7 +220,10 @@ The broker adds no table: its rows are audit rows of new event types, which a bu
 before it never reads. The registration tables are written only once every live replica
 runs their migration (`registrations.require_fleet`), so a build before them, whose
 namespace erasure does not know them, never meets a row; `live.source.list` serves before
-that, reading an empty table. The `knowledge_live_search_*` limits lost their old upper bounds;
-raise one past an old bound only after every replica runs this build, since an older
-replica refuses the value. A `search.query` request's `live_deadline_ms` is named in
-`ignored_args` by a build that does not know it ([rolling upgrades](rolling-upgrades.md)).
+that, reading an empty table. After a rollback, a namespace erasure the earlier build runs
+leaves the namespace's registrations: request it again once this build serves alone
+([rolling upgrades](rolling-upgrades.md#the-rules)). The `knowledge_live_search_*` limits
+lost their old upper bounds; raise one past an old bound only after every replica runs
+this build, since an older replica refuses the value. A `search.query` request's
+`live_deadline_ms` is named in `ignored_args` by a build that does not know it
+([rolling upgrades](rolling-upgrades.md)).

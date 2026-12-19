@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from server.core.hosts import vet_host
+from server.live.api.models_sources import LiveSourceAddInput
 from server.live.app import registrations
 from server.settings import settings
 from tests.unit._hosts import resolves
@@ -68,6 +69,17 @@ async def test_registrations_vet_lists_only_the_hosts_the_operator_named(
     assert await registrations.vet("acme", "db.example.com") == ("", "10.0.0.5")
     refusal, _ = await registrations.vet("acme", "other.example.com")
     assert "private or local address" in refusal and "10.0.0.5" not in refusal
+
+
+async def test_an_added_host_is_vetted_as_the_list_spells_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolves(monkeypatch, lambda host: ["10.0.0.5"])
+    monkeypatch.setattr(settings, "live_private_hosts", "db.example.com")
+    for sent in ("DB.Example.com", "db.example.com."):
+        host = LiveSourceAddInput(org="acme", namespace="team", name="events", host=sent).host
+        assert host == "db.example.com"
+        assert await registrations.vet("acme", host) == ("", "10.0.0.5")
 
 
 def test_the_private_host_list_is_validated() -> None:

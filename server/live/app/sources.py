@@ -19,6 +19,7 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Set as AbstractSet
 from dataclasses import asdict, replace
 from typing import Any, Final
 
@@ -59,25 +60,8 @@ log = logging.getLogger(__name__)
 CHECKLIST_S: Final = 40.0
 # The `reason` of every add refusal that asks for the credential.
 CREDENTIAL_REQUIRED: Final = "credential_required"
-# not a setting: how long a one-off `loom secrets reseal` waits out a registration write
-_RESEAL_WAIT_S: Final = 5.0
-
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
 _CHANGED = "the source changed while it was checked; nothing was stored; send it again"
-# The row fields only a namespace admin is shown.
-_ADMIN_ONLY = (
-    "checks",
-    "host",
-    "login",
-    "port",
-    "secure",
-    "database",
-    "replica_hosts",
-    "limits",
-    "attested_objects",
-    "value_columns",
-    "required_filters",
-)
 
 
 def audit_subject(input: Any, response: Any) -> dict[str, Any]:
@@ -211,14 +195,13 @@ def _checked_fields(
 
 
 def _merged(
-    input: LiveSourceAddInput, old: SourceRow | None, a: EngineAdapter
+    input: LiveSourceAddInput, sent: AbstractSet[str], old: SourceRow | None, a: EngineAdapter
 ) -> LiveSourceAddInput:
     """The add a re-add asks for: the fields it sent over the head's stored ones, then the
     engine's default for a field still unset."""
-    sent = input.model_fields_set - {"engine"}
     merged = {
         **(input_of(old, a) if old is not None else {}),
-        **input.model_dump(include=sent),
+        **input.model_dump(include=set(sent) - {"engine"}),
         "org": input.org,
         "namespace": input.namespace,
         "name": input.name,
@@ -227,13 +210,15 @@ def _merged(
     return LiveSourceAddInput.model_validate(merged)
 
 
-def _candidate(input: LiveSourceAddInput, a: EngineAdapter, engine: str) -> Candidate:
+def _candidate(
+    input: LiveSourceAddInput, a: EngineAdapter, engine: str, *, sent: AbstractSet[str]
+) -> Candidate:
     """The candidate a merged add would store, refused before any connection when the
-    engine does not take it."""
+    engine does not take it. `sent`: the fields the caller wrote, before the merge."""
     mode: str = input.credential_mode
     if a.mode_of is not None:
         mode = a.mode_of(input)
-        if "credential_mode" in input.model_fields_set and input.credential_mode != mode:
+        if "credential_mode" in sent and input.credential_mode != mode:
             raise ValidationError(
                 f"credential_mode {input.credential_mode} does not match this {engine} "
                 "source's options; leave it out"
@@ -359,14 +344,15 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
     # the head again and refuses when it moved.
     old = await registrations.row(org, ns, name, fresh=True)
     live = old if old is not None and not old.deleted else None
-    if live is not None and "engine" in input.model_fields_set and input.engine != live.engine:
+    sent = input.model_fields_set  # what the caller wrote: the merge fills in the rest
+    if live is not None and "engine" in sent and input.engine != live.engine:
         raise ValidationError(_OTHER_ENGINE)
     engine = live.engine if live is not None else input.engine
     a = _adapter(engine)
-    if refused := sorted(a.refused & input.model_fields_set):
+    if refused := sorted(a.refused & sent):
         raise ValidationError(f"`{refused[0]}` is not an option of a {engine} source")
-    merged = _merged(input, live, a)
-    candidate = _candidate(merged, a, engine)
+    merged = _merged(input, sent, live, a)
+    candidate = _candidate(merged, a, engine, sent=sent)
     needed = a.needs_secret(candidate)
     secret = _secret(merged, candidate, live, needed)
     results, version, objects_json = await _checked(a, candidate, secret)
@@ -406,7 +392,7 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         )
         row["version"] = await sources.next_version(org, ns, name)
         await registrations.write(org, ns, started, source=row)
-    log.info("live source %s/%s %s: %s", ns, name, "add", row["check_state"])
+    log.info("live source %s/%s add: %s", ns, name, row["check_state"])
     return view(SourceRow.of(row), admin=True)
 
 
@@ -438,7 +424,7 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
             pending_spec=(head.pending_spec or head.active_spec) if moved else head.pending_spec,
             **_checked_fields(results, candidate.login, version, spec_ready=bool(head.active_spec)),
         )
-    log.info("live source %s/%s %s: %s", ns, name, "rotate", row["check_state"])
+    log.info("live source %s/%s rotate: %s", ns, name, row["check_state"])
     return view(SourceRow.of(row), admin=True)
 
 
@@ -493,9 +479,7 @@ async def handle_remove(input: LiveSourceRemoveInput) -> LiveSourceRemoveOutput:
             await registrations.write_next(
                 head, started, deleted=1, credential_enc="", check_state="refused"
             )
-    log.info(
-        "live source %s/%s %s: %s", ns, name, "remove", "applied" if input.apply else "dry run"
-    )
+    log.info("live source %s/%s remove: %s", ns, name, "applied" if input.apply else "dry run")
     return answer(head, operations)
 
 
@@ -525,7 +509,7 @@ async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
     for seen in await sources.sealed_keys(ch=ch):
         org, namespace, name = seen["org"], seen["namespace"], seen["source_name"]
         started = int(time.time())
-        async with registrations.writing(org, namespace, wait_s=_RESEAL_WAIT_S):
+        async with registrations.writing(org, namespace, wait_s=registrations.WRITE_WAIT_S):
             head = await registrations.row(org, namespace, name, fresh=True)
             if head is None or not head.credential_enc:
                 continue

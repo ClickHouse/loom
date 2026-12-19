@@ -54,8 +54,8 @@ _ROWS: TtlCache[tuple[str, tuple[str, ...]], tuple[SourceRow, ...]] = TtlCache(
 _PINS: TtlCache[tuple[str, int, str], Pinned] = TtlCache(
     _HEAD_TTL_S, name="live.registration_pins", maxsize=10_000
 )
-# A worker write's wait for the namespace's claim, which a write holds only for its head
-# read and its insert.
+# A worker's or `loom secrets reseal`'s write wait for the namespace's claim, which a write
+# holds only for its head read and its insert.
 # not a setting: a protocol bound, alike on every deployment
 WRITE_WAIT_S: Final = 5.0
 # not a setting: a claim outlives a write that holds it by far
@@ -119,7 +119,8 @@ async def limits_for(org: str, namespace: str, name: str) -> Limits:
 
 async def vet(org: str, host: str) -> tuple[str, str]:
     """(refusal, address) of a registration host of `org`, the refusal naming no
-    address."""
+    address. `host` is spelled as `ascii_host` spells it, as the add input stores every
+    host and as `live_private_hosts` lists them."""
     return await vet_host(
         host, private_listed=host in settings.live_private_host_set(), name_address=False
     )
