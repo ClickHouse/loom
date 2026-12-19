@@ -150,6 +150,48 @@ _KEYED = (
     ("session", "session_id", "p_session"),
 )
 
+# User and session labels, with and without white space around them.
+_SENT = {
+    "plain": "ada",
+    "space on both sides": " ada ",
+    "tab after": "ada\t",
+    "space before": " ada",
+    "white space alone": "  ",
+    "empty": "",
+}
+
+
+@pytest.mark.parametrize("label", _SENT.values(), ids=_SENT.keys())
+@pytest.mark.parametrize("exposed", [True, False], ids=["exposed_as", "its own"])
+def test_a_pin_by_user_or_session_is_the_label_an_exposure_row_is_filed_under(exposed, label):
+    """Fails when a breadth leaf keyed by user or session counts the exposure rows under
+    another label than the one the row builder files a read under: the user and the
+    session without the white space around them, `-` when nothing is left. The label
+    comes from the context's `exposed_as`, as the transports' gate builds it, or from the
+    context's own three where none is set. Fails also when a leaf keyed by agent is
+    bound to another agent than the one the row carries."""
+    from server.memory.app import exposure_ledger
+
+    row = exposure_ledger.build_row(
+        operation="memory.search",
+        org="acme",
+        namespace="docs",
+        agent="bot",
+        user_id=label,
+        session_id=label,
+        keys=["k"],
+    )
+    ctx = _ctx(
+        agent="bot",
+        user_id=label,
+        session_id=label,
+        exposed_as=("bot", label or "-", label or "-") if exposed else None,
+    )
+    for key, column, parameter in _KEYED:
+        leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1, key=key)
+        c = rules.compile_breadth(leaf, ctx)
+        assert c is not None and c.params[parameter] == row[column], key
+
 
 def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels_of_the_call():
     """Fails when the marker of a breadth leaf keyed by agent, user or session is pinned
@@ -160,7 +202,9 @@ def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels
     context with no `exposed_as` reads the marked calls under more than its own label, or
     when a leaf keyed by actor reads them by another pin than the token's subject. Fails
     also when either read of a leaf that names an operation lacks the org pin, the
-    namespace pin or the operation filter."""
+    namespace pin or the operation filter, or when a leaf keyed by user or session reads
+    the marked calls of a label with white space around it under another pair than the
+    label without it and the label as sent."""
     exposed, filed = ("*", "u-read", "s-read"), ("-", "u1", "s1")
     own = dict(zip(("agent", "user_id", "session_id"), filed, strict=True))
     scope = (
@@ -198,6 +242,16 @@ def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels
         assert c is not None and (c.params[parameter], c.params["p_recorded"]) == (
             "-",
             ["", "-"],
+        ), key
+        # White space around a label: an exposure row carries the user and the session
+        # without it and the agent as sent, and the ledger row carries each as sent.
+        sent = " ada "
+        padded = _ctx(agent=sent, user_id=sent, session_id=sent, exposed_as=(sent, sent, sent))
+        c = rules.compile_breadth(leaf, padded)
+        counted = sent if key == "agent" else "ada"
+        assert c is not None and (c.params[parameter], c.params["p_recorded"]) == (
+            counted,
+            sorted({counted, sent}),
         ), key
     by_actor = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1)
     c = rules.compile_breadth(by_actor, _ctx(**own, exposed_as=exposed))

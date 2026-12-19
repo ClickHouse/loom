@@ -8744,8 +8744,11 @@ in ClickHouse as before.
      handler under the label its ledger row is filed under alone; where the two are
      equal the leaf reads one label. An enforcing rule then refuses the call, a read
      included, with 403 `POLICY_FORBIDDEN` and the reason
-     `protected history unavailable`, and a shadow rule records the reason. A call is
-     judged by the build of the replica it reaches, so this holds for every call once
+     `protected history unavailable`, and a shadow rule records the reason. For a leaf
+     keyed by user or session the label the exposure rows carry is the one without the
+     white space around it, `-` when nothing is left: N counts the exposure rows under
+     it, for a call judged in its handler too, and N-1 under the label as sent. A call
+     is judged by the build of the replica it reaches, so this holds for every call once
      every replica runs N, and while two builds serve one call can be refused by one
      replica and served by another. A `lead` answer of `code.symbol` and `code.grep` is
      judged by the build its call reaches too: on N under the agent, user and session
