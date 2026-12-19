@@ -823,15 +823,15 @@ add or upsert, a bulk add, a source sync or a worker's put, an ingest job and a 
   answers a re-send, a new revision, an edit and a re-chunk: the read is a prefix of the
   sort key. Then the whole namespace, only for at most 16 inputs still missing (a text
   moved to another address), because past a few digests the bloom filter on
-  `embed_input_sha256` skips few granules. A batch of new documents with more inputs
-  than that sends no lookup at all.
+  `embed_input_sha256` skips few granules. Outside a mirror, a batch of new documents
+  with more inputs than that sends no lookup at all.
 - **Copies in a mirror.** A mirror keeps one copy of a file per mirrored source that
   reaches it, at `<address>#<source id>`. A write there also reads, in the same
   statement, the copies the namespace's other active mirrored sources keep of the files
   it writes, whatever the number of inputs missing, so a source's first copy of a file
   reuses the vectors another source's copy already stored. The copies sort beside the
   write's own address and are listed exactly, as external data, so the read costs the
-  granules of that one range. The sources are read where the storage authority keeps
+  granules of each item's range. The sources are read where the storage authority keeps
   the registry, on every write, with no cache. Nothing is read in another mirror,
   namespace or org. A copy still embeds what the other copies do not hold: a window
   whose title, description or breadcrumb differs between sources, and a file two

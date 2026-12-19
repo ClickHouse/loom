@@ -942,7 +942,8 @@ async def prepare_text(
             uploader=stamp["user_id"],  # the writer's, even when the document keeps its author
         )
     # Only a live document's address holds chunks to reuse; a new one would cost a read.
-    # In a mirror, the other sources' copies of the item are read, live or not.
+    # In a mirror, the other sources' copies of the item are read whether or not this
+    # address holds a live document.
     text = await _embedded(
         embedder,
         chunks,

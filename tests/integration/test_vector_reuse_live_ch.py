@@ -843,12 +843,19 @@ async def test_mirror_copy_rows_read(
 
 
 async def test_vectors_stay_in_their_namespace(
-    ch: Any, embedder: TokenEmbedder, reuse: _Outcomes
+    ch: Any,
+    ch_client: Any,
+    embedder: TokenEmbedder,
+    reuse: _Outcomes,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a copy reuses a vector across a namespace, a mirror or an org: the same
-    item, titled and described alike, written in a namespace that is no mirror, in another
-    namespace's mirror and in another org of the same names embeds every window; and when
-    a mirror's registry read names another namespace's or org's sources."""
+    """Fails when a by-address read takes a vector from another namespace, mirror or org.
+    The same item, titled and described alike, is written where the read lists the first
+    source's copy URI, whose vectors only the first mirror holds: in a namespace that is
+    no mirror, over its own document at that URI, and in another namespace's mirror and
+    another org of the same names, whose registry is made to name the first source too.
+    Each embeds every window after one by-address statement. Fails as well when a
+    mirror's registry read names another namespace's or org's sources."""
     from server.knowledge.app import vector_reuse
     from server.knowledge.domain.sources import mirror_uri
 
@@ -856,27 +863,37 @@ async def test_vectors_stay_in_their_namespace(
     mirror = await _mirror(org, NS)
     first = await _registered(org, NS, mirror, "drive-a")
     await _write_copy(first, ADDRESS, _item())
+    held = mirror_uri(ADDRESS, first.source_id)
 
-    # A namespace that is no mirror, at the first copy's own address.
+    def listed_and_missed(tag: str, path: str) -> None:
+        assert reuse.added == {(path, "miss"): ITEM_WINDOWS}, tag
+        assert [(listed, code) for listed, _, code in _lookups(ch_client, tag)] == [(True, 0)]
+
+    # A namespace that is no mirror: its live document at `held` is another item.
+    plain = "handbook-b"
+    await _upsert(org, plain, [(held, _item(9))], title=TITLE, description=DESCRIPTION)
     await _another_replica(ch, embedder, reuse)
-    plain = [(mirror_uri(ADDRESS, first.source_id), _item())]
-    await _upsert(org, "handbook-b", plain, title=TITLE, description=DESCRIPTION)
-    assert reuse.added == {("upsert", "miss"): ITEM_WINDOWS}
+    with _tagged(f"reuse-apart-plain-{org}") as tag:
+        await _upsert(org, plain, [(held, _item())], title=TITLE, description=DESCRIPTION)
+    listed_and_missed(tag, "upsert")
 
-    # Another namespace's mirror.
+    # Another namespace's mirror, and another org with the same namespace and mirror names.
     other = await _mirror(org, "handbook-c")
     apart = await _registered(org, "handbook-c", other, "drive-c")
-    await _another_replica(ch, embedder, reuse)
-    await _write_copy(apart, ADDRESS, _item())
-    assert reuse.added == {("sync", "miss"): ITEM_WINDOWS}
-    assert await vector_reuse._registrations(org, other) == [apart.source_id]
-
-    # Another org with the same namespace and mirror names.
     elsewhere = unique_org("vector-reuse-apart")
     await _mirror(elsewhere, NS, mirror)
     stranger = await _registered(elsewhere, NS, mirror, "drive-a")
-    await _another_replica(ch, embedder, reuse)
-    await _write_copy(stranger, ADDRESS, _item())
-    assert reuse.added == {("sync", "miss"): ITEM_WINDOWS}
-    assert await vector_reuse._registrations(elsewhere, mirror) == [stranger.source_id]
-    assert await vector_reuse._registrations(org, mirror) == [first.source_id]
+    registrations = vector_reuse._registrations
+
+    async def and_first(*scope: str) -> list[str]:
+        return [first.source_id, *await registrations(*scope)]
+
+    monkeypatch.setattr(vector_reuse, "_registrations", and_first)
+    for src, where in ((apart, "mirror"), (stranger, "org")):
+        await _another_replica(ch, embedder, reuse)
+        with _tagged(f"reuse-apart-{where}-{org}") as tag:
+            await _write_copy(src, ADDRESS, _item())
+        listed_and_missed(tag, "sync")
+    assert await registrations(org, other) == [apart.source_id]
+    assert await registrations(elsewhere, mirror) == [stranger.source_id]
+    assert await registrations(org, mirror) == [first.source_id]
