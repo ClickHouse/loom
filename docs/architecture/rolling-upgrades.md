@@ -11288,13 +11288,17 @@ in ClickHouse as before.
      digest holds `exclude_tags` only when the request sets it, so N-1 refuses with
      `CURSOR_FILTERS_CHANGED` the cursor N issued under the field and N refuses N-1's for
      the same request, while a request without it pages across both. N drops a blank tag
-     from `tags` and `exclude_tags` where it reads a `knowledge.search` or `search.query`
-     request. So `knowledge.search` with `tags: [""]` answers no document on N-1, which
-     filters by the blank tag, and answers unfiltered on N; N-1 refuses it beside
-     `live_sources` and records no gap for it, and a cursor one build issued for it the
-     other refuses. A `search.query` with `tags: [""]` asks no live source and records
-     no gap on N-1, and on N runs as without tags. After a rollback N-1 ignores the
-     fields again. `tests/unit/test_loom_search_tag_filters.py`,
+     from `tags` and `exclude_tags` where it reads a `memory.search`,
+     `memory.search_trace`, `knowledge.search` or `search.query` request. So
+     `knowledge.search` with `tags: [""]` answers no document on N-1, which filters by the
+     blank tag, and answers unfiltered on N; N-1 refuses it beside `live_sources` and
+     records no gap for it, and a cursor one build issued for it the other refuses. A
+     `memory.search` with `tags: [""]` runs its hard filter without the blank tag on both
+     builds, but on N-1 it records no gap, skips the records and term legs, and in the
+     `related` mode admits only rows sharing a named entity; on N it runs as without
+     tags. A `search.query` with `tags: [""]` asks no live source and
+     records no gap on N-1, and on N runs as without tags. After a rollback N-1 ignores
+     the fields again. `tests/unit/test_loom_search_tag_filters.py`,
      `tests/unit/test_knowledge_search_filters.py` and `tests/unit/test_applied_fields.py`
      check N's side; the mixed-version gate does not check this rule.
 

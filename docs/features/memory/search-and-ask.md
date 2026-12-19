@@ -142,8 +142,9 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `short_summaries`                                              | A `kind:summary` row is served by its first 200 characters under `full` too ([kinds](#kinds)). Off by default.                                                     |
 | `render="reader"`                                              | Also return the hits as `memory.ask` reads them (`reader_block`).                                                                                                  |
 
-A hard tag filter (`tags` without `tags_soft`, and `exclude_tags` always) holds on every
-result drawn from memory rows. Facts, the current-state observation and a computed date
+A blank tag in `tags` or `exclude_tags` is dropped where the request is read, so it
+filters nothing and counts as no filter. A hard tag filter (`tags` without `tags_soft`,
+and `exclude_tags` always) holds on every result drawn from memory rows. Facts, the current-state observation and a computed date
 difference come only from the rows it keeps. A chunk of a row's value is tested by its
 key, among the rows the read reaches (its user, session and run bounds): it is served when
 some live row of that key passes the required tags and none carries an excluded tag, so
