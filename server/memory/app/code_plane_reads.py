@@ -358,9 +358,8 @@ async def decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) 
     )
     rows = cast(list[dict[str, Any]], decided)
     read = len(rows)
-    # Under the Postgres authority, a head ClickHouse has not received yet may have become
-    # private, sensitive, undecided, refuted or set aside: the statement's rules again, on
-    # the head.
+    # Under the Postgres authority, current_file_rows merges each head it keeps at the row's
+    # version; the statement's rules run again on the merged row so the two never disagree.
     rows, _gone = await current_file_rows(org, rows)
     by_key: dict[str, list[pr_block_select.KeyRowFacts]] = {}
     for r in rows:

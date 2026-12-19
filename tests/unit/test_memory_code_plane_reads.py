@@ -1332,7 +1332,7 @@ def test_scope_decisions_list_and_count_are_read_apart(monkeypatch: pytest.Monke
     assert _in_scope(limit=6).truncated is False
 
 
-def test_a_head_that_became_private_undecided_or_set_aside_is_left_out(
+def test_a_merged_head_the_statement_would_leave_out_is_not_listed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     keys = [f"decision:{n:016x}" for n in range(1, 5)]
