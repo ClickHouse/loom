@@ -2,11 +2,14 @@
 each model's request shape from its refusals, through the same call as the OpenAI
 client: a refused field is dropped and never sent again, a refused effort settles on
 the lowest one the model lists, and reasoning tokens the model reports become room over
-the caller's cap. No model name decides any of it."""
+the caller's cap. No model name decides any of it. A reply's text is what follows a
+leading `<think>` block, for the client and for a bench judge's verdict alike, and a
+reply cut inside that block is sent once more with room."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 
 import httpx
@@ -15,6 +18,7 @@ import pytest
 from server.llm import openai as oa
 from server.llm import traits
 from server.llm.chat_completions import ChatCompletions
+from server.llm.client import LLMResult
 from server.llm.local import LocalLLMClient
 
 _OK = {
@@ -64,20 +68,33 @@ class _Resp:
 
 
 def _complete(model: str, monkeypatch, responses: list[_Resp], calls: int = 1) -> list[dict]:
+    sent, _results = _complete_results(model, monkeypatch, responses, calls)
+    return sent
+
+
+def _complete_results(
+    model: str, monkeypatch, responses: list, calls: int = 1
+) -> tuple[list[dict], list[LLMResult]]:
+    """The requests `calls` completions sent, and each completion's result. Each request
+    gets the next of `responses`, raised when it is an exception."""
     sent: list[dict] = []
+    results: list[LLMResult] = []
 
     class _Client:
         async def post(self, url, headers=None, json=None, **_kw):
             assert url.endswith("/chat/completions")
             sent.append(dict(json))
-            return responses.pop(0)
+            reply = responses.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
 
     monkeypatch.setattr(oa, "_http_client", lambda: _Client())
     monkeypatch.setattr(oa, "_raise_for_status", lambda r, _label: r.raise_for_status())
     client = LocalLLMClient(model)
     for _ in range(calls):
-        asyncio.run(client.complete("s", "u", max_tokens=100))
-    return sent
+        results.append(asyncio.run(client.complete("s", "u", max_tokens=100)))
+    return sent, results
 
 
 def test_a_model_that_refuses_temperature_learns_it_once(monkeypatch) -> None:
@@ -214,23 +231,524 @@ def test_the_reply_reads_text_usage_and_stop_reason() -> None:
     assert (reply.cached_in, reply.hidden, reply.stop_reason) == (50, 4, "content_filter")
 
 
-def test_the_bench_judge_shapes_its_chat_request_with_this_wire() -> None:
+def _content(text: str, finish: str = "stop", usage: dict | None = None) -> dict:
+    return {
+        "choices": [{"message": {"content": text}, "finish_reason": finish}],
+        "usage": usage or {"prompt_tokens": 1, "completion_tokens": 1},
+    }
+
+
+@pytest.mark.parametrize(
+    ("content", "answer"),
+    [
+        ('<think>plan the facts</think>\n\n{"a": 1}', '{"a": 1}'),
+        ("\n  <think>\n</think>\n\nTitle", "Title"),
+        ("<think>the plan</think>", ""),
+        ("<think>The user wants the facts. First, the", ""),
+    ],
+)
+def test_a_reasoning_block_left_in_the_content_is_not_the_answer(content: str, answer: str) -> None:
+    assert ChatCompletions().reply(_content(content)).text == answer
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"facts": [{"text": "Qwen ends its reasoning with </think>"}]}',
+        '[{"text": "the tag </think> closes a block"}]',
+        "  plain text with no tags",
+        "Strip everything up to </think> and keep the rest.",
+        "- Qwen3 thinking builds end with `</think>`.\n- Loom drops it.",
+        '```json\n{"text": "the reasoning ends at </think>"}\n```',
+        "A thinking build writes:\n<think>\nthe plan\n</think>\nand then its answer.",
+        # The closing tag on a line of its own, quoted in an answer.
+        "The fixture holds the reply Ollama returned:\n</think>\n\n2,3,1",
+        # A thinking-only Qwen3 build: its chat template opens the block in the prompt,
+        # so the reply holds the reasoning with no opening tag (as Ollama returned it).
+        "We are given a query and three passages.\n</think>\n\n2,3,1",
+        # Another tag: the bench reader that asks for a <thinking> block strips it itself.
+        "<thinking>weigh the passages</thinking>\n\n2,3,1",
+    ],
+)
+def test_a_reply_that_does_not_open_with_the_tag_is_kept_whole(content: str) -> None:
+    assert ChatCompletions().reply(_content(content)).text == content
+
+
+def test_a_capped_reply_that_does_not_open_with_the_tag_is_not_starved() -> None:
+    # A thinking-only build cut inside its reasoning: the text is there, so no re-send.
+    reply = ChatCompletions().reply(_content("We are given a query and three", "length"))
+    assert (reply.text, reply.starved) == ("We are given a query and three", False)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "<think>The user wants the facts. First, the",
+        "<think>The user wants the facts.</think>",
+    ],
+    ids=["cut-inside-the-block", "block-closed-with-nothing-after"],
+)
+def test_a_capped_reply_with_only_reasoning_is_sent_once_more_with_room(
+    monkeypatch, content: str
+) -> None:
+    from server.settings import settings
+
+    cut = _Resp(200, _content(content, "length"))
+    sent, results = _complete_results("a-thinking-model", monkeypatch, [cut, _Resp(200, _OK)])
+    assert [r.text for r in results] == ["ok"]
+    # The re-send adds the whole reserve ceiling to the cap.
+    assert [s["max_tokens"] for s in sent] == [
+        100,
+        100 + settings.llm_hidden_reasoning_reserve_max,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("message", "reasoned"),
+    [
+        ({"content": "<think>The user wants the facts. First, the"}, True),
+        ({"content": "\n<think>the plan</think>\n\nTitle"}, True),
+        ({"content": "", "reasoning": "The user wants the facts."}, True),
+        ({"content": "", "reasoning_content": "The user wants the facts."}, True),
+        ({"content": "  \n\n  "}, False),
+        ({"content": "", "reasoning": "  "}, False),
+        ({"content": "We are given a query and three passages.\n</think>\n\n2,3,1"}, False),
+    ],
+    ids=[
+        "cut-inside-the-block",
+        "closed-block",
+        "reasoning-field",
+        "reasoning-content-field",
+        "whitespace",
+        "blank-reasoning-field",
+        "no-opening-tag",
+    ],
+)
+def test_the_reply_says_whether_it_showed_reasoning(message: dict, reasoned: bool) -> None:
+    data = {"choices": [{"message": message, "finish_reason": "length"}]}
+    assert ChatCompletions().reply(data).reasoned is reasoned
+
+
+_NO_COUNT = {"prompt_tokens": 1, "completion_tokens": 100}
+
+
+@pytest.mark.parametrize(
+    ("cut", "room"),
+    [
+        (_content("<think>The user wants the facts. First, the", "length", _NO_COUNT), True),
+        (
+            {
+                "choices": [
+                    {
+                        "message": {"content": "", "reasoning": "The user wants the facts."},
+                        "finish_reason": "length",
+                    }
+                ],
+                "usage": _NO_COUNT,
+            },
+            True,
+        ),
+        (_content("\n\n  \n", "length", _NO_COUNT), False),
+        (None, False),
+    ],
+    ids=["cut-inside-the-block", "cut-in-a-reasoning-field", "cut-in-whitespace", "never-cut"],
+)
+def test_a_model_cut_in_its_reasoning_with_no_count_carries_room_on_its_next_call(
+    monkeypatch, cut: dict | None, room: bool
+) -> None:
+    """A server that leaves reasoning in the content, or returns it in a field of its own,
+    may report no reasoning tokens. A reply cut in that reasoning is taken to have spent the
+    cap it was sent with, so the model's next call goes out with twice that cap (at least
+    twice the starved floor) over its own. A reply cut with no text and no reasoning to
+    show, such as a run of whitespace, is re-sent once but teaches nothing, and a model
+    never cut keeps the bare cap."""
+    from server.settings import settings
+
+    first = [_Resp(200, cut), _Resp(200, _OK)] if cut else [_Resp(200, _OK)]
+    sent, results = _complete_results(
+        "a-thinking-model", monkeypatch, [*first, _Resp(200, _OK)], calls=2
+    )
+    assert [r.text for r in results] == ["ok", "ok"]
+    ceiling = settings.llm_hidden_reasoning_reserve_max
+    if cut and room:
+        assert [s["max_tokens"] for s in sent] == [
+            100,
+            100 + ceiling,
+            100 + 2 * traits.STARVED_FLOOR,
+        ]
+    elif cut:
+        assert [s["max_tokens"] for s in sent] == [100, 100 + ceiling, 100]
+    else:
+        assert [s["max_tokens"] for s in sent] == [100, 100]
+
+
+def test_repeated_cuts_with_no_count_re_send_at_the_callers_cap_plus_the_ceiling(
+    monkeypatch,
+) -> None:
+    """Each cut doubles the reserve the next first send carries, but every re-send asks
+    for the caller's cap plus the ceiling, whatever reserve the cut request carried. Once
+    the first send carries the whole ceiling, a cut is not re-sent: the re-send would
+    repeat it."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "llm_hidden_reasoning_reserve_max", 16384)
+    cut = _content("<think>The user wants the facts. First, the", "length", _NO_COUNT)
+    replies = [_Resp(200, cut), _Resp(200, _OK)] * 4 + [_Resp(200, cut)]
+    sent, results = _complete_results("a-thinking-model", monkeypatch, replies, calls=5)
+    assert [s["max_tokens"] for s in sent] == [
+        100, 16484,
+        100 + 2 * 1024, 16484,
+        100 + 2 * 2148, 16484,
+        100 + 2 * 4396, 16484,
+        16484,
+    ]  # fmt: skip
+    assert [(r.text, r.stop_reason) for r in results] == [("ok", "")] * 4 + [("", "length")]
+
+
+class _Span:
+    """The usage a call records on its generation span."""
+
+    def __init__(self) -> None:
+        self.usage: dict = {}
+
+    def record_usage(self, tokens_in: int, tokens_out: int, **kw) -> None:
+        self.usage = {"tokens_in": tokens_in, "tokens_out": tokens_out, **kw}
+
+    def record_content(self, **_kw) -> None:
+        pass
+
+    def note_attempt(self) -> None:
+        pass
+
+
+def _spanned(monkeypatch) -> _Span:
+    span = _Span()
+
+    @contextlib.contextmanager
+    def generation_span(**_kw):
+        yield span
+
+    monkeypatch.setattr("server.observability.genai.generation_span", generation_span)
+    return span
+
+
+def test_a_re_sent_reply_counts_both_requests(monkeypatch) -> None:
+    from server.observability import cost_accumulator
+
+    span = _spanned(monkeypatch)
+
+    def usage(prompt: int, completion: int, cached: int, reasoning: int) -> dict:
+        return {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "prompt_tokens_details": {"cached_tokens": cached},
+            "completion_tokens_details": {"reasoning_tokens": reasoning},
+        }
+
+    starved = _Resp(200, _content("", "length", usage(40, 100, 30, 100)))
+    answer = _Resp(200, _content("ok", "stop", usage(40, 7, 30, 5)))
+    with cost_accumulator.isolated_op() as acc:
+        sent, (result,) = _complete_results("a-thinking-model", monkeypatch, [starved, answer])
+    assert len(sent) == 2
+    # The answer's text and stop reason, both requests' tokens.
+    assert (result.text, result.stop_reason) == ("ok", "stop")
+    assert (result.tokens_in, result.tokens_out, result.cached_input_tokens) == (80, 107, 60)
+    # One ledger entry per request.
+    assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (2, 80, 107)
+    assert acc.llm_cache_read_tokens == 60
+    assert (span.usage["tokens_in"], span.usage["tokens_out"]) == (80, 107)
+    assert span.usage["cached_input_tokens"] == 60
+
+
+def _usage(prompt: int, completion: int, reasoning: int = 0) -> dict:
+    return {
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "completion_tokens_details": {"reasoning_tokens": reasoning},
+    }
+
+
+@pytest.mark.usefixtures("no_retry_wait")
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ConnectError("connection reset"),
+        httpx.Response(503, request=httpx.Request("POST", "http://localhost/chat/completions")),
+    ],
+    ids=["transport", "status"],
+)
+def test_a_starved_reply_whose_re_send_is_retried_is_still_booked(monkeypatch, failure) -> None:
+    from server.observability import cost_accumulator
+
+    starved = _Resp(200, _content("", "length", _usage(40, 100, 100)))
+    answer = _Resp(200, _content("ok", "stop", _usage(40, 7, 5)))
+    with cost_accumulator.isolated_op() as acc:
+        sent, (result,) = _complete_results(
+            "a-thinking-model", monkeypatch, [starved, failure, answer]
+        )
+    # The retry sends the raised cap again, and its reply is the answer.
+    assert len(sent) == 3 and sent[1]["max_tokens"] == sent[2]["max_tokens"]
+    assert (result.text, result.tokens_in, result.tokens_out) == ("ok", 80, 107)
+    assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (2, 80, 107)
+
+
+def test_a_starved_reply_whose_re_send_is_refused_is_still_booked(monkeypatch) -> None:
+    """The call raises the refusal, and the starved reply it was billed for is one ledger
+    entry and the span's usage and cost."""
+    from server.observability import cost_accumulator
+
+    # A local server a gateway bills, so the call is priced as the model it serves.
+    monkeypatch.setattr("server.llm.local.is_free_local_server", lambda: False)
+    span = _spanned(monkeypatch)
+    starved = _Resp(200, _content("", "length", _usage(40, 100, 100)))
+    refused = _Resp(400, {"error": {"message": "bad request"}})
+    with cost_accumulator.isolated_op() as acc, pytest.raises(httpx.HTTPStatusError):
+        _complete_results("gpt-4o-mini", monkeypatch, [starved, refused])
+    assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (1, 40, 100)
+    assert acc.cost_usd > 0
+    assert (span.usage["tokens_in"], span.usage["tokens_out"]) == (40, 100)
+    assert span.usage["cost_usd"] == pytest.approx(acc.cost_usd)
+
+
+@pytest.mark.usefixtures("no_retry_wait")
+def test_a_starved_reply_whose_re_send_runs_out_of_retries_is_booked_once(monkeypatch) -> None:
+    from server.core.errors import ProviderUnavailableError
+    from server.observability import cost_accumulator
+
+    starved = _Resp(200, _content("", "length", _usage(40, 100, 100)))
+    down = httpx.Response(503, request=httpx.Request("POST", "http://localhost/chat/completions"))
+    replies = [starved, *[down] * 8]
+    with cost_accumulator.isolated_op() as acc, pytest.raises(ProviderUnavailableError):
+        _complete_results("a-thinking-model", monkeypatch, replies)
+    # The re-send was retried, and every retry failed.
+    assert len(replies) < 7
+    assert (acc.llm_calls, acc.llm_input_tokens, acc.llm_output_tokens) == (1, 40, 100)
+
+
+def test_a_re_sent_reply_sets_the_reserve_by_its_own_reasoning(monkeypatch) -> None:
+    starved = _Resp(200, _content("", "length", _usage(40, 100, 100)))
+    answer = _Resp(200, _content("ok", "stop", _usage(40, 3007, 3000)))
+    _complete("a-thinking-model", monkeypatch, [starved, answer])
+    assert traits.traits("a-thinking-model").reserve == 2 * 3000
+
+
+def _achat(
+    model: str, replies: list[httpx.Response], usage: dict[str, int] | None = None
+) -> tuple[str, dict[str, int], list[dict]]:
+    """A bench judge's `achat` against `replies`, one per request: its text, the usage it
+    counted into `usage` and the requests it sent."""
     from bench.judges import achat
 
+    usage = {} if usage is None else usage
     sent: list[dict] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith(("/chat/completions", "/v1/messages"))
         sent.append(json.loads(request.content))
-        assert request.url.path.endswith("/chat/completions")
-        if len(sent) == 1:
-            return httpx.Response(400, json=_unsupported("temperature"))
-        return httpx.Response(200, json=_OK)
+        return replies.pop(0)
 
-    async def run() -> tuple[str, dict[str, int]]:
+    async def run() -> str:
         async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
-            return await achat(client, "gpt-judge", "q", max_tokens=8, api_key="k")
+            return await achat(client, model, "q", max_tokens=8, api_key="k", usage=usage)
 
-    text, usage = asyncio.run(run())
-    assert (text, usage) == ("ok", {"prompt_tokens": 1, "completion_tokens": 1})
+    return asyncio.run(run()), usage, sent
+
+
+def test_a_capped_judge_verdict_that_quotes_the_tag_is_not_starved() -> None:
+    # Cut at the cap inside a value: the text is there, so no re-send.
+    verdict = '{"verdict": "no", "reason": "the answer stops at </think>'
+    text, _usage, sent = _achat(
+        "gpt-judge", [httpx.Response(200, json=_content(verdict, "length"))]
+    )
+    assert text == verdict
+    assert len(sent) == 1
+
+
+def test_a_judge_verdict_cut_inside_its_reasoning_is_sent_once_more_with_room() -> None:
+    from server.settings import settings
+
+    cut = httpx.Response(200, json=_content("<think>weigh the answer against the", "length"))
+    text, _usage, sent = _achat(
+        "a-thinking-judge", [cut, httpx.Response(200, json=_content("yes"))]
+    )
+    assert text == "yes"
+    # The re-send adds the whole reserve ceiling to the cap.
+    assert [s["max_completion_tokens"] for s in sent] == [
+        8,
+        8 + settings.llm_hidden_reasoning_reserve_max,
+    ]
+
+
+_THINKING_STARVED = {
+    "content": [{"type": "thinking", "thinking": "weigh the answer"}],
+    "stop_reason": "max_tokens",
+    "usage": {
+        "input_tokens": 40,
+        "output_tokens": 8,
+        "output_tokens_details": {"thinking_tokens": 8},
+    },
+}
+_THINKING_ANSWER = {
+    "content": [{"type": "thinking", "thinking": "weigh"}, {"type": "text", "text": "yes"}],
+    "stop_reason": "end_turn",
+    "usage": {"input_tokens": 40, "output_tokens": 3},
+}
+
+
+@pytest.mark.parametrize(
+    ("model", "starved", "answer", "cap_field"),
+    [
+        (
+            "a-thinking-judge",
+            _content("", "length", {"prompt_tokens": 40, "completion_tokens": 8}),
+            _content("yes", "stop", {"prompt_tokens": 40, "completion_tokens": 3}),
+            "max_completion_tokens",
+        ),
+        ("claude-thinking-judge", _THINKING_STARVED, _THINKING_ANSWER, "max_tokens"),
+    ],
+    ids=["chat-completions", "messages"],
+)
+def test_a_re_sent_judge_verdict_counts_both_requests(
+    model: str, starved: dict, answer: dict, cap_field: str
+) -> None:
+    from server.settings import settings
+
+    replies = [httpx.Response(200, json=starved), httpx.Response(200, json=answer)]
+    text, usage, sent = _achat(model, replies)
+    assert (text, usage) == ("yes", {"tin": 80, "tout": 11, "calls": 1})
+    assert [s[cap_field] for s in sent] == [8, 8 + settings.llm_hidden_reasoning_reserve_max]
+
+
+@pytest.mark.parametrize(
+    ("model", "starved", "answer"),
+    [
+        (
+            "a-thinking-judge",
+            _content("", "length", _usage(40, 8, 8)),
+            _content("yes", "stop", _usage(40, 3003, 3000)),
+        ),
+        (
+            "claude-thinking-judge",
+            _THINKING_STARVED,
+            {
+                **_THINKING_ANSWER,
+                "usage": {
+                    "input_tokens": 40,
+                    "output_tokens": 3003,
+                    "output_tokens_details": {"thinking_tokens": 3000},
+                },
+            },
+        ),
+    ],
+    ids=["chat-completions", "messages"],
+)
+def test_a_re_sent_judge_verdict_sets_the_reserve_by_its_own_reasoning(
+    model: str, starved: dict, answer: dict
+) -> None:
+    _achat(model, [httpx.Response(200, json=starved), httpx.Response(200, json=answer)])
+    assert traits.traits(model).reserve == 2 * 3000
+
+
+@pytest.mark.parametrize(
+    ("model", "starved", "answer", "cap_field", "room"),
+    [
+        (
+            "a-thinking-judge",
+            _content("<think>weigh the answer against the", "length", _usage(40, 8)),
+            _content("yes"),
+            "max_completion_tokens",
+            2 * traits.STARVED_FLOOR,
+        ),
+        (
+            "a-thinking-judge",
+            _content("\n\n", "length", _usage(40, 8)),
+            _content("yes"),
+            "max_completion_tokens",
+            0,
+        ),
+        (
+            "claude-thinking-judge",
+            {**_THINKING_STARVED, "usage": {"input_tokens": 40, "output_tokens": 8}},
+            _THINKING_ANSWER,
+            "max_tokens",
+            2 * traits.STARVED_FLOOR,
+        ),
+    ],
+    ids=["chat-completions", "chat-completions-whitespace", "messages"],
+)
+def test_a_judge_starved_with_no_reasoning_count_carries_room_on_its_next_call(
+    model: str, starved: dict, answer: dict, cap_field: str, room: int
+) -> None:
+    """A starved verdict whose reply reports no reasoning tokens but showed reasoning (a
+    `<think>` block, thinking blocks) is taken to have spent its cap, so the judge's next
+    call goes out with twice the starved floor over its cap; one cut in whitespace is
+    re-sent but teaches nothing."""
+    from server.settings import settings
+
+    replies = [httpx.Response(200, json=starved), httpx.Response(200, json=answer)]
+    _text, _counted, starved_sent = _achat(model, replies)
+    text, _counted, next_sent = _achat(model, [httpx.Response(200, json=answer)])
+    assert text == "yes"
+    ceiling = settings.llm_hidden_reasoning_reserve_max
+    assert [s[cap_field] for s in starved_sent] == [8, 8 + ceiling]
+    assert [s[cap_field] for s in next_sent] == [8 + room]
+
+
+@pytest.mark.parametrize(
+    ("model", "starved", "cap_field"),
+    [
+        (
+            "a-thinking-judge",
+            _content("<think>weigh the answer against the", "length", _usage(40, 8)),
+            "max_completion_tokens",
+        ),
+        ("claude-thinking-judge", _THINKING_STARVED, "max_tokens"),
+    ],
+    ids=["chat-completions", "messages"],
+)
+def test_a_judge_cut_with_the_whole_ceiling_is_not_sent_again(
+    model: str, starved: dict, cap_field: str
+) -> None:
+    """The cut request already carried the caller's cap plus the ceiling, all a re-send
+    would ask for, so the verdict is read from the one reply."""
+    from server.settings import settings
+
+    ceiling = settings.llm_hidden_reasoning_reserve_max
+    traits.note_hidden(model, ceiling)
+    text, usage, sent = _achat(model, [httpx.Response(200, json=starved)])
+    assert (text, usage) == ("", {"tin": 40, "tout": 8, "calls": 1})
+    assert [s[cap_field] for s in sent] == [8 + ceiling]
+
+
+@pytest.mark.parametrize(
+    ("model", "starved"),
+    [
+        ("a-thinking-judge", _content("", "length", {"prompt_tokens": 40, "completion_tokens": 8})),
+        ("claude-thinking-judge", _THINKING_STARVED),
+    ],
+    ids=["chat-completions", "messages"],
+)
+def test_a_judge_error_after_a_billed_reply_has_counted_it(model: str, starved: dict) -> None:
+    limited = httpx.Response(429, json={"error": {"message": "slow down"}})
+    after_starved: dict[str, int] = {}
+    with pytest.raises(httpx.HTTPStatusError):
+        _achat(model, [httpx.Response(200, json=starved), limited], after_starved)
+    assert after_starved == {"tin": 40, "tout": 8, "calls": 1}
+    first: dict[str, int] = {}
+    with pytest.raises(httpx.HTTPStatusError):
+        _achat(model, [limited], first)
+    assert first == {}
+
+
+def test_a_judge_verdict_after_a_reasoning_block_is_read_without_it() -> None:
+    block = httpx.Response(200, json=_content("<think>weigh the answer</think>\n\nyes"))
+    text, usage, _sent = _achat("gpt-judge", [block])
+    assert (text, usage) == ("yes", {"tin": 1, "tout": 1, "calls": 1})
+
+
+def test_the_bench_judge_shapes_its_chat_request_with_this_wire() -> None:
+    refused = httpx.Response(400, json=_unsupported("temperature"))
+    text, usage, sent = _achat("gpt-judge", [refused, httpx.Response(200, json=_OK)])
+    assert (text, usage) == ("ok", {"tin": 1, "tout": 1, "calls": 1})
     assert sent[0]["max_completion_tokens"] == 8 and sent[0]["temperature"] == 0.0
     assert "temperature" not in sent[1]

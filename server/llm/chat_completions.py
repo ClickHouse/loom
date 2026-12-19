@@ -1,8 +1,12 @@
 """OpenAI's chat-completions request and reply (`POST <root>/chat/completions`).
 
 `LocalLLMClient` speaks it to a server the operator runs, and the bench readers and
-judges (`bench/judges.py`) build their requests with it. The `openai` provider speaks
-the Responses API (server/llm/openai.py); the call around either is shared there.
+judges (`bench/judges.py`) build their requests and read their replies with it. The
+`openai` provider speaks the Responses API (server/llm/openai.py); the call around
+either is shared there.
+
+A reply's text is the message content after a leading `<think>` block (`_answer`);
+the text of reasoning a server returns in its own field is never read.
 """
 
 from __future__ import annotations
@@ -16,6 +20,28 @@ from server.llm.openai import Call, Reply, count, effort_for
 
 # The output cap's field OpenAI reads first.
 CAP_FIELD = "max_completion_tokens"
+
+
+def _answer(content: str) -> str:
+    """`content` without a leading `<think>` block: a reply that opens with `<think>` loses
+    everything up to the first `</think>`, and one cut inside the block reads as empty.
+    Any other reply is kept whole, since a `</think>` in it can quote the tag. The tags
+    are literals so the judges that read replies here fingerprint them."""
+    text = content.lstrip()
+    if not text.startswith("<think>"):
+        return content
+    _reasoning, close, rest = text.partition("</think>")
+    return rest.lstrip() if close else ""
+
+
+def _reasoned(message: Mapping[str, Any]) -> bool:
+    """Whether a reply showed reasoning: content that opens with `<think>`, or reasoning in
+    a field of its own (`reasoning`, `reasoning_content`), which a server with a reasoning
+    parser returns and which is never read as the answer."""
+    content = str(message.get("content") or "")
+    return content.lstrip().startswith("<think>") or any(
+        str(message.get(name) or "").strip() for name in ("reasoning", "reasoning_content")
+    )
 
 
 @dataclass(frozen=True)
@@ -63,13 +89,15 @@ class ChatCompletions:
 
     def reply(self, data: Any) -> Reply:
         choice = (data.get("choices") or [{}])[0] or {}
+        message = choice.get("message") or {}
         tokens_in = count(data, "usage", "prompt_tokens")
         cached_in = count(data, "usage", "prompt_tokens_details", "cached_tokens")
         return Reply(
-            text=str((choice.get("message") or {}).get("content") or ""),
+            text=_answer(str(message.get("content") or "")),
             tokens_in=tokens_in,
             tokens_out=count(data, "usage", "completion_tokens"),
             cached_in=min(cached_in, tokens_in),
             hidden=count(data, "usage", "completion_tokens_details", "reasoning_tokens"),
             stop_reason=str(choice.get("finish_reason") or ""),
+            reasoned=_reasoned(message),
         )

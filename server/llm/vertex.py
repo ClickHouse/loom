@@ -7,6 +7,7 @@ import json
 import re
 import time
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, ClassVar
 
 import httpx
@@ -18,9 +19,10 @@ from server.core.errors import GatewayRequiredError
 from server.core.llm_provider import vertex_route
 from server.llm import customer, traits, vertex_auth
 from server.llm._retry import retrying
+from server.llm.billing import Billed
 from server.llm.client import LLMResult
 from server.llm.json_text import strip_code_fence
-from server.llm.openai import Call, Reply, _report
+from server.llm.openai import Call, Reply
 from server.observability import cost_accumulator
 from server.observability.genai import generation_span
 from server.observability.provider_health import recording
@@ -63,6 +65,18 @@ _SCHEMA_FIELDS = frozenset(
         "propertyOrdering",
     }
 )
+
+
+def _summed(starved: Reply, resent: Reply) -> Reply:
+    """The re-send's reply, counting the tokens of both requests: a starved reply and its
+    re-send are both billed."""
+    return replace(
+        resent,
+        tokens_in=starved.tokens_in + resent.tokens_in,
+        tokens_out=starved.tokens_out + resent.tokens_out,
+        cached_in=starved.cached_in + resent.cached_in,
+        hidden=starved.hidden + resent.hidden,
+    )
 
 
 def _check_schema(schema: object) -> None:
@@ -163,6 +177,15 @@ def _reply(data: dict[str, Any], *, json_mode: bool) -> tuple[Reply, bool]:
     return Reply(text, prompt, output + hidden, cached, hidden, stop), True
 
 
+def _report(gen: Any, model: str, call: Call, reply: Reply) -> None:
+    """A request's reply, booked as it is read, and its usage and content to the request's
+    own span."""
+    billed = Billed(model)
+    billed.add(reply.usage)
+    billed.record(gen)
+    gen.record_content(system=call.system, user=call.user, output=reply.text)
+
+
 def _report_unreported(
     gen: Any, model: str, call: Call, reply: Reply, payload: dict[str, Any], cap: int
 ) -> None:
@@ -250,8 +273,16 @@ class VertexLLMClient:
                 cap = traits.output_cap(self.model, call.max_tokens)
                 reply = await self._send(call, cap, response_options, deadline)
                 if reply.starved and reply.hidden:
-                    cap = traits.starved_cap(self.model, call.max_tokens, reply.hidden)
-                    reply = await self._send(call, cap, response_options, deadline)
+                    # Only a reply that reports its reasoning count is re-sent: this
+                    # reader drops a `thought` part from the text without marking the
+                    # reply `reasoned`.
+                    room = traits.starved_cap(
+                        self.model, call.max_tokens, cap, reply.hidden, reasoned=False
+                    )
+                    if room is not None:
+                        # Each send books its own ledger entry; the result counts both.
+                        resent = await self._send(call, room, response_options, deadline)
+                        reply = _summed(reply, resent)
         return LLMResult(
             text=reply.text,
             tokens_in=reply.tokens_in,
