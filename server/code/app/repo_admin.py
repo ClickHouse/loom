@@ -21,7 +21,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import authz
+from server.auth import authz, namespace_rows
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import (
     NotClaimed,
@@ -61,7 +61,7 @@ from server.code.domain.index import repos as code_repos
 from server.code.domain.index import shard_group
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
-from server.core import governance_journal, leases, org_quota, pg, pg_registry, write_deadline
+from server.core import governance_journal, leases, org_quota, pg_registry, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -1220,11 +1220,12 @@ async def _write_directory_access(
 ) -> None:
     """Write `changes` onto the repository's directory row `row` (under Postgres, onto
     the head row as it stands under its lock)."""
-    if pg.enabled():
-        await pg_registry.change(cfg.org, cfg.namespace, lambda held: held and {**held, **changes})
-        return
-    with authz.identity_write(cfg.org):
-        await ch.insert("loom.namespaces", [{**row, **changes}])
+    await namespace_rows.write(
+        cfg.org,
+        [{**row, **changes}],
+        edit=lambda held: held and {**held, **changes},
+        ch=ch,
+    )
 
 
 @pg_registry.landing()

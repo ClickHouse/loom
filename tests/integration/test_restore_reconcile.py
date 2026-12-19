@@ -129,11 +129,15 @@ class _Org:
 
 
 async def _settled(org: str) -> None:
-    """Every delivery of the org published."""
+    """Every memory row and search document of the org published. A delivery a lane
+    claimed again stays, settled, until the retention worker sweeps it, and its audit row
+    may wait in the outbox; this job runs no background workers."""
     from server.core import pg
 
     async def none_owed() -> bool:
-        n = await pg.fetchval("SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org)
+        n = await pg.fetchval(
+            "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND NOT settled", org
+        )
         return int(n) == 0
 
     await eventually(none_owed, description="the org's deliveries published")
@@ -630,7 +634,12 @@ async def test_every_head_copies_the_document_of_its_content_and_leaves_a_parked
         "fenced_until, attempts, last_error, committed_at) "
         "SELECT org, namespace, seq, $4, 'infinity', now(), 9, 'ClickHouse refused', "
         "committed_at FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND seq = $3 "
-        "ORDER BY committed_at DESC LIMIT 1",
+        "ORDER BY committed_at DESC LIMIT 1 "
+        # Over its own delivery, which stays settled when a lane claimed it again.
+        "ON CONFLICT (org, namespace, seq) DO UPDATE SET targets = EXCLUDED.targets, "
+        "lease_token = EXCLUDED.lease_token, lease_until = EXCLUDED.lease_until, "
+        "fenced_until = EXCLUDED.fenced_until, attempts = EXCLUDED.attempts, "
+        "last_error = EXCLUDED.last_error, held = false",
         o.org,
         o.ns,
         seq,

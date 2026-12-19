@@ -559,7 +559,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     (`unread`), a read that failed."""
     import asyncio
 
-    from server.auth.authz import check_authorized
+    from server.auth.authz import check_authorized, is_platform_admin
     from server.auth.context import current_auth
     from server.core.ch import get_client
     from server.core.errors import AuthInsufficientError
@@ -734,6 +734,9 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
         )
     )
 
+    if is_platform_admin(current_auth()):
+        checks.append(_governance_bypass_check())
+
     # A caller's own reach is no health problem: a count it may not read stays out.
     graded = [c for c in checks if c.data.get("read") != "not_permitted"]
     if any(c.status == "fail" for c in graded):
@@ -743,6 +746,32 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     else:
         overall = "ok"
     return OpsHealthOutput(checks=checks, worker_status=worker_status, overall=overall)
+
+
+def _governance_bypass_check() -> OpsHealthCheck:
+    """This process's governance writes outside `governance_journal.governed_write` and
+    fields the inventory does not classify: code sites and table names of every org, so a
+    platform admin's alone."""
+    from server.core import governance_journal
+
+    sites = governance_journal.bypasses()
+    return OpsHealthCheck(
+        name="governance_journal_bypass",
+        status="fail" if sites else "ok",
+        detail=(
+            f"{len(sites)} governance write site(s) bypass the journal or write an "
+            "unclassified field"
+            if sites
+            else "every governance write went through the journal"
+        ),
+        data={"sites": sites},
+        repair=(
+            "route each site's write through governance_journal.governed_write, or classify "
+            "the field in server/core/governance_fields.py"
+            if sites
+            else ""
+        ),
+    )
 
 
 def _shown_error_message(message: str, status: str, error_type: str) -> str:

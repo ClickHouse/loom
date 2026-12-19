@@ -2745,7 +2745,11 @@ source needs a stale bound longer than the time to list it all. `inspect` and `l
 doctor` report each source's oldest listing start, a mirrored source's to a platform
 admin only (a connected source's owner, and the administrators of the namespace of a
 source no person owns, read the listing state as a code, exception 3). A
-stopped sync hides every mirrored document once the stale bound passes.
+stopped sync hides every mirrored document once the stale bound passes. A search that
+reports coverage counts the hidden copies whose list admits the reader (`acl_stale`)
+from one read beside each ranked read of mirrored copies, closed at that read's page
+size (`ReadPlan.stale_sources`): the source is never searched for the answer, so its
+copies neither crowd the sources served nor cost more than that read.
 
 A crawl lists each eligible person's files with that person's access and publishes only
 when every listing is complete: each copy keeps the file's own permission list, and a copy
@@ -2856,9 +2860,25 @@ A `slack` source reads named public channels through the bot token of an interna
 the operator creates for its own workspace ([Slack channels](../guides/slack-channels.md)).
 Its items are channels by id (`{type: channel, id: C…}`, 1 to 50), each stamped with the
 time reading started (`read_from`, set by the server, never taken from a caller), and its
-config holds `backfill_days` (0 to 365, fixed once the source is added) and the
-workspace's `team_id`. A thread is read when its first message is at most
-`backfill_days` before its channel's `read_from`.
+config holds `backfill_days` (0 to 3,650, 30 by default) and the workspace's `team_id`. A
+thread is read when its first message is at most `backfill_days` before its channel's
+`read_from`, and after the retention's cut-off when the source has one: that day is the
+channel's read floor (`slack_domain.channel_floor`), and `read_floor_days` is the window
+or the retention when shorter, which counts back from today. The notice names the window,
+not that floor: a retention change asks for no new notice, so a retention cleared later
+never reads further back than the members were told.
+
+An update changes `backfill_days` with no new `read_from`, so every channel's floor moves
+by the difference. A wider window changes the notice and needs `members_notified`, as an
+added channel does; without it the call answers the notice and every kept readable
+channel with the probed ones in `detail.channels`, and writes nothing. A changed window
+writes the row's config and the state's `slack_config` copy. One that moves a channel's
+floor down (`_deepens`: a wider window, unless a retention no longer than the held window
+keeps every floor at its cut-off) also writes a full sync request, so every channel's
+next walk lists down to the new floor; any other request the update writes keeps a full
+one that waits. A narrower window removes nothing. A window above 365 days is gated on
+`SLACK_BACKFILL_MIGRATION` (`source_gates.gate_of`), on add and on update, since a
+process a release behind bounds it at 365.
 
 `server/clients/slack.py` sends every request to `https://slack.com/api` and refuses a
 redirect. `auth.test` is the first call of a probe and of every turn: a token is accepted
@@ -2992,7 +3012,8 @@ it is written again.
 Both legs compare each completed day with the stored copies of that day: a stored thread
 or channel-day the listing no longer shows is looked up once more (`conversations.replies`
 for a thread, the day's history for a day), and removed as `store_deleted` through
-`privacy_remove` only when that second answer agrees. A rewrite that lost a message
+`privacy_remove` only when that second answer agrees and Slack still returns history
+older than the copy (below). A rewrite that lost a message
 queues `slack_purge_below` (the address and the revision written), and a later turn,
 once the entry is an hour old, purges the older versions with `purge_documents(...,
 below_revision=..., vectors="window")`, so no version or restorable copy keeps a message
@@ -3003,13 +3024,53 @@ and queued in `slack_purge_whole`, purged whole an hour later (`removed_doc_ids`
 retired head, `vectors="window"`). Each queue holds at most 500 entries and a turn purges
 at most 100.
 
+Slack can stop returning a channel's older history, under the workspace's plan or
+message retention settings, and then answers a thread below that limit as not found. So
+an absence is evidence only while older history exists: before a removal that rests on
+absence alone (`_missing_thread`, `_missing_day` and `_recheck_thread`), the turn asks
+for the newest message older than the copy (`conversations.history` with `latest` the
+copy's first message, which is exclusive, and `limit` 1). An answer holding one removes
+the copy; an empty answer keeps it (`_remove_absent`), counted in the turn's
+`slack_beyond_kept` and one log line; a failed probe decides nothing, and no other probe,
+`conversations.replies` call or day listing for the channel's absent copies is sent that
+turn, while a channel error on it ends the channel's legs as on any call. Each channel's
+answers are kept for the turn (`_Window`: the ts below which Slack returned nothing, the
+oldest ts it returned to a listing or a probe, and a failed probe), so one probe answers
+every older copy of the channel, and none is sent for a copy that starts after a message
+a listing returned. For a copy that ends below the oldest message the last completed
+walk saw, the probe goes before the `conversations.replies` call or the day's listing,
+which would learn nothing (`_settled_unasked`). A stored channel-day whose first message
+is older than every message the turn's listings returned is not written again on the
+messages listed, nor removed when its listing shows its parents, unless the probe finds
+older history (`_day_held`): on the day where Slack's history ends, its earlier messages
+are past that history, not deleted. It is written again (or removed, when only its
+parents are listed) when a stored message at or after the oldest message Slack returned
+is not shown, read from the stored turn map: Slack deleted it, or the opt-out reaction or
+a rule drops it, and the next day the whole day may be past Slack's history, where that
+change could never be seen. The rewrite holds only what Slack shows, so the earlier
+messages go with it, as they do when the turn map cannot be read. A removal on what
+Slack returned (a thread read empty, a channel-day whose first message Slack still
+returns) and a stopped channel's removals are not guarded. A completed walk records on the channel's entry the
+oldest message it listed (`oldest_seen`) and how many stored copies below it Slack no
+longer returns (`beyond_api_window`; below the highest top the walk listed from,
+`walk_top`, when it listed nothing, since leg 1 lists the days above); list and inspect
+serve both per channel, beside the `read_floor`, for the entry made for the item's
+`read_from`. The guard cannot tell a deletion from the history limit: under Slack
+message retention every copy past Slack's cut-off is kept, as is a deleted thread older
+than every message Slack returns, until an exclusion rule, Loom's retention, a privacy
+removal or a re-import removes it. The notice says so ("unless it is older than every
+message Slack still shows"), and the guide tells an admin to set the source's retention
+to Slack's.
+
 Reply edits do not change a channel's history, so two rounds read the stored threads with
 replies again (`_recheck`, at most 60 a turn): the recent round (a last message in the
 last 7 days) every 20 hours and the older round at least 5 a turn, every 7 days. Each
 turn's quota is the round's threads left over the turns left in its target, measured from
 the turns' own spacing (`_quota`). Each round keeps marks of its progress, from which it
 serves the time before which every reply edit of its threads is reflected
-(`slack_reply_edits_reflected_at`, `slack_old_reply_edits_reflected_at`).
+(`slack_reply_edits_reflected_at`, `slack_old_reply_edits_reflected_at`). A round skips a
+thread inside the walk floor that started below its channel's `oldest_seen`: Slack
+cannot answer for it.
 
 A stopped channel's documents (private, shared or deleted) are handed to `privacy_remove`
 500 a turn, unheld first, with cause `channel_change` (or `store_deleted` for a deleted
@@ -3052,9 +3113,13 @@ Each listed thread parent is admitted in one order before anything is fetched:
    is removed through `privacy_remove` with cause `optout` (deferred while held).
 2. The gate's check of the listing (`slack_domain.listing_meta`): the retention cut-off
    on the thread's last message, then each rule, on the first line, the parent's author
-   and the repliers Slack lists, and the thread's ts. A thread a check keeps out is
-   recorded with `Gate.kept` and not fetched; a stored copy a rule now matches is the
-   governance worker's to remove, through the stored-item hook below.
+   and the repliers Slack lists, the thread's ts, and for an `author` rule who wrote the
+   parent (its member id, else its bot id, the same whether a name was looked up or not;
+   and whether a bot, app or webhook wrote it) and for a `container` rule its channel id.
+   A thread a check keeps out is recorded with `Gate.kept` and not fetched; a stored copy
+   a rule now matches is the governance worker's to remove, through the stored-item hook
+   below. A `min_length` rule is decided before the write, on the rendered text
+   ([field rules](#where-a-kind-checks-a-field-rule)).
 3. Names and emails (`users.info`) are read only for threads that will be fetched, and
    only when a rule matches people by email or name; such a rule makes the turn read the
    replies first when the listing does not name every replier. When a name cannot be
@@ -3095,7 +3160,11 @@ and turn map) and `STORED_PART_METAS["slack"]` (`slack_domain.stored_part_metas`
 per message of a channel-day), so a rule empties a stored day whole (`matches`) or
 shortens it (`partial`). A thread's first line comes from the stored text's first turn,
 never from metadata; a message past the text the sweep reads counts unchecked for a
-`title_contains` rule (`text_not_read`).
+`title_contains` rule (`text_not_read`). An `author` rule reads a stored thread's
+starter, and each stored message's writer, from the turn map; a thread whose first turn
+is not its parent (retention's cut or a speaker's suppression left the parent out)
+names no starter and is unchecked (`no_author`). A `container` or `min_length` rule
+judges a channel-day whole.
 
 **At a hold's release.** The `("slack", "optout")` evaluator in
 `server/knowledge/app/slack_release.py` removes a deferred opt-out removal while the
@@ -3359,6 +3428,64 @@ revision, so a copy takes a change of comments or of the option at the file's ne
 A comments read the store refuses or fails is not the file's failure: the file is written
 without the section and counted in `sync.comments_unread`, and a rate limit on it stops
 the turn as any rate limit does. A Meet export (`meeting_transcript`) reads no comments.
+
+### Where a kind checks a field rule
+
+The exclusion rule kinds `author`, `label`, `container`, `path_prefix` and `min_length`
+each compare one field an item carries ([exclusion
+rules](source-governance.md#exclusion-rules)). A kind takes the ones its native spec
+declares in `KindSpec.admission`, each with where its turn first carries the field, else
+the built-in table `source_rules.STAGE`:
+
+| Kind        | `author`  | `container` | `min_length` | `label`, `path_prefix` |
+| ----------- | --------- | ----------- | ------------ | ---------------------- |
+| `slack`     | listing   | listing     | write        | not taken              |
+| `recording` | not taken | not taken   | write        | not taken              |
+| `gdrive`    | not taken | not taken   | write        | not taken              |
+| `notion`    | not taken | not taken   | write        | not taken              |
+| `linear`    | not taken | not taken   | write        | not taken              |
+
+A rule checked at the listing keeps an item out before its fetch, as every other rule
+does. One checked at write is decided in `source_sync.write_document`, after the fetch
+and before the item is written (`Gate.check_fetched`), on what the fetch read
+(`source_rules.Fetched`): the text's length in characters and the labels the kind's
+`label:<name>` tags name (`kind_tags`). At write, who started an item is what its own
+meta says (a chat thread's from its parent message, whether retention's cut kept it or
+not), never the written turn map's first turn. A listing never counts such a rule
+unchecked. The rules version is read before the check (`source_gate.recheck`), so a
+rule removed during the fetch refuses nothing and one saved during it applies. An item
+one keeps out is recorded in `kept_out` under the rule's id and is not written, and the
+source's stored copy, at any revision, is noted in `rule_stale` for governance to
+remove, since no write replaces it: an edited chat thread keeps its revision, so the
+copy there can hold the text from before the edit. A later write at the address takes
+the note away (`Gate.wrote`), so governance never removes a copy the rules let through.
+A chat read that finds a noted copy current, as for a thread edited back to the text
+its copy holds, writes it again rather than skip it (`Gate.noted`), so that write's
+check keeps or drops the note.
+A `recording` or `gdrive` item is also remembered in the kept items at its item time
+(`REMEMBERED_AT_WRITE`), and a length rule makes those turns read the kept items, so
+the next listing skips it with no describe, download or export while that time is
+unchanged. A chat thread's item time, its newest reply's, does not move on an edit, so
+a refused thread is read again when a listing names it, as is a wiki page or tracker
+issue: at each full listing, and at an incremental one once it changed. An item that
+does not say the field is never matched by the rule: the preview counts it unchecked
+(`no_author`, `no_labels`, `no_container`, `no_path`, `no_chars`) and it stays.
+
+A write records, only when known, the fields the governance sweep and a rule's preview
+judge a stored copy by: `source_container`, `source_labels` (at most 50 labels, `[]`
+for an item known to carry none) and `source_path`. A container or label longer than a
+rule may name (256 and 100 characters) is left out rather than cut, since a cut one
+could match a rule the whole one does not; a path past 1,024 characters is cut to its
+deepest folder within the bound, which the path rules that match the whole path match,
+and no other. Never the author: an `author` rule reads a stored copy's turn map. A
+preview or sweep that holds a `min_length` rule reads each copy's length with its page
+(`lengthUTF8(content)`), and only then. A copy written before these keys existed is
+unchecked for a `label`, `container` or `path_prefix` rule until its next write.
+
+An item that stands for several, a chat's channel-day, is judged by its parts for the
+kinds `participant`, `title_contains`, `author` and `thread` (`source_rules.PART_KINDS`),
+and whole for every other kind, by the gate's `RuleSet.match` and the preview's
+`_judge_parts` alike.
 
 **The fleet gate.** `source_gates.gate_of` names the highest migration the shapes a
 call would write need: the Slack kind, items the id-list config cannot hold, a Drive

@@ -13,7 +13,9 @@ import pytest
 
 from server.live.app import broker
 from server.live.domain.model import EngineAnswer, Leg, LegContext, Operation, Registration
+from server.memory.domain.read_receipts import LIVE_ITEM, LIVE_OP, live_receipt_items
 from server.settings import settings
+from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.engine import Answer, Fail, ScriptedEngine
 from tests.fixtures.live.registrations import ScriptedReach, leg, operation, reach, registration
 from tests.unit.clock_fake import ManualClock
@@ -64,6 +66,48 @@ async def test_permission_lag_bounds_cache(engine: ScriptedEngine, clock: Manual
     clock.advance(2)
     fresh = await _call(engine, reg, op)
     assert (fresh.from_cache, engine.calls["live:events"]) == (False, 2)
+
+
+async def test_a_cached_or_shared_leg_is_audited_as_answered_and_leaves_the_calls_receipt(
+    engine: ScriptedEngine, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leg that joined an identical leg's call, and one answered from the cache, leave
+    the receipt rows of the leg whose call read the upstream: they name the call that
+    answered, never when it was read. Only the cached leg's audit row reads
+    `from_cache: true`."""
+    rows = audit_rows(monkeypatch)
+    engine.script("first", Answer(delay_s=0.1, items=2))
+    reg = registration("events")
+    op = operation(cache_ttl_s=60)
+
+    def call(leg_id: str) -> Leg:
+        return leg(reg, engine, leg_id=leg_id, op=op, params={"service": "api"})
+
+    first, shared = await broker.run([call("first"), call("shared")], time.monotonic() + 2, reach())
+    clock.advance(30)
+    [cached] = await broker.run([call("cached")], time.monotonic() + 2, reach())
+    results = (first, shared, cached)
+    assert engine.calls == {"first": 1}
+    assert [r.stats.upstream_calls for r in results if r.stats] == [1, 0, 0]
+    assert [(r.id, r.from_cache) for r in results] == [
+        ("first", False),
+        ("shared", False),
+        ("cached", True),
+    ]
+    subjects = [r["subject"] for r in rows if r["event"] == "live.leg"]
+    assert [(s["state"], s["rows"], s["from_cache"]) for s in subjects] == [
+        ("searched", 2, False),
+        ("searched", 2, False),
+        ("searched", 2, True),
+    ]
+    receipt = live_receipt_items([first])
+    assert [(item.kind, item.key) for item in receipt] == [
+        (LIVE_OP, "recent"),
+        (LIVE_ITEM, "team/events/item-0"),
+        (LIVE_ITEM, "team/events/item-1"),
+    ]
+    assert live_receipt_items([shared]) == receipt
+    assert live_receipt_items([cached]) == receipt
 
 
 async def test_max_age_zero_reads_upstream(engine: ScriptedEngine, clock: ManualClock) -> None:

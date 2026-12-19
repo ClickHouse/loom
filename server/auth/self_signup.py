@@ -33,7 +33,7 @@ import idna
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server.auth import pg_service_accounts, tenancy
+from server.auth import namespace_rows, pg_service_accounts, tenancy
 from server.auth.attempts import Attempts, client_address
 from server.auth.claim_codes import hash_claim_code_off_loop
 from server.auth.directory import directory
@@ -44,7 +44,16 @@ from server.auth.passwords import (
     PASSWORD_MIN_LENGTH,
     hash_password_off_loop,
 )
-from server.core import grant_cache, leases, mode_steps, pg, pg_grants, pg_registry, write_deadline
+from server.core import (
+    governance_journal,
+    grant_cache,
+    leases,
+    mode_steps,
+    pg,
+    pg_grants,
+    pg_registry,
+    write_deadline,
+)
 from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import GrantBusyError
@@ -82,7 +91,6 @@ async def provision_account(
     `pg_registry.landing()`.
     """
     from server.auth import identity_index
-    from server.auth.authz import identity_write
 
     ch = ch or get_client()
     now = naive_utc_now_seconds()
@@ -109,11 +117,7 @@ async def provision_account(
             "created_at": now,
             "updated_at": now,
         }
-        if pg.enabled():
-            await pg_registry.write([row])
-        else:
-            with identity_write(org):
-                await ch.insert("loom.namespaces", [row])
+        await namespace_rows.write(org, [row], ch=ch)
     await insert_owner_grant(org, namespace, subject, ch=ch)
 
 
@@ -129,14 +133,22 @@ async def insert_owner_grant(org: str, namespace: str, subject: str, *, ch: Any 
         "revoked_at": None,
         "version": time.time_ns(),
     }
-    if pg.enabled():
-        await pg_grants.write([row])
-        return
-    ch = ch or get_client()
-    await ch.insert(
-        "loom.namespace_grants", [row], settings={"async_insert": 0, "wait_for_async_insert": 1}
-    )
-    await grant_cache.changed(org)
+    await _write_grant(row, ch or get_client())
+
+
+async def _write_grant(row: dict[str, Any], ch: Any, subjects: list[str] | None = None) -> None:
+    async def write() -> None:
+        if pg.enabled():
+            await pg_grants.write([row])
+            return
+        await ch.insert(
+            "loom.namespace_grants",
+            [row],
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
+        )
+        await grant_cache.changed(row["org"], subjects)
+
+    await governance_journal.governed_write("loom.namespace_grants", [row], write)
 
 
 class SelfSignupInput(BaseModel):
@@ -800,15 +812,7 @@ async def _provision_agent(
         "revoked_at": None,
         "version": time.time_ns(),
     }
-    if pg.enabled():
-        await pg_grants.write([grant])
-    else:
-        await ch.insert(
-            "loom.namespace_grants",
-            [grant],
-            settings={"async_insert": 0, "wait_for_async_insert": 1},
-        )
-        await grant_cache.changed(org, [sa_subject])
+    await _write_grant(grant, ch, [sa_subject])
     token_row = {
         "org": org,
         "name": f"{AGENT_NAME_PREFIX}{input.name.strip()}",
@@ -826,11 +830,15 @@ async def _provision_agent(
         "inherit_creator_grants": False,
         "ns_roles": json.dumps({namespace: "writer"}),
     }
-    with identity_write(org):
-        if pg.enabled():
-            await pg_service_accounts.upsert(token_row)
-        else:
-            await ch.insert("loom.service_accounts", [{**token_row, "version": time.time_ns()}])
+
+    async def write_token() -> None:
+        with identity_write(org):
+            if pg.enabled():
+                await pg_service_accounts.upsert(token_row)
+            else:
+                await ch.insert("loom.service_accounts", [{**token_row, "version": time.time_ns()}])
+
+    await governance_journal.governed_write("loom.service_accounts", [token_row], write_token)
     return AgentSignupOutput(
         token=token,
         namespace=namespace,

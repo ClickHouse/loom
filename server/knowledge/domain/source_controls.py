@@ -93,6 +93,12 @@ def kind_not_ready(kind: str) -> BadConfigError:
     )
 
 
+def retention_cutoff(retention_days: int, now: datetime) -> datetime | None:
+    """Item times strictly before it are past a retention of `retention_days`; None
+    without retention (0)."""
+    return now - timedelta(days=retention_days) if retention_days > 0 else None
+
+
 @dataclass(frozen=True, slots=True)
 class Controls:
     source_id: str
@@ -104,7 +110,7 @@ class Controls:
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
-        return now - timedelta(days=self.retention_days) if self.retention_days > 0 else None
+        return retention_cutoff(self.retention_days, now)
 
     def in_scope(self, kind: str, item_type: str) -> bool:
         """An empty item type (a Drive file not fetched yet) is in scope only under `all`."""
@@ -538,6 +544,14 @@ def swept_of(detail: Mapping[str, Any]) -> list[str]:
     return _strings(detail.get("swept_rules"))
 
 
+def sweep_cursors_of(detail: Mapping[str, Any]) -> dict[str, str]:
+    """Where each rule's sweep goes on (`sweep_cursor`): rule id -> the address after
+    which it scans. An entry that does not read is left out, and the row's next cursor
+    write drops it."""
+    raw = detail.get("sweep_cursor")
+    return {r: c for r, c in raw.items() if isinstance(c, str)} if isinstance(raw, dict) else {}
+
+
 def purge_owed(detail: Mapping[str, Any]) -> dict[str, int]:
     """The purges thread rewrites still owe (`purge_owed`): address -> the revision below
     which its versions go. An entry that does not read is left out, and the row's next
@@ -577,9 +591,7 @@ def apply_state_delta(
         swept = [r for r in _strings(out.get("swept_rules")) if r not in delta.swept_drop]
         out["swept_rules"] = list(dict.fromkeys([*swept, *delta.swept_add]))
     if delta.cursor_set or delta.cursor_drop:
-        kept = out.get("sweep_cursor")
-        cursor: dict[str, Any] = kept if isinstance(kept, dict) else {}
-        cursor = {k: v for k, v in cursor.items() if k not in delta.cursor_drop}
+        cursor = {k: v for k, v in sweep_cursors_of(out).items() if k not in delta.cursor_drop}
         out["sweep_cursor"] = {**cursor, **delta.cursor_set}
     if delta.rule_removed_add:
         removed = out.get("rule_removed")

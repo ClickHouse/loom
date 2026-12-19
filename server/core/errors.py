@@ -1663,6 +1663,12 @@ def caller_text(e: BaseException) -> str:
     return type(e).__name__
 
 
+def error_code(e: BaseException) -> str:
+    """An error's code as a coverage leg names it: a Loom error's own, else
+    `INTERNAL_ERROR`, whose text stays in the server log."""
+    return e.code if isinstance(e, LoomServerError) else "INTERNAL_ERROR"
+
+
 def error_kind(e: BaseException) -> str:
     """An error as a surface without a token shows it: a Loom error's code, any other
     error's class. Even a Loom error's message can name a host (a gateway refusal

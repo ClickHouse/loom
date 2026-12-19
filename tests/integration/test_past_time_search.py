@@ -47,6 +47,8 @@ PAST_HIT_FIELDS = {
     "withheld",
 }
 OPS = ("memory.search", "memory.ask", "search.query")
+# Keys only the coverage of a search at another time holds.
+PAST_COVERAGE_KEYS = {"clock", "known_as_of", "as_of", "kinds", "todays", "precision"}
 NOT_SEARCHED = "this search does not read this kind at a past time"
 
 
@@ -724,14 +726,16 @@ async def test_todays_named_and_complete_unaffected(client, me, ch_client) -> No
 
 
 async def test_search_without_time_field_shape_unchanged(client, me) -> None:
-    """A search with no time field answers as it did: no `coverage`, and no hit field
-    of a search at another time."""
+    """A search with no time field answers for the present: a coverage block with no
+    key of the past-time block, and no hit field of a search at another time."""
     await _set(client, me, "k", "the Osaka office opens at nine")
     for op in OPS:
         r = await _call(client, me, op, "Osaka office opens at nine", namespace_scope="this")
         assert r.status_code == 200, r.text
         out = r.json()
-        assert "coverage" not in out, op
+        assert not PAST_COVERAGE_KEYS & set(out.get("coverage") or {}), op
+        if op != "memory.ask":
+            assert out["coverage"]["summary"], op
         hits = _hits(op, out)
         assert hits, op
         assert not PAST_HIT_FIELDS & set(hits[0]), op

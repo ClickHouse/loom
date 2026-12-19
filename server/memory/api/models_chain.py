@@ -1,7 +1,8 @@
 """The typed path behind a memory and in front of it (`memory.chain`): the rows reached
 over every relation from a seed, up to four edges away, each with its kind, status and
 label, the edges between them as sentences, and the pending suggestions about them, kept
-apart from the path. A key the caller cannot read is counted, never named.
+apart from the path. A key the caller cannot read, or with no live row, is counted, never
+named.
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ from server.memory.api.models_kinds import KindAssessment, KindStateOptional
 class MemoryChainInput(BaseModel):
     """The rows a memory rests on and the evidence about it, or the rows resting on it.
 
-    A key the caller cannot read is counted in `not_shown`, never named."""
+    A key the caller cannot read, or that holds no live row, is counted in `not_shown`,
+    never named."""
 
     org: str
     namespace: str

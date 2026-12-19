@@ -301,6 +301,7 @@ APPLIES = frozenset(
         "knowledge.app.report_counts._held",
         "knowledge.app.report_refs.revisions_now",
         "knowledge.app.resting_documents.resting_documents",
+        "knowledge.app.search._held_where",
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",
         "knowledge.app.tune._chunking",
@@ -486,7 +487,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
 TABLE_MODULES: dict[str, str] = {
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
-    # The governance journal names the tables a removal path deletes from; it reads none.
+    # The governance journal names the tables a removal path deletes from, and its
+    # inventory the table whose stamped row is a removal; neither reads one.
+    "server/core/governance_fields.py": "text",
     "server/core/governance_journal.py": "text",
     "server/core/hashing.py": "text",
     "server/core/retention_stamps.py": "text",

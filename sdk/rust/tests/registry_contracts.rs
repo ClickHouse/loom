@@ -5872,6 +5872,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:backfill_days"
     );
     assert_eq!(
+        encoded["read_floor_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:read_floor_days"
+    );
+    assert_eq!(
         encoded["notice"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:notice"
@@ -6169,6 +6174,16 @@ fn knowledge_source_update() {
         encoded["channels"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.update:channels"
+    );
+    assert_eq!(
+        encoded["backfill_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:backfill_days"
+    );
+    assert_eq!(
+        encoded["read_floor_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:read_floor_days"
     );
     assert_eq!(
         encoded["notice"],
@@ -8114,6 +8129,11 @@ fn context_pack() {
         encoded["out_of_date"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "context.pack:out_of_date"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "context.pack:coverage"
     );
 }
 #[test]

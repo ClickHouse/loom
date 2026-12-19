@@ -38,7 +38,7 @@ from server.code.domain.index.repos import (
     set_registry_repos,
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
-from server.core import pg, readiness
+from server.core import governance_journal, pg, readiness
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import degradations
 from server.settings import settings
@@ -546,12 +546,21 @@ async def upsert_access(
     from server.core import pg_code_repos
 
     if current and pg.enabled():
-        changed = await pg_code_repos.change_access(
-            cfg.org,
-            cfg.namespace,
-            classification=classification,
-            join_policy=join_policy,
-            created_by=created_by,
+        changed = await governance_journal.governed_write(
+            "loom.code_repos",
+            [current],
+            lambda: pg_code_repos.change_access(
+                cfg.org,
+                cfg.namespace,
+                classification=classification,
+                join_policy=join_policy,
+                created_by=created_by,
+            ),
+            sets={
+                "classification": classification,
+                "join_policy": join_policy,
+                "created_by": created_by,
+            },
         )
         if changed:
             return

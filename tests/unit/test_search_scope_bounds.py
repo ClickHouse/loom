@@ -1794,6 +1794,21 @@ async def test_a_count_at_the_ceiling_serves_and_one_past_it_refuses(
         await _op_search(_whole())
 
 
+async def test_every_memory_search_answer_carries_its_coverage(ceiling: SimpleNamespace) -> None:
+    """The op's answer ends with one finished block: its memory leg, and for an empty
+    answer the sentence that says so."""
+    from server.core.read_envelope import ABSENCE_SENTENCE
+
+    await _keep(ceiling.counts, 10)
+    out = await _op_search(_whole())
+    assert out.coverage is not None and out.coverage.complete
+    assert [(leg.leg, leg.state, leg.hits) for leg in out.coverage.legs] == [
+        ("memory", "searched", 0)
+    ]
+    assert out.coverage.summary.endswith(ABSENCE_SENTENCE)
+    assert "coverage" in out.model_dump()
+
+
 @pytest.mark.parametrize(
     "fields",
     [
@@ -2171,8 +2186,13 @@ async def test_search_query_drops_its_memory_leg_on_a_refusal_and_names_it(
     async def resolve(inp: Any) -> knowledge_search.SearchRequest:
         return knowledge_search.SearchRequest(inp.model_copy(deep=True), (inp.namespace,), ())
 
-    async def prepare(org: str, namespaces: Any) -> source_access.ReadPlan:
-        return source_access.ReadPlan(org)
+    kept: list[bool] = []
+
+    async def prepare(
+        org: str, namespaces: Any, *, keeps_stale: bool = False
+    ) -> source_access.ReadPlan:
+        kept.append(keeps_stale)
+        return source_access.ReadPlan(org, keeps_stale=keeps_stale)
 
     async def leaf(request: Any, plan: Any) -> knowledge_search.CheckedSearch:
         output = KnowledgeSearchOutput(results=[], embedding_model="fake")
@@ -2232,5 +2252,6 @@ async def test_search_query_drops_its_memory_leg_on_a_refusal_and_names_it(
     # sections stay, and the response names the dropped leg on `degraded`
     assert payload["memory"]["results"] == []
     assert payload["memory"]["error"].startswith("RATE_LIMITED")
-    assert payload["knowledge"]["results"] == []
+    assert payload["knowledge"]["results"] == [] and "error" not in payload["knowledge"]
+    assert kept == [True]  # the knowledge section counts the copies a stale list holds back
     assert any("loom_search: memory_leg_dropped" in d for d in degradations.current())

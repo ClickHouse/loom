@@ -113,20 +113,70 @@ def withheld_sql(
     binds the term for ClickHouse passes `ch_params.chunks`, and the pairs past one
     field's size take further parameters (`wh_pairs1`, ...). The unread namespaces are
     among those the statement already binds in one parameter."""
+    held = _held(pairs, unread, params, fields=fields, name="wh_pairs")
+    return f"NOT ({held})" if held else ""
+
+
+def held_sql(
+    pairs: Collection[tuple[str, str]],
+    stale: Collection[tuple[str, str]],
+    unread: Collection[str],
+    params: dict[str, Any],
+    *,
+    fields: Callable[[_Pairs], Iterable[_Pairs]],
+) -> tuple[str, str]:
+    """The positive forms of `withheld_sql`, as two expressions a statement selects: a
+    row `withheld_sql` leaves out, and of those a copy of the `stale` pairs (past the
+    copy age bound); "0" for a form that holds no address. The values are set in
+    `params` under the names `withheld_sql` binds them to, so a statement may carry both
+    from one dict, and the stale pairs under `wh_stale`, ..."""
+    return (
+        _held(pairs, unread, params, fields=fields, name="wh_pairs") or "0",
+        _held(stale, (), params, fields=fields, name="wh_stale") or "0",
+    )
+
+
+def counted_columns(held: tuple[str, str] | None) -> tuple[str, str]:
+    """What a ranked statement that counts its withheld copies adds, given the two
+    expressions of `held_sql`: the columns `held` and `stale`, and the factor of its
+    LIMIT, so that the held rows cannot crowd out the ones it serves. Both '' for a
+    statement sent as it is (`held` None)."""
+    if held is None:
+        return "", ""
+    return f", {held[0]} AS held, {held[1]} AS stale", " * 2"
+
+
+def stale_column(stale: str) -> tuple[str, str]:
+    """What a ranked statement whose WHERE keeps the withheld copies alone adds, given
+    the second expression of `held_sql`, in `counted_columns`' form: the column `stale`
+    and no LIMIT factor, since every row it reads is held."""
+    return f", {stale} AS stale", ""
+
+
+def _held(
+    pairs: Collection[tuple[str, str]],
+    unread: Collection[str],
+    params: dict[str, Any],
+    *,
+    fields: Callable[[_Pairs], Iterable[_Pairs]],
+    name: str,
+) -> str:
+    """The copy addresses of `pairs` and of the `unread` namespaces as one term, the
+    pairs bound under `name`, `name1`, ...; '' when both are empty."""
     held: list[str] = []
     if pairs:
         address = f"(namespace, {copy_source_sql(params, start='wh_start')})"
         for n, some in enumerate(fields(sorted(pairs))):
-            name = f"wh_pairs{n or ''}"
-            params[name] = some
-            held.append(f"{address} IN {{{name}:Array(Tuple(String, String))}}")
+            field = f"{name}{n or ''}"
+            params[field] = some
+            held.append(f"{address} IN {{{field}:Array(Tuple(String, String))}}")
     if unread:
         params["wh_unread"] = sorted(unread)
         held.append("namespace IN {wh_unread:Array(String)}")
     if not held:
         return ""
     params["wh_prefix"] = _COPY_ADDRESSES
-    return f"NOT (startsWith(source_uri, {{wh_prefix:String}}) AND ({' OR '.join(held)}))"
+    return f"startsWith(source_uri, {{wh_prefix:String}}) AND ({' OR '.join(held)})"
 
 
 def assigned_uri(source_id: str, document_id: str) -> str:

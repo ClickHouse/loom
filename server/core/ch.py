@@ -2116,6 +2116,9 @@ class CHClient:
         inactive replicas returns: every active replica applied it."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
+        from server.core import governance_journal
+
+        governance_journal.observe_statement(sql)
         cls = statement_class(sql)
         inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
@@ -2176,6 +2179,9 @@ class CHClient:
         if not rows:
             return
         settings = await _guard_statement("", table, settings)
+        from server.core import governance_journal
+
+        governance_journal.observe_insert(table, rows)
         # Refused before the reads and the bookkeeping it makes for the rows; each attempt
         # checks again.
         write_deadline.check("a ClickHouse insert")

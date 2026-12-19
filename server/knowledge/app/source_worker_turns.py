@@ -95,6 +95,7 @@ from server.knowledge.api.models_source_worker import (
 )
 from server.knowledge.app import (
     copy_freshness,
+    coverage_sources,
     document_effects,
     document_gate,
     source_claims,
@@ -592,6 +593,14 @@ def _reader_report(input: KnowledgeSourceWorkerCommitInput) -> dict[str, Any]:
     return {key: value for key, value in report.items() if value is not None}
 
 
+def _verified(src: KnowledgeSource) -> None:
+    """A turn that ended without an error verified the source: this process reads the
+    new stamp and state on its next request, serves the copies again and lists the
+    source by its new state."""
+    copy_freshness.forget(src.org, src.namespace)
+    coverage_sources.forget(src.org, src.namespace)
+
+
 async def handle_knowledge_source_worker_commit(
     input: KnowledgeSourceWorkerCommitInput,
 ) -> KnowledgeSourceWorkerCommitOutput:
@@ -692,9 +701,7 @@ async def handle_knowledge_source_worker_commit(
             detail=after,
         )
         if input.done:
-            # A turn that ended without an error verified the source: this process
-            # reads the new stamp on its next request and serves the copies again.
-            copy_freshness.forget(src.org, src.namespace)
+            _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)

@@ -1524,7 +1524,10 @@ async def _add_shared(
     if not input.dry_run:
         # The probe only turns a recursive folder into a drive, neither of which the
         # id-list form holds; a dry run stores nothing.
-        await source_gates.require_fleet(source_gates.gate_of(kind, items, options, config))
+        # A Slack source's stored config is built after the probe: its window is the
+        # one shape of it the gate reads.
+        stored = {**config, "backfill_days": backfill} if kind == "slack" else config
+        await source_gates.require_fleet(source_gates.gate_of(kind, items, options, stored))
         await _require_governance_fleet(controls, rules)
     card_sent = catalog_admin.card_fields_sent(input)
     card = (
@@ -1660,13 +1663,14 @@ async def _require_governance_fleet(
     controls: tuple[controls_domain.Controls, str] | None, rules: Sequence[Rule]
 ) -> None:
     """An add that sets controls waits for every live replica to read source controls,
-    and one that sets rules for every live replica to read exclusion rules."""
+    and one that sets rules for every live replica to read exclusion rules, and their
+    field kinds when it sets one."""
     from server.knowledge.app import source_controls, source_rules  # they import this module
 
     if controls is not None:
         await source_controls.require_controls_fleet()
     if rules:
-        await source_rules.require_rules_fleet()
+        await source_rules.require_rules_fleet(rules)
 
 
 async def _insert_add_rules(src: KnowledgeSource, rules: Sequence[Rule]) -> None:
@@ -2287,10 +2291,11 @@ async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSourc
     """The source an update names, refused first when it is sent an option of another
     kind, or kind options it does not take, whatever else it asks."""
     src = await _source_or_404(input.org, input.namespace, input.name)
-    slack_only = (input.members_notified, input.optout_reaction)
+    slack_only = (input.members_notified, input.optout_reaction, input.backfill_days)
     if src.kind != "slack" and (any(v is not None for v in slack_only) or input.read_again):
         raise BadConfigError(
-            "members_notified, read_again and optout_reaction: options of a slack source"
+            "members_notified, read_again, optout_reaction and backfill_days: options of a "
+            "slack source"
         )
     worker = domain.is_worker_source(src)
     if sent_options(input.kind_options) and not kinds.takes_options(
@@ -3547,6 +3552,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             attested["notice_sha256"] = sha256_text(response["notice"])
     if input.read_again:
         attested["read_again"] = domain.channel_ids(input.read_again)  # as the update applied them
+    if input.backfill_days is not None:
+        attested["backfill_days"] = response.get("backfill_days")  # the window in force after it
     if (optout := response.get("optout_reaction")) is not None:
         # The reaction the call stored, '' when cleared; none when it changed nothing. An
         # emoji name, never a person.

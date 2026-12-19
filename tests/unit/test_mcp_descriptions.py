@@ -10,7 +10,11 @@ import asyncio
 import pytest
 
 from server.transport import mcp_tools
-from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS, UNCONFIRMED_LEADS
+from server.transport.mcp_descriptions import (
+    EMPTY_RESULT_RULE,
+    TOOL_DESCRIPTIONS,
+    UNCONFIRMED_LEADS,
+)
 from server.transport.mcp_op import _INSTEAD
 
 SHOW = "loom review show <memory_id>"
@@ -50,3 +54,11 @@ def test_a_review_an_agent_tries_names_where_the_person_reviews_it() -> None:
     text = _INSTEAD["decision.review"]
     assert SHOW in text and LABEL in text
     assert "only a person" in text
+
+
+def test_loom_search_says_an_empty_result_is_not_absence() -> None:
+    """An agent reads the rule before it says nothing exists: the sentence the summary
+    ends with, and where to look first."""
+    assert "not evidence of absence" in EMPTY_RESULT_RULE
+    assert "coverage.summary" in EMPTY_RESULT_RULE
+    assert EMPTY_RESULT_RULE in _search_text()
