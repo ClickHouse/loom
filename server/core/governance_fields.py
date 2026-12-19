@@ -105,6 +105,11 @@ EXCLUSION_RULE_KINDS: Final = (
     "occurrence",
     "thread",
     "document",
+    "author",
+    "label",
+    "container",
+    "path_prefix",
+    "min_length",
 )
 _UNSET: Final = (None, 0)
 
