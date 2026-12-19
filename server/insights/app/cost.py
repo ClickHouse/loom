@@ -422,7 +422,7 @@ def _group_read_slot(org: str) -> AbstractAsyncContextManager[None]:
         max(1, size // 2),
         loop_semaphore(_GROUP_READS[size], size),
         "cost.summary idp_group slot",
-        org_busy=_GROUP_READS_ORG_BUSY,
+        org_message=_GROUP_READS_ORG_BUSY,
         org_reason="group_reads_org_busy",
         busy_reason="group_reads_busy",
         wait_s=request_time_left_s("cost.summary"),

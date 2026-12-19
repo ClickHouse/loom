@@ -118,7 +118,7 @@ def _grep_slot(org: str) -> AbstractAsyncContextManager[None]:
         GREP_ORG_SLOTS,
         loop_semaphore(_SLOTS, GREP_SLOTS),
         "knowledge.grep slot",
-        org_busy=ORG_BUSY,
+        org_message=ORG_BUSY,
         org_reason="grep_org_busy",
         busy_reason="grep_busy",
     )
