@@ -15228,7 +15228,6 @@ type MemorySearchTraceInput struct {
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
 	Since                         Optional[string]   `json:"since,omitempty"`
 	Until                         Optional[string]   `json:"until,omitempty"`
-	Coverage                      *string            `json:"coverage,omitempty"`
 }
 
 // MemorySearchTraceLogInput is the request to memory.search_trace_log.

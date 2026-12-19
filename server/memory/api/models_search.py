@@ -41,28 +41,9 @@ SEARCH_BODY_BUDGET_MAX = 32000  # not a setting: the wire bound of body_budget_t
 SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input bound
 
 
-class MemorySearchInput(BaseModel):
-    """Search the namespace's memories.
-
-    Only `semantic`, `procedural`, and `preference` memories are embedded
-    at set-time; `episodic` memory is session-scoped and not searchable.
-
-    `namespace_scope` controls which namespaces the query spans:
-      • "this"      — `input.namespace` only.
-      • "all_mine"  — also the caller's own namespaces, up to the fan-out cap
-                      (the rest in `namespaces_skipped`); see
-                      docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
-      • "taken_up"  — `input.namespace` as under "this", and up to three hits
-                      of the namespaces the caller took up, apart in
-                      `taken_up_results`. Where the deployment default is
-                      "all_mine" it reads as "all_mine".
-      • unset       — the deployment default (setting
-                      `memory_search_default_namespace_scope`, default
-                      "this").
-    The response names the namespaces in scope (`namespaces_searched`) and
-    marks every hit from a namespace other than the addressed one with
-    `score_components.foreign = 1.0`.
-    """
+class MemorySearchFields(BaseModel):
+    """The fields of memory.search, which memory.search_trace shares: every one but
+    `coverage`, the view of a block the trace does not answer."""
 
     org: str
     namespace: str
@@ -516,10 +497,6 @@ class MemorySearchInput(BaseModel):
     # Keep only rows dated at or before this time, by the date `since` compares; one
     # earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
     until: AwareDatetime | None = None
-    # How much the coverage block lists: `summary` keeps it within 1,000 characters,
-    # `full` lists every namespace; default `summary`. memory.search_trace answers no
-    # coverage block.
-    coverage: CoverageView = "summary"
     # Internal: 1 inside a pass memory.search re-entered itself (the iterative retry, a
     # read-your-writes re-read after the first pass); such a pass never re-enters again.
     _pass_depth: int = 0
@@ -572,6 +549,33 @@ class MemorySearchInput(BaseModel):
                 "`tags` a rank boost: send one of them"
             )
         return self
+
+
+class MemorySearchInput(MemorySearchFields):
+    """Search the namespace's memories.
+
+    Only `semantic`, `procedural`, and `preference` memories are embedded
+    at set-time; `episodic` memory is session-scoped and not searchable.
+
+    `namespace_scope` controls which namespaces the query spans:
+      • "this"      — `input.namespace` only.
+      • "all_mine"  — also the caller's own namespaces, up to the fan-out cap
+                      (the rest in `namespaces_skipped`); see
+                      docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
+      • "taken_up"  — `input.namespace` as under "this", and up to three hits
+                      of the namespaces the caller took up, apart in
+                      `taken_up_results`. Where the deployment default is
+                      "all_mine" it reads as "all_mine".
+      • unset       — the deployment default (setting
+                      `memory_search_default_namespace_scope`, default
+                      "this").
+    The response names the namespaces in scope (`namespaces_searched`) and
+    marks every hit from a namespace other than the addressed one with
+    `score_components.foreign = 1.0`.
+    """
+
+    # How much the coverage block lists: `summary`, within 1,000 characters, or `full`.
+    coverage: CoverageView = "summary"
 
 
 # The hit fields that ride only under `include_usage`.
@@ -1241,9 +1245,9 @@ class MemoryAggregateOutput(BaseModel):
 # ============================================================
 
 
-class MemorySearchTraceInput(MemorySearchInput):
-    """Same shape as memory.search; returns the vector leg's per-candidate scoring
-    breakdown (no fusion, assembly or reranker).
+class MemorySearchTraceInput(MemorySearchFields):
+    """Same shape as memory.search, less `coverage`; returns the vector leg's
+    per-candidate scoring breakdown (no fusion, assembly or reranker).
     Why a served row ranked where it did: memory.search with explain=true."""
 
     # "this" reads input.namespace only; "all_mine" also the caller's own

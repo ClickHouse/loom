@@ -11063,7 +11063,8 @@ async def test_a_copy_under_a_stale_listing_is_counted_for_its_reader_alone(
     listing started past `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. Fails when the
     reader is served the copy, is not told of it (`withheld.acl_stale`), reads the
     answer as complete or does not find the source listed; or when a caller the list
-    leaves out gets a count or reads the copy's text."""
+    leaves out gets a count or reads the copy's text. That caller is told the source and
+    its state, as every viewer is: its mirror was searched for them."""
     from server.knowledge.domain.access_list import AccessList
     from server.knowledge.store import mirrors
     from tests.integration import _mirrored_copy
@@ -11090,6 +11091,7 @@ async def test_a_copy_under_a_stale_listing_is_counted_for_its_reader_alone(
     assert seen not in text
     outsider_text, outsider = search("outsider@example.com")
     assert outsider["withheld"] == {} and seen not in outsider_text
+    assert "mirrored" in [source["name"] for source in outsider["sources"]], outsider_text[:300]
 
 
 def _no_instant(answer: dict[str, Any]) -> dict[str, Any]:

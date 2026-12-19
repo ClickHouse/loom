@@ -74103,15 +74103,6 @@ pub enum MemorySearchTraceInputAsOfBasis {
     KnowledgeTime,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum MemorySearchTraceInputCoverage {
-    #[serde(rename = "summary")]
-    Summary,
-    #[serde(rename = "full")]
-    Full,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySearchTraceInput {
@@ -74614,12 +74605,6 @@ pub struct MemorySearchTraceInput {
         deserialize_with = "present_nullable"
     )]
     pub until: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub coverage: Option<MemorySearchTraceInputCoverage>,
 }
 impl MemorySearchTraceInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -74708,7 +74693,6 @@ impl MemorySearchTraceInput {
             stated_dates_only: None,
             since: None,
             until: None,
-            coverage: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -75190,10 +75174,6 @@ impl MemorySearchTraceInput {
     }
     pub fn until_null(mut self) -> Self {
         self.until = Some(None);
-        self
-    }
-    pub fn coverage(mut self, coverage: MemorySearchTraceInputCoverage) -> Self {
-        self.coverage = Some(coverage);
         self
     }
     pub async fn send(

@@ -28,7 +28,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import source_publication
+from server.knowledge.app import lexical_leg, source_publication
 from server.observability import degradations
 from server.settings import settings
 
@@ -180,8 +180,6 @@ class RepoSearch:
 
     @property
     def output(self) -> KnowledgeSearchOutput:
-        from server.knowledge.app.knowledge_search import merged_coverage
-
         extra = (
             []
             if self.extra is None
@@ -195,9 +193,10 @@ class RepoSearch:
         output = _merge_output(self.base.output, extra, int(self.request.base.input.top_k))
         if self.extra is not None:
             # A repository ranking that read a sample leaves the merged answer incomplete.
-            covered = merged_coverage(output.coverage, self.extra.output.coverage)
-            if covered is not output.coverage:
-                output = output.model_copy(update={"coverage": covered})
+            lexical = lexical_leg.first_path([output._lexical, self.extra.output._lexical])
+            if lexical != output._lexical:
+                output = output.model_copy()
+                output._lexical = lexical
         selected = {id(hit) for hit in output.results}
         self._base_used = self.base.metadata_uses_mirrors or any(
             id(hit) in selected for hit in self.base.output.results

@@ -181,9 +181,14 @@ search](../features/unified-search.md#sections-the-deadline-and-coverage)).
 
 `search.query`, `knowledge.search` and `context.pack` list the active sources of the
 namespaces their documents leg read: a source shown to every reader of its namespace,
-and a mirrored source only when the caller's source access holds a listing of it. A
-source is listed under its own name, those that are not current first. The first rule
-that matches gives its state:
+and a mirrored source when the search read its mirror for the caller. That is every
+viewer of the namespace for a shared source, the owner alone for a source a worker
+syncs, and for a connected or crawled source while its owner's or operator's authority
+holds. The listing is per source, as `knowledge.source.list` names every source: a
+viewer whose access list admits none of a mirrored source's copies still sees the
+source and its state, since the answer's completeness rests on it. A source is listed
+under its own name, those that are not current first. The first rule that matches gives
+its state:
 
 | Rule                                                                                                                                                           | State                                 |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
@@ -200,9 +205,11 @@ A source without a sync time never reads `current`. `lag_bound_s` is twice
 a source a worker syncs a day, past which it reads `not_syncing`. Each server judges the
 sources of a namespace when it reads them, with the sync interval as it is then, and keeps
 the judged sources for `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`. The states are read
-beside the search. A read that fails, finds more than 10,000 active sources or is still
-running 100 ms after the search answered keeps nothing and leaves the documents leg
-`partial` with `sources_unread`.
+beside the search, one read at a time for each namespace, which every search that needs
+it waits for. A read that fails or finds more than 10,000 active sources keeps nothing
+and leaves the documents leg `partial` with `sources_unread`. A search whose read is
+still running 100 ms after it answered reports the same, and the read runs on to keep
+the states for the next search.
 
 ### Withheld and trimmed
 
@@ -222,7 +229,8 @@ read of the documents leg left out because no worker verified them within the bo
 read counts the copies that rank ahead of the last row it serves, each document once: a
 keyword ranking those that score at least its page's last hit, and one from a
 namespace's postings, which leaves such copies out, ranks them from their text beside it
-to count them. `acl_stale` counts a mirrored copy the caller's access list admits but
+to count them; when that count fails, the page is still served and `degraded` names
+`knowledge: withheld_copies_uncounted`. `acl_stale` counts a mirrored copy the caller's access list admits but
 whose source's listing or group read is older than
 `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, and the source stays listed; a copy whose
 access list excludes the caller is counted nowhere.

@@ -15582,7 +15582,6 @@ export interface MemorySearchTraceInput {
   stated_dates_only?: boolean;
   since?: string | null;
   until?: string | null;
-  coverage?: "summary" | "full";
 }
 
 export interface SearchTraceHit {

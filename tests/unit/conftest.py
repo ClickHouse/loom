@@ -2413,7 +2413,8 @@ def _coverage_sources_not_read() -> Iterator[None]:
     no namespace holds a source; a test of the read itself puts back the `_read` the
     module held when the test file was imported. Set by hand, as
     `_vector_read_state_not_probed` is: a `monkeypatch` taken here would be undone after
-    `_settings_left_as_found` looks."""
+    `_settings_left_as_found` looks. A read still in flight belongs to the test's loop,
+    so the next test starts with none."""
     from server.knowledge.app import coverage_sources
 
     async def no_sources(_org: str, namespaces: list[str]) -> dict[str, tuple[()]]:
@@ -2423,6 +2424,7 @@ def _coverage_sources_not_read() -> Iterator[None]:
     coverage_sources._read = no_sources  # type: ignore[assignment]
     yield
     coverage_sources._read = before  # type: ignore[assignment]
+    coverage_sources._filling.clear()
 
 
 @pytest.fixture

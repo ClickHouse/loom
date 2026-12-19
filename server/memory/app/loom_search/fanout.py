@@ -46,7 +46,8 @@ from server.knowledge.app import (
     repo_docs,
     source_publication,
 )
-from server.knowledge.app.knowledge_search import knowledge_leg, merged_coverage
+from server.knowledge.app.knowledge_search import knowledge_leg
+from server.knowledge.app.lexical_leg import first_path
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import mark_notes
 from server.live.domain.model import LegResult
@@ -283,6 +284,10 @@ async def _run_knowledge(
 # The key of the knowledge section that counts the hits the similarity floor dropped;
 # absent when none was.
 BELOW_FLOOR_DROPPED = "below_floor_dropped"
+# The key the knowledge section carries how its keyword ranking scored under, for its
+# coverage leg (`knowledge_leg`). It is no field of the section: `_knowledge_result`
+# takes it off before the section is served.
+_LEXICAL = "_lexical"
 
 
 async def _filtered_knowledge(
@@ -292,23 +297,22 @@ async def _filtered_knowledge(
     top_k: int,
 ) -> dict[str, Any]:
     know = first.model_dump()
-    covered = first.coverage
+    lexical = first._lexical
 
     async def expanded(k: int) -> list[dict[str, Any]]:
-        nonlocal covered
+        nonlocal lexical
         found = await widen(k)
         wider = found.model_dump()
         # Widening changes the served reranker, and a wider ranking that read a sample
         # leaves the answer incomplete; other metadata belongs to the first pass.
         know["reranked_by"] = wider["reranked_by"]
-        covered = merged_coverage(covered, found.coverage)
+        lexical = first_path([lexical, found._lexical])
         return list(wider["results"])
 
     know["results"] = await served_hits(
         know["results"], expanded, lambda hit: hit["tags"], request_rule_agent(agent), top_k
     )
-    if covered is not None:
-        know["coverage"] = covered.model_dump()
+    know[_LEXICAL] = lexical
     section, below = knowledge_above_floor(know)
     if below:
         section[BELOW_FLOOR_DROPPED] = below
@@ -578,11 +582,10 @@ async def _knowledge_result(
     """The knowledge section served from its search `first` and source access `read`,
     with the coverage `sources` read beside the search. Its leg is the search's
     (`knowledge_leg`), and the hits the similarity floor dropped are a trim of the
-    answer; the search's own coverage block is not served in the section."""
+    answer."""
     section = await _published_knowledge(first, read, agent)
-    rendered = section.pop("coverage", None)
     leg = knowledge_leg(
-        Coverage.model_validate(rendered) if rendered else None,
+        section.pop(_LEXICAL, None),
         section.get("namespaces_skipped") or [],
         sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
     )

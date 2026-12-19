@@ -813,6 +813,9 @@ class KnowledgeSearchOutput(BaseModel):
     # and whether that read failed; the op's handler puts them in `coverage`.
     _sources: list[SourceCoverage] = PrivateAttr(default_factory=list)
     _sources_unread: bool = PrivateAttr(default=False)
+    # Not on the wire: how the keyword ranking scored (`lexical_leg.LexicalPath`; None
+    # when none ranked), which the coverage's documents leg names.
+    _lexical: str | None = PrivateAttr(default=None)
 
     @property
     def query_vec(self) -> list[float]:

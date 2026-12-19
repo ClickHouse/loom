@@ -28870,7 +28870,7 @@ class MemorySearchOutput(TypedDict, total=False):
 
 
 class MemorySearchTraceInput(TypedDict, total=False):
-    "Same shape as memory.search; returns the vector leg's per-candidate scoring"
+    "Same shape as memory.search, less `coverage`; returns the vector leg's"
 
     org: Required[str]
     namespace: Required[str]
@@ -28975,11 +28975,10 @@ class MemorySearchTraceInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    coverage: NotRequired[Literal["summary", "full"]]
 
 
 class MemorySearchTraceBody(TypedDict, total=False):
-    "Same shape as memory.search; returns the vector leg's per-candidate scoring"
+    "Same shape as memory.search, less `coverage`; returns the vector leg's"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -29084,7 +29083,6 @@ class MemorySearchTraceBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
-    coverage: NotRequired[Literal["summary", "full"]]
 
 
 class MemorySearchTraceOutput(TypedDict, total=False):

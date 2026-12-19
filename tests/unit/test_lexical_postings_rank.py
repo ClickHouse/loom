@@ -643,4 +643,4 @@ async def test_a_postings_page_counts_the_withheld_copies_it_left_out(
     [count] = [sql for sql, _params in ch.sent if " AS stale" in sql]
     # Every row it reads is a withheld copy: the ranking's first window, no more.
     assert "FROM loom.chunks" in count and " AS held" not in count
-    assert "LIMIT {window:UInt32}\n" in count and "* 2" not in count
+    assert count.endswith("LIMIT {window:UInt32}") and "* 2" not in count

@@ -205,15 +205,15 @@ async def test_base_scope_failure_leaves_other_search_sections_available(monkeyp
 
 
 async def test_a_wider_ranking_over_a_sample_leaves_the_section_incomplete():
-    """Fails when the section served from a wider search drops that search's coverage of
-    a ranking over a sample."""
+    """Fails when the section served from a wider search drops how that search's
+    ranking over a sample scored."""
     other_rule = hit("other-agent-rule", 0.8)
     other_rule.tags = ["source-kind:assistant_turn", "agent:another-bot"]
     first = KnowledgeSearchOutput(results=[other_rule, hit("a", 0.6)], embedding_model="m")
     wider = KnowledgeSearchOutput(
         results=[other_rule, hit("a", 0.6), hit("b", 0.5)], embedding_model="m"
     )
-    wider.coverage = knowledge_search.searched_coverage("capped", hits=3)
+    wider._lexical = "capped"
     asked = []
 
     async def widen(k):
@@ -222,5 +222,4 @@ async def test_a_wider_ranking_over_a_sample_leaves_the_section_incomplete():
 
     section = await fanout._filtered_knowledge(first, widen, "support-bot", 2)
     assert asked and [h["source_uri"] for h in section["results"]] == ["a", "b"]
-    assert section["coverage"]["complete"] is False
-    assert section["coverage"]["legs"][0]["reason"] == "lexical_capped"
+    assert section[fanout._LEXICAL] == "capped"

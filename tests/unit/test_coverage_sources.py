@@ -1,7 +1,8 @@
 """The sources a search's coverage lists (`coverage_sources`): one read per namespace for
-the cache's life, a failed or overfull read kept nowhere and answered as unread, a
-mirrored source listed only to a caller whose source access lists it, and the read
-stopped when the search fails or answered as unread once the search's grace is out."""
+the cache's life, joined by a search that misses the cache while it runs, a failed or
+overfull read kept nowhere and answered as unread, a mirrored source listed only to a
+request that searches its mirror, and a search answered as unread once its grace is out
+while the read runs on to fill the cache."""
 
 from __future__ import annotations
 
@@ -185,47 +186,96 @@ async def test_beside_answers_the_work_and_the_sources(fake: _Store) -> None:
     assert [s.name for s in sources] == ["archive", "wiki"]  # type: ignore[union-attr]
 
 
-async def test_beside_stops_the_read_when_the_work_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    started, stopped = asyncio.Event(), asyncio.Event()
+async def test_a_search_that_misses_the_cache_joins_the_read_in_flight(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two searches of one namespace at once send one read: the second joins the first."""
+    release = asyncio.Event()
+    sources_in = fake.coverage_sources_in
 
-    async def slow(org: str, namespaces: list[str]) -> dict[str, tuple[()]]:
+    async def held(org: str, namespaces: list[str], *, limit: int) -> list[KnowledgeSource]:
+        await release.wait()
+        return await sources_in(org, namespaces, limit=limit)
+
+    monkeypatch.setattr(store, "coverage_sources_in", held)
+    first = asyncio.ensure_future(coverage_sources.coverage_sources(ORG, ["team"]))
+    second = asyncio.ensure_future(coverage_sources.coverage_sources(ORG, ["team", "ops"]))
+    await asyncio.sleep(0)
+    release.set()
+    got = await asyncio.gather(first, second)
+    assert [s.name for s in got[0]] == ["archive", "wiki"]  # type: ignore[union-attr]
+    assert [s.name for s in got[1]] == ["archive", "x", "wiki"]  # type: ignore[union-attr]
+    # One read for "team", which the second search joined, and one for "ops" alone.
+    assert sorted(fake.calls) == ["sources", "sources", "states", "states"]
+    assert coverage_sources._filling == {}
+
+
+async def test_a_read_is_tagged_with_the_request_that_started_it_and_charged_to_the_org(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import ch
+    from server.core.logging_config import request_id_var
+
+    seen: list[tuple[str, str]] = []
+    sources_in = fake.coverage_sources_in
+
+    async def tagged(org: str, namespaces: list[str], *, limit: int) -> list[KnowledgeSource]:
+        seen.append((ch.current_query_tag(), ch.quota_key_var.get()))
+        return await sources_in(org, namespaces, limit=limit)
+
+    monkeypatch.setattr(store, "coverage_sources_in", tagged)
+    token = request_id_var.set("req-7")
+    try:
+        await coverage_sources.coverage_sources(ORG, ["team"])
+    finally:
+        request_id_var.reset(token)
+    assert seen == [("knowledge.coverage_sources req-7", f"{ORG}:")]
+
+
+async def test_beside_answers_the_work_error_and_the_read_still_fills_the_cache(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search that fails stops waiting for the state read, which runs on: the next
+    search reads nothing."""
+    started, release = asyncio.Event(), asyncio.Event()
+    sources_in = fake.coverage_sources_in
+
+    async def held(org: str, namespaces: list[str], *, limit: int) -> list[KnowledgeSource]:
         started.set()
-        try:
-            await asyncio.sleep(60)
-        except asyncio.CancelledError:
-            stopped.set()
-            raise
-        return {}
+        await release.wait()
+        return await sources_in(org, namespaces, limit=limit)
 
     async def failing() -> None:
         await started.wait()
         raise RuntimeError("search failed")
 
-    monkeypatch.setattr(coverage_sources, "_read", slow)
+    monkeypatch.setattr(store, "coverage_sources_in", held)
     with pytest.raises(RuntimeError, match="search failed"):
         await coverage_sources.beside(failing(), ORG, ["team"])
-    assert stopped.is_set()
+    release.set()
+    await asyncio.gather(*set(coverage_sources._filling.values()))
+    got = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert [s.name for s in got] == ["archive", "wiki"]  # type: ignore[union-attr]
+    assert fake.calls == ["sources", "states"]
 
 
 async def test_beside_answers_unread_once_the_grace_after_the_work_is_out(
-    monkeypatch: pytest.MonkeyPatch,
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A state read still running `GRACE_S` after the search answered is stopped, and
-    the search's answer comes back with the sources unread, inside the grace."""
-    stopped = asyncio.Event()
+    """A state read still running `GRACE_S` after the search answered leaves the search
+    answered with the sources unread, inside the grace; the read runs on and fills the
+    cache, so a registry slower than every search still answers the next one."""
+    release = asyncio.Event()
+    sources_in = fake.coverage_sources_in
 
-    async def slow(org: str, namespaces: list[str]) -> dict[str, tuple[()]]:
-        try:
-            await asyncio.sleep(60)
-        except asyncio.CancelledError:
-            stopped.set()
-            raise
-        return {}
+    async def slow(org: str, namespaces: list[str], *, limit: int) -> list[KnowledgeSource]:
+        await release.wait()
+        return await sources_in(org, namespaces, limit=limit)
 
     async def work() -> str:
         return "found"
 
-    monkeypatch.setattr(coverage_sources, "_read", slow)
+    monkeypatch.setattr(store, "coverage_sources_in", slow)
     monkeypatch.setattr(coverage_sources, "GRACE_S", 0.01)
     degradations.begin()
     loop = asyncio.get_running_loop()
@@ -233,5 +283,10 @@ async def test_beside_answers_unread_once_the_grace_after_the_work_is_out(
     found, sources = await coverage_sources.beside(work(), ORG, ["team"])
     assert loop.time() - began < 1
     assert found == "found" and isinstance(sources, coverage_sources.SourcesUnread)
-    assert isinstance(sources.error, TimeoutError) and stopped.is_set()
+    assert isinstance(sources.error, TimeoutError)
     assert any("coverage_sources_unread" in n for n in degradations.current())
+    release.set()
+    await asyncio.gather(*set(coverage_sources._filling.values()))
+    _, again = await coverage_sources.beside(work(), ORG, ["team"])
+    assert [s.name for s in again] == ["archive", "wiki"]  # type: ignore[union-attr]
+    assert fake.calls == ["sources", "states"]

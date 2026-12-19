@@ -27,6 +27,7 @@ from server.knowledge.domain.sources import BUDGET_UNAVAILABLE, KnowledgeSource
 
 NOW = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
 INTERVAL = 600
+FULL_INTERVAL = 86_400
 KNOWLEDGE = Path(__file__).resolve().parents[2] / "server" / "knowledge"
 
 
@@ -62,8 +63,12 @@ def _ago(seconds: float) -> str:
     return (NOW - timedelta(seconds=seconds)).isoformat()
 
 
-def _judged(src: KnowledgeSource, detail: dict[str, Any] | None) -> Judged:
-    return source_state(src, detail, now=NOW, sync_interval_s=INTERVAL)
+def _judged(
+    src: KnowledgeSource, detail: dict[str, Any] | None, *, full_interval_s: int = FULL_INTERVAL
+) -> Judged:
+    return source_state(
+        src, detail, now=NOW, sync_interval_s=INTERVAL, full_interval_s=full_interval_s
+    )
 
 
 def test_a_source_synced_within_twice_its_interval_is_current() -> None:
@@ -170,6 +175,17 @@ def test_a_worker_source_silent_past_a_day_is_not_syncing() -> None:
         NOW - timedelta(seconds=schedule.SILENT_SECONDS + 1),
         schedule.SILENT_SECONDS,
     )
+
+
+def test_the_full_listing_interval_moves_no_state_or_bound() -> None:
+    """A worker's source is bounded by the silence its copies are judged by, and one Loom
+    syncs by its sync interval: the full listing interval changes neither."""
+    worker = {"status": "ok", "verified_at": _ago(schedule.SILENT_SECONDS + 1)}
+    synced = {"status": "ok", "last_synced_at": _ago(2 * INTERVAL + 1)}
+    for src, detail in ((_assigned(), worker), (_plain(), synced)):
+        judged = _judged(src, detail)
+        for full in (900, 3 * schedule.SILENT_SECONDS):
+            assert _judged(src, detail, full_interval_s=full) == judged
 
 
 def test_a_worker_source_that_failed_or_needs_a_person_is_not_syncing() -> None:

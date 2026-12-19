@@ -198,7 +198,7 @@ class _SearchRenderer:
             lexical_methods=self.lexical.lexical_methods(),
             tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
         )
-        output.coverage = searched_coverage(self.lexical.lexical_path(), hits=len(top))
+        output._lexical = self.lexical.lexical_path()
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
             # ranked search, which is not paged, carries no such key.
@@ -207,43 +207,8 @@ class _SearchRenderer:
         return output
 
 
-def searched_coverage(path: lexical_leg.LexicalPath | None, *, hits: int) -> Coverage:
-    """The coverage of one render of `hits` hits: its documents leg searched, with how
-    its keyword ranking scored (`lexical`, none when no lexical leg ranked), or partly
-    searched when the ranking read a sample of a large namespace's postings
-    (`lexical_capped`), so the answer is not complete and its sentence ends with
-    `ABSENCE_SENTENCE` whatever it holds. The op's handler adds what a render does not
-    know (`_covered`); an answer merged from searches carries the coverage that read
-    least (`merged_coverage`)."""
-    capped = path == "capped"
-    leg = LegCoverage(
-        leg="knowledge",
-        state="partial" if capped else "searched",
-        reason="lexical_capped" if capped else None,
-        hits=hits,
-        lexical=path,
-    )
-    return present_coverage([leg], empty=hits == 0, view="summary")
-
-
-def merged_coverage(*blocks: Coverage | None) -> Coverage | None:
-    """Of the coverages of searches merged into one answer, the first whose documents
-    leg's keyword ranking read least: one that read a sample leaves the answer
-    incomplete, and one that pruned names it. None when no search set one."""
-    held = [block for block in blocks if block is not None]
-    if not held:
-        return None
-    order: dict[str | None, int] = {path: n for n, path in enumerate(lexical_leg.PATHS)}
-
-    def rank(block: Coverage) -> int:
-        path = next((leg.lexical for leg in block.legs if leg.leg == "knowledge"), None)
-        return order.get(path, len(order))
-
-    return min(held, key=rank)
-
-
 def knowledge_leg(
-    rendered: Coverage | None,
+    lexical: str | None,
     unread: Sequence[str],
     *,
     sources_unread: bool,
@@ -251,18 +216,17 @@ def knowledge_leg(
 ) -> LegCoverage:
     """The documents leg of an answer, once its every read ended: partly searched when
     the namespace limit left the readable `unread` names out (`fanout_limit`, which
-    names them), when its keyword ranking read a sample (`lexical_capped`, from the
-    `rendered` coverage of its search) or when its source states could not be read
-    (`sources_unread`), the first that holds; else searched. It keeps how the keyword
-    ranking scored (`lexical`)."""
-    legs = rendered.legs if rendered is not None else []
-    searched = next((leg for leg in legs if leg.leg == "knowledge"), None)
+    names them), when its keyword ranking read a sample (`lexical` is `capped`:
+    `lexical_capped`) or when its source states could not be read (`sources_unread`),
+    the first that holds; else searched. It names how the keyword ranking scored
+    (`lexical`, of the searches merged into the answer the one that read least:
+    `lexical_leg.first_path`)."""
     leg = fanout_leg("knowledge", unread, hits=hits)
-    if leg.state == "searched" and searched is not None and searched.state != "searched":
-        leg = LegCoverage(leg="knowledge", state=searched.state, reason=searched.reason, hits=hits)
+    if leg.state == "searched" and lexical == "capped":
+        leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", hits=hits)
     elif leg.state == "searched" and sources_unread:
         leg = LegCoverage(leg="knowledge", state="partial", reason="sources_unread", hits=hits)
-    leg.lexical = searched.lexical if searched is not None else None
+    leg.lexical = lexical
     return leg
 
 
@@ -271,7 +235,7 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
     read ended: its documents leg (`knowledge_leg`), the sources of the namespaces it
     read, and the copies its reads left out for their state (`coverage_tally`)."""
     leg = knowledge_leg(
-        output.coverage,
+        output._lexical,
         output.namespaces_skipped,
         sources_unread=output._sources_unread,
         hits=len(output.results),

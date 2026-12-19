@@ -146,6 +146,13 @@ def counted_columns(held: tuple[str, str] | None) -> tuple[str, str]:
     return f", {held[0]} AS held, {held[1]} AS stale", " * 2"
 
 
+def stale_column(stale: str) -> tuple[str, str]:
+    """What a ranked statement whose WHERE keeps the withheld copies alone adds, given
+    the second expression of `held_sql`, in `counted_columns`' form: the column `stale`
+    and no LIMIT factor, since every row it reads is held."""
+    return f", {stale} AS stale", ""
+
+
 def _held(
     pairs: Collection[tuple[str, str]],
     unread: Collection[str],

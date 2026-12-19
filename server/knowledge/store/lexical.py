@@ -14,7 +14,6 @@ from typing import Any, Protocol
 
 from server.core import bm25
 from server.core.vectors.search_settings import vector_search_settings
-from server.knowledge.domain.assigned_source import counted_columns
 
 # The words a chunk is scored in: its context's and its text's, split once.
 WORDS = "arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc))"
@@ -124,22 +123,19 @@ async def ranked(
     params: dict[str, Any],
     *,
     window: int,
-    held: tuple[str, str] | None = None,
-    stale: str | None = None,
+    counted: tuple[str, str] = ("", ""),
 ) -> list[dict[str, Any]]:
     """The first `window` candidate keys under `where` by score, then by key: each
     one's key, its score and the score's bits, which say whether two keys tie. The
     table is a plain MergeTree, so one key can hold several rows; the statement keeps
     the best-scored row of each, so a key takes one place of the window. It names
     neither the vector nor `content`; the token guard lets the text indexes skip the
-    parts and granules that hold no query token. `held` makes it a statement that
-    counts its withheld copies (`assigned_source.counted_columns`). `stale`, the second
-    term of `Withheld.held_sql`, is selected as `stale` alone, for a statement whose
-    `where` keeps the withheld copies only: every row is held, so it reads `window`."""
+    parts and granules that hold no query token. `counted` is what a statement that
+    counts withheld copies adds: its columns and its LIMIT's factor
+    (`assigned_source.counted_columns`, or `stale_column` for one whose `where` keeps
+    the withheld copies only)."""
     where, params = guarded(where, params)
-    columns, rows = counted_columns(held)
-    if stale is not None:
-        columns += f", {stale} AS stale"
+    columns, rows = counted
     return await ch.query_all(
         f"""
         WITH {WORDS} AS words

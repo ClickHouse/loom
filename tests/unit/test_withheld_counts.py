@@ -10,7 +10,8 @@ statement unchanged.
 A defect these fail on: a count that reaches past the served head, a held row served, a
 crowded head served short instead of read again, a stale copy counted as unverified, a
 statement whose text changes when nothing is counted, a count read after the ranking
-instead of beside it, and a count taken outside a tally."""
+instead of beside it, a count left running when its ranking fails or failing the page
+it counts for, and a count taken outside a tally."""
 
 from __future__ import annotations
 
@@ -28,8 +29,9 @@ from server.knowledge.app.copy_freshness import (
     counted_rows,
     served_and_held,
 )
-from server.knowledge.domain.assigned_source import assigned_uri, counted_columns
+from server.knowledge.domain.assigned_source import assigned_uri, counted_columns, stale_column
 from server.knowledge.store import lexical, source_candidates
+from server.observability import degradations
 from tests.unit.ch_fake import RecordingCH
 
 ONE = "11111111-1111-4111-8111-111111111111"
@@ -150,13 +152,16 @@ def test_the_held_columns_are_the_withheld_terms_positive_form() -> None:
 def test_the_columns_and_limit_change_only_for_a_counted_statement() -> None:
     assert counted_columns(None) == ("", "")
     assert counted_columns(("h", "s")) == (", h AS held, s AS stale", " * 2")
+    assert stale_column("s") == (", s AS stale", "")
 
 
 async def test_the_ranking_counts_its_copies_and_is_unchanged_otherwise() -> None:
     ch = RecordingCH(strict=False)
     params = {"org": "acme", "toks": ["deploy"], "idfs": [1.0], "avgdl": 3.0}
     await lexical.ranked(ch, ["org = {org:String}"], dict(params), window=5)
-    await lexical.ranked(ch, ["org = {org:String}"], dict(params), window=5, held=("h1", "s1"))
+    await lexical.ranked(
+        ch, ["org = {org:String}"], dict(params), window=5, counted=counted_columns(("h1", "s1"))
+    )
     plain, counted = (" ".join(call.sql.split()) for call in ch.calls)
     assert " AS held" not in plain and "* 2" not in plain
     assert "lexical_bits, h1 AS held, s1 AS stale FROM" in counted
@@ -296,6 +301,48 @@ async def test_a_postings_page_ranks_its_withheld_copies_beside_the_ranking(
         got = await lexical_leg._postings_page(_query(), ch)
     assert [hit.lexical_score for hit in got.hits] == [4.0, 1.0]
     assert tally.counts() == {"unverified_copy": 1}
+
+
+async def test_a_count_that_fails_leaves_the_postings_page_served_and_noted() -> None:
+    """The count's statement failing counts nothing, names the gap in `degraded` and
+    still serves the ranked page; it is sent so that a cut stops it in the store."""
+    from server.core.ch import _stops_when_cut_var
+
+    seen: list[bool] = []
+
+    class Failing(RecordingCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            seen.append(_stops_when_cut_var.get())
+            raise ConnectionError("store down")
+
+    degradations.begin()
+    assert await lexical_leg._held_rows(_postings(Failing(strict=False), HELD)) == []
+    assert seen == [True]
+    assert any("withheld_copies_uncounted" in n for n in degradations.current())
+
+
+async def test_a_ranking_that_fails_stops_the_count_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def page(reads: Any) -> lexical_leg.LexicalPage:
+        await started.wait()
+        raise ConnectionError("ranking failed")
+
+    async def held_rows(reads: Any) -> list[dict[str, Any]]:
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+        return []
+
+    ch = _ranked_postings_beside(monkeypatch, HELD, page, held_rows)
+    with coverage_tally.collect(), pytest.raises(ConnectionError, match="ranking failed"):
+        await lexical_leg._postings_page(_query(), ch)
+    assert stopped.is_set()
 
 
 async def test_a_postings_page_counts_nothing_without_a_tally_or_a_withheld_copy(

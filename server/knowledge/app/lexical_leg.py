@@ -50,10 +50,13 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from server.core import request_work
+from server.core.background import gather_or_cancel
+from server.core.ch import stops_when_cut
 from server.core.repo_base import _default_client
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import copy_freshness, coverage_tally, search
 from server.knowledge.domain import bm25_prune, ranked_page
+from server.knowledge.domain.assigned_source import counted_columns, stale_column
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.store import chunk_terms, lexical, source_candidates
 from server.observability import degradations
@@ -89,12 +92,15 @@ _Id = tuple[int, int]
 # every chunk's text) or `capped` (a sample of a namespace's postings). The first held
 # names a merged page or a request.
 LexicalPath = Literal["capped", "pruned", "exhaustive"]
-PATHS: tuple[LexicalPath, ...] = ("capped", "pruned", "exhaustive")
+_PATHS: tuple[LexicalPath, ...] = ("capped", "pruned", "exhaustive")
 
 
-def _first_path(paths: Iterable[LexicalPath | None]) -> LexicalPath | None:
+def first_path(paths: Iterable[str | None]) -> LexicalPath | None:
+    """Of the `paths` of pages or searches merged into one, the one that read least:
+    one that read a sample leaves the answer incomplete, and one that pruned names it.
+    None when none ranked."""
     held = set(paths)
-    return next((path for path in PATHS if path in held), None)
+    return next((path for path in _PATHS if path in held), None)
 
 
 @dataclass(frozen=True)
@@ -127,7 +133,7 @@ class Report:
     def lexical_path(self) -> LexicalPath | None:
         """How the lexical legs scored: `capped` when a page ranked a sample, else
         `pruned`, else `exhaustive`; none when no lexical page was ranked."""
-        return _first_path(page.lexical for page in self.pages.values())
+        return first_path(page.lexical for page in self.pages.values())
 
     def tie_shortlisted_legs(self) -> list[str]:
         """The legs whose tie group at the page's cut was ordered through the short list."""
@@ -236,7 +242,7 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
             hits,
             shortlisted=any(_group_served(part, hits) for part in parts),
             methods=tuple(method for part in parts for method in part.methods),
-            lexical=_first_path(part.lexical for part in parts),
+            lexical=first_path(part.lexical for part in parts),
         )
     report = _report.get()
     if report is not None:
@@ -387,7 +393,11 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     async def rank(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
         # served: hidden_text.served
         return await lexical.ranked(
-            ch, where if counted is None else scope, scored, window=window, held=counted
+            ch,
+            where if counted is None else scope,
+            scored,
+            window=window,
+            counted=counted_columns(counted),
         )
 
     # An answer that reports coverage counts the copies the ranking withheld.
@@ -644,12 +654,14 @@ async def _postings_page(
 
     An answer that reports coverage counts the copies the ranking withheld: they are
     ranked from their text beside the ranking (`_held_rows`), and those ahead of the
-    page's last hit are counted, as the text ranking counts its own."""
+    page's last hit are counted, as the text ranking counts its own. A ranking that
+    fails stops that count; a count that fails leaves the page served."""
     reads = await _postings_reads(q, ch, pruned)
     if not reads.held or not coverage_tally.counting():
         return await _ranked_postings(reads)
-    page: LexicalPage  # the gather's overloads answer Any for rows of Any
-    page, held = await asyncio.gather(_ranked_postings(reads), _held_rows(reads))
+    beside: tuple[Awaitable[Any], ...] = (_ranked_postings(reads), _held_rows(reads))
+    page: LexicalPage
+    page, held = await gather_or_cancel(*beside)
     _count_ahead(held, page, int(q.top_k))
     return page
 
@@ -728,14 +740,25 @@ async def _held_rows(reads: _Postings) -> list[dict[str, Any]]:
     leave them out (`_narrowed`), so none of them is ranked there: one statement over
     the ranking's first window (`lexical.ranked`) ranks the copies `reads.held` names
     under the request's scope, selecting `stale` as a counted statement does. The
-    copies' chunks are a range of the table's key, read where they hold a query token."""
+    copies' chunks are a range of the table's key, read where they hold a query token.
+    The statement stops when the ranking fails (`stops_when_cut`). A failed read counts
+    nothing and is noted `withheld_copies_uncounted`."""
     # not served: only the withheld copies' addresses are counted; no text leaves here
     q = reads.q
     scored = _scored(q, reads.common)
     held, stale = reads.held.held_sql(scored)
-    return await lexical.ranked(
-        reads.ch, [*reads.scope, held], scored, window=_PAGES_RANKED * int(q.top_k), stale=stale
-    )
+    try:
+        with stops_when_cut():
+            return await lexical.ranked(
+                reads.ch,
+                [*reads.scope, held],
+                scored,
+                window=_PAGES_RANKED * int(q.top_k),
+                counted=stale_column(stale),
+            )
+    except Exception as e:  # noqa: BLE001 — a count that fails must not fail the page it counts for
+        degradations.partial("knowledge", "withheld_copies_uncounted", e)
+        return []
 
 
 async def _page(
