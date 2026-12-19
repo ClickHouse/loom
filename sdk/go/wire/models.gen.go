@@ -22159,6 +22159,17 @@ type TaxonomyEntry struct {
 	Count int64  `json:"count"`
 }
 
+// TemplateReadiness is a model used by Loom operations.
+type TemplateReadiness struct {
+	Template         string               `json:"template"`
+	Access           string               `json:"access"`
+	Status           string               `json:"status"`
+	NotProvided      *[]string            `json:"not_provided,omitempty"`
+	PartsNotProvided *map[string][]string `json:"parts_not_provided,omitempty"`
+	WhenNotProvided  *map[string][]string `json:"when_not_provided,omitempty"`
+	Inputs           *[]string            `json:"inputs,omitempty"`
+}
+
 // TestedHypothesis is a model used by Loom operations.
 type TestedHypothesis struct {
 	Key     string `json:"key"`
@@ -22292,6 +22303,7 @@ type TrackerComponentOutput struct {
 type TrackerContractInput struct {
 	Org      string  `json:"org"`
 	Database *string `json:"database,omitempty"`
+	Source   *string `json:"source,omitempty"`
 }
 
 // TrackerContractOutput is the response from tracker.contract.
@@ -22303,6 +22315,7 @@ type TrackerContractOutput struct {
 	Database    string                        `json:"database"`
 	Tables      *[]map[string]json.RawMessage `json:"tables,omitempty"`
 	Templates   *map[string]string            `json:"templates,omitempty"`
+	Readiness   *[]TemplateReadiness          `json:"readiness,omitempty"`
 }
 
 // TrackerDuplicateCheckInput is the request to tracker.duplicate_check.
@@ -22533,6 +22546,7 @@ type TrackerSourceCheckOutput struct {
 	Contract      *map[string]json.RawMessage `json:"contract,omitempty"`
 	ViewTemplates *map[string]string          `json:"view_templates,omitempty"`
 	Audiences     *[]AudienceCheck            `json:"audiences,omitempty"`
+	Readiness     *[]TemplateReadiness        `json:"readiness,omitempty"`
 }
 
 // TrackerSourceInspectInput is the request to tracker.source.inspect.

@@ -529,19 +529,19 @@ def test_a_customer_part_the_audience_refused_is_named_and_never_counted() -> No
         params={},
         why="",
         status="served",
-        rows={
-            "org_name": "Example Corp",
-            "escalations": [],
-            "not_provided": {
-                "instances": [f"audience:{INSTANCES}"],
-                "incidents": ["audience:slack_incidents"],
-            },
+        rows={"org_name": "Example Corp", "escalations": []},
+        parts_not_provided={
+            "instances": [f"audience:{INSTANCES}"],
+            "incidents": ["audience:slack_incidents"],
         },
     )
     ans = router.TrackerAnswer(
         intent="customer_state", anchors={}, namespace=PRIVATE, sections=[sec]
     )
-    assert router.render_lines(ans)[0] == (
-        "Customer Example Corp: 0 escalation(s) in the window, instances not provided, it "
-        f"needs audience:{INSTANCES}, incidents not provided, it needs audience:slack_incidents."
-    )
+    assert router.render_lines(ans) == [
+        "Customer Example Corp: 0 escalation(s) in the window.",
+        f"{sec.title}: instances not provided, it needs audience:{INSTANCES} "
+        "(template customer_state).",
+        f"{sec.title}: incidents not provided, it needs audience:slack_incidents "
+        "(template customer_state).",
+    ]

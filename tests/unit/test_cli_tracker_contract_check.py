@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -141,3 +142,71 @@ def test_the_json_report_lists_the_audiences_beside_the_contract(
     assert [a["namespace"] for a in json.loads(capsys.readouterr().out)["src"]["audiences"]] == [
         "tracker-w"
     ]
+
+
+def _report_without_lifecycle_and_vectors() -> Any:
+    from server.tracker.domain import contract as rc
+    from server.tracker.domain import feature_sample as fs
+    from tests.unit.test_tracker_sources import _full_schema
+
+    described = _full_schema()
+    del described["slack_incidents"], described["support_cases"]
+    rep = rc.diff("widgets", "loom_qa", described)
+    fs.advertise(
+        rep,
+        {
+            "vector": {"github_issues": fs.ZERO, "github_prs": fs.EMPTY},
+            "bisect": {"github_prs": fs.REAL},
+            "merge_time": {"github_prs": fs.REAL},
+        },
+    )
+    return rep
+
+
+def test_the_check_names_templates_and_parts_not_provided_and_what_the_samples_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.tracker.domain.contract import SETTING_INPUT
+
+    monkeypatch.setattr(
+        "server.settings.settings.tracker_restricted_repos_json",
+        json.dumps({"incident": "acme/incidents"}),
+    )
+    lines = tracker._render_contract_report(_report_without_lifecycle_and_vectors())
+    templates = next(ln for ln in lines if ln.startswith("  templates: "))
+    assert templates.endswith(" not provided") and " ready, " in templates
+    assert (
+        f"  not provided: escalation_context, it needs support_cases, {SETTING_INPUT}escalation"
+        in lines
+    )
+    assert "  not provided: incident_context, it needs slack_incidents (part lifecycle)" in lines
+    assert lines[-1].startswith("  features: vector=no (github_issues zero, github_prs empty), ")
+    assert "bisect=yes," in lines[-1]
+
+
+def test_a_template_not_provided_leaves_the_exit_code_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.tracker.app import contract
+    from server.tracker.domain import sources
+    from server.tracker.store.source import qa_intel
+
+    async def _close() -> None:
+        return None
+
+    async def _check(name: str, database: str) -> Any:
+        return _report_without_lifecycle_and_vectors()
+
+    monkeypatch.setattr(sources, "endpoints", lambda: {"widgets": SimpleNamespace(database="d")})
+    monkeypatch.setattr("server.tracker.domain.sources.credential_configured", lambda name: True)
+    monkeypatch.setattr(qa_intel, "close", _close)
+    monkeypatch.setattr(contract, "check", _check)
+    args = argparse.Namespace(source="", namespace="", json=False)
+    assert tracker._cmd_tracker_contract_check(args) == 0
+    assert "  templates: " in capsys.readouterr().out
+    args = argparse.Namespace(source="", namespace="", json=True)
+    assert tracker._cmd_tracker_contract_check(args) == 0
+    out = json.loads(capsys.readouterr().out)
+    rows = {r["template"]: r for r in out["widgets"]["readiness"]}
+    assert rows["area_escalations"]["status"] == "not_provided"
+    assert out["widgets"]["feature_samples"]["vector"]["github_prs"] == "empty"

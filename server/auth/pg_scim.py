@@ -144,16 +144,31 @@ async def deleted_subjects(subjects: Sequence[str]) -> set[str]:
     return {pg.unescape_text(r["s"]) for r in rows}
 
 
-async def inactive_among(uid: str, emails: Sequence[str]) -> bool:
-    """Whether a deactivated or deleted user other than `uid` has one of `emails`."""
+def escaped_sql(column: str) -> str:
+    """`pg.escape_text` of a column in SQL, for text Postgres stored as it is, which holds no
+    NUL or lone surrogate: \\x01 doubled."""
+    return f"replace({column}, chr(1), chr(1) || chr(1))"
+
+
+async def inactive_reaching(uid: str, subject: str) -> bool:
+    """Whether a deactivated or deleted user other than `uid` has the email of an active
+    account `subject` owns that SSO reaches (no password, or linked to its email), from the
+    registry's, the links' and the users' heads in one statement. The registry's emails are
+    escaped as the users' are (`escaped_sql`)."""
+    from server.core import pg_grants
+
+    if pg.unstorable(subject):
+        return False
+    email = escaped_sql("n.contact_email")
     return bool(
         await pg.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM loom.scim_users WHERE org = $1 AND NOT active "
-            "AND id <> $2 AND loom.scim_key(email) = ANY(loom.scim_keys($3::text[])) "
-            "AND email = ANY($3::text[]))",
+            "SELECT EXISTS (SELECT 1 FROM loom.namespaces AS n JOIN loom.scim_users AS u"
+            f" ON u.org = $1 AND NOT u.active AND u.id <> $2"
+            f" AND loom.scim_key(u.email) = loom.scim_key({email}) AND u.email = {email}"
+            f" WHERE n.owner_email = $3 AND n.active AND {pg_grants.VERIFIED_EMAIL})",
             CELL,
             uid,
-            _escaped(emails),
+            subject,
         )
     )
 

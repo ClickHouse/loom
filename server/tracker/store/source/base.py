@@ -14,17 +14,24 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.tracker.domain import sources as _sources
-from server.tracker.domain.contract import ContractFailed
+from server.tracker.domain.catalogue import TEMPLATES, parts_lacking
+from server.tracker.domain.contract import ContractFailed, ContractReport, lacking_in
 from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
 from server.tracker.domain.relation_names import RelationNames
-from server.tracker.domain.scope import CONTAINER_TABLES, ScopeClause, bugs_scope, scope_sql
+from server.tracker.domain.scope import (
+    CONTAINER_TABLES,
+    ScopeClause,
+    bugs_scope,
+    scope_sql,
+    settings_held,
+)
 from server.tracker.store.source import contract_reports
 from server.tracker.store.source.sql import KIND_TABLES
 
@@ -48,7 +55,7 @@ def reset_cache_for_tests() -> None:
 
 
 async def no_rows() -> list[dict[str, Any]]:
-    """The answer of a read skipped beside others that run (`asyncio.gather`)."""
+    """The rows of a read left out, awaited beside the reads that run."""
     return []
 
 
@@ -117,29 +124,49 @@ class SourceBase:
     def known(self) -> bool:
         return self.cfg is not None
 
-    async def lacking(self, needs: Iterable[str], *, unknown_lacks: bool = False) -> list[str]:
-        """Which of `needs` (`table` or `table.column`) the source does not hold:
-        a table it does not provide, or a column it lacks or reads as a default.
-        Admission runs first, as before a read, so an unchecked source is
-        checked before the verdict; with no report cached nothing is lacking. A
-        table the check was refused is lacking; one it left unknown is not, so
-        the read runs, unless `unknown_lacks` — for a part of a larger read,
-        which an absent table would fail as a whole. Raises `TrackerUnavailable`
-        as a read would."""
+    async def lacking(
+        self,
+        needs: Iterable[str],
+        *,
+        any_of: Sequence[Sequence[str]] = (),
+        unknown_lacks: bool = False,
+    ) -> list[str]:
+        """Which of `needs` (`table`, `table.column` or a setting input), and of the
+        groups `any_of` of which one will do, the source does not hold: a table it does
+        not provide, a column it lacks or reads as a default, a restricted repository
+        Loom's setting does not name (`contract.lacking_in`). Admission runs first, as
+        before a read, so an unchecked source is checked before the verdict; with no
+        report cached only a setting input can be lacking. A table the check was refused
+        is lacking; one it left unknown is not, so the read runs, unless `unknown_lacks`
+        — for a part of a larger read, which an absent table would fail as a whole.
+        Raises `TrackerUnavailable` as a read would."""
+        report, held = await self._inputs()
+        return lacking_in(
+            report, needs, any_of=any_of, unknown_lacks=unknown_lacks, settings_set=held
+        )
+
+    async def _parts_lacking(self, template: str) -> dict[str, list[str]]:
+        """Each part of `template`'s answer whose inputs the source lacks, with those
+        inputs (`catalogue.parts_lacking`)."""
+        report, held = await self._inputs()
+        return parts_lacking(TEMPLATES[template], report, settings_set=held)
+
+    @staticmethod
+    async def _read_parts(
+        reads: Mapping[str, Callable[[], Awaitable[list[dict[str, Any]]]]],
+        lacking: Mapping[str, list[str]],
+    ) -> dict[str, list[dict[str, Any]]]:
+        """The rows of each part of `reads` not in `lacking`, read side by side; a
+        lacking part is not read and has no key."""
+        held = [part for part in reads if part not in lacking]
+        return dict(zip(held, await asyncio.gather(*(reads[p]() for p in held)), strict=True))
+
+    async def _inputs(self) -> tuple[ContractReport | None, frozenset[str]]:
+        """What decides whether an input is held, after admission: the source's cached
+        contract report, and the setting inputs Loom's own configuration holds."""
         await self._admit()
         assert self.cfg is not None
-        rep = contract_reports.cached(self.cfg.credential)
-        if rep is None:
-            return []
-        out: list[str] = []
-        for need in needs:
-            table, _, column = need.partition(".")
-            if table in rep.undescribed:
-                if unknown_lacks:
-                    out.append(need)
-            elif not rep.provides(table) or (column and not rep.has_column(table, column)):
-                out.append(need)
-        return out
+        return contract_reports.cached(self.cfg.credential), settings_held()
 
     async def _admit(self) -> None:
         """Every read passes here first: kill switch, configuration, and the

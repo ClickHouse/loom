@@ -7,10 +7,13 @@ import argparse
 import json
 import pathlib
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import dry_run_orgs, run_connected
+
+if TYPE_CHECKING:
+    from server.tracker.api.models import TemplateReadiness
 
 # ----------------------------------------------------------------------
 # loom tracker-probe — first contact with the tracker source
@@ -192,7 +195,36 @@ def register_tracker_embed_reset(sub: Any) -> None:
 # loom tracker-contract-check — does a tracker source meet the record contract?
 
 
+def _render_readiness(rows: list[TemplateReadiness]) -> list[str]:
+    """How many templates are ready, then each template, and each part of a ready one,
+    the source does not provide, with the inputs it needs."""
+    lacking = [r for r in rows if r.status == "not_provided"]
+    lines = [f"  templates: {len(rows) - len(lacking)} ready, {len(lacking)} not provided"]
+    for r in rows:
+        if r.status == "not_provided":
+            lines.append(f"  not provided: {r.template}, it needs {', '.join(r.not_provided)}")
+        elif r.status == "ready":
+            lines.extend(
+                f"  not provided: {r.template}, it needs {', '.join(miss)} (part {part})"
+                for part, miss in r.parts_not_provided.items()
+            )
+    return lines
+
+
+def _feature_line(d: dict[str, Any]) -> str:
+    """Each feature, and for one not advertised, what the sample of each table held."""
+
+    def one(name: str, on: bool) -> str:
+        samples = d.get("feature_samples", {}).get(name, {})
+        held = ", ".join(f"{t} {v}" for t, v in samples.items())
+        return f"{name}={'yes' if on else 'no'}" + (f" ({held})" if held and not on else "")
+
+    return "  features: " + ", ".join(one(k, v) for k, v in d["features"].items())
+
+
 def _render_contract_report(rep: Any) -> list[str]:
+    from server.tracker.app.sources import template_readiness
+
     d = rep.to_dict()
     lines = [f"{d['source']} ({d['database']}): {'OK' if d['ok'] else 'FAIL'} — {d['summary']}"]
     lines.append("  optional present: " + (", ".join(d["optional_present"]) or "-"))
@@ -205,9 +237,8 @@ def _render_contract_report(rep: Any) -> list[str]:
         lines.append("  optional refused to this credential: " + ", ".join(d["refused"]))
     if d["undescribed"]:
         lines.append("  optional not described (unknown): " + ", ".join(d["undescribed"]))
-    lines.append(
-        "  features: " + ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in d["features"].items())
-    )
+    lines.extend(_render_readiness(template_readiness(rep)))
+    lines.append(_feature_line(d))
     return lines
 
 
@@ -231,16 +262,18 @@ def _render_audiences(checks: list[Any]) -> list[str]:
 def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
     """Read each configured tracker source's schema through its own credential
     and compare it with the record contract: required tables and columns,
-    optional tables, feature columns, and whether each restricted namespace
+    optional tables, feature columns and what a sample of their rows holds,
+    which templates the source provides, and whether each restricted namespace
     declares an audience. Exit 0 when every checked source meets it and every
-    restricted namespace has one. Read-only."""
+    restricted namespace has one, whatever templates it does not provide.
+    Read-only."""
     import asyncio
     import time
 
     async def _run() -> int:
         from server.settings import settings
         from server.tracker.app import contract
-        from server.tracker.app.sources import audience_checks
+        from server.tracker.app.sources import audience_checks, template_readiness
         from server.tracker.domain import sources
         from server.tracker.store.source import qa_intel
 
@@ -292,7 +325,9 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
                     deadline=time.monotonic() + float(settings.tracker_source_check_timeout_s),
                 )
                 reports[name] = {**rep.to_dict(), "audiences": [c.model_dump() for c in checks]}
-                if not getattr(args, "json", False):
+                if getattr(args, "json", False):
+                    reports[name]["readiness"] = [r.model_dump() for r in template_readiness(rep)]
+                else:
                     print("\n".join(_render_contract_report(rep) + _render_audiences(checks)))
                 rc = rc if rep.ok and all(c.ok for c in checks) else 1
         finally:
@@ -310,8 +345,8 @@ def register_tracker_contract_check(sub: Any) -> None:
         "tracker-contract-check",
         help="Read-only: does each tracker source's schema meet the record contract "
         "(docs/features/tracker/record-contract.md)? Names missing tables / columns, "
-        "optional tables present, feature columns. Exit 0 when every checked source meets it "
-        "and every restricted namespace declares an audience.",
+        "optional tables present, feature columns, templates not provided. Exit 0 when every "
+        "checked source meets it and every restricted namespace declares an audience.",
     )
     p.add_argument("--source", default="", help="check one source by name")
     p.add_argument("--namespace", default="", help="check the source of one tracker namespace")

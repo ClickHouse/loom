@@ -273,6 +273,8 @@ External harnesses with loom plugged in live in their own folders:
   figure and verdict from `results/issue_fix_long_sessions.tsv`.
   `results/issue_fix_long_hook_text.tsv` counts what the plugin's hooks put into each session.
   `results/issue_fix_long.txt` is the result as the run's own reader printed it.
+  `issue_fix_long/by_task.py` prints these 23 tasks one by one (a session's dollars and seconds,
+  by arm) from that rows file or from the timeline benchmark's.
   [Protocol](../docs/benchmarks/issue-fix-long.md).
 - **`issue_fix_timeline/preregistration.txt`** — what a paired issue-fix comparison over repository
   timelines fixed before its first session: 153 real issues of eight repositories, worked through
