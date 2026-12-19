@@ -24,7 +24,7 @@ from server.knowledge.domain.sources import json_object
 
 # The migration that creates the table; tests/unit/test_archive_jobs.py ties it to the
 # file. The op and the sync leg write nothing until every live process runs it.
-ARCHIVE_IMPORT_MIGRATION: Final = 278
+ARCHIVE_IMPORT_MIGRATION: Final = 280
 ROW_KINDS: Final = ("job", "preview", "confirm", "cancel", "undo_preview", "undo", "index")
 DECISION_KINDS: Final = ("preview", "confirm", "cancel", "undo_preview", "undo")
 # 'index' is the cross-day thread index of the channel an import reads, written by the

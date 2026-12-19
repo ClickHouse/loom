@@ -10470,8 +10470,8 @@ in ClickHouse as before.
      `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
      check this rule.
 
-508. **Archive import jobs, the hold on their parts and the absence guard** (migration
-     `278_knowledge_source_archive_imports.sql`): N creates
+510. **Archive import jobs, the hold on their parts and the absence guard** (migration
+     `280_knowledge_source_archive_imports.sql`): N creates
      `loom.knowledge_source_archive_imports`, which N-1 never reads. N's originals sweep
      keeps the upload parts of an open job in both storage modes, and N's Slack turns never
      remove or rewrite a copy an archive import wrote (`source_import_job`) on an absence
@@ -10479,7 +10479,7 @@ in ClickHouse as before.
      the hold and the guard ship together, and nothing in N writes a job.
      `archive_import.require_fleet`, the gate for writing one, refuses (503 `OVERLOADED`,
      reason `rollout_incomplete`, `retry_after_s` 30) until every live replica of every
-     deployment runs migration 278 (`machines.fleet_at`; an unread fleet refuses), so no
+     deployment runs migration 280 (`machines.fleet_at`; an unread fleet refuses), so no
      job or archived copy can exist while an N-1 sweep or turn runs. A job state or
      decision a later build writes counts as active, open and holding until it stalls, so
      the caps and the hold fail closed. A rollback past N is supported only while no job

@@ -339,7 +339,7 @@ def test_the_journal_files() -> None:
         "277_read_receipts_remove_ttl.sql",
         "278_turn_usage_prompt.sql",
         "279_governance_outbox.sql",
-        "278_knowledge_source_archive_imports.sql",
+        "280_knowledge_source_archive_imports.sql",
     ]
 
 
