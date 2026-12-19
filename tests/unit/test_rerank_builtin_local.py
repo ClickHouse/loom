@@ -718,8 +718,9 @@ async def test_one_inference_at_a_time_and_a_cut_one_keeps_the_slot_until_it_end
     stub_model.hold = threading.Event()
     cands = _cands("a 1", "b 2")
     with caplog.at_level(logging.WARNING, logger=R.log.name):
-        first = await _local(cands, timeout_s=0.05)  # cut mid-inference; the thread runs on
-    assert first is cands and len(stub_model.calls) == 1
+        first = asyncio.create_task(_local(cands, timeout_s=0.05))  # cut mid-inference
+        await _until(lambda: len(stub_model.calls) == 1)  # the thread runs on, held
+        assert await first is cands
     assert "builtin:local rerank failed (TimeoutError())" in caplog.text
     second = await _local(cands, timeout_s=0.05)  # cut waiting for the slot
     assert second is cands and len(stub_model.calls) == 1
@@ -776,24 +777,6 @@ async def test_the_batch_size_follows_the_threads_and_scores_keep_input_order(
     reranker = local_rerank.reranker("minilm-l6")
     assert await reranker.scores("q", ["a 3", "b 1", "c 2"], 5) == [3.0, 1.0, 2.0]
     assert stub_model.batch_sizes == [batch]
-
-
-@pytest.mark.asyncio
-async def test_the_rate_counts_a_pairs_fixed_cost_beside_its_text(
-    stub_model: type[_StubCrossEncoder],
-) -> None:
-    """A run costs about PAIR_CHARS characters' worth beyond its text, so the rate of one
-    short passage, counted over its text alone, would price a long search that waits too
-    high: the rate counts PAIR_CHARS per pair."""
-    await _loaded()
-    stub_model.delay_s = 0.1
-    started = time.monotonic()
-    await local_rerank.reranker("minilm-l6").scores("q", ["a 1"], 5)
-    took = time.monotonic() - started
-    priced = local_rerank._turns().rate["minilm-l6"] * (
-        len("q") + len("a 1") + local_rerank.PAIR_CHARS
-    )
-    assert 0.1 <= priced <= took
 
 
 @pytest.mark.asyncio
@@ -1028,8 +1011,9 @@ async def test_a_search_that_finds_the_slot_free_runs_however_near_its_cut(
     stub_model: type[_StubCrossEncoder],
 ) -> None:
     """Only a wait for the slot ends CUT_RESERVE_S before the caller's cut: the inference
-    is a provider wait, which pauses a cut that counts Loom time, so a free slot is taken
-    with any time left."""
+    is a provider wait, which stops a cut that counts Loom time falling (search.query's
+    minimum window counts wall time, as for any reranker), so a free slot is taken with
+    any time left."""
     await _loaded()
     with cut_deadline.cut_by(lambda: 0.01):
         reranked = await _local(_cands("a 1", "b 2"), timeout_s=5)

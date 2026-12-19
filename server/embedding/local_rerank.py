@@ -45,9 +45,10 @@ QUERY_CHARS = 2000
 # the cut: search.query's memory section then reads the namespace's serve line to drop the
 # hits off it (`serve_line.drop_off_line_search_hits`)
 CUT_RESERVE_S = 0.5
-# not a setting: how often a search waiting for the slot reads its caller's cut again. A
-# provider wait meanwhile pauses the cut's clock: the time left stops falling but never rises,
-# so the wait may run longer than a first reading allowed.
+# not a setting: how often a search waiting for the slot reads its caller's cut again. The
+# time left never rises, and a provider wait meanwhile stops it falling (except within
+# search.query's minimum window, which counts wall time), so the wait may run longer than a
+# first reading allowed.
 _RECHECK_S = 0.25
 # not a setting: the threads up to which each pair runs in a batch of its own, and the batch
 # above them. In a batch every pair is padded to the longest, so one passage dense in tokens
@@ -183,8 +184,9 @@ class LocalReranker:
         when the search waited and has less of its budget left than its alias's last
         inference here took for as much text; TimeoutError when the budget ends during the
         inference, which keeps the slot until it ends. The cut does not bound the inference:
-        a provider wait pauses the cut's clock, so the time left stops falling but never
-        rises."""
+        a provider wait stops the time left falling, except within search.query's minimum
+        window, which counts wall time, so there, as for any reranker, an inference started
+        with less of the window left than it takes is cut with none of the section's hits."""
         model = self.model()
         query = query[:QUERY_CHARS]
         batch = 1 if self._threads <= ONE_PAIR_MAX_THREADS else MANY_THREADS_BATCH
@@ -198,7 +200,8 @@ class LocalReranker:
 
         def wait_left() -> float:
             # Read again every slice: the inference waited for may be the same request's
-            # other section's, a provider wait, which pauses the cut's clock as it runs.
+            # other section's, a provider wait, which stops the time left falling as it runs
+            # (except within search.query's minimum window).
             return min(deadline - loop.time(), cut_deadline.left_s() - CUT_RESERVE_S)
 
         turns = _turns()
@@ -212,8 +215,7 @@ class LocalReranker:
             if cut_deadline.left_s() <= 0:
                 raise Busy(self.alias)
             await turns.slot.acquire()  # free: returns without suspending
-        # A provider wait pauses the cut's clock: the time left stops falling but never rises,
-        # so a search with none left to wait gets none by waiting.
+        # The time left never rises, so a search with none left to wait gets none by waiting.
         elif turns.waiting or wait_left() <= 0:
             raise Busy(self.alias)
         else:

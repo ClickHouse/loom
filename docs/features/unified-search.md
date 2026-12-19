@@ -44,7 +44,9 @@ budget leaves out waits on model providers and live sources, a call still in fli
 reranker or connected source moves the deadline out. A `builtin:local` reranker's wait for the process's one
 inference slot is Loom time and does not move it, though the inference it waits behind does when the request's
 other section runs it: a section stops that wait 500 ms before the deadline as it then stands, keeps its fused
-order, names `busy` in `degraded` and answers with its hits. A section
+order, names `busy` in `degraded` and answers with its hits. The 500 ms after the preparation count wall time, so
+while the deadline rests on them no provider wait moves it: a section that starts a rerank there, with any
+reranker, with less of that time left than the rerank takes is cut with none of its hits. A section
 still running at the deadline is cancelled, its ClickHouse statements stop, and it answers
 `{"results": [], "cut_off": "deadline"}`; the sections that finished are served, and the answer leaves within
 250 ms of the deadline. The knowledge section's last check of its mirrored items, which runs once every section
