@@ -23,8 +23,8 @@ bill (the hour ran out, the key was refused, a provider failed).
 
 The model key is read from the file --api-key-file names (default: the ANTHROPIC_API_KEY of this
 process). The runner hands it and the Loom token to the agent's process only and writes them to
-no command line and no file. They are in the agent's environment, so a command of the agent that
-prints its environment puts them into the kept stream.
+no command line and, the token file of `index` apart, to no file. They are in the agent's
+environment, so a command of the agent that prints its environment puts them into the kept stream.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -108,7 +109,7 @@ def tasks() -> list[dict[str, Any]]:
 def task_of(task_id: str) -> dict[str, Any]:
     found = [t for t in tasks() if t["id"] == task_id]
     if not found:
-        sys.exit(f"{task_id} is not one of the 23 long tasks of {HERE / 'tasks.json'}")
+        sys.exit(f"{task_id} is not one of the 23 long tasks ({HERE / 'tasks.json'} lists them)")
     return found[0]
 
 
@@ -145,7 +146,8 @@ def settings() -> str:
 
 def index(args: argparse.Namespace) -> None:
     """One task's repository indexed at its base commit in the server container --server names,
-    from a clone that ends at that commit, and a token that reads it."""
+    from a clone that ends at that commit, with its graph statistics, and a token that reads it.
+    It restarts that container, so one `index` runs at a time and no session runs beside it."""
     task = task_of(args.task)
     name, base = code_namespace(task), task["base_commit"]
     git = f"git -C /app/var/code_repos/{name}.git"
@@ -162,9 +164,18 @@ def index(args: argparse.Namespace) -> None:
     ):
         if subprocess.run(["docker", "exec", args.server, *command], check=False).returncode:
             sys.exit(f"{args.task}: `{' '.join(command)[:60]}` failed in {args.server}")
+    # The index's graph statistics (file ranks, the map between tests and sources) are computed
+    # when the server's workers start and find an index without them: restart it and wait.
+    docker("restart", args.server)
+    for _ in range(120):
+        time.sleep(10)
+        stats = docker("exec", args.server, "loom", "code", "stats", *scope).stdout
+        if re.search(r'symbol_stats_summary\s+\{"n": [1-9]', stats):
+            break
+    else:
+        sys.exit(f"{args.task}: no graph statistics 20 minutes after {args.server} restarted")
     memory = name.replace("code-", "fix-", 1)
     mint = ["loom", "mint-token", "--subject", "issue-fix-long", "--org", org(task)]
-    mint += ["--roles", "writer"]
     minted = docker("exec", args.server, *mint, "--namespaces", memory, name, "--saves-to", memory)
     if minted.returncode:
         sys.exit(f"{args.task}: no token\n{minted.stderr[-1000:]}")
@@ -268,8 +279,10 @@ def session(args: argparse.Namespace) -> None:
             "LOOM_CAPTURE_CONVERSATIONS": "false",
             "LOOM_WORKING_MEMORY": "off",
         }
-    said = prompt(task, bug_report(task))
+    said = "" if args.dry_run else prompt(task, bug_report(task))
     command = [
+        # the hour's kill is inside the container, so no agent edits on while the patch is read
+        *("timeout", "--signal", "KILL", str(WALL_CAP_S)),
         *("claude", "--print", "--output-format", "stream-json", "--verbose", "--model", MODEL),
         *("--include-hook-events", "--dangerously-skip-permissions"),
         *("--disallowedTools", "WebSearch,WebFetch"),
@@ -292,19 +305,15 @@ def session(args: argparse.Namespace) -> None:
             open(cell / "prompt.txt", "rb") as stdin,
             open(cell / "stream.jsonl", "wb") as stream,
         ):
-            try:
-                # `--env NAME` takes the value from this call's environment: none is an argument.
-                subprocess.run(
-                    ["docker", "exec", "--interactive", *(x for k in env for x in ("--env", k))]
-                    + ["--workdir", "/work/testbed", name, *command],
-                    stdin=stdin,
-                    stdout=stream,
-                    env=os.environ | env,
-                    timeout=WALL_CAP_S,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                print(f"{args.task}: stopped at the hour", file=sys.stderr)
+            # `--env NAME` takes the value from this call's environment: none is an argument.
+            subprocess.run(
+                ["docker", "exec", "--interactive", *(x for k in env for x in ("--env", k))]
+                + ["--workdir", "/work/testbed", name, *command],
+                stdin=stdin,
+                stdout=stream,
+                env=os.environ | env,
+                check=False,
+            )
         seconds = time.monotonic() - started
         # Against the base commit, so a fix the agent committed is in the patch too.
         staged = f"git add -A && git diff --cached {task['base_commit']}"

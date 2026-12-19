@@ -136,9 +136,11 @@ figure from `read.py` can differ from `issue_fix_long.txt` in its last printed d
 ## Run it yourself
 
 `bench/issue_fix_long/run.py` runs a session of either arm on any of the 23 tasks and adds a
-row in the format of the committed sessions file, so `by_task.py` reads its output. It needs
-Docker, Python 3.10 or later, a model key and this repository checked out; it imports
-nothing outside the standard library. A session spends model money: the dollars column of
+row in the format of the committed sessions file, so `by_task.py` reads its output once a
+repetition has a row in both arms. It needs Docker, Python 3.10 or later, a model key and
+this repository checked out, and for the Loom arm `make` and Docker Compose 2.34 or later;
+it imports nothing outside the standard library. A session spends model money: the dollars
+column of
 [the task-by-task tables](results.md#long-tasks-task-by-task) shows what the published
 sessions cost. The examples keep their files under `var/`, which git ignores: a key or a
 token under another path of the checkout can be committed by mistake.
@@ -162,7 +164,8 @@ python3 bench/issue_fix_long/run.py session --task psf__black-4231 --arm none --
   install's log, the agent's stream and the patch against the base commit, and it adds one
   row to `var/runs/sessions.tsv`. A session whose stream does not end in the agent's
   successful result with its bill (the hour ran out, the key was refused, a provider failed)
-  gets no row, and its folder stays: the same task, arm and repetition is never run over.
+  gets no row, and its folder stays: the same task, arm and repetition is never run over,
+  so remove the folder to run a failed one again.
 
 With Loom, the server holds each task's repository at its base commit:
 
@@ -179,10 +182,9 @@ python3 bench/issue_fix_long/by_task.py var/runs/sessions.tsv
 
 - `settings` prints the lines the stack's `.env` needs, and a later line of `.env` wins over
   an earlier one: one org, one code namespace and one clone a task, auth on, the local
-  embedder, and
-  the server settings of `bench/issue_fix_long/preregistration.txt` that decide what a
-  session is served (the caches and the code trace log off, so no session is served what an
-  earlier one left, and the background work on an index off, so it stays at its commit).
+  embedder, and the server settings of `bench/issue_fix_long/preregistration.txt` that
+  decide what a session is served (the caches and the code trace log off, and the workers
+  that fetch or re-index a repository off, so an index stays at its commit).
   Append them before the stack's first start: the embedder's width is fixed when the
   tables are made. A task has its own org because the server takes the first index of a
   repository in an org as the repository's trunk and any other as a branch of it, and
@@ -190,7 +192,10 @@ python3 bench/issue_fix_long/by_task.py var/runs/sessions.tsv
 - The `curl` line waits for the server, which builds and migrates on its first start.
 - `index` works in the server's container (`--server`, `loom-server` for `make dev`). It
   clones the task's repository, cuts the clone at the base commit so the server holds no
-  later commit, indexes it with embeddings, and writes a token under
+  later commit, and indexes it with embeddings. It then restarts the server's container
+  and waits for the index's graph statistics (file ranks, the map between tests and
+  sources), which the server computes when its workers start and find an index without
+  them: run one `index` at a time, and no session beside it. Last it writes a token under
   `var/issue-fix-long/tokens/` (`--tokens`) that names this task's code namespace and a
   memory namespace of its own, and no other task's. An index that stops can be run again:
   it goes on from the files it has.
@@ -215,9 +220,18 @@ measurement of the same comparison on the same tasks.
   server with a model provider configured spends beside the row.
 - **Product version.** The stack and the plugin are this checkout's, not the commits the
   pre-registrations pin.
-- **Memory.** A task's token saves to one memory namespace of its own, which a second
-  repetition finds as the first left it. The timeline run's namespaces, which gather along
-  a repository's order, are not rebuilt.
+- **Server.** `settings` prints the pre-registered settings named above; every other
+  setting is the development stack's, where the published server ran with the
+  pre-registered ones and no other. The harness also emptied the server's stored answers
+  before every batch of sessions; the runner empties nothing, so a question a session asks
+  the server can be answered from an earlier session's.
+- **Memory.** A task's token saves to one memory namespace of its own, which starts empty
+  and which a second repetition finds as the first left it. The published runs gave each
+  repetition new namespaces, one a repository for the newer group, each starting with the
+  rows the plugin stored in a warm-up.
+- **Requests.** `answered_requests` counts the distinct model answers in the agent's
+  stream. The published column is the model requests of a session's result less the rows
+  the agent CLI writes itself.
 - **Bug report.** The report is fetched when the session runs, so an edit to it after the
   published runs changes the prompt.
 - **Environment.** One Python for every task, where the harness chose one per commit; the
@@ -226,8 +240,10 @@ measurement of the same comparison on the same tasks.
   wording of the session manual (`bench/issue_fix_long/manual.yaml`).
 - **Fairness.** The code hosts are closed in the container's hosts file, and the package
   index stays open. The task's token can ask the server to index the repository again
-  (`code.refresh`), which would move the index past the base commit. No audit reads the
-  stream for a session that did either.
+  (`code.refresh`), which would move the index past the base commit. A Loom session's
+  container is on the stack's network, where the stack's database answers with the
+  development login and holds every task's index. No audit reads the stream for a session
+  that used any of the three.
 - **Order.** One session at a time, with no warm-up session.
 
 ## Limits

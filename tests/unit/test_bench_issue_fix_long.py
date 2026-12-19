@@ -182,6 +182,8 @@ def test_the_runner_covers_every_long_task_and_reads_a_stream(tmp_path: Path) ->
     run = runpy.run_path(str(BENCH / "run.py"))
     tasks = run["tasks"]()
     assert len(tasks) == 23 and {t["repository"] for t in tasks} == set(run["INSTALL"])
+    listed = json.loads((BENCH / "tasks.json").read_text(encoding="utf-8"))
+    assert {t["id"] for t in tasks} == {t["id"] for t in listed}  # the list by_task.py reads
     assert all(len(t["base_commit"]) == 40 for t in tasks)
 
     env = dict(line.split("=", 1) for line in run["settings"]().splitlines())
