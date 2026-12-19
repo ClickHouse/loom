@@ -20,6 +20,7 @@ from server.memory.app import after_write, read_batch, served_reads
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
     DOCUMENT,
+    LIST_ENTRY,
     MEMORY,
     NOT_RECORDED,
     SKILL,
@@ -60,6 +61,8 @@ RECEIPTED = {
     "procedure.match",
     "knowledge.search",
     "knowledge.get",
+    "knowledge.list",
+    "memory.list",
     "skill.get",
 }
 
@@ -766,7 +769,7 @@ def test_the_served_fragment_names_every_inspecting_consumer() -> None:
     assert receipt_reads.SERVED == "consumer NOT IN {inspectors:Array(String)}"
 
 
-def test_the_receipted_ops_without_a_user_or_session_field_are_the_six_the_page_names() -> None:
+def test_the_receipted_ops_without_a_user_or_session_field_are_the_seven_the_page_names() -> None:
     """Their receipts name the user and session the request named to the transport: the
     design page lists these ops, and that all but `search.query` have no agent field."""
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -778,6 +781,7 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_six_the_page_
     assert unnamed == {
         "knowledge.search",
         "knowledge.get",
+        "knowledge.list",
         "search.query",
         "memory.get_by_id",
         "memory.for_file",
@@ -1022,7 +1026,12 @@ def test_a_request_that_read_a_mirrored_source_writes_nothing(
     assert written == []
 
 
-def test_a_note_made_under_private_work_is_dropped(written: list[list[dict[str, Any]]]) -> None:
+def test_a_note_made_under_private_work_is_kept_and_routes_the_answer_private(
+    written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
+) -> None:
+    """What private work held decides what the answer carries, so its notes are the
+    answer's: every row of it goes to the private store, the ordinary row with them."""
+
     def note() -> None:
         rr.note_memory("n", "public", version=1, sha256=SHA)
         with private_work():
@@ -1031,7 +1040,43 @@ def test_a_note_made_under_private_work_is_dropped(written: list[list[dict[str, 
             rr.note_selected("n", [{"memory_key": "selected", "version": 4}])
 
     _run(_op(note))
-    assert _receipts(written) == [_receipt(MEMORY, "n", "public", 1, SHA)]
+    assert written == []
+    assert sorted(_receipts(private_written)) == sorted(
+        [
+            _receipt(MEMORY, "n", "public", 1),
+            _receipt(MEMORY, "n", "private", 2),
+            _receipt(DOCUMENT, "n", "doc://private", 1),
+            _receipt(MEMORY, "n", "selected", 4),
+        ]
+    )
+
+
+def test_a_note_made_outside_private_work_names_a_revision_over_one_made_under_it() -> None:
+    """Private work's notes fill only what no other note names: a render it dropped can
+    have noted the address the answer serves at another stored version."""
+    bag = rr._Bag()
+    token = rr._notes.set(bag)
+    try:
+        rr.note_document("n", "doc://a", revision=4, doc_version=11)
+        with private_work():
+            rr.note_document("n", "doc://a", revision=4, doc_version=10)
+            rr.note_document("n", "doc://a", revision=3, doc_version=9)
+    finally:
+        rr._notes.reset(token)
+    assert bag.private
+    assert bag.paired() == {
+        (DOCUMENT, "n", "doc://a"): {4: Noted(4, "", 11), 3: Noted(3, "", 9)},
+    }
+    assert bag.notes == {(DOCUMENT, "n", "doc://a"): {4: Noted(4, "", 11)}}
+
+
+def test_a_note_under_private_work_outside_a_receipted_op_is_kept_nowhere(
+    written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
+) -> None:
+    with private_work():
+        _note_k()
+    _run(_op(lambda: None))
+    assert written == private_written == []
 
 
 def test_an_answer_made_under_private_work_goes_to_the_private_store(
@@ -2143,10 +2188,16 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     the op serves documents, a chunk of `doc://a`: a hit of a document search, or a
     passage a packed answer shows), the notes its read makes, and the receipts it must
     write."""
-    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.knowledge.api.models_knowledge import (
+        KnowledgeListInput,
+        KnowledgeListOutput,
+        KnowledgeSearchInput,
+        KnowledgeSearchOutput,
+    )
     from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
     from server.memory.api.models_brief import MemoryBriefInput, MemoryBriefOutput
     from server.memory.api.models_context import ContextPackInput, ContextPackOutput
+    from server.memory.api.models_crud import MemoryListInput, MemoryListOutput
     from server.memory.api.models_for_file import MemoryForFileInput, MemoryForFileOutput
     from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput
     from server.memory.api.models_loom_search import SearchInput, SearchOutput
@@ -2223,6 +2274,36 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
         }
     )
     both._memory_hits = search.results
+    listed = KnowledgeListOutput.model_validate(
+        {
+            "rows": [
+                {
+                    "namespace": "n",
+                    "source_uri": "doc://a",
+                    "title": "a",
+                    "tags": [],
+                    "ingested_at": _REDACTED_AT,
+                    "chunk_count": 1,
+                    "superseded": False,
+                }
+            ]
+        }
+    )
+    listed.rows[0]._receipt = ("n", "doc://a", 3, "")
+    entries = MemoryListOutput.model_validate(
+        {
+            "entries": [
+                {
+                    "memory_key": "k",
+                    "memory_type": "semantic",
+                    "confidence": 1.0,
+                    "version": 7,
+                    "created_at": _REDACTED_AT,
+                }
+            ],
+            "truncated": False,
+        }
+    )
     return {
         "memory.search": (MemorySearchInput(**ident, query="q"), search, note_row, row),
         "memory.ask": (MemoryAskInput(**ident, query="q"), ask, note_both, row + chunk),
@@ -2246,7 +2327,20 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             note_document,
             chunk,
         ),
-        "knowledge.get": (lookup, object(), note_document, document),
+        "knowledge.get": (lookup, SimpleNamespace(_source_copy=None), note_document, document),
+        # A list's entry pairs with no note of a recalled row: it is a list read's own kind.
+        "knowledge.list": (
+            KnowledgeListInput(org="o", namespace="n"),
+            listed,
+            note_document,
+            [_receipt(LIST_ENTRY, "n", "doc://a", 3)],
+        ),
+        "memory.list": (
+            MemoryListInput(**ident),
+            entries,
+            note_row,
+            [_receipt(LIST_ENTRY, "n", "k", 7)],
+        ),
         "skill.get": (lookup, object(), note_skill, [_receipt(SKILL, "n", "deploy-notes", 2, SHA)]),
     }
 
@@ -2262,9 +2356,9 @@ def _receipts_wrapper(handler: Any) -> Any:
     return None
 
 
-def test_exactly_the_recall_ops_are_receipted() -> None:
-    """A read that lists or inspects (memory.list, memory.keys, an export) and a search
-    an op runs for its own use carry no wrapper; neither does a write."""
+def test_exactly_the_recall_and_list_ops_are_receipted() -> None:
+    """A read that inspects (memory.keys, an export) and a search an op runs for its own
+    use carry no wrapper; neither does a write."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     receipted = {
@@ -2293,6 +2387,7 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
             "search.query",
             "knowledge.search",
             "knowledge.get",
+            "knowledge.list",
             "memory.get_by_id",
             "memory.for_file",
             "procedure.match",

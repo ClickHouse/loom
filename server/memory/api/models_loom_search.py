@@ -194,6 +194,9 @@ class SearchOutput(BaseModel):
     # stored version its text came from, which the read receipt records. Private, never
     # on the wire.
     _memory_hits: list[Any] = PrivateAttr(default_factory=list)
+    # The live legs of the `live` section, as served: its read receipts. Private, never on
+    # the wire.
+    _live_legs: tuple[Any, ...] = PrivateAttr(default=())
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

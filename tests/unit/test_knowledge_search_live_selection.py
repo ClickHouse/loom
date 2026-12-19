@@ -233,16 +233,20 @@ def test_a_selection_whose_every_source_is_cut_off_records_no_miss(monkeypatch):
     assert not knowledge_search._missed(named, [], skipped=False, dropped=False)
 
 
-async def test_a_live_hit_writes_no_read_receipt(search):
+async def test_a_live_hit_is_receipted_from_its_leg_and_never_as_a_stored_chunk(search):
     hit = LiveProviderHit("id-1", "Title", "https://drive.google.com/file/d/id-1", "gdrive")
     search.result = _result(
         Outcome("team", "drive", "searched", 1), hits=[(("team", "drive"), hit)]
     )
+    search.result.legs = (SimpleNamespace(id="live:team/drive"),)
     request = _input(namespaces=["team"], live_sources=_SOURCES[:1])
     output = await knowledge_search.handle_knowledge_search(request)
     assert len(output.live.results) == 1
+    # The served legs ride the answer, off the wire, for the live rows of its receipt.
+    assert output._live_legs == search.result.legs
+    assert "_live_legs" not in output.model_dump()
     assert knowledge_items(request, output) == []
-    # Only `results` holds the items an answer is receipted for: `live` adds none.
+    # Only `results` holds the stored chunks an answer is receipted for: `live` adds none.
     stored = SimpleNamespace(source_uri="doc://a", chunk_idx=0, namespace="home", revision=3)
     receipted = SimpleNamespace(results=[stored], live=output.live)
     assert len(knowledge_items(request, receipted)) == 1

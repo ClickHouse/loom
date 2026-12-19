@@ -84,7 +84,7 @@ from server.knowledge.domain import (
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
-from server.knowledge.domain.document_access import public_tags
+from server.knowledge.domain.document_access import public_tags, source_id
 from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.legal_holds import HeldSet
@@ -674,6 +674,8 @@ def list_entries(
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
+    for row, r in zip(rows, page, strict=True):
+        row._receipt = (*list_living.stored_at(r), r.get("revision", 0), r.get("source_id", ""))
     return projected(rows, input.fields)
 
 
@@ -984,7 +986,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     `lines` asked; with `known_as_of` or `revision`, the namespace's own document as
     recorded then (`past_time.get_past`). A meeting or chat document answers its
     `discussion`, with a page of turns when `include_turns`."""
-    from server.knowledge.app import past_time, source_access, source_documents
+    from server.knowledge.app import past_time, source_access
 
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
@@ -1010,33 +1012,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     )
     try:
         plan = await source_access.prepare(input.org, [input.namespace])
-        row = await _ordinary_get_row(input)
-        mirrored = False
-        if row is not None or not plan.marked:
-            if row is not None:
-                # An ordinary document's read is receipted; a source copy's never is.
-                note_document(
-                    input.namespace,
-                    input.source_uri,
-                    revision=row.revision,
-                    doc_version=row.version,
-                )
-            output = _get_output(
-                row, input.source_uri, lines=input.lines, include_hidden=input.include_hidden
-            )
-        else:
-            checked = await source_documents.get(plan, input.namespace, input.source_uri)
-            if checked is not None:
-                source_publication.retain_document(plan, checked)
-            row = checked.row if checked else None
-            mirrored = checked is not None
-            output = _get_output(
-                row,
-                input.source_uri,
-                mirrored=mirrored,
-                lines=input.lines,
-                include_hidden=input.include_hidden,
-            )
+        row, output, mirrored = await _fetched(input, plan)
         _price_turn_read(input, row)
         # A stale cursor is refused here, before any read the gather starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
@@ -1067,6 +1043,45 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         _drop(marks_task)
         _drop(rules_task)
         _drop(drafts_task)
+
+
+async def _fetched(
+    input: KnowledgeGetInput, plan: ReadPlan
+) -> tuple[DocumentRow | None, KnowledgeGetOutput, bool]:
+    """The row `knowledge.get` answers and its output: the namespace's own document, else,
+    where a mirror is marked, the source's admitted copy; and whether it is a copy. The
+    own document is noted; a copy is receipted from the answer (`_source_copy`)."""
+    from server.knowledge.app import source_documents
+
+    row = await _ordinary_get_row(input)
+    if row is not None or not plan.marked:
+        if row is not None:
+            note_document(
+                input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
+            )
+        output = _get_output(
+            row, input.source_uri, lines=input.lines, include_hidden=input.include_hidden
+        )
+        return row, output, False
+    checked = await source_documents.get(plan, input.namespace, input.source_uri)
+    if checked is None:
+        return None, _get_output(None, input.source_uri), False
+    source_publication.retain_document(plan, checked)
+    row = checked.row
+    output = _get_output(
+        row,
+        input.source_uri,
+        mirrored=True,
+        lines=input.lines,
+        include_hidden=input.include_hidden,
+    )
+    output._source_copy = (
+        row.namespace,
+        row.source_uri,
+        row.revision,
+        source_id(row.source_uri, row.tags),
+    )
+    return row, output, True
 
 
 async def _draft_reads(started: asyncio.Task[drafts.GetReads]) -> drafts.GetReads | None:

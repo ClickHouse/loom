@@ -8,9 +8,14 @@ a later read.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Literal, NamedTuple
+from typing import Final, Literal, NamedTuple
+
+from server.core.hashing import as_valid_unicode
+from server.core.read_envelope import SERVED_STATES
+from server.live.domain.model import LegResult
 
 MEMORY = "memory"
 DOCUMENT = "document"
@@ -19,6 +24,17 @@ SKILL = "skill"
 # A person's catch-up position in a code namespace (`code.catch_up` with `remember`): the
 # key is the scope read, the version the position. No read's answer carries one.
 CODE_CATCH_UP = "code_catch_up"
+# A source's copy a fetch served: the key is the address the mirror stores it at.
+SOURCE_COPY = "source_copy"
+# A row of a list read: a listed document's source URI, or a listed memory key.
+LIST_ENTRY = "list_entry"
+# A live leg: the key is its operation id, '' for a source's own search.
+LIVE_OP = "live_op"
+# An item-shaped hit a live leg served: the key is its locator.
+LIVE_ITEM = "live_item"
+# A locator past this many characters is kept as its digest (`sha256:<hex>`).
+# not a setting: bounds one key, alike on every deployment
+LOCATOR_MAX: Final = 1024
 
 
 # Where an item was read from: the stored copy, or the upstream at read time.
@@ -132,22 +148,65 @@ def every_noted(notes: Notes) -> list[tuple[Item, Noted]]:
 
 
 def receipts(items: Iterable[Item], notes: Notes) -> list[tuple[Item, Noted]]:
-    """Each item of the answer with its revision, once per revision and live operation:
-    two legs of one operation with different parameters are two reads. An item whose
-    revision is not recorded is left out when the answer also carries a recorded revision
-    of it: a passage of a row beside the row itself."""
-    paired: dict[tuple[str, str, str, int, str, Noted], Item] = {}
+    """Each item of the answer with its revision, once per revision, source and live
+    operation: two legs of one operation with different parameters are two reads, and so
+    are two sources' searches. An item whose revision is not recorded is left out when the
+    answer also carries a recorded revision of it: a passage of a row beside the row
+    itself."""
+    paired: dict[tuple[str, str, str, int, str, str, Noted], Item] = {}
     for item in items:
         noted = revision_of(item, notes)
         if noted is not None:
-            place = (item.kind, item.namespace, item.key, item.chunk_idx, item.op_digest, noted)
+            place = (
+                item.kind,
+                item.namespace,
+                item.key,
+                item.chunk_idx,
+                item.source_id,
+                item.op_digest,
+                noted,
+            )
             paired.setdefault(place, item)
-    recorded = {place[:5] for place in paired if place[5] != NOT_RECORDED}
+    recorded = {place[:6] for place in paired if place[6] != NOT_RECORDED}
     return [
-        (item, place[5])
+        (item, place[6])
         for place, item in paired.items()
-        if place[5] != NOT_RECORDED or place[:5] not in recorded
+        if place[6] != NOT_RECORDED or place[:6] not in recorded
     ]
+
+
+def live_receipt_items(legs: Iterable[LegResult]) -> list[Item]:
+    """The items of the live legs an answer served from: for each leg that answered, one
+    item of its operation with the rows and bytes it returned, and one item for each
+    item-shaped hit it served, all under the leg's source, credential and digest. A digest
+    names the operation and its parameters, never a value; a leg that answered nothing
+    (refused, skipped, cut off) read nothing."""
+    items: list[Item] = []
+    for leg in legs:
+        if leg.state not in SERVED_STATES:
+            continue
+        read = Item(
+            LIVE_OP,
+            leg.namespace,
+            leg.operation_id,
+            0,
+            source_id=leg.registration_id,
+            leg="live",
+            credential_mode=leg.credential_mode,
+            op_digest=leg.digest,
+        )
+        items.append(read._replace(rows=leg.rows, bytes=leg.bytes))
+        items.extend(read._replace(kind=LIVE_ITEM, key=_locator_key(at)) for at in leg.locators)
+    return items
+
+
+def _locator_key(locator: str) -> str:
+    """A hit's locator as a receipt's key. An upstream id can hold a lone surrogate, which
+    an insert cannot encode, and fails with every row it carries."""
+    locator = as_valid_unicode(locator)
+    if len(locator) <= LOCATOR_MAX:
+        return locator
+    return "sha256:" + hashlib.sha256(locator.encode()).hexdigest()
 
 
 class ServedPair(NamedTuple):

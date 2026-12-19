@@ -15,7 +15,7 @@ from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_list_proofs import ListProofs
-from server.knowledge.domain import list_order
+from server.knowledge.domain import document_access, list_order
 from server.knowledge.domain.access_list import candidate_keys
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
@@ -353,6 +353,7 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "repo_path": row.get("repo_path") or "",
         "code_doc_meta": "",  # a copy's text is fixed at its source, never redrafted
         "stored_at": (item.candidate["namespace"], item.candidate["source_uri"]),
+        "source_id": document_access.source_id(item.candidate["source_uri"], row["tags"]),
         # A mirrored copy stores no protection of its own.
         "protected_by": "",
         "protected_at": None,
