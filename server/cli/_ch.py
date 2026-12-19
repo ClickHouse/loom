@@ -35,9 +35,9 @@ from server.cli._proc import run_interruptible
 if TYPE_CHECKING:
     from server.boot import Fenced
     from server.core.ch import CHClient, ExternalCHClient
+    from server.insights.app.sql_surface_pg import Verdict
     from server.knowledge.app import saved_boot
     from server.knowledge.app.threads_boot import Copied
-    from server.insights.app.sql_surface_pg import Verdict
 
 
 class OrgNotHeld(SystemExit):

@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -838,8 +839,8 @@ def test_loom_migrate_points_the_views_before_the_copies(
 ) -> None:
     from server import boot
     from server.cli import _ch
-    from server.core import mode_steps, pg_profile
-    from server.knowledge.app import source_states_boot
+    from server.core import pg_profile
+    from server.knowledge.app import saved_boot, source_states_boot, threads_boot
 
     ran: list[str] = []
 
@@ -850,8 +851,9 @@ def test_loom_migrate_points_the_views_before_the_copies(
         ran.append(f"point rotate={rotate}")
         return app.Verdict(closed="the role holds CREATEROLE")
 
-    async def run_once(name: str, step: Any) -> None:
-        ran.append(name)
+    async def steps(ch: Any) -> list[str]:
+        ran.append("one-time steps")
+        return [boot.COPY_SQL_ACCESS]
 
     class _Client:
         async def connect(self) -> None:
@@ -861,12 +863,13 @@ def test_loom_migrate_points_the_views_before_the_copies(
     monkeypatch.setattr(_ch, "disconnect", noop)
     monkeypatch.setattr(pg_profile, "check_recorded_deployment", noop)
     monkeypatch.setattr(source_states_boot, "copy_at_boot", noop)
+    monkeypatch.setattr(threads_boot, "walk", AsyncMock(return_value=threads_boot.Copied()))
+    monkeypatch.setattr(saved_boot, "walk", AsyncMock(return_value=saved_boot.Copied()))
     monkeypatch.setattr(app, "point", point)
-    monkeypatch.setattr(mode_steps, "run_once", run_once)
-    monkeypatch.setattr(boot, "MODE_STEPS", {k: lambda *_a: None for k in boot.MODE_STEPS})
+    monkeypatch.setattr(boot, "carry_moved_queues", steps)
     # A surface that stays closed is reported, and `loom migrate` goes on.
-    assert _ch.run_postgres_copies() == 0
-    assert ran[0] == "point rotate=True" and len(ran) == 2
+    assert _ch.run_postgres_copies(one_time_steps=True) == 0
+    assert ran == ["point rotate=True", "one-time steps"]
     assert "the SQL surface admits no row: the role holds CREATEROLE" in capsys.readouterr().err
 
 

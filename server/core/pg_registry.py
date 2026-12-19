@@ -544,8 +544,7 @@ def landing_keeps[**P, R](
 
 
 async def land(owed: Mapping[str, Sequence[int]]) -> None:
-    """Leave `owed` to the enclosing `landing` block, or with none wait for it now. The
-    repository registry's writes wait this way too (`server.core.pg_code_repos`)."""
+    """Leave `owed` to the enclosing `landing` block, or with none wait for it now."""
     block = _landing.get()
     if block is not None and block.open:
         for org, seqs in owed.items():

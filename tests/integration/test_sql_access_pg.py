@@ -1,9 +1,9 @@
 """The SQL surface under the Postgres authority, on the deployment's ClickHouse and Postgres
 (docs/reference/sql-surface.md#under-the-postgres-authority): a grant is a Postgres row and
 no ClickHouse one, the views read it from its commit on and a rescope narrows them at its
-own, a namespace the head restricts leaves them at once, pointing the views again, with a new
-password, keeps them open, and closed views answer no row with no read of Postgres. Skips
-without LOOM_CH_HOST or under ClickHouse-only."""
+own, a namespace the directory's or the code registry's head restricts leaves them at once,
+pointing the views again, with a new password, keeps them open, and closed views answer no
+row with no read of Postgres. Skips without LOOM_CH_HOST or under ClickHouse-only."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.cli.sql_access import _login_check
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_code_repos, pg_mirrors, pg_registry
 from server.core.ch import get_client
 from server.core.ch_names import database
 from server.insights.app import sql_access, sql_surface_pg
@@ -88,6 +88,32 @@ async def test_a_grant_is_read_from_postgres_at_its_commit(
         monkeypatch.setattr(pg_mirrors, "landed", _unsent)
         await pg_registry.write([{"org": org, "namespace": "two", "classification": "restricted"}])
         assert _rows(reader, _MEMORIES) == []
+    finally:
+        await sql_access.revoke(user, ch=ch)
+        raw.close()
+
+
+async def test_a_repository_the_code_registry_restricts_leaves_the_views_at_its_commit(
+    ch: Any,
+) -> None:
+    """The code registry's restricted repositories are read from its Postgres head, as the
+    directory's namespaces are: the registry write waits for no mirror row."""
+    raw = ch_client_from_env()
+    org, user = unique_org("sqlpgrepo"), f"pg_repo_{uuid.uuid4().hex[:8]}"
+    raw.insert(
+        "loom.memory",
+        [[org, ns, "a", "-", "-", f"k-{ns}", "fact", "v", 1, "active"] for ns in ("code", "notes")],
+        column_names=_MEMORY,
+    )
+    try:
+        granted = await sql_access.grant(
+            user, Scope(org, ("code", "notes")), login_check=_login_check, ch=ch
+        )
+        reader = ch_client_from_env(username=user, password=granted.password)
+        assert _rows(reader, _MEMORIES) == [("code", "k-code"), ("notes", "k-notes")]
+        repo = {"org": org, "namespace": "code", "repo": "example/repo"}
+        await pg_code_repos.put({**repo, "classification": "restricted"})
+        assert _rows(reader, _MEMORIES) == [("notes", "k-notes")]
     finally:
         await sql_access.revoke(user, ch=ch)
         raw.close()

@@ -221,7 +221,7 @@ def test_a_write_replaces_the_row_whole_and_postgres_sets_its_version() -> None:
     assert "updated_at = EXCLUDED.updated_at" not in sql
 
 
-async def test_an_add_owes_its_delivery_in_its_transaction_and_waits_when_restricted(
+async def test_a_restricted_add_owes_its_delivery_in_its_transaction_and_waits_for_none(
     head: dict[str, Any],
 ) -> None:
     await repo_registry.insert_entry(
@@ -244,7 +244,8 @@ async def test_an_add_owes_its_delivery_in_its_transaction_and_waits_when_restri
     assert columns[-2:] == ["version", "updated_at"]
     assert len(upsert_args) == len(columns) - 2
     assert "mirror_deliveries" in owe and owe_args == (ORG, pg_code_repos.TABLE, ["code-a"])
-    assert head["landed"] == [(ORG, [41])]
+    # The SQL surface views read the head, so nothing waits for the mirror.
+    assert head["landed"] == []
     # The token is sealed in the head; no read of the previous row.
     assert any(isinstance(a, str) and a.startswith("gAAAA") for a in upsert_args)
     assert head["reads"] == []
@@ -287,7 +288,7 @@ async def test_an_access_change_on_a_current_row_changes_its_access_fields_in_pl
     assert update.startswith("UPDATE loom.code_repos AS c SET classification = $3")
     assert "github_token_enc" not in update  # a token resealed since the read stays
     assert args == (ORG, "code-a", "restricted", "closed", "ann")
-    assert "mirror_deliveries" in owe and head["landed"] == [(ORG, [41])]
+    assert "mirror_deliveries" in owe and head["landed"] == []
 
 
 async def test_an_access_change_with_no_row_to_change_writes_the_configured_one(

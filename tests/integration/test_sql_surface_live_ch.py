@@ -22,7 +22,7 @@ import pytest
 from loom import Agent
 
 from server.cli.sql_access import _login_check
-from server.core import pg, pg_registry
+from server.core import pg, pg_code_repos, pg_registry
 from server.core.ch import CHClient, get_client
 from server.core.ch_names import database
 from server.insights.app import sql_access
@@ -99,6 +99,28 @@ async def _restrict(raw: Any, org: str, ns: str) -> None:
         "loom.namespaces",
         [[org, ns, "restricted"]],
         column_names=["org", "namespace", "classification"],
+    )
+
+
+async def _classify_repo(raw: Any, org: str, ns: str, classification: str, version: int) -> None:
+    """Classify the repository (org, ns) in the code registry the views read: its Postgres
+    head under the Postgres authority, the ClickHouse table otherwise (at `version`)."""
+    if pg.enabled():
+        row = {"org": org, "namespace": ns, "repo": "example/repo", "git_branch": "main"}
+        await pg_code_repos.put({**row, "classification": classification})
+        return
+    raw.insert(
+        "loom.code_repos",
+        [[org, ns, "example/repo", "", "main", classification, version]],
+        column_names=[
+            "org",
+            "namespace",
+            "repo",
+            "git_remote",
+            "git_branch",
+            "classification",
+            "version",
+        ],
     )
 
 
@@ -274,27 +296,11 @@ async def test_a_sql_user_reads_its_own_scope_and_nothing_else(
         reader_all = _as(user_all, everyone.password)
         orgs = f"SELECT DISTINCT org FROM loom.sql_v1_memories WHERE org IN ('{org_a}', '{org_b}')"
         assert {r[0] for r in _rows(reader_all, orgs)} == {org_a}  # org_b/ns is restricted
-        raw.insert(
-            "loom.code_repos",
-            [[org_a, "other", "example/repo", "", "main", "restricted", 1]],
-            column_names=[
-                "org",
-                "namespace",
-                "repo",
-                "git_remote",
-                "git_branch",
-                "classification",
-                "version",
-            ],
-        )
+        await _classify_repo(raw, org_a, "other", "restricted", 1)
         in_other = f"SELECT count() FROM loom.sql_v1_memories WHERE org = '{org_a}' AND namespace = 'other'"
         assert _rows(reader_all, in_other) == [(0,)]
         await sql_access.revoke(user_all, ch=ch)
-        raw.command(
-            "INSERT INTO loom.code_repos (org, namespace, repo, git_remote, git_branch, "
-            "classification, version) VALUES "
-            f"('{org_a}', 'other', 'example/repo', '', 'main', 'standard', 2)"
-        )
+        await _classify_repo(raw, org_a, "other", "standard", 2)
 
         # A rescope takes the old namespace away (one server here, so at once).
         await sql_access.grant(user_a, Scope(org_a, ("other",)), login_check=_login_check, ch=ch)
@@ -530,19 +536,7 @@ async def test_the_runs_view_leaves_out_restricted_reserved_and_ungranted_namesp
         # A namespace classified restricted after the grant leaves the view at once,
         # by the directory and by the code registry.
         await _restrict(raw, org, "hr")
-        raw.insert(
-            "loom.code_repos",
-            [[org, "code", "example/repo", "", "main", "restricted", 1]],
-            column_names=[
-                "org",
-                "namespace",
-                "repo",
-                "git_remote",
-                "git_branch",
-                "classification",
-                "version",
-            ],
-        )
+        await _classify_repo(raw, org, "code", "restricted", 1)
         assert _rows(every, _RUNS) == [("open", "r1"), ("private", "r1")]
     finally:
         for user in (wide, narrow):

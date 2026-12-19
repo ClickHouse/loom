@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import mode_steps, pg, pg_code_repos
+from server.core import boot_copies, pg, pg_code_repos
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
 from server.insights.domain import sql_surface as surface
@@ -23,6 +23,7 @@ from server.insights.domain import sql_surface_pg as surface_pg
 from server.insights.store import pg_sql_access
 from server.insights.store import sql_access as store
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.org_copy_fake import Walk, run_pages
 
 ROOT = Path(__file__).resolve().parents[2]
 AT = datetime(2026, 3, 4, 5, 6, 7, 123000, tzinfo=UTC)
@@ -191,46 +192,33 @@ def _surface(scope: str) -> list[dict[str, Any]]:
     ]
 
 
-def _clickhouse(rows: list[tuple[str, str, str, bool]], scope: str) -> RecordingCH:
-    """The ClickHouse table in its key's order, the source views' bodies, and whether it
-    holds a grant."""
-    table = sorted(
-        (
-            {"user_name": u, "org": o, "namespace": n, "granted": g, "updated_at": AT}
-            for u, o, n, g in rows
-        ),
-        key=lambda r: (r["user_name"], r["org"], r["namespace"]),
-    )
+_KEY = ("user_name", "org", "namespace")
 
-    def page(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        after = (params["k0"], params["k1"], params["k2"])
-        past = [r for r in table if (r["user_name"], r["org"], r["namespace"]) > after]
-        return past[: params["n"]]
 
-    ch = RecordingCH()
+class _Clickhouse(RecordingCH):
+    __hash__ = object.__hash__  # the walk keeps each client it was called with in a set
+
+
+def _clickhouse(
+    rows: list[tuple[str, str, str, bool]], scope: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[RecordingCH, Walk]:
+    """The source views' bodies and whether the ClickHouse table holds a grant, and the
+    copy's walk over that table."""
+    table = [
+        {"user_name": u, "org": o, "namespace": n, "granted": g, "updated_at": AT}
+        for u, o, n, g in rows
+    ]
+    walk = Walk(table, _KEY)
+    monkeypatch.setattr(boot_copies, "walk", walk)
+    ch = _Clickhouse()
     ch.on("FROM system.tables", _surface(scope))
     ch.on("WHERE granted LIMIT 1", [{"one": 1}] if any(r["granted"] for r in table) else [])
-    ch.on("ORDER BY user_name, org, namespace", page)
-    return ch
-
-
-async def _run(step: Any, db: _Postgres) -> int:
-    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction."""
-    after, copied = None, 0
-    while True:
-        read = await step.page(after)
-        async with db.transaction() as conn:
-            if read.insert is not None:
-                copied += await read.insert(conn)
-        if read.last is None:
-            return copied
-        after = read.last
+    return ch, walk
 
 
 async def test_the_copy_pages_in_key_order_and_leaves_out_retired_orgs_and_unstorable_rows(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 2)
     rows = [
         ("ann", "acme", "n1", True),
         ("ann", "gone", "n1", True),  # a deleted org
@@ -238,10 +226,10 @@ async def test_the_copy_pages_in_key_order_and_leaves_out_retired_orgs_and_unsto
         ("bob", "acme", "n\x00", True),  # a name Postgres cannot store
         ("cat", "acme", "n2", False),
     ]
-    ch = _clickhouse(rows, surface_pg.scope_sql("loom"))
+    ch, walk = _clickhouse(rows, surface_pg.scope_sql("loom"), monkeypatch)
     db.org_states = {"gone": "deleted"}
     db.rows[("acme", "n2", "cat")] = {"granted": True, "updated_at": AT}  # copied before
-    copied = await _run(boot.MODE_STEPS[boot.COPY_SQL_ACCESS](ch, Unfinished()), db)
+    copied = await run_pages(boot.MODE_STEPS[boot.COPY_SQL_ACCESS](ch, Unfinished()), db)
     assert copied == 2
     assert sorted(db.rows) == [("*", "*", "bob"), ("acme", "n1", "ann"), ("acme", "n2", "cat")]
     assert db.rows[("acme", "n2", "cat")]["granted"] is True  # left as it was
@@ -251,8 +239,9 @@ async def test_the_copy_pages_in_key_order_and_leaves_out_retired_orgs_and_unsto
         ("retired", ["*", "acme"]),
         ("retired", ["acme"]),
     ]
-    reads = ch.statements("ORDER BY user_name, org, namespace")
-    assert [r.params["k0"] for r in reads] == ["", "ann", "bob"]
+    columns = (*_KEY, "granted", "updated_at")
+    assert walk.calls == {(ch, "loom.sql_access", _KEY, columns, ())}
+    assert walk.reads == [None, ["ann", "gone", "n1"], ["bob", "acme", "n\x00"]]
 
 
 @pytest.mark.parametrize(
@@ -266,27 +255,25 @@ async def test_the_copy_pages_in_key_order_and_leaves_out_retired_orgs_and_unsto
     ],
 )
 async def test_the_copy_refuses_while_the_views_read_a_clickhouse_grant(
-    db: _Postgres, scope: str, grants: bool, refused: bool
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch, scope: str, grants: bool, refused: bool
 ) -> None:
-    ch = _clickhouse([("ann", "acme", "n1", grants)], scope)
+    ch, _ = _clickhouse([("ann", "acme", "n1", grants)], scope, monkeypatch)
     step = boot.MODE_STEPS[boot.COPY_SQL_ACCESS](ch, Unfinished())
     if refused:
         with pytest.raises(RuntimeError, match="run `loom migrate`"):
             await step.page(None)
         assert db.rows == {}
     else:
-        assert await _run(step, db) == 1
+        assert await run_pages(step, db) == 1
 
 
 async def test_the_copy_checks_the_views_once_not_on_every_page(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 1)
-    ch = _clickhouse(
-        [("ann", "a", "n", True), ("bob", "a", "n", True)], surface_pg.scope_sql("loom")
-    )
-    assert await _run(boot.MODE_STEPS[boot.COPY_SQL_ACCESS](ch, Unfinished()), db) == 2
-    assert len(ch.statements("FROM system.tables")) == 1
+    rows = [("ann", "a", "n", True), ("bob", "a", "n", True), ("cat", "a", "n", True)]
+    ch, walk = _clickhouse(rows, surface_pg.scope_sql("loom"), monkeypatch)
+    assert await run_pages(boot.MODE_STEPS[boot.COPY_SQL_ACCESS](ch, Unfinished()), db) == 3
+    assert len(walk.reads) == 2 and len(ch.statements("FROM system.tables")) == 1
 
 
 # -- ClickHouse-only -----------------------------------------------------------------------
