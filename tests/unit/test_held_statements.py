@@ -416,9 +416,9 @@ def test_a_users_filter_carries_only_the_held_originals_their_upload_records_nam
 @pytest.mark.legal_holds
 def test_a_users_scope_with_no_user_id_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the held scope of a user is read with no user id: the user's upload
-    records would be read for no user, and the list of held originals a replay's delete
-    and the erasable originals of a run would lack every original only those records
-    name. The call is refused before any read, as one with no spellings is."""
+    records would be read for no user, and the list a replay's delete binds and the
+    erasable originals of a run would both lack every original only those records name.
+    The call is refused before any read, as one with no spellings is."""
     _under_postgres(monkeypatch, [(NS, "a" * 64)])
     ch = _Recording(_one_held_namespace)
     with pytest.raises(TypeError, match="user id"):

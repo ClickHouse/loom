@@ -1556,15 +1556,15 @@ def _pg_upload_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
     `first`. A run beside a hold takes them as an original's other rows
     (`_pg_blob_filter`). Under `exclude` the records outside the held namespaces go and,
     inside them, those of the erasable originals the step read, the user's own that no
-    held document names: a record the user writes after that read stays whatever it
-    names, and the census counts it unless a held document names its original. Under
-    `outside` the records of the held namespaces stay, and under `include` only the
-    filter's originals' are taken: past one filter a record of a held namespace goes
-    under the page of originals that erases its original, which finds the original by
-    the record. A replay's filter by address names no erasable original: under it every
-    record goes but those of the held originals the user's own upload records name
-    (`DocFilter.held_blobs`), in a held namespace too, a pair per such record at most,
-    whatever the holds keep of other writers."""
+    held document names: a record of any other original that the user writes in a held
+    namespace after that read stays, and the census counts it unless a held document
+    names its original. Under `outside` the records of the held namespaces stay, and
+    under `include` only the filter's originals' are taken: past one filter a record of
+    a held namespace goes under the page of originals that erases its original, which
+    finds the original by the record. A replay's filter by address names no erasable
+    original: under it every record goes but those of the held originals the user's own
+    upload records name (`DocFilter.held_blobs`), in a held namespace too, a pair per
+    such record at most, whatever the holds keep of other writers."""
     if f is None or not f.by_address:
         return _pg_blob_filter(f, first)
     return _not_held_originals(first), _storable_pairs(f.held_blobs)

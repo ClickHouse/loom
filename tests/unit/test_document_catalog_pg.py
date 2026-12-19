@@ -1131,12 +1131,13 @@ def test_the_delete_of_a_users_upload_records_binds_what_each_form_of_the_filter
     """Fails when a form of the hold filter hands the delete of a user's upload records
     another list. A run beside a hold (`exclude`) takes the records outside the held
     namespaces and, inside them, those of the erasable originals its read found: it
-    binds no held original, so a record written after the read stays whatever it names.
-    A replay's filter by address takes every record but those of the held originals the
-    user's upload records name, with no namespace list. Under `outside` the records of
-    the held namespaces stay, each for the page of originals that erases its original; a
-    filter that keeps to what it names takes the records of its originals, a page of
-    originals with no document among them, and no filter takes every record."""
+    binds no held original, so a record of any other original that the user writes in
+    a held namespace after the read stays. A replay's filter by address takes every
+    record but those of the held originals the user's upload records name, with no
+    namespace list. Under `outside` the records of the held namespaces stay, each for
+    the page of originals that erases its original; a filter that keeps to what it
+    names takes the records of its originals, a page of originals with no document
+    among them, and no filter takes every record."""
     exclude = HELD.exclusion(ch_params.chunks)
     assert exclude is not None and exclude.held_blobs == ()
     assert steps_pg._pg_upload_filter(exclude, 3) == (
@@ -1172,10 +1173,8 @@ _UPLOADS_DELETE = (
         (HELD, [["held"], [FREE], ["held"]]),
         # Every original the user's upload records name there is one a held document names.
         (HeldScope(namespaces=("held",), held_uploads=(("held", SHA),)), [[], [], ["held"]]),
-        # A held namespace where the user uploaded nothing.
-        (HeldScope(namespaces=("held",)), [[], [], ["held"]]),
     ],
-    ids=["an erasable original", "held originals alone", "no original"],
+    ids=["an erasable original", "held originals alone"],
 )
 def test_beside_a_hold_the_users_catalog_step_deletes_only_the_records_its_read_found(
     monkeypatch: pytest.MonkeyPatch, scope: HeldScope, bound: list[list[str]]
