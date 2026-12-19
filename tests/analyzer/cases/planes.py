@@ -1771,11 +1771,8 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a decision key's state: its record history, its decision rows inside a
     read scope (also as a PR block's row facts), the namespaces holding an active record
-    at it, the version each of its records was first written at and every version its
-    writer holds (the version reader's); and a namespace's decision keys whose rows or
-    records took a version after a cut cursor and below a bound, and whose live rows lapse
-    after a cut cursor."""
-    from server.memory.domain.decision_schema import SCHEMA_NAME
+    at it; and a namespace's decision keys whose rows or records took a version after a
+    cut cursor and below a bound, and whose live rows lapse after a cut cursor."""
     from server.memory.domain.upstream import ChangeCursor, LapseCursor
     from server.memory.store import records, upstream_reads
 
@@ -1789,8 +1786,6 @@ async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await records.decision_rows_in_scope(ORG, NS, keys, scope=scope, ch=ch)
     await records.key_row_facts(ORG, NS, keys, scope=scope, ch=ch)
     await records.namespaces_holding(ORG, keys[0], limit=11, ch=ch)
-    await records.first_versions(ORG, NS, SCHEMA_NAME, keys, ch=ch)
-    await records.writer_versions(ORG, NS, [(AGENT, "-", "-", keys[0])], ch=ch)
     since = 1_700_000_000_000_000_000
     await upstream_reads.decision_changes_since(
         ORG, NS, ChangeCursor(since, keys[0]), limit=2_000, until=since + 10**12, ch=ch
@@ -2400,13 +2395,10 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the lineage edge store (`server.memory.store.decision_sources`),
-    the document head read the lineage takes (`documents.head_facts`), the head's
-    labels a decision's quote links from (`documents.head_labels`), and the reads of the
-    proposals a source stated (`decision_proposals`): a key's pending ones and a
-    document's."""
+    the document head read the lineage takes (`documents.head_facts`) and the head's
+    labels a decision's quote links from (`documents.head_labels`)."""
     from server.knowledge.store import documents
     from server.memory.domain.lineage import LineageEdge
-    from server.memory.store import decision_proposals
     from server.memory.store import decision_sources as store
 
     key = (NS, "loom-decisions", "-", "-", "k1")
@@ -2460,8 +2452,6 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.last_versions(ORG, NS, ["k1"], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
-    await decision_proposals.pending_of(ORG, NS, ["k1"], ch=ch)
-    await decision_proposals.of_document(ORG, NS, ["a.md"], ch=ch)
 
 
 # The edge `edges_of_decisions` reads of the drive's key: its speaker is on the version
@@ -2486,6 +2476,98 @@ _DECISION_EDGE_ROWS = rows_by_substring(
         ]
     }
 )
+
+
+async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of the proposals a source stated (`server.memory.store.decision_proposals`):
+    a key's pending ones and a document's."""
+    from server.memory.store import decision_proposals as store
+
+    await store.pending_of(ORG, NS, ["k1"], ch=ch)
+    await store.of_document(ORG, NS, ["a.md"], ch=ch)
+
+
+async def _decision_versions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The version reader with proposals (`decision_versions_read.versions`): the active
+    records naming each key's writer, then that writer's record history, the key's edges,
+    its memory versions, each record's first version and its pending proposals."""
+    from server.memory.app import decision_versions_read
+
+    await decision_versions_read.versions(ORG, NS, ["k1"], with_proposals=True)
+
+
+# The active record `records.active_decision_records` answers for the drive's key: it names
+# the key's writer, so the version reader sends its other reads.
+_ACTIVE_DECISION_ROWS = rows_by_substring(
+    {
+        "AS proposed": [
+            {
+                "memory_key": "k1",
+                "rid": _UUID,
+                "record_json": "{}",
+                "valid_at": None,
+                "created_at": _DT,
+                "identity_agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "proposed": 0,
+            }
+        ]
+    }
+)
+
+
+async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of a record rewritten in place (`server.memory.store.record_rewrites`):
+    the read of a key's records, its active records and their field rows; the insert of
+    each record again at a higher version and the read of the ones that landed; and the
+    erasure form's deletes of their lower rows and of the conflict rows naming them. `whole`
+    is a bound parameter, so one insert shape serves both forms."""
+    from server.memory.domain.decision_schema import SCHEMA_NAME
+    from server.memory.store import record_rewrites as store
+
+    key = (ORG, NS, SCHEMA_NAME, "k1")
+    ids, names = [_UUID], ["outcome", "owner"]
+    await store.stored(*key, ids, names, ch=ch)
+    change = store.Restamp('{"outcome": "x"}', "superseded", _DT, None)
+    await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
+    await store.delete_below(*key, ids, names, version=6, ch=ch)
+
+
+async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`memory.record.query` at a past record time and about a world time
+    (`past_time_records.query_at`): the records statement, with a filter and a predicate
+    of each value kind so every term renders over both the field rows and the record JSON,
+    then the erasure fence and the start of the record history."""
+    from server.core.past_time import Instants
+    from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
+    from server.memory.app import past_time_records
+
+    query = MemoryRecordQueryInput(
+        org=ORG,
+        namespace=NS,
+        schema_name="decision",
+        filters={"outcome": "x"},
+        predicates=[
+            RecordPredicate(field="cost", op="gt", number=1),
+            RecordPredicate(field="done", boolean=True),
+            RecordPredicate(field="owner", op="ne", string="p1"),
+            RecordPredicate(field="due", value_state="absent"),
+        ],
+    )
+    record_ns = 1_700_000_000_000_000_000
+    await past_time_records.query_at(query, Instants("record", record_ns))
+    await past_time_records.query_at(query, Instants("world", record_ns, _DT))
+
+
+async def _decision_people(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The people read's statement (`server.memory.store.decision_people`): the decision
+    keys of several namespaces whose rows carry any of a set of people tags, after a
+    keyset cursor."""
+    from server.memory.store import decision_people as store
+
+    tags = ["decision:maker:p1", "decision:owner:p1"]
+    await store.tagged(ORG, [NS, "n2"], tags, limit=50, after=(NS, "k0"), ch=ch)
 
 
 async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3648,6 +3730,26 @@ def cases() -> list[Case]:
             rows=_DECISION_EDGE_ROWS,
         )
     )
+    out.append(
+        Case(
+            "decision_proposals",
+            "server.memory.store.decision_proposals",
+            _decision_proposals,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "decision_versions.read",
+            "server.memory.app.decision_versions_read",
+            _decision_versions,
+            {},
+            rows=_ACTIVE_DECISION_ROWS,
+        )
+    )
+    out.append(Case("record_rewrites", "server.memory.store.record_rewrites", _record_rewrites, {}))
+    out.append(Case("record_query.at", "server.memory.store.record_query", _record_query_at, {}))
+    out.append(Case("decision_people", "server.memory.store.decision_people", _decision_people, {}))
     out.append(
         Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})
     )
