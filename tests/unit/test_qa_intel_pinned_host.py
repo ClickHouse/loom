@@ -99,6 +99,7 @@ async def test_the_live_client_is_readonly_2_compressed_and_bounded(wired, monke
         "compress": True,
         "client_name": f"loom-tracker-live-{qi.CREDENTIAL}",
         "settings": {"readonly": 2, "max_execution_time": 1.5},
+        "autogenerate_session_id": False,
     }
 
 
