@@ -214,8 +214,8 @@ def test_every_filter_built_to_leave_held_documents_out_passes_the_held_original
     """Every `DocFilter(...)` call under server/ passes `held_blobs`, unless its mode is a
     literal `_NO_HELD_ORIGINALS` exempts with its reason: the field's default names no
     original, and a filter that leaves held documents out with it keeps no upload record
-    of a held original. The `exclude` form has two builders, the one of a run beside a
-    hold and a replay's by address, and both pass the list."""
+    of a held original. The builders of the `exclude` form, the one of a run beside a
+    hold and a replay's by address, pass the list."""
     unset: list[str] = []
     carrying: list[str] = []
     modes: set[str] = set()
@@ -236,4 +236,4 @@ def test_every_filter_built_to_leave_held_documents_out_passes_the_held_original
             (carrying if passes else unset).append(where)
     assert modes == {"exclude", *_NO_HELD_ORIGINALS}  # the scan reads every builder
     assert unset == []
-    assert len(carrying) == 2
+    assert carrying

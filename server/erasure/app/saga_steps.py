@@ -845,8 +845,6 @@ async def _step_delete_pg_document_catalog_by_user(org: str, user_id: str) -> in
     wrote after the erasure."""
     erased = 0
     f = current_doc_filter()
-    # The filter of a run beside a hold, in any of its three forms, and never a
-    # replay's: that one is by address, and says so.
     if f is not None and not f.by_address:
         erased = await memory_steps.erase_blobs_by_user(org, user_id)
     own = await memory_steps.own_uploaded_originals(org, user_id)
