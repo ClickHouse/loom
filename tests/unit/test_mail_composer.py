@@ -187,6 +187,27 @@ def test_an_inline_reply_keeps_its_answers() -> None:
     assert strip_quotes(signed) == ("Yes.", 4)
 
 
+def test_a_footer_below_the_quotes_goes_with_them() -> None:
+    header = "On Mon, Mar 3, 2025 at 9:00 AM Ana Ruiz <ana@example.com> wrote:"
+    footer = f"{'_' * 47}\nteam mailing list\nteam@lists.example.com"
+    # A list's footer below its rule line is no inline answer.
+    assert strip_quotes(f"Sounds good.\n\n{header}\n> Can we ship?\n\n{footer}") == (
+        "Sounds good.",
+        5,
+    )
+    # A disclaimer without a rule line that a gateway adds to both messages.
+    disclaimer = "This message is confidential."
+    parent = f"Can we ship?\n\n{disclaimer}"
+    reply = f"Sounds good.\n\n{header}\n> Can we ship?\n>\n> {disclaimer}\n\n{disclaimer}"
+    assert strip_quotes(reply, parent) == ("Sounds good.", 5)
+    # An unmarked copy of the parent, with the disclaimer added again below it.
+    copied = f"Booked.\n\nFrom: Ana Ruiz\nSent: Tuesday, March 4, 2025\n\n{parent}\n\n{disclaimer}"
+    assert strip_quotes(copied, parent) == ("Booked.", 5)
+    # Under a message that quotes nothing, the shared ending is its own.
+    own = f"Shipped.\n\n{disclaimer}"
+    assert strip_quotes(own, parent) == (own, 0)
+
+
 def test_a_message_of_only_quotes_says_it_has_no_new_text() -> None:
     first = _message(0, "Is the room booked?")
     only_quotes = _reply(1, _quoted(first), first, sender=BEN)
@@ -262,6 +283,17 @@ def test_which_mail_is_automated() -> None:
         assert not marked(answered=True, headers={"precedence": precedence})
 
 
+def test_bulk_mail_that_only_its_sender_follows_up_is_left_out() -> None:
+    builds = EmailAddress("Build bot", "builds@example.com")
+    bulk = {"headers": {"precedence": "bulk"}}
+    digest = _message(0, "This week's digest.", conversation_id="digests", **bulk)
+    again = _message(1, "Next week's digest.", conversation_id="digests", **bulk)
+    failed = _message(2, "Build failed.", subject="Build", sender=builds, **bulk)
+    still = _reply(3, "Build failed again.", failed, sender=builds, **bulk)
+    found = thread_records([digest, again, failed, still], **BOUNDS)
+    assert (found.records, found.automated_left_out) == ((), 4)
+
+
 def test_list_mail_that_people_answered_is_kept() -> None:
     post = _message(0, "Release notes are up.", headers={"precedence": "list"})
     answer = _reply(1, "Thanks, one typo.", post, sender=BEN, headers={"precedence": "list"})
@@ -305,6 +337,27 @@ def test_a_forward_and_an_orphan_start_their_own_threads() -> None:
     assert records[3].subject == "Launch plan"
 
 
+def test_a_reply_dated_before_the_message_it_answers_stays_in_its_thread() -> None:
+    first = _message(0, "Can we ship on Monday?")
+    second = _reply(5, "Monday works.\nThe docs need a day more.", first, sender=BEN)
+    copied = f"Then Tuesday.\n\nFrom: Ben Ode\nSent: Tuesday, March 4, 2025\n\n{second.body_text}"
+    # The sender's clock runs a minute slow.
+    early = _reply(4, copied, second)
+    record = _one([first, second, early])
+    assert (record.thread_key, record.messages) == ("r:m0@example.com", (first, early, second))
+    composed = compose_thread(record)
+    turn = composed.turns[1]
+    assert composed.text[turn.char_start : turn.char_end].endswith("Z:\nThen Tuesday.")
+
+
+def test_replies_that_answer_each_other_make_one_thread() -> None:
+    a = _message(0, in_reply_to="m1@example.com")
+    b = _message(1, in_reply_to="m0@example.com")
+    assert [r.messages for r in thread_records([a, b], **BOUNDS).records] == [(a, b)]
+    itself = _message(2, in_reply_to="m2@example.com")
+    assert thread_records([itself], **BOUNDS).records[0].thread_key == "r:m2@example.com"
+
+
 def test_a_message_read_twice_counts_once() -> None:
     first = _message(0)
     assert thread_records([first, first], **BOUNDS).records[0].messages == (first,)
@@ -325,6 +378,21 @@ def test_a_long_thread_continues_in_linked_parts() -> None:
         "Continues: c:big#0\n\n"
     )
     assert second.turns[0].said_at == messages[1_000].sent_at
+
+
+def test_a_continuation_strips_copies_against_the_parts_before() -> None:
+    first = _message(0, "The budget is approved.\nPlease book the venue.", conversation_id="c")
+    aside = _message(1, "Unrelated note.", conversation_id="c", sender=BEN)
+    copy = f"From: Ana Ruiz\nSent: Tuesday, March 4, 2025\n\n{first.body_text}"
+    answer = _reply(2, f"Booked for Friday.\n\n{copy}", first, conversation_id="c", sender=BEN)
+    _, second = thread_records([first, aside, answer], window_days=30, per_thread_max=2).records
+    assert second.context == (first, aside)
+    assert compose_thread(second).text.endswith("Z:\nBooked for Friday.")
+    # A first message that names no parent is read against the last of the part before.
+    unlinked = _message(1, f"Booked for Friday.\n\n{copy}", conversation_id="c", sender=BEN)
+    _, later = thread_records([first, unlinked], window_days=30, per_thread_max=1).records
+    assert later.context == (first,)
+    assert compose_thread(later).text.endswith("Z:\nBooked for Friday.")
 
 
 def test_a_thread_spanning_more_than_the_window_is_cut_at_it() -> None:
@@ -397,13 +465,21 @@ def test_the_size_bound_leaves_out_the_oldest_messages_after_the_first() -> None
         assert composed.text[turn.char_start : turn.char_end].startswith("Ana Ruiz <")
 
 
+def test_a_single_message_past_the_size_bound_is_kept_whole() -> None:
+    composed = compose_thread(_one([_message(0, "x" * 500)]), max_bytes=100)
+    assert (composed.cut_messages, len(composed.turns)) == (0, 1)
+    assert "not included" not in composed.text
+
+
 def test_a_link_that_is_no_https_link_is_not_kept() -> None:
     m = _message(0, url="javascript:alert(1)")
     assert compose_thread(_one([m])).turns[0].permalink == ""
 
 
-def test_a_message_needs_an_id_and_a_zoned_time() -> None:
+def test_a_message_needs_an_id_a_zoned_time_and_lower_cased_addresses() -> None:
     with pytest.raises(ValueError, match="message id"):
         _message(0, message_id="")
     with pytest.raises(ValueError, match="time zone"):
         _message(0, sent_at=datetime(2025, 3, 4, 9, 30))
+    with pytest.raises(ValueError, match="lower-cased"):
+        EmailAddress("Ana Ruiz", "Ana@Example.com")

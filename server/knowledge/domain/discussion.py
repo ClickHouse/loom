@@ -248,7 +248,8 @@ def discussion_kind(doc_metadata: Mapping[str, Any]) -> Kind | Literal[""]:
 DISCUSSION_DOC_SQL = (
     "(JSONExtractString(metadata, 'ingested_format') = 'transcript' "
     "OR JSONExtractString(metadata, 'source_kind') = 'slack' "
-    "OR JSONExtractString(metadata, 'source_item_type') IN ('issue_thread', 'email_thread'))"
+    "OR JSONExtractString(metadata, 'source_item_type') IN "
+    f"({', '.join(f"'{t}'" for t in THREAD_ITEM_TYPES)}))"
 )
 
 

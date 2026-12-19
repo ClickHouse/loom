@@ -123,6 +123,24 @@ def test_an_encrypted_message_keeps_no_text_and_names_no_attachment() -> None:
     assert parse_eml(wrapped).encrypted
 
 
+def test_an_attached_encrypted_file_is_listed_and_the_body_kept() -> None:
+    body = f"""--outer
+Content-Type: text/plain; charset=utf-8
+
+The plain words.
+--outer
+Content-Type: application/pkcs7-mime; smime-type=signed-data; name="report.p7m"
+Content-Disposition: attachment; filename="report.p7m"
+Content-Transfer-Encoding: base64
+
+{base64.encodebytes(ATTACHED).decode()}
+--outer--
+"""
+    m = parse_eml(_eml(body=body, content_type='multipart/mixed; boundary="outer"'))
+    assert (m.encrypted, m.body_text) == (False, "The plain words.")
+    assert m.attachments == (("report.p7m", len(ATTACHED)),)
+
+
 def test_a_message_without_an_id_reads_the_same_id_each_time() -> None:
     data = _eml()
     first, again = parse_eml(data), parse_eml(data)

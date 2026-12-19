@@ -5,7 +5,12 @@ A message's text is its plain-text body. A message sent only as HTML keeps that 
 received in `body_html`, which the writer reads as text through the document extractor:
 the server parses no markup itself. Attachments are named with their sizes, measured on
 the encoded part without decoding it, so no attachment byte is read into a message. An
-encrypted message, or one signed as an opaque blob, keeps no body.
+encrypted message, or one signed as an opaque blob, keeps no body; an encrypted file it
+attaches is one more attachment.
+
+This is the one mail parser in the server: the standard library's, over at most
+`MAX_MBOX_MESSAGES` messages a file, decoding no attachment
+(docs/architecture/document-extraction.md, "The service boundary").
 """
 
 from __future__ import annotations
@@ -70,7 +75,12 @@ def _message(data: bytes, place: str) -> EmailMessage:
     sent_at = _sent_at(msg)
     if sent_at is None:
         raise MailUploadInvalid(f"{place}Date: a readable send time is required")
-    encrypted = any(part.get_content_type() in _ENCRYPTED for part in _parts(msg))
+    # The message itself or a part of its body: an attached `.p7m` file is listed, not read.
+    encrypted = any(
+        part.get_content_type() in _ENCRYPTED
+        for part in _parts(msg)
+        if part is msg or part.get_content_disposition() != "attachment"
+    )
     body_part = None if encrypted else msg.get_body(preferencelist=("plain", "html"))
     body = _body_text(body_part) if body_part is not None else ""
     encrypted = encrypted or _INLINE_PGP in body

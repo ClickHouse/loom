@@ -4,25 +4,26 @@ oldest first, without the history a message quotes or its signature. Pure: no I/
 thread bounds default to their settings at the call.
 
 A thread is the upstream's conversation when it names one, else a chain of replies linked
-by their reply headers, each sent within the thread window after the message it answers.
-A forward starts a thread of its own. Automated mail (auto-replies, delivery reports, mail
-from a no-reply address, and bulk or list mail that nobody answered) is left out and
-counted unless the source includes it. A thread past the message bound, or whose messages
-span more than the window, continues in a further part that names the one before it.
+by their reply headers, each sent within the thread window of the message it answers,
+whichever of the two a sender's clock dated first. A forward starts a thread of its own.
+Automated mail (auto-replies, delivery reports, mail from a no-reply address, and bulk or
+list mail that nobody answered) is left out and counted unless the source includes it. A
+thread past the message bound, or whose messages span more than the window, continues in a
+further part that names the one before it.
 """
 
 from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final, Literal, get_args
 
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap, normalize_name
-from server.knowledge.domain.kinds.issues import DOCUMENT_MAX_BYTES
+from server.knowledge.domain.kinds.issues import DOCUMENT_MAX_BYTES, block_spans, fit_blocks
 from server.settings import settings
 
 AutomatedSenders = Literal["exclude", "include"]
@@ -49,8 +50,10 @@ _REPLY_HEADER = re.compile(r"On .{1,200} wrote:")
 _SEPARATOR = re.compile(
     r"-{2,}\s*(?:original|forwarded) message\s*-{2,}|begin forwarded message:", re.IGNORECASE
 )
+# A rule line: what a client writes above a copy, and a list or a gateway above its footer.
+_RULE = re.compile(r"[-_]{5,}")
 # The lines a client writes above an unmarked copy of the message it answers.
-_COPY_HEAD = re.compile(r"(?:from|sent|date|to|cc|subject):.*|[-_]{5,}", re.IGNORECASE)
+_COPY_HEAD = re.compile(rf"(?:from|sent|date|to|cc|subject):.*|{_RULE.pattern}", re.IGNORECASE)
 _LEADING_BLANK_LINES = re.compile(r"\A(?:[ \t]*\n)+")
 
 
@@ -58,6 +61,11 @@ _LEADING_BLANK_LINES = re.compile(r"\A(?:[ \t]*\n)+")
 class EmailAddress:
     name: str  # the display name; '' when the header gives none
     address: str  # lower-cased; '' when the header has none
+
+    def __post_init__(self) -> None:
+        # The participant's email, which the speaker erasure matches, and one person's key.
+        if self.address != self.address.lower():
+            raise ValueError("an email address is lower-cased")
 
     def shown(self) -> str:
         """`Name <address>`, or whichever of the two the header gave."""
@@ -109,6 +117,10 @@ class EmailThreadRecord:
     # The ids of this part's messages that are automated: kept when the source includes
     # them, and their turns are a bot's.
     automated: frozenset[str] = frozenset()
+    # For a continuation, the messages of the parts before that this part's messages
+    # answer, and the last message of the part before, oldest first: read only to strip
+    # the copies they quote, never shown.
+    context: tuple[EmailMessage, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,8 +171,8 @@ def thread_records(
 
     A message with a conversation id joins that conversation. Any other message joins the
     thread of the message it answers, named by `in_reply_to`, else by the last of its
-    `references` that is a message read here, when that message was sent at most
-    `window_days` before it; else it starts a thread of its own, as a forward does, whatever
+    `references` that is a message read here, when the two were sent at most `window_days`
+    apart, in either order; else it starts a thread of its own, as a forward does, whatever
     its `references` name. A message read twice counts once. Under `exclude`, the
     automated messages (`automated`) are left out and counted, and a thread with nothing
     else makes no record. A thread past `per_thread_max` messages, or whose messages span
@@ -171,18 +183,17 @@ def thread_records(
     if per_thread_max is None:
         per_thread_max = settings.knowledge_mail_messages_per_thread_max
     window = timedelta(days=window_days)
-    threads: dict[str, list[EmailMessage]] = {}
-    seen: dict[str, tuple[EmailMessage, str]] = {}  # message id -> (message, thread key)
+    known: dict[str, EmailMessage] = {}  # by id, oldest first
     for m in sorted(messages, key=lambda each: (each.sent_at, each.message_id)):
-        if m.message_id not in seen:
-            key = _thread_key(m, seen, window)
-            seen[m.message_id] = (m, key)
-            threads.setdefault(key, []).append(m)
+        known.setdefault(m.message_id, m)
+    keys: dict[str, str] = {}
+    threads: dict[str, list[EmailMessage]] = {}
+    for m in known.values():
+        threads.setdefault(_thread_key(m, known, keys, window), []).append(m)
     records: list[EmailThreadRecord] = []
     left_out = 0
     for key, thread in threads.items():
-        # Somebody answered when a message after the first is no machine's.
-        answered = not all(_machine(m) for m in thread[1:])
+        answered = _answered(thread)
         machine = {m.message_id for m in thread if automated(m, answered=answered)}
         if automated_senders == "include":
             kept, left = thread, []
@@ -198,35 +209,68 @@ def thread_records(
         for m in left:
             counts[max(0, bisect_right(starts, m.sent_at) - 1)] += 1
         subject = _REPLIED.sub("", " ".join(kept[0].subject.split())) or "(no subject)"
+        earlier: dict[str, EmailMessage] = {}  # the messages of the parts before, by id
         for n, part in enumerate(parts):
             records.append(
                 EmailThreadRecord(
-                    key,
-                    n,
-                    subject,
-                    tuple(part),
-                    f"{key}#{n - 1}" if n else "",
-                    counts[n],
-                    frozenset(m.message_id for m in part if m.message_id in machine),
+                    thread_key=key,
+                    part=n,
+                    subject=subject,
+                    messages=tuple(part),
+                    continues=f"{key}#{n - 1}" if n else "",
+                    automated_left_out=counts[n],
+                    automated=frozenset(m.message_id for m in part if m.message_id in machine),
+                    context=_context(part, earlier, parts[n - 1][-1]) if n else (),
                 )
             )
+            earlier.update((m.message_id, m) for m in part)
     return MailThreads(tuple(records), left_out)
 
 
 def _thread_key(
-    m: EmailMessage, seen: Mapping[str, tuple[EmailMessage, str]], window: timedelta
+    m: EmailMessage, known: Mapping[str, EmailMessage], keys: dict[str, str], window: timedelta
 ) -> str:
-    """The thread `m` joins, from the messages before it (`seen`: id -> message, key)."""
-    if m.conversation_id:
-        return f"c:{m.conversation_id}"
+    """The thread `m` joins: the key of the first message up the chain of messages it
+    answers among `known` (by id) that names a conversation or answers none, whatever order
+    they were sent in; a chain that loops is rooted where the loop closes. `keys` holds
+    each message's key once found, and gains those of `m` and its chain."""
+    chain: set[str] = set()
+    at = m
+    while at.message_id not in keys:
+        chain.add(at.message_id)
+        parent = None if at.conversation_id else _parent(at, known, window)
+        if parent is None or parent.message_id in chain:
+            conversation = at.conversation_id
+            keys[at.message_id] = f"c:{conversation}" if conversation else f"r:{at.message_id}"
+            break
+        at = parent
+    key = keys[at.message_id]
+    for message_id in chain:
+        keys[message_id] = key
+    return key
+
+
+def _parent(
+    m: EmailMessage, known: Mapping[str, EmailMessage], window: timedelta
+) -> EmailMessage | None:
+    """The message `m` answers among `known` when the two were sent at most `window` apart;
+    None for a forward, a new conversation whatever it references."""
     if not m.in_reply_to and _FORWARD.match(m.subject):
-        return f"r:{m.message_id}"  # a forward is a new conversation, whatever it references
-    parent = seen.get(m.in_reply_to) or next(
-        (seen[r] for r in reversed(m.references) if r in seen), None
-    )
-    if parent is None or m.sent_at - parent[0].sent_at > window:
-        return f"r:{m.message_id}"
-    return parent[1]
+        return None
+    parent = _answered_message(m, known)
+    if parent is None or abs(m.sent_at - parent.sent_at) > window:
+        return None
+    return parent
+
+
+def _context(
+    part: Sequence[EmailMessage], earlier: Mapping[str, EmailMessage], last: EmailMessage
+) -> tuple[EmailMessage, ...]:
+    """The messages of `earlier` (the parts before `part`) that `part`'s messages answer,
+    and `last`, the part before's last message, oldest first, so `last` comes last."""
+    found = {a.message_id: a for m in part if (a := _answered_message(m, earlier)) is not None}
+    found[last.message_id] = last
+    return tuple(sorted(found.values(), key=lambda each: (each.sent_at, each.message_id)))
 
 
 def _parts(kept: Sequence[EmailMessage], window: timedelta, most: int) -> list[list[EmailMessage]]:
@@ -239,6 +283,26 @@ def _parts(kept: Sequence[EmailMessage], window: timedelta, most: int) -> list[l
         else:
             part.append(m)
     return parts
+
+
+def _answered(thread: Sequence[EmailMessage]) -> bool:
+    """Whether somebody answered in `thread`: a message after the first with no machine's
+    marks that is no bulk mail, or that replies to one of the thread's messages from a
+    sender other than the first's, as an answer to a list post does."""
+    first = _key(thread[0].sender)
+    ids = {m.message_id for m in thread}
+    return any(
+        not _machine(m) and (not _bulk(m) or (_key(m.sender) != first and _replies_within(m, ids)))
+        for m in thread[1:]
+    )
+
+
+def _replies_within(m: EmailMessage, ids: Collection[str]) -> bool:
+    return m.in_reply_to in ids or any(r in ids for r in m.references)
+
+
+def _bulk(m: EmailMessage) -> bool:
+    return m.headers.get("precedence", "").strip().lower() in _BULK
 
 
 def _machine(m: EmailMessage) -> bool:
@@ -263,8 +327,7 @@ def automated(m: EmailMessage, *, answered: bool) -> bool:
     """Whether `m` is automated mail: `auto-submitted` other than `no`, an auto-reply
     header, a no-reply or mailer address, or a delivery report; or bulk, junk or list mail
     (`precedence`) when `answered` is false, so nobody answered in its thread."""
-    bulk = m.headers.get("precedence", "").strip().lower() in _BULK
-    return _machine(m) or (bulk and not answered)
+    return _machine(m) or (not answered and _bulk(m))
 
 
 def compose_thread(
@@ -275,11 +338,12 @@ def compose_thread(
     The text is a head (`# <subject>`, the participants, and for a continuation the part it
     continues), then per message, oldest first, `<sender> wrote at <time>:` over its own
     text: the body without the history it quotes (`strip_quotes`, against the message it
-    answers, else the one before it) and without its signature, then its attachments'
-    names and sizes. An encrypted body, or one the source's terms leave out, keeps its turn
-    with a line that says so. Past `max_bytes` the head and the first message stay, the
-    oldest messages after it leave first and one line counts them; no block is cut. A
-    message whose HTML body was not yet read as text is refused, so no markup is stored."""
+    answers, else the one before it, in this part or, for a continuation, the part before)
+    and without its signature, then its attachments' names and sizes. An encrypted body,
+    or one the source's terms leave out, keeps its turn with a line that says so. Past
+    `max_bytes` the head and the first message stay, the oldest messages after it leave
+    first and one line counts them; no block is cut. A message whose HTML body was not yet
+    read as text is refused, so no markup is stored."""
     if any(m.body_html for m in record.messages):
         raise ValueError("an HTML body is read as text before its thread is composed")
     shown, index, participants = _participants(record)
@@ -290,8 +354,8 @@ def compose_thread(
         head.append(f"Continues: {record.continues}")
     blocks: list[tuple[str, EmailMessage]] = []
     stripped = encrypted = omitted = 0
-    earlier: dict[str, EmailMessage] = {}
-    previous: EmailMessage | None = None
+    known = {m.message_id: m for m in (*record.context, *record.messages)}
+    previous = record.context[-1] if record.context else None
     for m in record.messages:
         if m.encrypted:
             encrypted += 1
@@ -300,58 +364,41 @@ def compose_thread(
             omitted += 1
             text = OMITTED_TEXT
         else:
-            parent = _answered_message(m, earlier) or previous
+            parent = _answered_message(m, known) or previous
             quoted = parent.body_text if parent is not None and not parent.encrypted else ""
             text, n = strip_quotes(m.body_text, quoted)
             stripped += n
             text = _LEADING_BLANK_LINES.sub("", strip_signature(text)).rstrip() or NO_NEW_TEXT
         blocks.append((_block(m, text), m))
-        earlier[m.message_id] = m
         previous = m
-    parts: list[tuple[str, EmailMessage | None]] = [("\n".join(head), None), blocks[0]]
-    # Each later block costs its text and the blank line before it. The line that counts
-    # the ones left out is paid for only when one is.
-    costs = [len(text.encode()) + 2 for text, _ in blocks[1:]]
-    room = max_bytes - len("\n\n".join(text for text, _ in parts).encode())
-    cut = 0
-    if sum(costs) > room:
-        room -= len(_omitted(len(costs)).encode()) + 2
-        while costs and room >= costs[-1]:
-            room -= costs.pop()
-        cut = len(costs)
-        parts.append((_omitted(cut), None))
-    parts += blocks[1 + cut :]
-    turns: list[Turn] = []
-    at = 0
-    for text, by in parts:
-        if by is not None:
-            turns.append(
-                Turn(
-                    len(turns) + 1,
-                    by.sender.name or by.sender.address,
-                    index.get(_key(by.sender), -1),
-                    None,
-                    None,
-                    by.sent_at.astimezone(UTC),
-                    at,
-                    at + len(text),
-                    source_fields.stored_link(by.url) or "",
-                    None,
-                    author_kind="bot" if by.message_id in record.automated else "person",
-                )
-            )
-        at += len(text) + 2
+    parts, cut = fit_blocks([("\n".join(head), None), blocks[0]], blocks[1:], _omitted, max_bytes)
+    turns = tuple(
+        Turn(
+            n,
+            by.sender.name or by.sender.address,
+            index.get(_key(by.sender), -1),
+            None,
+            None,
+            by.sent_at.astimezone(UTC),
+            start,
+            end,
+            source_fields.stored_link(by.url) or "",
+            None,
+            author_kind="bot" if by.message_id in record.automated else "person",
+        )
+        for n, (start, end, by) in enumerate(block_spans(parts), 1)
+    )
     return ComposedThread(
-        "\n\n".join(text for text, _ in parts),
-        tuple(turns),
-        participants,
-        record.subject,
-        record.messages[-1].sent_at.astimezone(UTC),
-        record.automated_left_out,
-        encrypted,
-        omitted,
-        stripped,
-        cut,
+        text="\n\n".join(text for text, _ in parts),
+        turns=turns,
+        participants=participants,
+        title=record.subject,
+        item_time=record.messages[-1].sent_at.astimezone(UTC),
+        automated_left_out=record.automated_left_out,
+        encrypted_n=encrypted,
+        omitted_n=omitted,
+        stripped_quotes=stripped,
+        cut_messages=cut,
     )
 
 
@@ -384,11 +431,13 @@ def _participants(
     )
 
 
-def _answered_message(m: EmailMessage, earlier: Mapping[str, EmailMessage]) -> EmailMessage | None:
-    """The earlier message `m` answers: the one `in_reply_to` names, else the last one its
-    references name; None when neither is among `earlier`."""
-    found = earlier.get(m.in_reply_to)
-    return found or next((earlier[r] for r in reversed(m.references) if r in earlier), None)
+def _answered_message(m: EmailMessage, known: Mapping[str, EmailMessage]) -> EmailMessage | None:
+    """The message `m` answers among `known` (by id): the one `in_reply_to` names, else the
+    last one its references name; None when neither is known."""
+    for ref in (m.in_reply_to, *reversed(m.references)):
+        if ref != m.message_id and (found := known.get(ref)) is not None:
+            return found
+    return None
 
 
 def _block(m: EmailMessage, text: str) -> str:
@@ -431,9 +480,13 @@ def strip_quotes(body: str, parent_body: str = "") -> tuple[str, int]:
       the like) a client writes above such a copy;
     - a forwarded or original-message separator line drops itself and every line after it;
       so does a reply header (`On <when>, <who> wrote:`, on one line or wrapped over two)
-      unless an answer follows the lines it quotes, as in an inline reply;
+      unless an answer follows the lines it quotes above any signature or rule line, as in
+      an inline reply;
     - the trailing lines that begin with `>` go.
-    Blank lines are never counted."""
+    The last lines the body shares with `parent_body`, such as a footer or a disclaimer a
+    list or a gateway adds to both, may stand below that history: the steps also read the
+    lines above them, and history found there takes them along. Blank lines are never
+    counted."""
     body = body.replace("\r\n", "\n")
     dropped = 0
     if len(body) > MAX_QUOTE_SCAN:
@@ -442,22 +495,43 @@ def strip_quotes(body: str, parent_body: str = "") -> tuple[str, int]:
         dropped = _text_lines(body[end:].split("\n"))
         body = body[:end]
     lines = body.split("\n")
-    if parent_body:
-        dropped += _drop_from(lines, _copy_start(lines, parent_body))
-    dropped += _drop_from(lines, _history_start(lines))
-    end = len(lines)
-    while end and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith(">")):
-        end -= 1
+    end = _own_end(lines, parent_body)
+    if parent_body and (shared := _shared_ending(lines, parent_body)) < len(lines):
+        above = _own_end(lines[:shared], parent_body)
+        if _text_lines(lines[above:shared]):
+            end = min(end, above)
     return "\n".join(lines[:end]), dropped + _text_lines(lines[end:])
 
 
-def _drop_from(lines: list[str], cut: int | None) -> int:
-    """Drop `lines` from `cut` on; the lines of text dropped."""
-    if cut is None:
-        return 0
-    dropped = _text_lines(lines[cut:])
-    del lines[cut:]
-    return dropped
+def _own_end(lines: Sequence[str], parent_body: str) -> int:
+    """How many of `lines` hold the message's own text: those above the copy of
+    `parent_body` that ends them, above a separator or a reply header that no answer
+    follows, and above the trailing quoted and blank lines."""
+    end = len(lines)
+    if parent_body:
+        copy = _copy_start(lines, parent_body)
+        end = end if copy is None else copy
+    history = _history_start(lines[:end])
+    end = end if history is None else history
+    while end and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith(">")):
+        end -= 1
+    return end
+
+
+def _shared_ending(lines: Sequence[str], parent_body: str) -> int:
+    """Where the last lines of text of `lines` that also end `parent_body`, word for word
+    and in order, start; len(lines) when the last ones differ. Blank lines are skipped on
+    both sides."""
+    theirs = [w for line in parent_body[-MAX_QUOTE_SCAN:].split("\n") if (w := line.split())]
+    start = len(lines)
+    for i in range(len(lines) - 1, -1, -1):
+        words = lines[i].split()
+        if not words:
+            continue
+        if not theirs or theirs.pop() != words:
+            break
+        start = i
+    return start
 
 
 def _text_lines(lines: Iterable[str]) -> int:
@@ -485,12 +559,13 @@ def _history_start(lines: Sequence[str]) -> int | None:
 
 def _answers_below(lines: Sequence[str]) -> list[bool]:
     """For each place in `lines`, whether an answer stands below it: a line of text that
-    is not quoted after one that is, above any signature. One pass from the end."""
+    is not quoted after one that is, above any signature or rule line, so a signature, a
+    list's footer or a copy's header is no answer. One pass from the end."""
     below = [False] * (len(lines) + 1)
     text_after = False
     for i in range(len(lines) - 1, -1, -1):
         line = lines[i]
-        if line == SIGNATURE_DELIMITER:
+        if line == SIGNATURE_DELIMITER or _RULE.fullmatch(line.strip()):
             text_after = False
             continue
         quoted = line.lstrip().startswith(">")

@@ -99,16 +99,20 @@ markup, and the composer refuses a message whose HTML body was not read.
 
 - **Threads.** A message joins the upstream's conversation when it names one (thread key
   `c:<conversation id>`). Any other message joins the thread of the message it answers, by
-  `In-Reply-To`, else by the last of its `References` read with it, when that message was
-  sent at most `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` before it; else it starts a thread
+  `In-Reply-To`, else by the last of its `References` read with it, when the two were sent
+  at most `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` apart, in either order, since a
+  sender's clock can date a reply before the message it answers; else it starts a thread
   keyed `r:<its message id>`, as a forward does whatever it references. A message read
   twice counts once.
 - **Automated mail.** A message with `Auto-Submitted` other than `no`, an `X-Autoreply`
   or `X-Autorespond` header, a no-reply or mailer address, or a delivery report
   (`multipart/report`) is automated, and so is bulk, junk or list mail (`Precedence`) in
-  a thread where nobody answered. By default it is left out and counted; a thread of only
-  automated mail makes no document. Composed with `automated_senders: include`, it is a
-  bot's turn.
+  a thread where nobody answered. A later message with none of those automated marks
+  answers when it is no bulk mail, or when it replies to the thread from a sender other
+  than the first message's, as a reply to a list post does; two notices of one sender in
+  one thread are both automated. By default automated mail is left out and counted; a
+  thread of only automated mail makes no document. Threaded with
+  `automated_senders: include`, it is kept as a bot's turn.
 - **Turns.** The text is `# <subject>` (without reply prefixes), a `Participants:` line
   with every sender and visible recipient (never a blind copy), then per message, oldest
   first, `<name> <address> wrote at <UTC time>:` over the message's own text and a line
@@ -117,15 +121,21 @@ markup, and the composer refuses a message whose HTML body was not read.
   email, which the speaker erasure matches. Attachment content is never read, so an
   attachment's text is not searchable. An encrypted body keeps its turn with the line
   `Body not stored: the message is encrypted.`, and a body the source's terms leave out
-  with `Body not stored: the sender is outside the organization.`
+  with `Body not stored: the sender is outside the organization.` A part's item time is
+  its last message's send time, as an issue thread's is its last update.
 - **Stripping.** A message's own text is its body without the history it quotes: the
   copy of the message it answers that ends the body (words compared whole, so a rewrapped
   copy matches), with the `From:` and `Sent:` lines above it; everything from a forwarded
   or original-message separator, or from a reply header (`On <when>, <who> wrote:`) that
-  no inline answer follows; and trailing `>` lines. Then everything after the signature
-  delimiter `-- ` goes. Only a body's first 200,000 characters are read. A message left
-  with nothing says `(no new text)`, and the lines of text left out are counted as the
-  thread's stripped quotes.
+  no inline answer follows, where text below a signature delimiter or a rule line (a
+  list's footer) is no answer; and trailing `>` lines. The last lines a body shares with
+  the message it answers, such as a footer or a disclaimer that a list or a gateway adds
+  to both, go with the history above them, and stay when there is none. Then everything
+  after the signature delimiter `-- ` goes. Only a body's first 200,000 characters are
+  read. A message left with nothing says `(no new text)`, and the lines of text left out
+  are counted as the thread's stripped quotes. A message is stripped against the one it
+  answers, in its part or an earlier one, else against the message before it, which for
+  a continuation's first message is the last of the part before.
 - **Continuations.** A thread past `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX`
   messages, or whose messages span more than the window from a part's first, continues in
   a further part whose head names the part before it (`Continues: <thread key>#<part>`).
