@@ -71,7 +71,7 @@ class LiveReach:
             if kind == "subject":
                 if value and value == self.subject:
                     return True
-            elif (role := _AUDIENCE_ROLES.get(value)) is not None and kind == "role":
+            elif kind == "role" and (role := _AUDIENCE_ROLES.get(value)) is not None:
                 verdict = await self.admits(namespace, role)
                 if verdict:
                     return True

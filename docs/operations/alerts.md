@@ -940,8 +940,15 @@ More than a fifth of all live legs run outside private work over an hour end `cu
 for one reason, with at least 20 of them. The alert's `reason` names the bound:
 
 - `deadline`: the legs ran out of time before their upstream answered: a slow upstream,
-  or a request deadline set too short for it.
-- `bytes`, `rows` or `series`: the engine stopped the leg at its own bound.
+  or a deadline set too short for it. A leg's deadline is the earlier of its
+  registration's `max_execution_s` and the request's live time: `search.query`'s
+  `live_deadline_ms`, else `knowledge_live_search_timeout_s`, and never more than
+  `knowledge_live_search_timeout_max_s`.
+- `hits`: the legs returned as many hits as they may: a search's sources share the
+  smaller of the request's `top_k` and `knowledge_live_search_max_hits`.
+- `bytes`, `rows` or `series`: the engine stopped the leg at its own bound on one leg's
+  answer and served what it read up to there. No setting moves that bound: narrower calls
+  stay under it.
 
 First step: compare the `elapsed_ms` of the `live.leg` audit rows with the deadline in
 force. Raise a limit only after every replica runs a build that accepts the new value.

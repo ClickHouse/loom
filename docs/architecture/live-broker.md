@@ -22,7 +22,9 @@ monotonic deadline and the caller's reach:
    starts differ by less than 50 ms.
 3. **Take a slot.** Each leg takes a slot of its org's share in this process (below). A
    leg over the share waits in arrival order and reads `skipped: budget` once less than
-   `live_leg_min_ms` (200 ms) would be left; legs of one request never refuse each other.
+   `live_leg_min_ms` (200 ms) would be left. Up to `ORG_FLOOR` (4) legs of one request
+   never wait for each other; past the process's share, its further legs wait for its own
+   slots.
 4. **Ask the breaker.** The registration's breaker in this process refuses a leg while
    open: `unavailable: breaker_open`, with the cooldown left as `retry_after_s`.
 5. **Run.** A leg with less than `live_leg_min_ms` left is not started
@@ -60,9 +62,12 @@ cancellation cancels every leg, writes each leg's row, and is re-raised.
 `live_legs_in_flight_per_org` (32) caps one org's live legs across the deployment. Each
 process takes its share, the cap divided by the processes the rate limits count
 (replicas × web workers), never below the lower of the cap and `ORG_FLOOR` (4), so a
-request's own legs fan out even when the processes outnumber the cap. The deployment then
-runs at most the larger of the cap and `min(cap, 4) × processes` legs of one org at once;
-raise the cap with the process count for a full fan-out on every process.
+request can still run 4 legs at once when the processes outnumber the cap. A request's legs
+past its process's share wait for its own first ones: at the default cap of 32, a search
+of `knowledge_live_search_max_sources` (16) sources runs at most 32 ÷ processes of them at
+once, and 4 from 8 processes on. The deployment then runs at most the larger of the cap and
+`min(cap, 4) × processes` legs of one org at once; raise the cap with the process count for
+a full fan-out on every process.
 
 The shares are counted per process, with no coordination between processes: a slot is
 taken and freed on one event loop.
@@ -103,6 +108,12 @@ and its parameters, or of the statement), `params_digest`, `state`, `reason`, `r
 `bytes`, `rows_read`, `bytes_read`, `remote_query_id`, `elapsed_ms` and `from_cache`. The
 rows of one run go in one fail-open insert per namespace, answered once ClickHouse queued
 them, and awaited through a shield so a late cancel never drops one.
+
+A leg's row goes to the caller's org; Loom's own legs and a run without a token write to
+the registration's. The row of a leg on another org's registration, which read
+`not_found`, goes to the caller's org under no namespace, with the registration's fields
+empty: that org never learns of the call, the caller's log holds none of its names, and
+`leg_states` leaves the row out.
 
 `broker.leg_states(org, namespaces)` reads each registration's state across the
 deployment from these rows: its outcomes over the last day, and its breaker, open when

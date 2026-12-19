@@ -8,7 +8,7 @@ differ by less than 50 ms. Each leg then:
 
 - takes a slot of its org's in-flight share in this process (`org_cap`): a leg over the
   share waits in arrival order and reads `skipped: budget` once less than
-  `live_leg_min_ms` would be left, so one request's legs never refuse each other;
+  `live_leg_min_ms` would be left;
 - asks its registration's breaker (`SourceCircuit` per process, its thresholds the
   `live_breaker_*` settings) and reads `unavailable: breaker_open` with the cooldown left
   when it refuses;
@@ -47,6 +47,7 @@ from server.core import instances, request_work, tenant_slots
 from server.core.background import TaskSet
 from server.core.ch import get_client
 from server.core.logging_config import request_id_var
+from server.core.pg import retrieve_task
 from server.core.read_envelope import LegState
 from server.core.ttl_cache import TtlCache
 from server.live.app.reach import LiveReach
@@ -98,8 +99,9 @@ ORG_FLOOR: Final = 4
 
 def org_cap() -> int:
     """This process's share of `live_legs_in_flight_per_org`, never below the lower of
-    the cap and `ORG_FLOOR`, so a request's own legs never refuse each other when the
-    processes outnumber the cap."""
+    the cap and `ORG_FLOOR`, so up to `ORG_FLOOR` legs of one request never wait for each
+    other when the processes outnumber the cap. Its legs past the share wait for its own
+    slots."""
     cap = settings.live_legs_in_flight_per_org
     return max(tenant_slots.process_share(cap), min(cap, ORG_FLOOR))
 
@@ -259,17 +261,17 @@ async def _run(
             # The caller ended first: `wait` cancels none of the legs, so each is cut here.
             for task in tasks.values():
                 task.cancel()
-                task.add_done_callback(_retrieve)
+                task.add_done_callback(retrieve_task)
             cut = [
                 r if r is not None else _cut(legs[i], tasks[i], started)
                 for i, r in enumerate(early)
             ]
-            rows = _audit(legs, cut, event=event, actor=actor, request_id=request_id)
+            rows = _audit(legs, cut, reach.org, event=event, actor=actor, request_id=request_id)
             _TASKS.spawn(rows, name=f"{event}.audit")
             raise
         for task in pending:  # a runner that ignores its deadline
             task.cancel()
-            task.add_done_callback(_retrieve)
+            task.add_done_callback(retrieve_task)
     finished: list[LegResult] = []
     for i, r in enumerate(early):
         if r is None:
@@ -285,7 +287,7 @@ async def _run(
             reason=outcomes.metric_reason(r.reason),
             seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
         )
-    rows = _audit(legs, finished, event=event, actor=actor, request_id=request_id)
+    rows = _audit(legs, finished, reach.org, event=event, actor=actor, request_id=request_id)
     await asyncio.shield(_TASKS.spawn(rows, name=f"{event}.audit"))
     return finished
 
@@ -467,10 +469,8 @@ def _cut(leg: Leg, task: asyncio.Task[LegResult], started: float) -> LegResult:
     return _ended(leg, started, "cut_off", "deadline")
 
 
-def _retrieve(task: asyncio.Task[Any]) -> None:
-    """Take a cut leg's outcome, so its error is not reported as never retrieved."""
-    if not task.cancelled():
-        task.exception()
+# The subject fields that name a leg's registration.
+_REGISTRATION_FIELDS: Final = ("source_id", "source_name", "engine", "credential_mode")
 
 
 def _subject(r: LegResult) -> dict[str, Any]:
@@ -500,15 +500,25 @@ def _subject(r: LegResult) -> dict[str, Any]:
 async def _audit(
     legs: Sequence[Leg],
     results: Sequence[LegResult],
+    caller_org: str,
     *,
     event: str,
     actor: str,
     request_id: str,
 ) -> None:
-    """One audit row per leg, one fail-open insert per (org, namespace), all at once."""
+    """One audit row per leg, one fail-open insert per (org, namespace), all at once. A
+    row goes to `caller_org`, or to the registration's org for a run without one (""). The
+    row of a leg on another org's registration goes to `caller_org` under no namespace and
+    names none of the registration, so that org never learns of the call and the caller's
+    log never holds its names."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for leg, r in zip(legs, results, strict=True):
-        groups.setdefault((leg.registration.org, r.namespace), []).append(_subject(r))
+        subject = _subject(r)
+        scope = (leg.registration.org, r.namespace)
+        if caller_org and caller_org != scope[0]:
+            scope = (caller_org, "")
+            subject.update(dict.fromkeys(_REGISTRATION_FIELDS, ""))
+        groups.setdefault(scope, []).append(subject)
     await asyncio.gather(
         *(
             _emit(event, org, namespace, actor, subjects, request_id)

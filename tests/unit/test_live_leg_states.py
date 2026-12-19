@@ -84,6 +84,8 @@ async def test_the_audit_reads_filter_on_the_org_and_bound_their_rows(
     await audit_reads.breaker_heads("acme", None)
     (leg_sql, leg_params), (head_sql, head_params) = client.calls
     assert "event_type = 'live.leg'" in leg_sql and "namespace IN" in leg_sql
+    # A row that names no registration, a leg on another org's, is no registration's.
+    assert "JSONExtractString(subject, 'source_id') != ''" in leg_sql
     assert leg_params == {"org": "acme", "limit": 100_000, "namespaces": ["team"]}
     assert "event_type = 'live.breaker'" in head_sql and "namespace IN" not in head_sql
     assert head_params == {"org": "acme", "limit": 100_000}

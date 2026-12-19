@@ -297,6 +297,23 @@ async def test_a_registration_of_another_org_reads_not_found(engine: ScriptedEng
     assert (result.state, engine.calls["live:docs"]) == ("not_found", 0)
 
 
+async def test_a_leg_on_another_orgs_registration_is_audited_in_the_callers_org_alone(
+    engine: ScriptedEngine, rows: list[dict[str, Any]]
+) -> None:
+    legs = [leg(registration("theirs", org="globex"), engine), leg(registration("ours"), engine)]
+    for caller in (reach(), reach(unreadable=True)):
+        rows.clear()
+        await broker.run(legs, time.monotonic() + 2, caller)
+        await _drain()
+        assert {row["org"] for row in rows} == {"acme"}
+        foreign, own = rows
+        assert foreign["namespace"] == ""
+        assert {k: foreign["subject"][k] for k in broker._REGISTRATION_FIELDS} == dict.fromkeys(
+            broker._REGISTRATION_FIELDS, ""
+        )
+        assert (own["namespace"], own["subject"]["source_name"]) == ("team", "ours")
+
+
 async def test_an_audience_admits_only_its_members(engine: ScriptedEngine) -> None:
     reg = registration()
     ops = [

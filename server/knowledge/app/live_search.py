@@ -28,6 +28,7 @@ from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.pg import retrieve_task
 from server.core.read_envelope import SERVED_STATES, LegState
 from server.knowledge.app import (
     connected_accounts,
@@ -141,7 +142,7 @@ class LiveResult:
                 # A renewal past its time, or one the caller's cancellation left running.
                 for task in tasks:
                     task.cancel()
-                    task.add_done_callback(_retrieve)
+                    task.add_done_callback(retrieve_task)
             kept: list[Contribution] = []
             lost: dict[str, tuple[LegState, str | None]] = {}
             for task, part in tasks.items():
@@ -215,12 +216,6 @@ def _lost_outcome(outcome: Outcome, status: str, reason: str) -> Outcome:
 def _unserved(leg: LegResult, state: LegState, reason: str | None) -> LegResult:
     """`leg` with none of its hits served."""
     return replace(leg, state=state, reason=reason, rows=0, items=(), locators=())
-
-
-def _retrieve(task: asyncio.Task[bool]) -> None:
-    """Take a renewal's outcome, so its error is not reported as never retrieved."""
-    if not task.cancelled():
-        task.exception()
 
 
 @dataclass
@@ -370,12 +365,18 @@ def _connected_runner(
     return run
 
 
-def _leg(org: str, ask: _Ask, query: str, deadline: float, parts: dict[str, Contribution]) -> Leg:
+async def _past_limit(leg: Leg, ctx: LegContext) -> EngineAnswer:
+    """The runner of a source past the source limit, whose leg `broker.not_run` answers
+    without running it."""
+    return EngineAnswer.skipped("source_limit")
+
+
+def _leg(ask: _Ask, query: str, runner: Runner) -> Leg:
     return Leg(
         id=ask.leg_id,
         registration=_registration(ask.source),
         kind="search",
-        runner=_connected_runner(org, ask, deadline, parts),
+        runner=runner,
         query=query,
         named=ask.named is not None,
     )
@@ -387,7 +388,7 @@ async def _run_legs(
     """One live leg per source in `asked`, all at once. The legs stop halfway to
     `deadline`, which leaves the rest of it to renew their hits."""
     parts: dict[str, Contribution] = {}
-    legs = [_leg(org, ask, query, deadline, parts) for ask in asked]
+    legs = [_leg(ask, query, _connected_runner(org, ask, deadline, parts)) for ask in asked]
     search_deadline = (time.monotonic() + deadline) / 2
     results = await broker.run(legs, search_deadline, broker.request_reach(auth))
     if any(_dropped(r) for r in results):
@@ -494,9 +495,10 @@ async def search(
         asked = [_Ask(source, quota) for source in searched]
         results, parts = await _run_legs(org, auth, query, asked, deadline)
         contributions, legs = _fill(results, parts, budget, named=False)
-        for source in unasked:
-            leg = _leg(org, _Ask(source, quota), query, deadline, parts)
-            legs.append(broker.not_run(leg, "skipped", "source_limit"))
+        legs.extend(
+            broker.not_run(_leg(_Ask(source, quota), query, _past_limit), "skipped", "source_limit")
+            for source in unasked
+        )
         return LiveResult(tuple(contributions), deadline, legs=tuple(legs))
 
 

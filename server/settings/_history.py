@@ -312,7 +312,8 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
         new=16,
         why=(
             "Live legs now run in parallel, each under the broker's per-leg deadline, so "
-            "searching more connected sources no longer adds their times together."
+            "searching more connected sources no longer adds their times together, up to "
+            "the org's in-flight share of live legs in each process (at least 4 at once)."
         ),
     ),
     DefaultChange(

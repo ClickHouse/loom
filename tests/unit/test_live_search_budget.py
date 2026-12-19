@@ -72,7 +72,9 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> Seen:
 
 def _leg(deadline: float) -> tuple[Leg, dict[str, live_search.Contribution]]:
     parts: dict[str, live_search.Contribution] = {}
-    return live_search._leg("acme", live_search._Ask(SOURCE, 3), "plan", deadline, parts), parts
+    ask = live_search._Ask(SOURCE, 3)
+    runner = live_search._connected_runner("acme", ask, deadline, parts)
+    return live_search._leg(ask, "plan", runner), parts
 
 
 def _context(leg_deadline: float) -> LegContext:

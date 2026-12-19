@@ -335,12 +335,13 @@ A request's `latency_ms` is its end-to-end time: it runs from the outermost ASGI
 where the server first holds the request, to the handler's return, and past the
 restricted-access audit row a handler's check left to write: middleware, the body read, the
 gates and the handler all count. Its budget judges its Loom time: `latency_ms`
-less its waits on model providers (embedders, LLMs, rerankers and a namespace's classifier):
-the time at least one of its model calls was in flight, so calls that overlap count once.
+less its waits on model providers (embedders, LLMs, rerankers and a namespace's classifier)
+and on live sources (a live leg's upstream call and the renewal of its hits): the time at
+least one of those calls was in flight, so calls that overlap count once.
 The local embedder runs in Loom's own process, so its inference is Loom time. An assistant
 answer's provider waits include those of its tool calls, each a request of its own. The
 ledger row carries the wait as `out_provider_wait_ms`, absent when the request waited on no
-provider. A gate's wait that depends on the caller or the namespace rather than on the op is
+provider or live source. A gate's wait that depends on the caller or the namespace rather than on the op is
 added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,
 the restricted-access audit row, the first-write namespace registration, the history
 policy's reads and, for a call that sends an idempotency key, the claim, the replay read
