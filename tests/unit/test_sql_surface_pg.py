@@ -497,6 +497,19 @@ async def test_without_access_management_the_probe_is_skipped_and_the_surface_op
     assert app.closed() == ""
 
 
+async def test_the_probe_writes_the_profiles_as_a_grant_does(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each setup rewrites both profiles, so it keeps the operator's profile inherited."""
+    monkeypatch.setattr(settings, "ch_profile_analyst", "analyst_work")
+    ch = _fresh()
+    assert await app.point(ch, rotate=True) == OPEN
+    profiles = ("CREATE SETTINGS PROFILE", "ALTER SETTINGS PROFILE")
+    written = [s for s in ch.executed() if s.startswith(profiles)]
+    assert len(written) == 2 * len(surface.PROFILES)
+    assert all("SETTINGS INHERIT 'analyst_work', " in s for s in written)
+
+
 async def test_a_probe_that_reads_a_row_closes_the_views(postgres: dict[str, Any]) -> None:
     postgres["read"] = "sql_v1_memories answered rows to a user with no scope row"
     ch = _fresh()
