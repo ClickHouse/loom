@@ -305,7 +305,7 @@ def head_is_publication(phase: Any, detail: str) -> bool:
     finish's `seeded` head under rows the heal is still rewriting, which is no
     publication, whatever the detail says."""
     if detail == "seeded":
-        return phase == "finish"
+        return bool(phase == "finish")
     return detail in _BUILD_HEAD_DETAILS
 
 

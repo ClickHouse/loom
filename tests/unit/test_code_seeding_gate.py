@@ -122,7 +122,7 @@ async def test_a_namespace_with_no_rows_to_hold_back_is_not_seeding(
     [
         ("", False),
         ("code.reindex (was aaaaaaaaaaaa)", True),
-        ("seeded", False),
+        ("seeded", True),
         ("bootstrap", False),
         ("watermark reset", True),
         ("base abc123def456", True),
@@ -131,7 +131,7 @@ async def test_a_namespace_with_no_rows_to_hold_back_is_not_seeding(
     ids=[
         "earlier_head",
         "manual_watermark",
-        "published",
+        "seeded_before_the_finish",
         "bootstrap",
         "non_ancestor_reset",
         "pass_stream_base",
@@ -144,12 +144,24 @@ async def test_a_manual_watermark_under_an_open_phase_is_no_publication(
     """The review round's manual watermark: `code.reindex` wrote the watermark mid-HEAL and the phase
     stayed HEAL, yet the head row made `seeding` answer false — the manual watermark
     published unreconciled rows. A head under an open phase is a publication only when
-    a build wrote it; the operator's `code.reindex` detail keeps the branch seeding."""
+    a build wrote it; the operator's `code.reindex` detail keeps the branch seeding. A
+    `seeded` head is the finish's own: under `heal` it is the stale head a rewind that died
+    before its clear left (review 4987222487), and the branch stays seeding."""
     _world(
         monkeypatch,
         {"seed_doc": {"value": "heal"}, "git_head": {"value": "a" * 40, "detail": detail}},
     )
     assert await common.seeding("o", "code-feat") is held_back
+
+
+async def test_a_seeded_head_under_the_finish_is_the_publication(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _world(
+        monkeypatch,
+        {"seed_doc": {"value": "finish"}, "git_head": {"value": "a" * 40, "detail": "seeded"}},
+    )
+    assert not await common.seeding("o", "code-feat")
 
 
 async def test_a_read_of_a_seeding_namespace_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
