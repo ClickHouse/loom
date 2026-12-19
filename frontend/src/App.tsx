@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentType, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
 import { sharedMine, sharedHealth } from "./lib/sharedReads";
@@ -63,6 +63,7 @@ import {
   collectionLinkView,
   entryNamesThread,
   urlParam,
+  type View,
 } from "./lib/state";
 import { arriveAt, readPlace, restorePlace } from "./lib/place";
 import { useKeyboard } from "./lib/hooks";
@@ -102,41 +103,44 @@ onTokenStored((token, before) => {
 // explorer, the graph and every admin page. React.lazy loads a view the first time it is
 // shown, through the loader boot preloads it with (views/registry.ts); the shell (header,
 // sidebar, store) is what every page pays for.
-const Recent = lazy(() => VIEW_LOADERS.memories().then((m) => ({ default: m.Recent })));
-const RecallLab = lazy(() => VIEW_LOADERS.recall().then((m) => ({ default: m.RecallLab })));
-const CopyRules = lazy(() => VIEW_LOADERS["copy-rules"]().then((m) => ({ default: m.CopyRules })));
-const Profile = lazy(() => VIEW_LOADERS.profile().then((m) => ({ default: m.Profile })));
-const Documents = lazy(() => VIEW_LOADERS.knowledge().then((m) => ({ default: m.Documents })));
-const Skills = lazy(() => VIEW_LOADERS.skills().then((m) => ({ default: m.Skills })));
-const Conversations = lazy(() => VIEW_LOADERS.sessions().then((m) => ({ default: m.Conversations })));
-const Runs = lazy(() => VIEW_LOADERS.runs().then((m) => ({ default: m.Runs })));
-const GraphExplorer = lazy(() => VIEW_LOADERS.graph().then((m) => ({ default: m.GraphExplorer })));
-const Sharing = lazy(() => VIEW_LOADERS.sharing().then((m) => ({ default: m.Sharing })));
-const Browse = lazy(() => VIEW_LOADERS.browse().then((m) => ({ default: m.Browse })));
-const CodeView = lazy(() => VIEW_LOADERS.code().then((m) => ({ default: m.CodeView })));
-const Setup = lazy(() => VIEW_LOADERS.setup().then((m) => ({ default: m.Setup })));
-const ConnectedAccounts = lazy(() =>
-  VIEW_LOADERS["connected-accounts"]().then((m) => ({ default: m.ConnectedAccounts })),
-);
-const WorkerConnectCallback = lazy(() =>
-  VIEW_LOADERS["worker-connect"]().then((m) => ({ default: m.WorkerConnectCallback })),
-);
-const Tasks = lazy(() => VIEW_LOADERS.tasks().then((m) => ({ default: m.Tasks })));
-const ReviewQueue = lazy(() => VIEW_LOADERS["admin:review_queue"]().then((m) => ({ default: m.ReviewQueue })));
-const Health = lazy(() => VIEW_LOADERS["admin:health"]().then((m) => ({ default: m.Health })));
-const Blacklist = lazy(() => VIEW_LOADERS["admin:guardrails"]().then((m) => ({ default: m.Blacklist })));
-const Policies = lazy(() => VIEW_LOADERS["admin:policies"]().then((m) => ({ default: m.Policies })));
-const Suites = lazy(() => VIEW_LOADERS["admin:suites"]().then((m) => ({ default: m.Suites })));
-const LegalHolds = lazy(() => VIEW_LOADERS["admin:legal_holds"]().then((m) => ({ default: m.LegalHolds })));
-const Audit = lazy(() => VIEW_LOADERS["admin:activity"]().then((m) => ({ default: m.Audit })));
-const Spending = lazy(() => VIEW_LOADERS["admin:usage"]().then((m) => ({ default: m.Spending })));
-const AdminUsersView = lazy(() => VIEW_LOADERS["admin:users"]().then((m) => ({ default: m.Users })));
-const Orgs = lazy(() => VIEW_LOADERS["admin:orgs"]().then((m) => ({ default: m.Orgs })));
-const DeploymentSettings = lazy(() =>
-  VIEW_LOADERS["admin:settings"]().then((m) => ({ default: m.DeploymentSettings })),
-);
-const Transfers = lazy(() => VIEW_LOADERS["admin:transfers"]().then((m) => ({ default: m.Transfers })));
-const Deployment = lazy(() => VIEW_LOADERS["admin:deployment"]().then((m) => ({ default: m.Deployment })));
+type ViewModule<V extends View> = Awaited<ReturnType<(typeof VIEW_LOADERS)[V]>>;
+// The exports of a view's chunk that are components.
+type PageOf<M> = { [K in keyof M]: M[K] extends ComponentType ? K : never }[keyof M];
+/** The page `name` of `view`'s chunk, loaded through its loader the first time it renders. */
+function viewPage<V extends View>(view: V, name: PageOf<ViewModule<V>>) {
+  return lazy(() =>
+    (VIEW_LOADERS[view]() as Promise<ViewModule<V>>).then((m) => ({ default: m[name] as ComponentType })),
+  );
+}
+const Recent = viewPage("memories", "Recent");
+const RecallLab = viewPage("recall", "RecallLab");
+const CopyRules = viewPage("copy-rules", "CopyRules");
+const Profile = viewPage("profile", "Profile");
+const Documents = viewPage("knowledge", "Documents");
+const Skills = viewPage("skills", "Skills");
+const Conversations = viewPage("sessions", "Conversations");
+const Runs = viewPage("runs", "Runs");
+const GraphExplorer = viewPage("graph", "GraphExplorer");
+const Sharing = viewPage("sharing", "Sharing");
+const Browse = viewPage("browse", "Browse");
+const CodeView = viewPage("code", "CodeView");
+const Setup = viewPage("setup", "Setup");
+const ConnectedAccounts = viewPage("connected-accounts", "ConnectedAccounts");
+const WorkerConnectCallback = viewPage("worker-connect", "WorkerConnectCallback");
+const Tasks = viewPage("tasks", "Tasks");
+const ReviewQueue = viewPage("admin:review_queue", "ReviewQueue");
+const Health = viewPage("admin:health", "Health");
+const Blacklist = viewPage("admin:guardrails", "Blacklist");
+const Policies = viewPage("admin:policies", "Policies");
+const Suites = viewPage("admin:suites", "Suites");
+const LegalHolds = viewPage("admin:legal_holds", "LegalHolds");
+const Audit = viewPage("admin:activity", "Audit");
+const Spending = viewPage("admin:usage", "Spending");
+const AdminUsersView = viewPage("admin:users", "Users");
+const Orgs = viewPage("admin:orgs", "Orgs");
+const DeploymentSettings = viewPage("admin:settings", "DeploymentSettings");
+const Transfers = viewPage("admin:transfers", "Transfers");
+const Deployment = viewPage("admin:deployment", "Deployment");
 // The shell's own optional surfaces load when first needed, not with every page. The
 // memory inspector (47 kB of source) opens on a card click; the token gate shows only
 // when signed out; the profile dialog opens on a click.
