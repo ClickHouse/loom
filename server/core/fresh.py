@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import MappingProxyType
 from typing import Final, Literal
 
 from pydantic import BaseModel, Field
@@ -83,7 +84,6 @@ class FreshItem:
     copy_namespace: str = ""
     # The registration id the mirrored copy names; '' outside a mirror.
     source_id: str = ""
-    # The values the copy's sync reads back for it, as the strings the sync compares
-    # (`read_at`, `reply_count`, `message_count`): a reader judges a change no revision
-    # shows by them.
-    stored: Mapping[str, str] = field(default_factory=dict)
+    # What the kind's reader judges a change no revision shows by, taken from the copy's
+    # metadata as the reader registers it; read-only, and out of the item's hash.
+    stored: Mapping[str, str] = field(default=MappingProxyType({}), hash=False)

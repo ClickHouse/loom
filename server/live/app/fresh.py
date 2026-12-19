@@ -31,6 +31,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth.context import current_auth
@@ -130,12 +131,7 @@ def item_of(
         source_uri=uri,
         copy_namespace=copy_namespace,
         source_id=source_id,
-        # As the sync's own read of its copies answers them: a count the copy lacks is "0".
-        stored={
-            "read_at": str(metadata.get("read_at") or ""),
-            "reply_count": str(metadata.get("source_reply_count") or 0),
-            "message_count": str(metadata.get("source_message_count") or 0),
-        },
+        stored=MappingProxyType(entry.stored(metadata)),
     )
 
 
@@ -156,8 +152,11 @@ async def verify(
         return FreshUnavailable(reason="no_binding")
     if not entry.binds(item.source_uri):
         return _done(item, FreshUnavailable(reason="no_binding"))
-    # Before the registry is read, so a namespace the caller may not read says nothing.
-    admitted = await reach.admits(item.namespace) if reach.org == item.org else False
+    # Before the registry is read, so a namespace the caller may not read says nothing. A
+    # reach that cannot be read answers `unavailable` whatever its org, as a leg's does.
+    admitted = (
+        await reach.admits(item.namespace) if reach.unreadable or reach.org == item.org else False
+    )
     if admitted is None:
         return _done(item, FreshUnavailable(reason="unavailable"))
     if not admitted:

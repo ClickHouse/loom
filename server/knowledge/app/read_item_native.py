@@ -8,8 +8,9 @@ sync retires a copy on (`thread_removed`, `file_gone`, `_document_gone`, `_looku
 not-found that evidence does not confirm reads `unknown`, as does a slack thread that may
 be below the oldest history Slack returns, whose copy the sync keeps. A copy whose
 upstream id is no id its client could ask about reads `unknown` too: there is no evidence
-either way. The text is read after the state, in a call of its own: an error of that call
-drops the text and keeps the state read.
+either way. The text is read after the state, in a call of its own: an error its client
+answers there, a text past the size bound included, drops the text and keeps the state
+read.
 """
 
 from __future__ import annotations
@@ -133,7 +134,6 @@ async def linear_document_item(
     revision = _value(state.get("updatedAt"))
     text = None
     if opts.text and revision != opts.stored_revision:
-        # A text call that fails, past the size bound too, keeps the state read, with no text.
         with contextlib.suppress(linear.LinearError):
             doc = await linear.document(
                 key, document_id, max_bytes=settings.knowledge_source_sync_max_file_bytes
@@ -173,7 +173,6 @@ async def notion_page_item(
     revision = _value(page.get("last_edited_time"))
     text = None
     if opts.text and revision != opts.stored_revision:
-        # A text call that fails, past the size bound too, keeps the state read, with no text.
         with contextlib.suppress(notion.VendorError):
             blocks = await notion.page_blocks(
                 token, page_id, max_requests=source_sync_notion.MAX_BLOCK_REQUESTS
@@ -230,7 +229,6 @@ async def gdrive_file_item(
         and revision != opts.stored_revision
         and meta.get("mimeType") == GDRIVE_MIME_TYPES["docs"]
     ):
-        # A text call that fails, past the size bound too, keeps the state read, with no text.
         with contextlib.suppress(gdrive.VendorError):
             text = await gdrive.export_markdown(
                 token, file_id, max_bytes=settings.knowledge_source_sync_max_file_bytes
@@ -246,7 +244,9 @@ async def gdrive_file_item(
     )
 
 
-read_item.register("slack", slack_thread_item, binds=slack_thread)
+read_item.register(
+    "slack", slack_thread_item, binds=slack_thread, stored=source_sync_slack.stored_of
+)
 read_item.register("linear", linear_document_item, binds=linear_document)
 read_item.register("notion", notion_page_item)
 read_item.register("gdrive", gdrive_file_item)

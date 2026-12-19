@@ -13,8 +13,9 @@ import pytest
 from server.clients import gdrive, linear, notion, slack
 from server.clients._checked_access import CheckedAccess
 from server.clients.upstream_draw import DrawScope
+from server.core.errors import AuthInsufficientError
+from server.knowledge.app import connected_accounts, read_item, source_sync
 from server.knowledge.app import read_item_native as native
-from server.knowledge.app import source_sync
 from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
 from server.knowledge.domain import access_list
 from server.knowledge.domain import slack as slack_domain
@@ -300,6 +301,7 @@ async def test_a_linear_document_reads_no_content_it_does_not_need(
         linear.TooLarge("document", "too_large"),
         linear.NotFound("document", "not_found"),
         linear.LinearError("document", "forbidden", kind="forbidden"),
+        linear.CredentialRefused("document", "http_401", status=401),
         linear.RateLimited("document", "rate_limited", status=429),
         linear.LinearError("document", "http_500", status=500),
     ],
@@ -648,3 +650,53 @@ def _checked() -> CheckedAccess:
     return CheckedAccess(
         "token-acme", kind="gdrive", deadline=time.monotonic() + 60, validate=valid
     )
+
+
+# --- a connected account -----------------------------------------------------------------
+
+
+class _Authority:
+    """A person's connected account, checked out for each read."""
+
+    def __init__(self, src: KnowledgeSource) -> None:
+        self.source = src
+
+    async def run(self, call: Any) -> Any:
+        return await call(_checked())
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (AuthInsufficientError("the account no longer holds"), ReadUnavailable("credential")),
+        (TimeoutError("connected checkout expired"), ReadUnavailable("deadline")),
+    ],
+)
+@pytest.mark.parametrize(
+    ("kind", "upstream_id"), [("linear", DOC_ID), ("notion", PAGE_ID), ("gdrive", FILE_ID)]
+)
+async def test_an_account_that_fails_during_the_text_call_fails_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    upstream_id: str,
+    error: Exception,
+    expected: ReadUnavailable,
+) -> None:
+    """The account's standing, checked again around each call, is no client error: when it
+    fails during the text call, after the state read present, the read fails closed."""
+    src = _source(kind, credential_mode="connected", owner_subject="alice@example.com")
+    calls = {
+        "linear": _linear(monkeypatch, _LINEAR_STATE, error),
+        "notion": _notion(monkeypatch, _PAGE, error),
+        "gdrive": _gdrive(monkeypatch, _FILE, export=error),
+    }[kind]
+
+    async def resolve(org: str, namespace: str, name: str, **kw: Any) -> _Authority:
+        return _Authority(src)
+
+    monkeypatch.setattr(connected_accounts, "resolve", resolve)
+    entry = read_item.reader_for(kind)
+    assert entry is not None
+    opts = _opts(text=True, upstream_id=upstream_id, stored_revision="old", credential=None)
+    assert await read_item.read_once(src, entry, "", opts) == expected
+    assert len(calls) == 2  # the state, then the text call that failed

@@ -4,6 +4,7 @@ copy a document row is only when a reader can re-read it."""
 from __future__ import annotations
 
 import importlib
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -98,6 +99,21 @@ def test_a_copy_without_counts_holds_zero_counts() -> None:
     item = fresh.item_of("acme", "team", row, None)
     assert item is not None
     assert item.stored == {"read_at": "", "reply_count": "0", "message_count": "3"}
+
+
+def test_an_item_holds_only_what_its_reader_takes_read_only() -> None:
+    """The values a kind's reader takes from the metadata are read-only and out of the
+    item's hash; a kind whose reader takes none holds nothing."""
+    thread = slack_domain.thread_address(TEAM, "C0123", "1700000000.000100")
+    item = fresh.item_of("acme", "team", _document(thread), None)
+    assert item is not None
+    assert hash(item) == hash(replace(item, stored={}))
+    with pytest.raises(TypeError):
+        item.stored["read_at"] = ""  # type: ignore[index]
+    page = _document("https://notion.example.com/Plan-1c2d")
+    page["metadata"] = {**page["metadata"], "source_kind": "notion"}
+    other = fresh.item_of("acme", "team", page, None)
+    assert other is not None and other.stored == {}
 
 
 def test_an_unknown_kind_has_no_reader() -> None:

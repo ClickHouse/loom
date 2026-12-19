@@ -1,11 +1,12 @@
 """The one-item readers a fresh read re-reads a cited copy with, one per source kind.
 
-A kind registers its reader with `register(kind, reader, binds=...)` when its module is
-imported; `reader_for` imports every module of `_READER_MODULES` once, so a process that
-never imported one still finds its readers. A reader takes the source, the copy's address
-and `ReadOptions`, and answers the item's current state (`ItemRead`) or why it read none
-(`ReadUnavailable`). It runs under the credential `read_once` checked out of the source,
-a shared source's own or the owner's connected account, and never writes the copy.
+A kind registers its reader with `register(kind, reader, binds=..., stored=...)` when its
+module is imported; `reader_for` imports every module of `_READER_MODULES` once, so a
+process that never imported one still finds its readers. A reader takes the source, the
+copy's address and `ReadOptions`, and answers the item's current state (`ItemRead`) or
+why it read none (`ReadUnavailable`). It runs under the credential `read_once` checked out
+of the source, a shared source's own or the owner's connected account, and never writes
+the copy.
 
 The live plane calls these through `server.live.app.fresh`, which runs each read as one
 leg of the live broker and imports the knowledge app inside its functions. It reads no
@@ -20,7 +21,8 @@ import importlib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Literal
+from types import MappingProxyType
+from typing import Any, Literal
 
 from server.clients._checked_access import CheckedAccess, Credential
 from server.core.ch import sequential_reads
@@ -71,13 +73,22 @@ class ReadOptions:
     upstream_id: str = ""
     # The copy's revision: a reader may skip the text when the live revision equals it.
     stored_revision: str = ""
-    # The values the copy's sync reads back for it (`FreshItem.stored`).
-    stored: Mapping[str, str] = field(default_factory=dict)
+    # What the reader's `stored` took from the copy's metadata (`FreshItem.stored`).
+    stored: Mapping[str, str] = field(default=MappingProxyType({}), hash=False)
     # What `read_once` checked out; None outside it.
     credential: Credential | None = field(default=None, repr=False)
 
 
 ReadItem = Callable[[KnowledgeSource, str, ReadOptions], Awaitable[ItemRead | ReadUnavailable]]
+Stored = Callable[[Mapping[str, Any]], dict[str, str]]
+
+
+def _every_address(address: str) -> bool:
+    return True
+
+
+def _nothing_stored(metadata: Mapping[str, Any]) -> dict[str, str]:
+    return {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,22 +96,27 @@ class ReaderEntry:
     reader: ReadItem
     # Whether the kind can re-read the copy at an address.
     binds: Callable[[str], bool]
+    # What the reader judges a change no revision shows by, from a copy's metadata.
+    stored: Stored = _nothing_stored
 
 
 READERS: dict[str, ReaderEntry] = {}
 _READER_MODULES: tuple[str, ...] = ("server.knowledge.app.read_item_native",)
 
 
-def _every_address(address: str) -> bool:
-    return True
-
-
-def register(kind: str, reader: ReadItem, *, binds: Callable[[str], bool] | None = None) -> None:
+def register(
+    kind: str,
+    reader: ReadItem,
+    *,
+    binds: Callable[[str], bool] | None = None,
+    stored: Stored | None = None,
+) -> None:
     """Register `kind`'s reader; `binds` (every address by default) says which copies it
-    can re-read. A second registration of one kind raises RuntimeError."""
+    can re-read, and `stored` (nothing by default) what of a copy's metadata it reads in
+    `ReadOptions.stored`. A second registration of one kind raises RuntimeError."""
     if kind in READERS:
         raise RuntimeError(f"a reader for {kind} is registered already")
-    READERS[kind] = ReaderEntry(reader, binds or _every_address)
+    READERS[kind] = ReaderEntry(reader, binds or _every_address, stored or _nothing_stored)
 
 
 @functools.cache

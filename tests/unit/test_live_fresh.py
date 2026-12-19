@@ -816,10 +816,10 @@ async def test_a_namespace_the_caller_may_not_read_says_nothing(
     registry["issues"] = _source()
     assert await _verify(_item(), team=False) == FreshUnavailable(reason="not_permitted")
     assert await _verify(_item(), org="other") == FreshUnavailable(reason="not_permitted")
-    assert await _verify(_item(), unreadable=True) == FreshUnavailable(reason="unavailable")
-    # Another org's caller is refused whether or not its reach reads.
-    got = await _verify(_item(), org="other", unreadable=True)
-    assert got == FreshUnavailable(reason="not_permitted")
+    # A reach that cannot be read answers `unavailable` whatever its org, as a leg's does.
+    for org in ("acme", "other", ""):
+        got = await _verify(_item(), org=org, unreadable=True)
+        assert got == FreshUnavailable(reason="unavailable")
     assert upstream.calls == 0
 
 

@@ -1348,15 +1348,25 @@ def _count(value: Any) -> int:
         return 0
 
 
+def stored_of(metadata: Mapping[str, Any]) -> dict[str, str]:
+    """What `thread_behind` compares of a copy, from the metadata its write stored, as
+    `store.every_copy` reads it back: a count the metadata lacks reads "0"."""
+    return {
+        "read_at": str(metadata.get("read_at") or ""),
+        "reply_count": str(metadata.get("source_reply_count") or 0),
+        "message_count": str(metadata.get("source_message_count") or 0),
+    }
+
+
 def thread_behind(
     parent: Mapping[str, Any], prior: Mapping[str, str]
 ) -> Literal["", "grew", "changed"]:
-    """How the stored copy `prior` (its `reply_count`, `message_count` and `read_at`, each
-    none when absent) trails the thread its live `parent` heads: `changed` when the parent
-    was edited after the copy was read, became a tombstone the copy still holds, or the
-    thread lost replies; `grew` when it only gained replies; '' when neither. A turn
-    fetches the thread again on either (`_thread`), and a fresh read reads either as
-    changed."""
+    """How the stored copy `prior` (its `reply_count`, `message_count` and `read_at`)
+    trails the thread its live `parent` heads: `changed` when the parent was edited after
+    the copy was read, became a tombstone the copy still holds, or the thread lost
+    replies; `grew` when it only gained replies; '' when neither. A count the copy lacks
+    reads 0, and a copy without `read_at` reads every edit as later. A turn fetches the
+    thread again on either (`_thread`), and a fresh read reads either as changed."""
     replies = _count(parent.get("reply_count"))
     stored = _count(prior.get("reply_count"))
     tomb = parent.get("subtype") == "tombstone" and _count(prior.get("message_count")) > replies
@@ -2388,10 +2398,8 @@ def _row_of(f: dict[str, Any], uri: str, metadata: dict[str, Any]) -> dict[str, 
         "source_uri": uri,
         "file_id": str(f["id"]),
         "source_revision": str(f["modifiedTime"]),
-        "read_at": metadata["read_at"],
+        **stored_of(metadata),
         "text_sha256": metadata["text_sha256"],
-        "message_count": str(metadata["source_message_count"]),
-        "reply_count": str(metadata["source_reply_count"]),
         "last_message_ts": metadata["source_last_message_ts"],
         "first_message_at": metadata["source_first_message_at"],
         "listing_sha256": metadata["source_listing_sha256"],

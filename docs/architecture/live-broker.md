@@ -286,12 +286,13 @@ A not-found the kind's evidence does not confirm reads `unknown`, which answers
 `unavailable`, never `gone`: the evidence is the one the kind's sync removes a copy on,
 so a slack thread that may be below the oldest history Slack returns, whose copy the sync
 keeps, reads `unknown` too. A reader maps only its client's typed errors and logs
-nothing. The text is read after the state, in a call of its own: any error of that call,
-a text past the size bound included, keeps the state read and drops only the text. The
-live plane imports the readers inside its functions.
+nothing. The text is read after the state, in a call of its own: any error its client
+answers there, a text past the size bound included, keeps the state read and drops only
+the text. The live plane imports the readers inside its functions.
 
 - **Who may read.** The caller's role on the source's namespace is read first, so a
-  namespace the caller may not read says nothing of its sources (`not_permitted`). A
+  namespace the caller may not read says nothing of its sources (`not_permitted`); a
+  [reach](#reach) that cannot be read answers `unavailable`, whatever its org. A
   `shared` source reads under its own credential, as a `service` leg. A `connected`
   source reads only for its owner, under the owner's own account, checked again around
   the call; anyone else, or a caller with no person, reads `not_permitted`. Any other
@@ -321,11 +322,13 @@ live plane imports the readers inside its functions.
   connected item is read as [private work](#private-work), in a request that carries the
   privacy flag.
 - **Budget and failures.** The leg draws on the budget its source's sync turns draw on
-  (`source_draw.key_parts`), so a sync's pause holds the read too: an upstream 429 or a
-  budget that refuses reads `rate_limited` with `retry_after_s`. An upstream failure runs
-  once more and then counts against the breaker. A credential that does not open, or that
-  the upstream refuses, reads `unavailable` and frees the breaker, since it is the
-  source's alone. A read is never answered from the cache.
+  (`source_draw.key_parts`), so a sync's pause holds the read too. On the state call, an
+  upstream 429 or a budget that refuses reads `rate_limited` with `retry_after_s`, and an
+  upstream failure runs once more and then counts against the breaker. A credential that
+  does not open, or that the upstream refuses on the state call, reads `unavailable` and
+  frees the breaker, since it is the source's alone. A client error of the text call
+  drops the text, with no second run and nothing counted against the breaker. A read is
+  never answered from the cache.
 - **The copy.** A fresh read never writes the copy: the leg's audit row and the sync
   request below are its only writes. An item that is gone, moved or changed asks its
   source's sync to run after the reply, under the namespace's sources lease and while the
