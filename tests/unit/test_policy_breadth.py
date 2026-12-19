@@ -193,6 +193,90 @@ def test_a_pin_by_user_or_session_is_the_label_an_exposure_row_is_filed_under(ex
         assert c is not None and c.params[parameter] == row[column], key
 
 
+# The contexts of a call that names no agent, and the labels a leaf keyed by agent reads
+# the marked calls under: as the transports' gate builds it, with no `exposed_as`, and
+# for a call judged in its handler whose ledger row is filed under an empty agent.
+_NO_AGENT = {
+    "the gate's": ({"agent": "-", "exposed_as": ("-", "-", "-")}, ["-"]),
+    "its own": ({"agent": "-"}, ["-"]),
+    "judged in its handler": ({"agent": ""}, ["", "-"]),
+}
+
+
+@pytest.mark.parametrize(("context", "recorded"), _NO_AGENT.values(), ids=_NO_AGENT.keys())
+@pytest.mark.parametrize("named", [{}, {"agent": ""}], ids=["not passed", "empty"])
+def test_a_pin_by_agent_is_the_label_the_row_of_a_read_that_names_no_agent_is_filed_under(
+    named, context, recorded
+):
+    """Fails when a breadth leaf keyed by agent counts the exposure rows of a read that
+    names no agent under another label than the one the row builder files it under, `-`,
+    in any of the three contexts of such a call; or when it reads the marked calls under
+    another set than that label and the agent the call's ledger row is filed under."""
+    from server.memory.app import exposure_ledger
+
+    row = exposure_ledger.build_row(
+        operation="memory.keys", org="acme", namespace="shop", keys=["k"], **named
+    )
+    leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1, key="agent")
+    c = rules.compile_breadth(leaf, _ctx(**context))
+    assert c is not None and c.params["p_agent"] == row["agent"]
+    assert c.params["p_recorded"] == recorded
+
+
+def test_the_gate_binds_a_read_that_names_no_agent_to_the_agent_its_exposure_row_carries(
+    monkeypatch,
+):
+    """Fails when `gates.policy` hands the gate, for a `memory.keys` call, whose input
+    declares no agent, another agent for a `breadth_within` leaf (`exposed_as`) than the
+    exposure row of that read carries; or when the leaf compiled from the gate's context
+    counts under another."""
+    from server.auth.context import set_current_auth
+    from server.core import request_work
+    from server.identity.app import policy_gate
+    from server.memory.api.models_crud import MemoryKeysInput
+    from server.memory.app import exposure_ledger, query
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
+    from server.transport import gates
+
+    monkeypatch.setattr(settings, "policy_mode", "shadow")
+    monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
+    asked: list[dict] = []
+
+    async def gate(_op, identity, _raw, *, request_id):
+        asked.append(dict(identity))
+
+    monkeypatch.setattr(policy_gate, "gate", gate)
+    build_row = exposure_ledger.build_row
+    built: list[dict] = []
+
+    def kept(**kw):
+        built.append(build_row(**kw))
+        return built[-1]
+
+    monkeypatch.setattr(exposure_ledger, "build_row", kept)
+    op = OPERATIONS_BY_NAME["memory.keys"]
+    sent = {"org": "acme", "namespace": "shop"}
+    payload = MemoryKeysInput(**sent)
+    target = gates.Target(
+        org="acme", namespace="shop", named_namespace="shop", register_namespace="shop"
+    )
+
+    async def judged() -> None:
+        set_current_auth(None)
+        request_work.begin()
+        await gates.policy(op, target, payload, dict(sent), request_id="r")
+
+    asyncio.run(judged())
+    # No running loop: the row is built and not written.
+    query._record_read_exposure(op.name, payload, ["k"])
+    (identity,), (row,) = asked, built
+    assert identity["exposed_as"][0] == row["agent"]
+    leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1, key="agent")
+    c = rules.compile_breadth(leaf, policy_gate.context_for(op, identity, dict(sent)))
+    assert c is not None and c.params["p_agent"] == row["agent"]
+
+
 def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels_of_the_call():
     """Fails when the marker of a breadth leaf keyed by agent, user or session is pinned
     to another set of labels than the one the exposure rows carry (`exposed_as`) and the
@@ -262,25 +346,29 @@ def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels
 
 
 @pytest.mark.parametrize(
-    ("recorded", "counted", "both"),
-    [(" ada ", "ada", [" ada ", "ada"]), ("", "-", ["", "-"])],
+    ("recorded", "counted", "both", "by_agent"),
+    [
+        (" ada ", "ada", [" ada ", "ada"], (" ada ", [" ada "])),
+        ("", "-", ["", "-"], ("-", ["", "-"])),
+    ],
     ids=["space on both sides", "empty"],
 )
 def test_a_call_judged_in_its_handler_reads_the_marked_calls_under_both_labels(
-    recorded, counted, both
+    recorded, counted, both, by_agent
 ):
     """Fails when a breadth leaf keyed by user or session, in a context with no
     `exposed_as` (a call judged in its handler) whose ledger row is filed under a label
     with white space around it or under an empty one, reads the marked calls under
     another pair than the label the row is filed under and the label the leaf counts
     under: the one without the white space, `-` when nothing is left. Fails also when a
-    leaf keyed by agent counts under, or reads the marked calls under, another label than
-    the agent the row is filed under."""
+    leaf keyed by agent counts under another label than the agent the row is filed
+    under, `-` for an empty one, or reads the marked calls under another set than that
+    label and the agent the row is filed under."""
     ctx = _ctx(agent=recorded, user_id=recorded, session_id=recorded)
     for key, _column, parameter in _KEYED:
         leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1, key=key)
         c = rules.compile_breadth(leaf, ctx)
-        expected = (recorded, [recorded]) if key == "agent" else (counted, both)
+        expected = by_agent if key == "agent" else (counted, both)
         assert c is not None and (c.params[parameter], c.params["p_recorded"]) == expected, key
 
 

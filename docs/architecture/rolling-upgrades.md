@@ -8757,24 +8757,25 @@ in ClickHouse as before.
      rule's namespace holds a marked call in the leaf's window, among its operations
      where it names any, under the label the judged call's exposure rows carry or under
      the label the call's ledger row is filed under, and for a call judged in its
-     handler under the label its ledger row is filed under and, for a leaf keyed by user
-     or session, that label without the white space around it (`-` when nothing is
-     left); where the two are equal the leaf reads one label. An enforcing rule then
-     refuses the call, a read included, with 403 `POLICY_FORBIDDEN` and the reason
-     `protected history unavailable`, and a shadow rule records the reason. For a leaf
-     keyed by user or session the label the exposure rows carry is the one without the
-     white space around it, `-` when nothing is left: N counts the exposure rows and
-     reads the marked calls under it, for a call judged in its handler too, and N-1 does
-     both under the label as sent, so the two builds bind another label only for one
-     sent with white space around it, one of white space alone or, for a call judged in
-     its handler, an empty one. A call is judged by the build of the replica it reaches,
-     so this holds for every call once every replica runs N, and while two builds serve
-     one call can be refused by one replica and served by another. A `lead` answer of
-     `code.symbol` and `code.grep` is judged by the build its call reaches too: on N
-     under the agent, user and session the call's ledger row is filed under, which its
-     decision row carries (`tests/unit/test_code_lead.py`). Nothing is stored in a new
-     shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py` checks N's
-     side; the mixed-version gate does not check this rule.
+     handler under the label its ledger row is filed under and the label the leaf counts
+     under: that label, without the white space around it for a leaf keyed by user or
+     session, and `-` where it is empty or nothing is left; where the two are equal the
+     leaf reads one label. An enforcing rule then refuses the call, a read included, with
+     403 `POLICY_FORBIDDEN` and the reason `protected history unavailable`, and a shadow
+     rule records the reason. For a leaf keyed by user or session the label the exposure
+     rows carry is the one without the white space around it, `-` when nothing is left:
+     N counts the exposure rows and reads the marked calls under it, for a call judged in
+     its handler too, and N-1 does both under the label as sent. So the two builds bind
+     another label only for a user or session sent with white space around it or of
+     white space alone, and, for a call judged in its handler, for an empty agent, user
+     or session, which N binds to `-`. A call is judged by the build of the replica it
+     reaches, so this holds for every call once every replica runs N, and while two
+     builds serve one call can be refused by one replica and served by another. A `lead`
+     answer of `code.symbol` and `code.grep` is judged by the build its call reaches
+     too: on N under the agent, user and session the call's ledger row is filed under,
+     which its decision row carries (`tests/unit/test_code_lead.py`). Nothing is stored
+     in a new shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py`
+     checks N's side; the mixed-version gate does not check this rule.
 
 434. **The Documents page is at `/documents`** (no migration): N's server serves the
      dashboard at `/documents` and at `/library`, and N's dashboard moves a `/library`
@@ -10956,6 +10957,24 @@ in ClickHouse as before.
      N-1 reads the same way. `tests/unit/test_worklist_link_suggestion.py`,
      `tests/unit/test_namespace_worklist.py` and `tests/integration/test_link_suggestions.py`
      check N's side; the mixed-version gate does not check this rule.
+
+532. **The agent of the exposure row of a read that names none** (no migration, no
+     stored form): N files the agent `-` in the exposure row of a read that names no
+     agent or whose op takes none (`memory.keys`, `memory.inspect`, `skill.check`,
+     `memory.changes` sent with none), and N-1 files an empty agent; a search that names
+     no agent files `*` on both. A `breadth_within` leaf keyed by agent is bound to `-`
+     for such a call on both builds, so it counts those rows N filed and none of those
+     N-1 filed, which leave its window as time passes (at most
+     `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops). For a call
+     judged in its handler whose ledger row is filed under an empty agent, N binds `-`
+     and reads the marked calls under `-` and the empty label (rule 433), and N-1 binds
+     the empty label: N counts the rows N filed and N-1 the rows N-1 filed, and a call
+     is judged by the build of the replica it reaches. `memory.exposure_summary` and
+     `memory.owner_report` list the two labels as two agents while their window holds
+     rows of both builds. Nothing is stored in a new shape (the column already holds
+     `-`, the default agent of `memory.get`), and a rollback needs no step.
+     `tests/unit/test_exposure_ledger.py` and `tests/unit/test_policy_breadth.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

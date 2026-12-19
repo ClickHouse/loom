@@ -329,10 +329,11 @@ class CallContext:
     actor: str = ""
     # The agent, user and session a breadth leaf keyed by one of them pins, where they
     # are not the three above: a read files its exposure row under the labels of its
-    # validated input (`*` for a search that names no agent), and the three above are
-    # the labels the ledger row of the call is filed under (`ledger_identity`). The leaf
-    # counts the exposure rows under these, the user and the session without the white
-    # space around them (`compile_breadth`), and reads the marked calls recorded under
+    # validated input (`*` for a search that names no agent, `-` for any other read that
+    # names none), and the three above are the labels the ledger row of the call is
+    # filed under (`ledger_identity`). The leaf counts the exposure rows under these,
+    # the user and the session without the white space around them and an empty one of
+    # the three as `-` (`compile_breadth`), and reads the marked calls recorded under
     # the label it counts and under the three above.
     exposed_as: tuple[str, str, str] | None = None
 
@@ -450,10 +451,10 @@ def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | Non
     """Count ordinary exposures and read coarse marked participation in one statement.
     A leaf keyed by actor pins both reads to the token's subject. A leaf keyed by agent,
     user or session pins the count to the label the exposure rows carry: that of
-    `ctx.exposed_as`, else the context's own, and for user and session without the white
-    space around it, `-` when nothing is left, as the row builder files it
-    (`exposure_ledger.build_row`). It pins the marker to that label and the one the
-    ledger row of the call is filed under (`ledger_identity`): a marked read files no
+    `ctx.exposed_as`, else the context's own, for user and session without the white
+    space around it, and `-` for an empty one of any of the three, as the row builder
+    files it (`exposure_ledger.build_row`). It pins the marker to that label and the one
+    the ledger row of the call is filed under (`ledger_identity`): a marked read files no
     exposure row, so its ledger row alone carries a label."""
     params: dict[str, Any] = {
         "p_org": ctx.org,
@@ -478,7 +479,9 @@ def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | Non
         filed = (ctx.agent, ctx.user_id, ctx.session_id)
         exposed = (ctx.exposed_as or filed)[at]
         if leaf.key in ("user", "session"):
-            exposed = exposed.strip() or "-"
+            exposed = exposed.strip()
+        # The row builder files `-` for an empty label of any of the three.
+        exposed = exposed or "-"
         pin = f"{column} = {{{parameter}:String}}"
         history_pin = f"{column} IN {{p_recorded:Array(String)}}"
         params[parameter] = exposed

@@ -1890,10 +1890,11 @@ judged as a call of its own op (`code.callers`, `code.coverage_claim`, `code.sym
 session the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a
 call of that op sent with the same three.
 A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
-user and session of the read's own input (`*` for a search that names no agent): it is bound to those of the judged
-call's input, and for a call judged in its handler to the ones the call is recorded under. For user and session it is
-bound to the label without the white space around it, `-` when nothing is left, which is the label the exposure rows
-carry. A call that reads a per-reader mirror of a connected source is marked in the trace and files no exposure row
+user and session of the read's own input (`*` for a search that names no agent, `-` for any other read that names none
+or whose op takes none): it is bound to those of the judged call's input, and for a call judged in its handler to the
+ones the call is recorded under. For user and session it is bound to the label without the white space around it, `-`
+when nothing is left, which is the label the exposure rows carry; an empty agent is bound to `-` too. A call that reads
+a per-reader mirror of a connected source is marked in the trace and files no exposure row
 ([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while the namespace's trace
 holds a marked call in its window, among its `operation` where it names any, under either label of the judged call: the
 one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a read
