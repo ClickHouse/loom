@@ -6679,11 +6679,6 @@ settings:
   # (leases, claims, graph slots) a stopped process left behind. [restart]
   # keeper_sweep_interval_seconds: 3600.0
 
-  # Seconds shutdown's stop write waits for the control-state sweep task to drain: past
-  # it the stop row is written whatever the sweep is still doing (a cancelled sweep
-  # stuck in its read). server/core/instances.py `stop`. [restart]
-  # control_state_sweep_drain_timeout_s: 5.0
-
   # auto mode: where the lease holder runs the workers. child = a separate process it
   # starts and stops with the lease, so the passes do not share the event loop that
   # serves requests; inline = in the serving process. [restart]

@@ -240,6 +240,45 @@ async def test_a_copy_from_a_base_mid_commit_waits_for_the_next_pass(
     assert repo.discarded == ["code-feat"]
 
 
+async def test_choosing_a_base_mid_commit_waits_for_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The only candidate is mid-commit, which its next pass ends: the branch keeps choosing
+    instead of settling for the full build, and a base that has no index still gives up."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+    gitrepo = importlib.import_module("server.code.app.index.gitrepo")
+    denylist = importlib.import_module("server.code.app.index.denylist")
+    base, target = _cfg("code-main"), _cfg()
+
+    async def _tree(git_dir: str, head: str) -> dict[str, str]:
+        return {"a.py": "1"}
+
+    async def _rules(*_: Any) -> Any:
+        return ()
+
+    class _Empty(_Repo):
+        async def seed_target_rows(self, org: str, ns: str) -> int:
+            return 0
+
+    gave_up: list[str] = []
+
+    async def _give_up(repo: Any, cfg: Any, why: str, **kw: Any) -> None:
+        gave_up.append(why)
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: base)
+    monkeypatch.setattr(gitrepo, "ls_tree_blobs", _tree)
+    monkeypatch.setattr(denylist, "load_denylist", _rules)
+    monkeypatch.setattr(seed, "_give_up", _give_up)
+    settled = {"git_head": {"value": "a" * 40}}
+    busy = _Empty({"code-main": {**settled, "commit_slice": {"value": "slice:3"}}})
+    detail = {"candidates": ["code-main"]}
+    chosen = await seed._choose(busy, target, "b" * 40, detail)
+    assert gave_up == []
+    assert chosen == seed.WAITING
+    assert await seed._choose(_Empty({"code-main": {}}), target, "b" * 40, detail) is None
+    assert gave_up == ["code-main: it has no index yet"]
+
+
 class _HealRepo(_Repo):
     """The manifest's live paths, tombstoned here, and the heal's batches."""
 

@@ -91,6 +91,8 @@ _ERROR_TRIES = "error_tries"
 # The base is between a commit's slices and its `git_head` write (`pass_stream.SLICE_KEY`):
 # a copy taken now would take one commit's rows under another's head.
 MID_COMMIT = "it is mid-commit"
+# What `_choose` returns when the branch waits for a candidate that is mid-commit.
+WAITING = ""
 
 
 def _value(state: Any, key: str) -> str:
@@ -264,8 +266,8 @@ async def _build_step(
         return None
     if phase == CHOOSE:
         base = await _choose(repo, cfg, head, detail)
-        if base is None:
-            return None
+        if not base:  # `WAITING`, or None: it gave up
+            return None if base is None else await _wait_for_a_base(repo, cfg)
         phase, detail = COPY, {"base": base}
     base_ns = str(detail.get("base") or "")
     # Before the copy and before every step a resume can start at, finish included: the
@@ -401,10 +403,11 @@ async def _give_up(
     # `giving_up` honours what its reservation recorded instead of inferring it from the
     # `giving_up` phase it now observes.
     recorded = have.get("discard")
-    if phase == GIVING_UP and recorded is not None:
-        discard = bool(recorded)
-    else:
-        discard = leftover or any(p != CHOOSE for p in reservable)
+    discard = (
+        bool(recorded)
+        if phase == GIVING_UP and recorded is not None
+        else leftover or any(p != CHOOSE for p in reservable)
+    )
     if not reservable:
         if doc is None and not leftover:
             # No document: nothing was seeded, so nothing is reserved, discarded or
@@ -563,11 +566,18 @@ async def _clear_watermark(repo: Any, org: str, ns: str, *, hold_ownership: Any 
     await repo.clear_state_if(org, ns, "git_head", head, expect_version=head_version)
 
 
+async def _wait_for_a_base(repo: Any, cfg: Any) -> dict[str, Any]:
+    """The progress of a pass that chose nothing yet: the document stays in `choose`."""
+    return await _progress(repo, cfg, CHOOSE, "", partial=False, waiting="busy")
+
+
 async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str | None:
-    """Pick the base and record it with the inherited seed; None (after recording why)
-    when no candidate qualifies or the nearest is too far to pay: the copy is cheap, but
-    the re-extract of the files that depend on the differing ones grows with their number
-    until it costs what the full build does (`code_seed_max_differing_share`)."""
+    """Pick the base and record it with the inherited seed; `WAITING`, nothing written, when
+    none qualifies now and one is only mid-commit, which its next pass ends (the copy waits
+    for the same reason); None (after recording why) when no candidate qualifies or the
+    nearest is too far to pay: the copy is cheap, but the re-extract of the files that
+    depend on the differing ones grows with their number until it costs what the full build
+    does (`code_seed_max_differing_share`)."""
     share = float(settings.code_seed_max_differing_share)
     epoch = str(detail.get("epoch") or "")
     if await repo.seed_target_rows(cfg.org, cfg.namespace):
@@ -585,6 +595,8 @@ async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str
         )
         return None
     best, best_diff, best_total, why = await _nearest(repo, cfg, head, detail)
+    if not best and why == MID_COMMIT:
+        return WAITING
     if not best:
         await _give_up(repo, cfg, why, expect=(CHOOSE,), epoch=epoch)
         return None
@@ -619,9 +631,10 @@ async def _nearest(
 ) -> tuple[str, int, int, str]:
     """Of the candidates whose preconditions hold, the one whose tree differs from the
     branch head's in the fewest files: (namespace, files that differ, files the two
-    hold between them, ''); ('', 0, 0, why none qualifies) otherwise. A file counts as
-    differing when its blob at the base's `git_head` is not its blob at `head`, so the
-    files ingest refuses (binary, translations, images) weigh nothing unless they changed."""
+    hold between them, ''); ('', 0, 0, why none qualifies) otherwise, where `MID_COMMIT`
+    alone means a candidate may qualify at the next pass. A file counts as differing when
+    its blob at the base's `git_head` is not its blob at `head`, so the files ingest refuses
+    (binary, translations, images) weigh nothing unless they changed."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import load_denylist, takes_path
     from server.code.domain.index.repos import repo_for_namespace
@@ -632,6 +645,7 @@ async def _nearest(
         p: b for p, b in tree.items() if takes_path(cfg.path_prefixes, rules, p, declared=True)
     }
     best, best_diff, best_total, why = "", -1, 0, "no candidate"
+    mid_commit = False
     for ns in [str(c) for c in detail.get("candidates") or []]:
         base = repo_for_namespace(cfg.org, ns)
         if base is None:
@@ -644,6 +658,7 @@ async def _nearest(
                 refusal = "its ignore rules differ at its head"
         if refusal:
             why = f"{ns}: {refusal}"
+            mid_commit = mid_commit or refusal == MID_COMMIT
             continue
         held = {
             p: b
@@ -654,7 +669,9 @@ async def _nearest(
         diff = sum(1 for p in paths if wanted.get(p) != held.get(p))
         if best_diff < 0 or diff < best_diff:
             best, best_diff, best_total = ns, diff, len(paths)
-    return (best, best_diff, best_total, "") if best else ("", 0, 0, why)
+    if best:
+        return best, best_diff, best_total, ""
+    return "", 0, 0, MID_COMMIT if mid_commit else why
 
 
 # What `_copy_phase` returns once the base no longer qualifies and the give-up has run:
