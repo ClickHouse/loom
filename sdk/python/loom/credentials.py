@@ -469,8 +469,8 @@ def _origin(url: str) -> tuple[str, str, int | None]:
 
 def same_server(a: str, b: str) -> bool:
     """Whether `a` and `b` name one server: one origin and one path, a trailing `/`
-    aside. An address the HTTP library does not parse is the same server as none,
-    itself included."""
+    aside. An address the HTTP library does not parse, or that `urlsplit`, which reads
+    the path, refuses, is the same server as none, itself included."""
     try:
         return _origin(a) == _origin(b) and (
             urlsplit(a).path.rstrip("/") == urlsplit(b).path.rstrip("/")

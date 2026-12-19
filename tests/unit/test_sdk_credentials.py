@@ -263,8 +263,9 @@ def test_a_sign_in_endpoint_that_does_not_parse_is_refused_as_one_on_another_ser
     """Fails when sign-in metadata that names an endpoint the HTTP library does not
     parse is answered other than with the `LoomError` for an endpoint on another server,
     at a sign-in or at the renewal of a session; when that text, or an error that rides
-    it, holds a part of the endpoint; or when a request goes to an endpoint or the
-    stored entry changes."""
+    it, holds a part of the endpoint; when a request goes to an endpoint or either
+    refusal changes the stored entry; or when a sign-out under such metadata answers
+    other than `False`."""
     named = {**_META, "token_endpoint": "https://ci:made-up%40loom.example/oauth/token"}
     said = f"{_SERVER} signs in at <server-url>; use that as the server"
     discovery = "/.well-known/oauth-authorization-server"
@@ -283,6 +284,9 @@ def test_a_sign_in_endpoint_that_does_not_parse_is_refused_as_one_on_another_ser
     assert refused.value.__context__ is None and unrenewed.value.__context__ is None
     assert [path for path, _ in server.sent] == [discovery, discovery]
     assert credentials.CREDENTIALS_FILE.read_bytes() == before
+    server.queued[discovery] = [httpx.Response(200, json=named)]
+    assert credentials.logout() is False
+    assert [path for path, _ in server.sent] == [discovery] * 3
 
 
 def test_the_code_line_is_flushed_for_a_piped_terminal(monkeypatch) -> None:
@@ -1790,11 +1794,15 @@ async def test_a_client_for_another_server_is_built_beside_a_session_no_request_
 
 def test_an_address_that_does_not_parse_is_the_same_server_as_none() -> None:
     """Fails when `same_server` answers other than `False` for an address the HTTP
-    library does not parse, compared with another address or with itself; and when two
+    library does not parse, compared with another address or with itself, or for one
+    the HTTP library parses and `urlsplit` refuses, on either side; and when two
     spellings of one server no longer compare equal."""
     assert credentials.same_server(_UNPARSED, _BESIDE) is False
     assert credentials.same_server(_BESIDE, _UNPARSED) is False
     assert credentials.same_server(_UNPARSED, _UNPARSED) is False
+    unsplit = "https://c[i:made-up@git.example"
+    assert credentials.same_server(unsplit, _BESIDE) is False
+    assert credentials.same_server(_BESIDE, unsplit) is False
     assert credentials.same_server("https://GIT.example:443", _BESIDE) is True
 
 
