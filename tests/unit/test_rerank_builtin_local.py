@@ -20,7 +20,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.code.api.models_search import CodeSearchInput
-from server.core import cut_deadline
+from server.core import cut_deadline, request_work
 from server.core.read_envelope import LegCoverage
 from server.embedding import local_models, local_rerank
 from server.identity.api.models import NamespaceRegisterInput
@@ -862,6 +862,56 @@ async def test_search_querys_memory_and_knowledge_sections_both_rerank(
     finally:
         stub_model.hold.set()
     results = {r.name: r for r in await run}
+    assert {n: r.leg.state for n, r in results.items()} == {
+        "memory": "searched",
+        "knowledge": "searched",
+    }
+    assert [c.content_excerpt for c in results["memory"].value] == ["b 2", "a 1"]
+    assert [c.content_excerpt for c in results["knowledge"].value] == ["d 4", "c 3"]
+    assert len(stub_model.calls) == 2 and degradations.current() == []
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_section_reads_its_cut_again_as_the_other_sections_inference_moves_it(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The section deadline counts Loom time, and the inference a section waits for may be
+    the other section's, a provider wait, which moves that deadline out as it runs: the
+    waiting section reads its cut again as it waits, and still reranks after an inference
+    that outlasts both the deadline and the wait's end as they stood when it began."""
+    from server.observability import budgets
+    from server.operations import registry  # loaded before the request's time starts
+
+    assert "search.query" in registry.OPERATIONS_BY_NAME
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
+    await _loaded()
+    memory, knowledge = _cands("a 1", "b 2"), _cands("c 3", "d 4")
+    monkeypatch.setattr(sections, "_SECTIONS", {})
+    sections.register_section(_RerankingSection(memory, "memory"))
+    sections.register_section(_RerankingSection(knowledge, "knowledge"))
+    stub_model.hold = threading.Event()
+    degradations.begin()
+    plan: Any = SimpleNamespace(sections=frozenset({"memory", "knowledge"}))
+    # the deadline leaves the waiting section 0.3 s of wait at first
+    first_left_s = local_rerank.CUT_RESERVE_S + 0.3
+    budgets.get_overrides().set(
+        "search.query", round((first_left_s + sections.SEARCH_RESERVE_S) * 1000)
+    )
+    try:
+        with request_work.bind(request_work.RequestWork()):
+            began = time.monotonic()
+            run = asyncio.create_task(sections.run_sections(plan, sections.BudgetDeadline()))
+            try:
+                await _until(
+                    lambda: len(stub_model.calls) == 1 and local_rerank._turns().waiting == 1
+                )
+                await asyncio.sleep(first_left_s + 0.2)
+            finally:
+                stub_model.hold.set()
+            results = {r.name: r for r in await run}
+    finally:
+        budgets.get_overrides().clear("search.query")
+    assert time.monotonic() - began > first_left_s
     assert {n: r.leg.state for n, r in results.items()} == {
         "memory": "searched",
         "knowledge": "searched",

@@ -42,6 +42,9 @@ QUERY_CHARS = 2000
 # for the slot, keeping its order as busy, so it still answers with its hits after the
 # rerank (search.query's memory section reads the request's line after it)
 CUT_RESERVE_S = 0.5
+# not a setting: how often a search waiting for the slot reads its caller's cut again, which
+# a provider wait meanwhile moves out
+_RECHECK_S = 0.25
 
 
 class _CrossEncoder(Protocol):
@@ -149,10 +152,11 @@ class LocalReranker:
         """One score per passage, in input order, within `budget_s` for the wait for the slot
         and the inference; only the inference is a provider wait. Raises Unready while the
         model is not loaded; Busy while an inference runs and another search waits, when the
-        budget or the caller's cut less CUT_RESERVE_S (`cut_deadline`) ends during the wait,
-        or when the search waited and has less time left than its alias's last inference
-        here took for as much text; TimeoutError when the budget ends during the inference,
-        which keeps the slot until it ends."""
+        budget or the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again every
+        _RECHECK_S) ends during the wait, or when the search waited and has less of its budget
+        left than its alias's last inference here took for as much text; TimeoutError when
+        the budget ends during the inference, which keeps the slot until it ends. The cut
+        does not bound the inference, a provider wait, which moves it out."""
         model = self.model()
         query = query[:QUERY_CHARS]
 
@@ -162,19 +166,26 @@ class LocalReranker:
         chars = max(1, sum(len(query) + len(p) for p in passages))
         loop = asyncio.get_running_loop()
         deadline = loop.time() + budget_s
+
+        def wait_left() -> float:
+            # Read again every slice: the inference waited for may be the same request's
+            # other section's, a provider wait, which moves the cut out as it runs.
+            return min(deadline - loop.time(), cut_deadline.left_s() - CUT_RESERVE_S)
+
         turns = _turns()
         waited = turns.slot.locked()
-        # Read once: a provider wait meanwhile, which moves a cut that counts Loom time out,
-        # leaves the wait's end where it was.
-        wait_end = min(deadline, loop.time() + cut_deadline.left_s() - CUT_RESERVE_S)
-        if waited and (turns.waiting or wait_end <= loop.time()):
+        if waited and (turns.waiting or wait_left() <= 0):
             raise Busy(self.alias)
         turns.waiting += 1
         try:
-            async with asyncio.timeout_at(wait_end if waited else None):
-                await turns.slot.acquire()
-        except TimeoutError:
-            raise Busy(self.alias) from None
+            while True:
+                try:
+                    async with asyncio.timeout(min(wait_left(), _RECHECK_S) if waited else None):
+                        await turns.slot.acquire()
+                    break
+                except TimeoutError:
+                    if wait_left() <= 0:
+                        raise Busy(self.alias) from None
         finally:
             turns.waiting -= 1
         rate = turns.rate.get(self.alias)
