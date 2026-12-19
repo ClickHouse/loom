@@ -27,7 +27,8 @@ ASKS: dict[tuple[str, str], tuple[str, str]] = {
     ),
     (GATE_FILE, "gate_row"): (
         "the kept call's, which are the three its ledger row is filed under",
-        "none: a `breadth_within` leaf is bound to the labels asked with",
+        "none: a `breadth_within` leaf is bound to the labels asked with, a user and a "
+        "session without the white space around them (`-` when nothing is left)",
     ),
     ("server/code/app/lead.py", "_policy"): (
         "the kept call's (`kept_labels`), which are the three the ledger row of the call "

@@ -968,13 +968,13 @@ each with one org, and placement already bounds them. The cell's own row in `loo
 holds an accepted fingerprint, `current`, and during a change a second, `next`. These rows
 and the cell heartbeat (the cell's Postgres table `loom.cell_heartbeats`) hold no memory
 content and are classified so for erasure. The heartbeat is a row keyed by the process's
-`instance_id`. Under the Postgres authority each beat of a server's `loom.instances` row
-starts the heartbeat's upsert in a task of its own, on its pool and committed after the
-local flush: a wait for a pooled connection holds no instance row, a beat starts none while
-the last one still waits, a stalled synchronous standby holds no beat, and the next beat
-rewrites a row a failover lost. The workers leader deletes rows an hour past their last
-beat, also in a task of its own. A ClickHouse-only process writes none, since no cell runs
-there. A workers child writes only the cell heartbeat, the same upsert. With `LOOM_CELL`
+`instance_id`. Under the Postgres authority a server's `loom.instances` row is in the cell's
+Postgres too, and each beat upserts both rows in one transaction, committed after the local
+flush, then reads the live rows, on the process's heartbeat connection, which no request
+takes: a pool full of requests holds no beat, a stalled synchronous standby holds none, and
+the next beat rewrites a row a failover lost. The workers leader deletes rows an hour past
+their last beat, in a task of its own. A ClickHouse-only process writes no cell row, since
+no cell runs there. A workers child writes only the cell heartbeat, pooled. With `LOOM_CELL`
 set, the child writes its first cell heartbeat after reading its cell state and before
 starting supervised work, then refreshes it every `LOOM_INSTANCE_HEARTBEAT_SECONDS`: a
 failed first write refuses boot, a missed later write is logged and retried on the next
@@ -2983,9 +2983,11 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   heartbeats and the rescan's watch;
 - `server/cli/cell_scan.py`: the first attach's org scan: the tables of both stores with
   an `org` column, judged by engine and against erasure's classification, every host of a
-  cluster listing the same, and the distinct orgs of each table outside `LOG_TABLES`;
+  cluster listing the same, and the distinct orgs of each table outside `LOG_TABLES` (the
+  SQL surface's PostgreSQL-engine tables hold no rows and are skipped, as views are);
   `server/cli/cell_writers.py`: the ClickHouse writer check (the users, user directories,
-  objects and replicas outside the operator's allow lists);
+  objects and replicas outside the operator's allow lists; the SQL surface's three
+  PostgreSQL-engine tables pass when each reads this deployment's named collection);
   `server/core/cell_ch.py`: what both share (the cluster's hosts, the per-host reads);
 - `schemas/pg_migrations/008_cells.sql`, `schemas/pg_migrations/009_cell_probe.sql` and
   `schemas/pg_migrations/059_cell_heartbeats.sql`: the cell's tables

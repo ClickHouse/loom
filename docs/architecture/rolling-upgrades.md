@@ -3372,7 +3372,9 @@ in ClickHouse as before.
      both serve, the requests and the model spend that N-1 replicas serve are in no
      meter row. A day is fully metered only when every process that served that day
      ran migration 172 or later, which billing checks by reading every row of
-     `loom.instances` hourly ([billing](../operations/billing.md#rolling-upgrades)).
+     `loom.instances` hourly, ClickHouse's KeeperMap under the ClickHouse authority and
+     the Postgres table under the Postgres authority
+     ([billing](../operations/billing.md#rolling-upgrades)).
      N-1 never reads the table, and its rows are counts with no content. A rollback
      leaves the table and its rows; nothing writes to it until N serves again, and the
      meter's metrics and alerts go silent with N's processes. No gate holds the rollout.
@@ -6589,7 +6591,11 @@ in ClickHouse as before.
      the start runs them first. N names these steps, in this order:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
-     (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
+     (rule 343), `head_copied:namespaces`, which copies the namespace registry into its
+     Postgres head and keeps the ClickHouse table as the head's mirror (rule 445), and runs
+     before the task copy because that copy reads from the head the spellings of the
+     users of unfinished erasures, `tasks_copied`, which copies the live tasks and empties
+     the lease KeeperMap
      (rule 428), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
      356), `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
@@ -6605,9 +6611,8 @@ in ClickHouse as before.
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
-     the invitations the ClickHouse TTL still keeps, `head_copied:namespaces`, which copies
-     the namespace registry into its Postgres head and keeps the ClickHouse table as the
-     head's mirror (rule 445), `head_copied:code_repos`, which copies the repository
+     the invitations the ClickHouse TTL still keeps, `head_copied:code_repos`, which copies
+     the repository
      registry into its Postgres head and rebuilds the ClickHouse table as the head's mirror
      without the sealed fetch tokens, `heads_copied:conflict_allowlist`, which copies the
      live conflict allowlist pairs and keeps the ClickHouse table (rule 440),
@@ -6638,19 +6643,24 @@ in ClickHouse as before.
      `table_copied:namespace_types`, which copies the namespaces' memory types but those of
      orgs deleting or deleted and keeps the ClickHouse table, `table_copied:org_retention`,
      which copies each org's default retention but those of orgs deleting or deleted and
-     keeps the ClickHouse table, `heads_copied:knowledge_sources`,
+     keeps the ClickHouse table, `table_copied:sql_access`, which copies the SQL surface's
+     grants but those of orgs deleting or deleted, once the boot or `loom migrate` has
+     pointed the surface's views at Postgres, and keeps the ClickHouse table,
+     `heads_copied:knowledge_sources`,
      `heads_copied:knowledge_source_push` and `heads_copied:knowledge_mirrors`, the
      document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), and `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
+     487), `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
      `loom.shared` row into its Postgres head, then rebuild `loom.shared` without its
-     partition key. A step may be added only by a release whose upgrade is a full stop: a
-     process of the build before it would run sagas while the step copies. N is the first
-     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
-     first boot. Under the ClickHouse authority N runs no step and reads no record. A
-     rollback is the full stop's restore; N-1 ignores the table.
+     partition key, and `table_copied:instances`, which copies every process's heartbeat
+     row, stopped and old ones too, before the first beat and keeps the KeeperMap. A step
+     may be added only by a release whose upgrade is a full stop: a process of the build
+     before it would run sagas while the step copies. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
+     ClickHouse authority N runs no step and reads no record. A rollback is the full
+     stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -8159,7 +8169,9 @@ in ClickHouse as before.
      ledger row is filed under an empty agent, user or session on the `-` slice. N binds
      a `breadth_within` leaf keyed by agent, user or session to the three of the judged
      call's validated input, which the exposure rows it counts carry, and in a handler's
-     ask to the ones the call's ledger row is filed under. `policy.check` on N binds
+     ask to the ones the call's ledger row is filed under; for user and session, to that
+     label without the white space around it, `-` when nothing is left (rule 433).
+     `policy.check` on N binds
      its leaves over the event trace to the agent, user and session it is sent, an
      empty one as it is; N-1 reads the `-` slice for an empty one. A call is judged by
      the build of the replica it reaches, so this holds for every call once every
@@ -8816,18 +8828,24 @@ in ClickHouse as before.
      rule's namespace holds a marked call in the leaf's window, among its operations
      where it names any, under the label the judged call's exposure rows carry or under
      the label the call's ledger row is filed under, and for a call judged in its
-     handler under the label its ledger row is filed under alone; where the two are
-     equal the leaf reads one label. An enforcing rule then refuses the call, a read
-     included, with 403 `POLICY_FORBIDDEN` and the reason
-     `protected history unavailable`, and a shadow rule records the reason. A call is
-     judged by the build of the replica it reaches, so this holds for every call once
-     every replica runs N, and while two builds serve one call can be refused by one
-     replica and served by another. A `lead` answer of `code.symbol` and `code.grep` is
-     judged by the build its call reaches too: on N under the agent, user and session
-     the call's ledger row is filed under, which its decision row carries
-     (`tests/unit/test_code_lead.py`). Nothing is stored in a new shape, and a rollback
-     needs no step. `tests/unit/test_policy_breadth.py` checks N's side; the
-     mixed-version gate does not check this rule.
+     handler under the label its ledger row is filed under and, for a leaf keyed by user
+     or session, that label without the white space around it (`-` when nothing is
+     left); where the two are equal the leaf reads one label. An enforcing rule then
+     refuses the call, a read included, with 403 `POLICY_FORBIDDEN` and the reason
+     `protected history unavailable`, and a shadow rule records the reason. For a leaf
+     keyed by user or session the label the exposure rows carry is the one without the
+     white space around it, `-` when nothing is left: N counts the exposure rows and
+     reads the marked calls under it, for a call judged in its handler too, and N-1 does
+     both under the label as sent, so the two builds bind another label only for one
+     sent with white space around it, one of white space alone or, for a call judged in
+     its handler, an empty one. A call is judged by the build of the replica it reaches,
+     so this holds for every call once every replica runs N, and while two builds serve
+     one call can be refused by one replica and served by another. A `lead` answer of
+     `code.symbol` and `code.grep` is judged by the build its call reaches too: on N
+     under the agent, user and session the call's ledger row is filed under, which its
+     decision row carries (`tests/unit/test_code_lead.py`). Nothing is stored in a new
+     shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py` checks N's
+     side; the mixed-version gate does not check this rule.
 
 434. **The Documents page is at `/documents`** (no migration): N's server serves the
      dashboard at `/documents` and at `/library`, and N's dashboard moves a `/library`
@@ -11138,6 +11156,7 @@ in ClickHouse as before.
      `tests/unit/test_analysis_boundary.py`, `tests/unit/test_sql_surface.py`,
      `tests/unit/test_live_checklist_unit.py` and `tests/integration/test_analyst_profile.py`
      check N's side; the mixed-version gate does not check this rule.
+
 537. **Decision people tags carry through every write** (migration
      `298_decision_lineage.sql`, `DECISION_LINEAGE_MIGRATION` in
      `server/memory/domain/decision_schema.py`): the migration adds the
@@ -11208,7 +11227,47 @@ in ClickHouse as before.
      `tests/unit/test_speaker_scope.py` and `test_speaker_erasure_request.py` check N's
      side; the mixed-version gate does not check this rule
      ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
-540. **A call names a namespace of at most 128 characters and an org of at most 2,048
+
+540. **`namespace.validate` refuses a `keys` list one read cannot carry** (no migration,
+     no stored form; wire change): N answers 422 `VALIDATION_FAILED`, with `field`
+     `keys`, to a `namespace.validate` whose `keys` render past the bytes one bound
+     parameter carries (`ch_params.FIELD_BYTES`) or hold a key UTF-8 cannot encode, before
+     any read. N-1 answers such a call with a report: in full while the list is inside
+     ClickHouse's field limit, and past it with the checks that bind the keys whole in
+     `skipped`, or with such a key with every check that binds them in `skipped`. A call
+     gets the answer of the replica it reaches, so during the overlap one replica may
+     refuse a list another answers. It is a bound on an input: nothing is stored, no gate
+     holds the rollout and a rollback leaves nothing behind.
+     `tests/unit/test_namespace_validate.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+541. **Source catalogue rows and the source-contract incident**
+     (`loom.knowledge_source_stats`, migration `301_knowledge_source_stats.sql`; the op
+     `knowledge.catalog`; the `ops.incidents` kind `source_contract`): N writes a
+     source's item, count and clocks rows from the governance pass and at the end of a
+     mirrored source's sync turn, and writes nothing until every live replica runs
+     migration 301 (`machines.fleet_state(client, STATS_MIGRATION)`,
+     `catalog_stats.require_stats_fleet`): N-1's namespace erasure has no statement for
+     the table, so a row written beside it could outlive the namespace's erasure.
+     Heartbeats that cannot be read write nothing too, and the pass notes them as a
+     failed read rather than a fleet still behind. Reads
+     need only N's schema, so before the mark `knowledge.catalog` finds no rows and its
+     cards carry no items, counts or clocks until the first refresh. A clocks body N
+     cannot read stands for no generation, and the next refresh writes both again. N-1
+     never reads or writes the table and answers `knowledge.catalog` as an unknown op. N
+     lists an active source whose clocks row says it raises a deletion incident by then
+     as an `ops.incidents` entry of kind `source_contract`; N-1 lists none, so the entry
+     comes and goes as polls reach either build. The Python, TypeScript, Go and Ruby
+     clients read the kind as a plain value, and the dashboard has no incidents view. A
+     Rust crate whose `OpsIncidentKind` has no `Unknown` variant returns
+     `Error::Protocol` for an answer that lists the kind, so upgrade Rust clients
+     together with the server; N's crate reads a kind it does not know as `Unknown`. A
+     rollback leaves rows nothing reads, which the table's 7-day TTL removes; erasing a
+     namespace on N-1 leaves its rows until then. `tests/unit/test_catalog_stats.py` and
+     `tests/unit/test_catalog_refresh_phase.py` check the gate; the mixed-version gate
+     does not check this rule.
+
+542. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
      admits a call that names a longer one and stores rows under it. N refuses a longer
      namespace in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` and

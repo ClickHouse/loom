@@ -1949,6 +1949,23 @@ same code for any cause. The exceptions are these:
    spend, and its erasure counts, as codes and counts, through `loom doctor`,
    `knowledge.source.inspect` and the erasure ops.
 
+The catalogue (`knowledge.catalog`) applies the rule item by item through one function,
+`catalog_card.visible_item`. An item of a mirrored source shows in full to a reader one of
+its copies' access lists admits, counted from those copies alone (exception 1), and to a
+platform admin with every copy counted (exception 4). An administrator of a source no
+person owns whom the lists do not admit sees its name, confirmation, follow state and
+listing state, each a code (exception 3), and nothing counted; anyone else sees nothing of
+it, an administrator of a connected source or of a worker's source included. A reader is
+admitted to an item through the copies counted under it, which only an item a copy's
+address names has (a chat channel): an item whose copies no address names, such as a
+folder, admits no reader and shows only to the two kinds of administrator, while the
+copies a reader may read still count toward the source's total. With sign-in off, or on a
+call that carries no principal, the grant check passes any role, so there no caller is
+such an administrator. The source's counts and clocks are written in its mirror at the end
+of its sync turn and read in the request's private scope once the request is marked; an
+administrator gets the clocks a listing sets as codes, and their times go to a platform
+admin alone.
+
 The rule covers Loom's records, application logs, spans, metrics and caller-visible
 answers. Database-native query, error, mutation, text, profile and trace logs remain
 privileged deployment infrastructure, under the same trust as the plaintext tables
