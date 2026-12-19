@@ -111,6 +111,7 @@ def test_the_walk_sees_a_tunable_number() -> None:
         "# statement below them, and no statement after that one\n"
         "E_TIMEOUT = 5\n"
         "F_TIMEOUT = 6\n"
+        "# not a setting: a blank line apart covers nothing\n\nG_TIMEOUT = 7\n"
     )
     assert _constants(ast.parse(src), src.splitlines()) == [
         "A_TTL",
@@ -118,6 +119,7 @@ def test_the_walk_sees_a_tunable_number() -> None:
         "MAX_ROWS",
         "C_TIMEOUT",
         "F_TIMEOUT",
+        "G_TIMEOUT",
     ]
 
 
