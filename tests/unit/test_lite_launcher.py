@@ -614,17 +614,15 @@ def test_the_local_model_is_fetched_before_the_server_only_when_missing(
 
 def test_lite_says_whether_ask_ai_has_its_local_model() -> None:
     root = "http://localhost:11434/v1"
-    ask = {"serves": "Ask AI answers with"}
-    said = lite._served("Ask AI runs", "qwen3:8b", root, {"qwen3:8b"}, **ask)
-    assert said == f"  Ask AI answers with qwen3:8b at {root}"
-    said = lite._served("Ask AI runs", "qwen3:8b", root, set(), **ask)
+    said = lite._served("Ask AI runs", "qwen3:8b", root, {"qwen3:8b"})
+    assert said == f"  Ask AI runs qwen3:8b at {root}"
+    said = lite._served("Ask AI runs", "qwen3:8b", root, set())
     assert said == f"! Ask AI runs qwen3:8b, which {root} does not serve: ollama pull qwen3:8b"
-    said = lite._served("Ask AI runs", "qwen3:8b", root, None, **ask)
+    said = lite._served("Ask AI runs", "qwen3:8b", root, None)
     assert (
         said.startswith("! Ask AI runs qwen3:8b on a local model server")
         and "install Ollama" in said
     )
-    # Without its own wording, the line that says it serves opens as the fix does.
     said = lite._served("The model jobs run", "qwen3:4b", root, {"qwen3:4b"})
     assert said == f"  The model jobs run qwen3:4b at {root}"
 

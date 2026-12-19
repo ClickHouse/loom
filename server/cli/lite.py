@@ -607,8 +607,7 @@ def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | No
     start of a new directory with no LLM chosen, so a repeated start keeps the file's
     edits and the model it names. `off` never asks. Whether the file changed; None once
     a refusal is said."""
-    # Absent from the Windows login service's arguments, as `service_stop` is from the CLI's.
-    flag = getattr(args, "local_llm", None)
+    flag = args.local_llm
     choice = flag or os.environ.get("LOOM_LOCAL_MODELS") or ""
     if choice not in ("", *local_llm_preset.CHOICES):
         print(f"✗ LOOM_LOCAL_MODELS takes ollama or off: {choice}", file=sys.stderr)
@@ -889,17 +888,15 @@ def _local_models(live: Any, health: dict[str, Any]) -> list[str]:
     lines = [""]
     if ask:
         model = live.assistant_model
-        lines.append(_served("Ask AI runs", model, shown, listed, serves="Ask AI answers with"))
+        lines.append(_served("Ask AI runs", model, shown, listed))
     if jobs:
         lines.append(_served("The model jobs run", jobs, shown, listed))
     return lines
 
 
-def _served(runs: str, model: str, root: str, listed: set[str] | None, *, serves: str = "") -> str:
+def _served(runs: str, model: str, root: str, listed: set[str] | None) -> str:
     """Whether the model server at `root`, which lists `listed` (None when none answers),
-    serves `model`: the line that says so, opening with `serves` (else `runs`), or the
-    fix."""
-    serves = serves or runs
+    serves `model`: the line that says so, or the fix."""
     if listed is None:
         return (
             f"! {runs} {model} on a local model server, and none answers at {root}: "
@@ -907,4 +904,4 @@ def _served(runs: str, model: str, root: str, listed: set[str] | None, *, serves
         )
     if model not in listed:
         return f"! {runs} {model}, which {root} does not serve: ollama pull {model}"
-    return f"  {serves} {model} at {root}"
+    return f"  {runs} {model} at {root}"

@@ -124,7 +124,8 @@ directory with no LLM key, provider or model set, so a start that repeats it kee
 edits. On a directory Lite has served, which can hold a key saved under Models & keys,
 it writes nothing, and with no local LLM chosen it prints a line naming
 `--local-llm ollama`. The first start of a new data directory, run from a terminal,
-asks when Ollama is running and no LLM is set; a start from the SDK, the user service or
+asks when Ollama is running, no LLM is set and Lite reads that directory's `loom.env`
+(`LOOM_ENV_FILE` unset or naming it); a start from the SDK, the user service or
 the background of a shell never asks, nor does `--local-llm off`.
 Run Ollama with `OLLAMA_CONTEXT_LENGTH=32768`, since extraction prompts are longer than
 its default window. Ask AI keeps `qwen3:8b`, so Ollama loads both models, about 17 GiB

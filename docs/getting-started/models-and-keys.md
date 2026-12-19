@@ -531,7 +531,8 @@ local LLM chosen Lite prints a line naming the `--local-llm ollama` option (in
 `lite.log` for a Lite the SDK starts). Once written, the preset is the choice, so a
 start that passes them again keeps your edits to its lines and the model you pulled.
 With neither, the first start of a new data directory run from a terminal asks when
-Ollama answers on `localhost:11434` and no LLM is chosen. A "no" writes nothing, and a
+Ollama answers on `localhost:11434`, no LLM is chosen and Lite reads the data directory's
+`loom.env` (`LOOM_ENV_FILE` unset or naming that file). A "no" writes nothing, and a
 start without a terminal, such as the user service or the SDK's, never asks; nor does a
 start run in the background of a shell (`&`).
 

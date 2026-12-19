@@ -676,6 +676,53 @@ def test_a_symlinked_settings_file_is_edited_where_it_points(
     assert f"Written to {kept}, replacing LOOM_LLM_PROVIDER" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("case", ["not utf-8", "a directory"])
+def test_a_settings_file_lite_cannot_read_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    data.mkdir()
+    target = data / lite.SETTINGS_FILE
+    if case == "a directory":
+        target.mkdir()  # the settings skip it; opening it fails
+    else:
+        target.write_bytes(b"# caf\xe9\n")
+        # Lite's settings read the file as UTF-8 too and would stop first: these bytes
+        # stand for a file rewritten after that read.
+        monkeypatch.setattr(
+            lite,
+            "_settings",
+            lambda args: Settings(_env_file=None, storage="chdb", chdb_path=str(data)),  # type: ignore[call-arg]
+        )
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama")
+    assert (started, code) == ([], 2)
+    err = capsys.readouterr().err
+    assert err.startswith(f"✗ cannot read {target.resolve()}: ")
+    if case == "a directory":
+        assert target.is_dir() and not any(target.iterdir())
+    else:
+        assert target.read_bytes() == b"# caf\xe9\n"
+
+
+def test_a_settings_file_lite_cannot_write_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data.mkdir()
+    target = data / lite.SETTINGS_FILE
+    target.write_text("OPENAI_API_KEY=sk-mine\n")
+
+    def refused(path: Path, text: str, *, newline: str | None = None) -> Path:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(lite, "write_private", refused)
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama")
+    assert (started, code) == ([], 2)
+    path = target.resolve()
+    out, err = capsys.readouterr()
+    assert err == f"✗ cannot write {path}: [Errno 13] Permission denied: '{path}'\n"
+    assert local_llm_preset.CHOSEN.format(model=MODEL) not in out
+    assert target.read_text() == "OPENAI_API_KEY=sk-mine\n"
+
+
 def test_the_banner_says_whether_the_server_serves_the_model_jobs_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -702,7 +749,7 @@ def test_the_banner_prints_no_credential_a_base_url_carries(
     monkeypatch.setattr(
         lite.local_llm_preset, "served_models", lambda base_url: probed.append(base_url) or None
     )
-    url = "http://user:s3cret@gateway.internal/v1"
+    url = "http://user:s3cret@gateway.example.com/v1"
     live = Settings(  # type: ignore[call-arg]
         storage="chdb",
         assistant_enabled=True,
@@ -712,7 +759,7 @@ def test_the_banner_prints_no_credential_a_base_url_carries(
     )
     lines = lite._local_models(live, {"llm_provider": "local", "llm_model": MODEL})
     assert len(lines) == 3 and not any("s3cret" in line or "user:" in line for line in lines)
-    assert all("none answers at http://gateway.internal/v1:" in line for line in lines[1:])
+    assert all("none answers at http://gateway.example.com/v1:" in line for line in lines[1:])
     # The probe gets the credential, which it sends as a header, as the server does
     # (test_the_probe_sends_a_base_urls_credential_as_the_server_does).
     assert probed == [url]

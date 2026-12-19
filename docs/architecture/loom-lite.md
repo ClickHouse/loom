@@ -128,8 +128,9 @@ can stop both when it receives Ctrl-C.
   writes nothing and no local LLM is chosen, the start says so: it names the option, or,
   with `LOOM_ENV_FILE` naming another file or empty, that setting. With neither, and not
   `off`, the same first start asks, on a terminal, while Ollama answers
-  `http://localhost:11434/api/version`. A decline, or the
-  end of input, writes nothing; the user service and `loom.lite.start` have no terminal
+  `http://localhost:11434/api/version` and Lite reads the directory's own `loom.env`
+  (`LOOM_ENV_FILE` unset or naming that file). A decline, or the end of input, writes
+  nothing; the user service and `loom.lite.start` have no terminal
   and are never asked, and on Unix neither is a start outside the terminal's foreground
   process group, which a read would stop. The edit sets each preset key's first line in
   place, drops a later line for it, appends the missing keys, and keeps every other line
