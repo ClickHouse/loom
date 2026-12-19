@@ -69,7 +69,7 @@ vi.mock("../api", async (importOriginal) => {
 });
 import * as api from "../api";
 import { confirmAction } from "./ConfirmDialog";
-import { toast, toastWithId } from "./Toast";
+import { toast, toastError, toastWithId } from "./Toast";
 
 const grant = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace: "team",
@@ -101,6 +101,18 @@ async function openDrawer(detail: MemoryDetail, whoami: WhoAmI = bob, role: MyNa
   useStore.setState({ authed: true, whoami, myNamespaces: [grant(role)], identity });
   render(<MemoryInspector identity={identity} memoryKey="release/blocker" onClose={() => {}} onChanged={() => {}} />);
   await screen.findByText(detail.value as string);
+}
+
+/** Opens the drawer on `detail`; the function it answers moves the drawer to another key. */
+async function openMovable(detail: MemoryDetail) {
+  vi.mocked(api.getMemory).mockResolvedValue(detail);
+  useStore.setState({ authed: true, whoami: bob, myNamespaces: [grant("writer")], identity });
+  const drawer = (memoryKey: string) => (
+    <MemoryInspector identity={identity} memoryKey={memoryKey} onClose={() => {}} onChanged={() => {}} />
+  );
+  const { rerender } = render(drawer("release/blocker"));
+  await screen.findByText(detail.value as string);
+  return (memoryKey: string) => rerender(drawer(memoryKey));
 }
 
 /** Opens the drawer on `detail` and answers its Events row. */
@@ -331,17 +343,11 @@ describe("MemoryInspector recheck due", () => {
           attest = resolve;
         }),
     );
-    vi.mocked(api.getMemory).mockResolvedValue(DUE);
-    useStore.setState({ authed: true, whoami: bob, myNamespaces: [grant("writer")], identity });
-    const drawer = (memoryKey: string) => (
-      <MemoryInspector identity={identity} memoryKey={memoryKey} onClose={() => {}} onChanged={() => {}} />
-    );
-    const { rerender } = render(drawer("release/blocker"));
-    await screen.findByText(DUE.value as string);
+    const rerender = await openMovable(DUE);
     await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
     await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
     vi.mocked(api.getMemory).mockResolvedValue(other);
-    rerender(drawer("deploy/window"));
+    rerender("deploy/window");
     await screen.findByText(other.value as string);
     attest(ATTESTED);
     await waitFor(() =>
@@ -349,6 +355,30 @@ describe("MemoryInspector recheck due", () => {
     );
     expect(screen.getByText(other.value as string)).toBeVisible();
     expect(screen.queryByText(DUE.value as string)).toBeNull();
+  });
+
+  it("leaves the memory the drawer moved to when Verify answers after the move", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [] };
+    const other: MemoryDetail = { ...plain, memory_id: "m-2", value: "the deploy runbook lives in the wiki" };
+    let attest: (r: typeof ATTESTED) => void = () => {};
+    vi.mocked(api.verifyMemory).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          attest = resolve;
+        }),
+    );
+    const rerender = await openMovable(plain);
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const menu = await screen.findByRole("menu", { name: "More actions" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Verify" }));
+    await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
+    vi.mocked(api.getMemory).mockResolvedValue(other);
+    rerender("deploy/window");
+    await screen.findByText(other.value as string);
+    attest(ATTESTED);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Verified as human:bob@example.com", "ok"));
+    expect(screen.getByText(other.value as string)).toBeVisible();
+    expect(screen.queryByText(plain.value as string)).toBeNull();
   });
 
   it("reads an unverified due memory again after More actions → Verify, so the banner goes", async () => {
@@ -600,6 +630,52 @@ describe("MemoryInspector recheck due", () => {
     held({ ...DUE, tags: ["release"] });
     await waitFor(() => expect(screen.getByText("ops")).toBeVisible());
     expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull();
+  });
+
+  it("keeps a later tag change on screen when an earlier one fails after it was made", async () => {
+    // No stage and no recheck time: a tag change alone reads nothing back.
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+    await openDrawer(plain);
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(api.setMemory)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            fail = reject;
+          }),
+      )
+      .mockResolvedValueOnce({ version: 5, pinned: false });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    await userEvent.type(screen.getByLabelText("Add a tag"), "dev{Enter}");
+    vi.mocked(api.getMemory).mockResolvedValue({ ...plain, tags: ["release", "ops", "dev"] });
+    fail(new Error("network"));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.setMemory).mock.calls[1][3]?.tags).toEqual(["release", "ops", "dev"]);
+    // The row dev's write stored is read back, and shown.
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(4));
+    for (const tag of ["ops", "dev"]) expect(screen.getByText(tag)).toBeVisible();
+  });
+
+  it("leaves the memory the drawer moved to when a tag change fails after the move", async () => {
+    const other: MemoryDetail = { ...DUE, memory_id: "m-2", value: "the deploy runbook lives in the wiki", tags: [] };
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(api.setMemory).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    const rerender = await openMovable({ ...DUE, tags: ["release"] });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    vi.mocked(api.getMemory).mockResolvedValue(other);
+    rerender("deploy/window");
+    await screen.findByText(other.value as string);
+    fail(new Error("network"));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Tag update failed", expect.any(Error)));
+    expect(screen.queryByText("release")).toBeNull();
+    expect(screen.getByText(other.value as string)).toBeVisible();
   });
 
   it("changes the expiry of a due memory with its own recheck time", async () => {

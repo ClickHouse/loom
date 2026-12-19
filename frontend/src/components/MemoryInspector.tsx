@@ -1456,14 +1456,14 @@ export function MemoryInspector({
 
   // A tag or expiry change refused before or by its write because the row holds other text:
   // said once, `undo` takes back what the drawer showed of the change, and the row is read
-  // again to show what it holds.
-  const refusedAsChanged = async (e: unknown, undo = () => {}) => {
+  // again to show what it holds (while `wanted` holds, as `reread` takes it).
+  const refusedAsChanged = async (e: unknown, undo = () => {}, wanted?: () => boolean) => {
     if (e instanceof Error && e.message === CHANGED_SINCE) toast(CHANGED_SINCE, "info");
     else if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED")
       toastWithId(CHANGED_SINCE, "info", e);
     else return false;
     undo();
-    await reread();
+    await reread(wanted);
     return true;
   };
 
@@ -1474,6 +1474,8 @@ export function MemoryInspector({
     if (!detail) return;
     const edit = ++tagEdits.current;
     const latest = () => tagEdits.current === edit;
+    const mine = inspection.current;
+    const here = () => inspection.current === mine;
     const prev = detail.tags || [];
     setDetail({ ...detail, tags: nextTags });
     let kept: Awaited<ReturnType<typeof keptRecheck>> | undefined;
@@ -1491,10 +1493,21 @@ export function MemoryInspector({
     try {
       await write;
     } catch (e) {
-      const undo = () => setDetail((d) => (d ? { ...d, tags: prev } : d));
-      if (await refusedAsChanged(e, undo)) return;
+      // Only the latest edit takes its tags back: a later one already shows and sends a list
+      // with this edit's tag, so the row is read back for it instead.
+      const undo = () => {
+        if (!here()) return;
+        if (latest()) setDetail((d) => (d ? { ...d, tags: prev } : d));
+        else tagsOwed.current = "read";
+      };
+      if (await refusedAsChanged(e, undo, latest)) return;
       wrote = committedAnyway("Tag update failed", e);
       if (!wrote) undo();
+    }
+    // The drawer moved to another memory while the write was out: it is left as it is.
+    if (!here()) {
+      if (wrote) onChanged();
+      return;
     }
     // The stage and kept_tags follow the tags, and the write kept the recheck time the read
     // before it found, which a confirmation can have moved: read them again before a pin or
