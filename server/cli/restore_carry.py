@@ -507,8 +507,8 @@ _RECEIPTS = (
 )
 # The completed ledger rows but a session's that the live ledger leaves out and its TTL
 # has not dropped yet, the last day of the 90: an older build wrote the receipt of one
-# best effort (`saga.RECEIPTS_MIGRATION`). Its scope as stored, which names a mirror the receipt shows as
-# `-`; a speaker's stored form is never read.
+# best effort (`saga.RECEIPTS_MIGRATION`). Its scope as stored, which names a mirror the
+# receipt shows as `-`; a speaker's stored form is never read.
 _LEDGER_LATE = (
     "SELECT toString(id) AS id, org, scope_type, if(scope_type = 'speaker', '', scope_value) "
     "AS scope_value, completed_at AS last_at FROM loom.erasure_requests FINAL "
@@ -1030,7 +1030,7 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
         for c in await query_all_sliced(ch, _DELETE_CALLS, params, "keys"):
             key = (str(c["namespace"]), str(c["user_id"]), str(c["memory_key"]))
             who = (str(c["agent"]), str(c["session_id"]))
-            deletes.setdefault(key, []).extend(_Call(*who, *_answer(*a)) for a in c["calls"])
+            deletes.setdefault(key, []).extend(_answer(*who, *a) for a in c["calls"])
         params = {"org": org, "namespaces": sorted({str(r["namespace"]) for r in asked})}
         for c in await query_all_sliced(ch, _CLEAR_CALLS, params, "namespaces"):
             scope = (str(c["namespace"]), str(c["user_id"]), str(c["agent"]))
@@ -1064,12 +1064,21 @@ class _Call(NamedTuple):
 
 
 def _answer(
-    ts: Any, answered: Any, tombstoned: Any, version: Any, agent: Any, session: Any
-) -> tuple[datetime, bool, _Removed | None]:
-    """A `_DELETE_CALLS` call's time, whether its row names its answer, and the tombstone
-    it wrote (`_Call`)."""
-    removed = (int(version), str(agent), str(session)) if answered and tombstoned else None
-    return _at(ts), bool(answered), removed
+    agent: str,
+    session: str,
+    ts: Any,
+    answered: Any,
+    tombstoned: Any,
+    version: Any,
+    removed_agent: Any,
+    removed_session: Any,
+) -> _Call:
+    """A `_DELETE_CALLS` call of `agent` and `session`: its time, whether its row names its
+    answer, and the tombstone it wrote."""
+    removed = (int(version), str(removed_agent), str(removed_session))
+    return _Call(
+        agent, session, _at(ts), bool(answered), removed if answered and tombstoned else None
+    )
 
 
 def _called(r: dict[str, Any], at: datetime, calls: list[_Call]) -> bool:
