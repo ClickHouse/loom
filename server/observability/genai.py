@@ -270,16 +270,16 @@ def admitted_org() -> str:
 
 
 def admitted_identity() -> dict[str, str]:
-    """The identity the transport recorded for the request this context serves
-    (its org, namespace and user_id), under `admitted_org`'s rule; {} outside one."""
+    """The identity the transport recorded for the request this context serves (org,
+    namespace, agent, user and session), under `admitted_org`'s rule; {} outside one."""
     return dict(_identity.get() or {}) if admitted_org() else {}
 
 
 def cache_org() -> str:
-    """The org a model cache scopes its keys by: `admitted_org`, but "" under private work
-    (`codes_only`), whose vectors and answers no cache keeps, since a later hit or a row of
-    the shared table would carry what a mirror holds. "" scopes nothing: the caller skips
-    its cache."""
+    """The org the embedding, query-entity and verb-synonym caches scope their keys by:
+    `admitted_org`, but "" under private work (`codes_only`), whose vectors and answers they
+    keep none of, since a later hit or a row of the shared table would carry what a mirror
+    holds. "" scopes nothing: the caller skips its cache."""
     from server.core.diagnostics import codes_only
 
     return "" if codes_only() else admitted_org()

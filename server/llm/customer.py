@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import NoReturn
 from urllib.parse import quote
 
+from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, LoomServerError, ModelCallRefused
 from server.core.polled_copy import PolledCopy
 from server.llm.identity import NAMES_NONE, IdentityUnread, names_agent, split_by, splits
@@ -288,12 +289,15 @@ def _customer_named(org: str) -> str:
 
 
 def _unattributed(why: str) -> NoReturn:
-    """Refuse a call that names no one, logged once a minute by what made it."""
+    """Refuse a call that names no one, logged once a minute by what made it, outside
+    private work."""
     what = feature()
     # Logged here: a fail-open caller (a reranker, a degraded leg) may swallow
-    # the error, and the missed path must still show by its code.
+    # the error, and the missed path must still show by its code. Private work's line
+    # would be dropped (`public_log`): it takes no slot, or the next public one within
+    # the minute goes unlogged.
     now = time.monotonic()
-    if now - _logged_at.get(what, -_LOG_EVERY_S) >= _LOG_EVERY_S:
+    if public_diagnostics() and now - _logged_at.get(what, -_LOG_EVERY_S) >= _LOG_EVERY_S:
         _logged_at[what] = now
         log.error("MODEL_CALL_UNATTRIBUTED: a model call (%s) %s", what, why)
     raise Unattributed(

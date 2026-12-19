@@ -322,6 +322,23 @@ def test_a_refusal_is_logged_once_a_minute_by_its_code(metered, monkeypatch, cap
     assert len(logged) == 2
 
 
+def test_a_refusal_under_private_work_leaves_the_minutes_log_line_to_a_public_one(
+    metered, monkeypatch, caplog
+) -> None:
+    from server.core.diagnostics import private_work
+
+    monkeypatch.setattr(customer.time, "monotonic", lambda: 1000.0)
+    _request("*")  # names no single org, inside private work or outside it
+    with private_work(), pytest.raises(customer.Unattributed):
+        asyncio.run(customer.require())
+    with pytest.raises(customer.Unattributed):
+        asyncio.run(customer.require())  # the same path within the minute, outside it
+    logged = [r for r in caplog.records if "MODEL_CALL_UNATTRIBUTED" in r.getMessage()]
+    assert [r.getMessage() for r in logged] == [
+        "MODEL_CALL_UNATTRIBUTED: a model call (memory.search) names no customer"
+    ]
+
+
 def test_a_refusal_comes_before_the_gateway_and_provider_health(metered, monkeypatch) -> None:
     from server.embedding import openai as embed_mod
     from server.llm import gateway
