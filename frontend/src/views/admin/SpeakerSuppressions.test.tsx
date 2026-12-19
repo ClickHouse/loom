@@ -101,6 +101,22 @@ describe("SpeakerSuppressions", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("counts the accounts an entry holds and the change-history comments it kept out", async () => {
+    const coder = {
+      ...OTHER,
+      identifiers: { ...OTHER.identifiers, upstream_ids: 2 },
+      comments_dropped: 3,
+      documents_dropped: 2,
+    };
+    vi.mocked(listSuppressions).mockResolvedValueOnce({ entries: [coder], next_cursor: null });
+    render(<SpeakerSuppressions onErasure={vi.fn()} />);
+    await screen.findByText("sx_0b7d141a2c9e");
+    expect(rows()[0]).toHaveTextContent(
+      "a person (1 email, 2 accounts, 1 name) · from erasure 9b0e4c1d on Nov 20, 2025 · " +
+        "31 turns kept out of 2 documents and 3 comments out of change history",
+    );
+  });
+
   it("finds one person's entry by email, and says when none matches", async () => {
     render(<SpeakerSuppressions onErasure={vi.fn()} />);
     await screen.findByText(/No words are kept out/);

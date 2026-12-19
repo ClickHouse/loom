@@ -100,7 +100,7 @@ from server.memory.app import speaker_decisions
 from server.memory.domain.lineage import MemoryKey
 from server.observability import audit, degradations
 from server.operations.base import Role
-from server.settings import settings
+from server.settings import KEEP_OUT_MAX_SETTING, settings
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -153,12 +153,18 @@ class SpeakerRunBusy(StepClaimBusy):
     """Another run of this speaker saga holds its claim."""
 
 
+def _full_text(namespace: str, cap: int) -> str:
+    """Why a namespace takes no more keep-out entry, and the two ways to make room."""
+    return (
+        f"{namespace} already keeps the words of {cap:,} erased people out of later syncs "
+        f"({KEEP_OUT_MAX_SETTING}); remove entries no longer needed, or have a platform "
+        f"admin raise {KEEP_OUT_MAX_SETTING}, then erase again."
+    )
+
+
 class SuppressionsFull(Exception):
-    def __init__(self, namespace: str) -> None:
-        super().__init__(
-            f"{namespace} keeps the words of {entries_store.MAX_ACTIVE_ENTRIES:,} erased people "
-            "out already"
-        )
+    def __init__(self, namespace: str, cap: int) -> None:
+        super().__init__(_full_text(namespace, cap))
 
 
 class SpeakerPurgeIncomplete(Exception):
@@ -366,8 +372,8 @@ async def prepare(
     """The request with its scope checked against the preview and stored hashed: the
     preview's hash must be this selection's and these turns', each selected document must
     still hold the person's turns the preview showed, and no namespace may already keep
-    MAX_ACTIVE_ENTRIES people out. `report`: the (namespace, report id) of the removal
-    request the erasure answers, kept in the stored scope."""
+    `erasure_keep_out_max_entries` people out. `report`: the (namespace, report id) of the
+    removal request the erasure answers, kept in the stored scope."""
     scope = parse_speaker_scope(input.scope_value)
     if scope.hashed:
         raise ValidationError("send the scope erasure.speaker_preview took, not a stored one")
@@ -377,13 +383,14 @@ async def prepare(
             "preview again",
             reason="preview_mismatch",
         )
-    cap = entries_store.MAX_ACTIVE_ENTRIES
+    cap = settings.erasure_keep_out_max_entries
     for ns in scope.namespaces:
         if await speaker_entries.active_count(input.org, ns) >= cap:
             raise PreconditionFailedError(
-                f"{ns} already keeps the words of {cap:,} erased people out of later syncs; "
-                "remove entries no longer needed, then erase again.",
+                _full_text(ns, cap),
                 reason="suppressions_full",
+                namespace=ns,
+                setting=KEEP_OUT_MAX_SETTING,
             )
     person = ClearPerson.of(scope.emails, scope.slack_user_ids, scope.speaker_names)
     narrowed: dict[str, dict[str, tuple[str, ...]]] = {}
@@ -496,8 +503,9 @@ async def step_suppress(run: SpeakerRun) -> int:
         entry_id = speaker_entries.entry_id_of(run.erasure_id, ns)
         if await entries_store.entry(run.org, ns, entry_id) is not None:
             continue
-        if await entries_store.active_count(run.org, ns) >= entries_store.MAX_ACTIVE_ENTRIES:
-            raise SuppressionsFull(ns)
+        cap = settings.erasure_keep_out_max_entries
+        if await entries_store.active_count(run.org, ns) >= cap:
+            raise SuppressionsFull(ns, cap)
         await entries_store.insert_entry(
             run.org,
             ns,

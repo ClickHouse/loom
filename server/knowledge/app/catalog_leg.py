@@ -1,0 +1,268 @@
+"""Where a card owner's copies are brought to its wanted tags (`catalog_tags.retag`)
+(docs/architecture/source-governance.md, Card tags).
+
+The catalogue leg of the knowledge_source_governance worker takes every owner whose
+copies are in a namespace: an active source shown to every reader of its namespace
+(served or a worker's), from the active sources the pass read once for its legs, and a
+repository set with a card. Their cards and their states are read in one statement
+across orgs each, and a chat source's channel names in one per org. An owner is due when
+its card moved since its last scan (`card_tag_state.moved`: another wanted digest or
+another card version), when its last scan did not finish, or when its last full check is
+older than `knowledge_source_sync_full_interval_seconds`, which restores tags an older
+build's rewrite dropped. A moved card's scan waits until no process can still stamp a
+copy from a card it cached before the edit (`catalog_tags.cards_settled`): an edit that
+changes no tag is scanned for too, since one undone within that window leaves the digest
+as it was and copies stamped from the version between. Unfinished owners go first, then
+the oldest check. Up to CATALOG_CONCURRENCY owners run at once, each under its own lease
+(a source's sync turn lease, so a visit never runs beside its turn) and in its org's
+context; none starts past the pass's budget, and one owner's failure stops no other. A
+visit reads its source's registration, its state and its wanted tags again under the
+lease, since an edit, a sync turn or another replica's visit may have moved them since
+the pass read them, and leaves a source removed or replaced since.
+
+A mirrored source's copies are brought at the end of its sync turn (`in_turn`), under the
+turn's lease and inside its private scope: nothing of a mirror leaves it, so the
+governance pass, whose figures are public, never reaches one. That retag has bounds of
+its own, set when the turn ends: TURN_SECONDS, TURN_BATCHES and `turn_pages()`, so a
+large mirror adds seconds to its turn and leaves the rest for its next one.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+
+from server.code.app.index.pass_budget import PassBudget
+from server.core import leases, org_registry
+from server.core.background import bounded_gather
+from server.core.ch import query_tag, sequential_reads
+from server.core.datetimes import utc_now
+from server.knowledge.app import catalog_tags
+from server.knowledge.app.catalog_tags import Owner, RetagResult
+from server.knowledge.domain.card_tag_state import OwnerState, moved
+from server.knowledge.domain.card_tags import Wanted
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, TURN_LEASE_TTL_S, KnowledgeSource
+from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import sources as source_store
+from server.llm import customer
+from server.memory.domain.provenance import pipeline_actor
+from server.observability import metrics_gauges
+from server.settings import settings
+from server.workers import pass_context
+from server.workers.status import set_worker_identity
+
+if TYPE_CHECKING:  # source_governance imports source_sync, which imports this module
+    from server.knowledge.app.source_governance import PassReads
+
+WORKER = "knowledge_source_governance"
+CATALOG_CONCURRENCY = 4  # not a setting: owners retagged at once, each under its own lease
+# A sync turn's retag holds the next mirrored turns back by TURN_SECONDS at most, and
+# leaves what it does not reach for its source's next turn.
+TURN_SECONDS = 5.0  # not a setting: what the retag adds to its turn at most
+TURN_BATCHES = 5  # not a setting: batches the retag writes at most, within TURN_SECONDS
+
+StateKey = tuple[str, str, str]  # (org, namespace, state key)
+
+
+@dataclass(slots=True)
+class Tally:
+    owners: int = 0  # owners whose copies a scan reached
+    rewritten: int = 0
+    pending: int = 0  # due owners the pass left not brought to their wanted tags
+    behind: bool = False  # a due owner left pending, or one not started for the budget
+
+    def add(self, r: RetagResult) -> None:
+        self.owners += 1
+        self.rewritten += r.rewritten
+
+    def left_pending(self) -> None:
+        """A due owner the pass did not bring to its wanted tags."""
+        self.pending += 1
+        self.behind = True
+
+    def counts(self) -> dict[str, int]:
+        return {"tags_rewritten": self.rewritten, "tags_pending": self.pending}
+
+    def any(self) -> bool:
+        return bool(self.owners or self.rewritten or self.pending)
+
+
+def due(w: Wanted, state: OwnerState | None, now: datetime) -> bool:
+    """Whether the owner's copies are to be scanned: never scanned, a moved card, an
+    unfinished scan, or a full check older than the full listing interval."""
+    if state is None or moved(state, w) or state.pending or state.checked_at is None:
+        return True
+    return now - state.checked_at >= timedelta(
+        seconds=settings.knowledge_source_sync_full_interval_seconds
+    )
+
+
+def turn_pages() -> int:
+    """Pages of copies a sync turn's retag reads at most: enough that the current copies
+    of a mirror of `knowledge_source_max_documents`, its source taking a turn each sync
+    pass, are checked in full within `knowledge_source_sync_full_interval_seconds`. A pass
+    starts `knowledge_source_sync_interval_seconds` after the last one ended, at most
+    `knowledge_source_sync_max_pass_seconds` after it started."""
+    gap = (
+        settings.knowledge_source_sync_interval_seconds
+        + settings.knowledge_source_sync_max_pass_seconds
+    )
+    turns = max(1, settings.knowledge_source_sync_full_interval_seconds // gap)
+    return math.ceil(settings.knowledge_source_max_documents / (turns * catalog_tags.SCAN_PAGE))
+
+
+def waits(w: Wanted, state: OwnerState | None, now: datetime) -> bool:
+    """Whether a due owner's scan of a moved card waits for a later pass: a write path may
+    still stamp a copy from a card it cached before the edit, after the scan passed it
+    (`catalog_tags.cards_settled`)."""
+    return (state is None or moved(state, w)) and not catalog_tags.cards_settled(w, now)
+
+
+def _order(state: OwnerState | None) -> tuple[int, float]:
+    """Unfinished owners first, those never scanned among them, then the oldest check."""
+    if state is None:
+        return (0, 0.0)
+    checked = state.checked_at.timestamp() if state.checked_at else 0.0
+    return (0 if state.pending else 1, checked)
+
+
+async def owners(reads: PassReads) -> list[Owner]:
+    """Every card owner in an active namespace whose copies are in that namespace: each
+    active source shown to every reader of its namespace, then each repository set with a
+    card. The active sources and the inactive namespaces are the pass's `reads`."""
+    found = [
+        o
+        for s in await reads.active_sources()
+        if s.access == NAMESPACE_ACCESS and (o := catalog_tags.source_owner(s)) is not None
+    ]
+    found += [
+        catalog_tags.repository_owner(
+            str(r["org"]), str(r["namespace"]), str(r["card_key"]).removeprefix("repo:")
+        )
+        for r in await catalog_store.repository_cards()
+    ]
+    inactive = await reads.inactive_namespaces({(o.org, o.namespace) for o in found})
+    return [o for o in found if (o.org, o.namespace) not in inactive]
+
+
+async def _states(found: Sequence[Owner]) -> dict[StateKey, OwnerState]:
+    """Each owner's state, in one read across orgs."""
+    rows = await catalog_store.read_owner_states([(o.org, *o.state_at) for o in found])
+    return {key: OwnerState.parse(detail) for key, detail in rows.items()}
+
+
+async def _registered(owner: Owner) -> Owner | None:
+    """The owner with its source's registration read again, under its lease: a `repo` or
+    an `author_tags` set since the pass read it changes what its copies are to carry.
+    None once the source was removed or replaced (another source id under its name),
+    whose copies are no longer the owner's. A repository set has no registration."""
+    if owner.source is None:
+        return owner
+    with sequential_reads():
+        src = await source_store.get_source(owner.org, owner.namespace, owner.card_key)
+    if src is None or src.source_id != owner.source.source_id:
+        return None
+    return replace(owner, source=src)
+
+
+async def _fresh(owner: Owner) -> tuple[Wanted, OwnerState | None]:
+    """The owner's wanted tags and state read afresh, under its lease."""
+    key = (owner.org, *owner.state_at)
+    with sequential_reads():
+        detail = (await catalog_store.read_owner_states([key])).get(key)
+        [w] = await catalog_tags.wanted_of([owner])
+    return w, OwnerState.parse(detail) if detail is not None else None
+
+
+async def _visit(owner: Owner, budget: PassBudget, tally: Tally) -> bool:
+    """One owner's visit under its lease, in its org's context, on its registration, its
+    wanted tags and its state read again, since an edit, a sync turn or another
+    replica's visit may have moved them after the pass read them. Whether the owner is
+    left pending."""
+    with (
+        customer.for_org(owner.org, namespace=owner.namespace),
+        pipeline_actor(owner.actor),
+    ):
+        set_worker_identity(WORKER, org=owner.org, namespace=owner.namespace)
+        with query_tag(catalog_tags.ROUTE):
+            async with leases.cluster_lease(owner.lease, ttl_s=TURN_LEASE_TTL_S):
+                fresh = await _registered(owner)
+                if fresh is None:  # removed or replaced: no copy is the owner's any more
+                    return False
+                w, state = await _fresh(fresh)
+                at = utc_now()
+                if not due(w, state, at):  # brought by another visit or a turn since
+                    return False
+                if waits(w, state, at):  # edited since the pass's read
+                    return True
+                result = await catalog_tags.retag(fresh, w, state, budget)
+                tally.add(result)
+                return result.pending
+
+
+async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
+    """One pass of the leg over every card owner it takes of an org that takes work; no
+    owner starts past `stop_at`. The states and wanted tags read at the start order the
+    visits and pass over the owners with nothing to do; a visit reads its owner's again
+    under the lease."""
+    budget = PassBudget(time.monotonic(), stop_at)
+    tally = Tally()
+    # A suspended or deleting org's copies are not written: they wait in place.
+    refused = await org_registry.work_refused()
+    found = list(org_registry.taken(await owners(reads), refused, lambda o: o.org))
+    states = await _states(found)
+    wanted = await catalog_tags.wanted_of(found)
+    now = utc_now()
+
+    async def visit(owner: Owner, w: Wanted, state: OwnerState | None) -> None:
+        if not due(w, state, now):
+            return
+        left = True  # a due owner stays pending unless its visit brings it
+        if budget.exhausted() or waits(w, state, now):
+            tally.behind = True
+        else:
+            try:
+                left = await _visit(owner, budget, tally)
+            except leases.LeaseBusy:
+                pass  # a sync turn holds the source: the next pass
+            except Exception as e:  # noqa: BLE001 — one owner's retag must not stop the others
+                pass_context.note_failure(e, "catalog retag")
+        if left:
+            tally.left_pending()
+
+    visits = sorted(
+        ((o, w, states.get((o.org, *o.state_at))) for o, w in zip(found, wanted, strict=True)),
+        key=lambda v: _order(v[2]),
+    )
+    await bounded_gather(CATALOG_CONCURRENCY, [visit(*v) for v in visits])
+    metrics_gauges.set_tags_pending(tally.pending)
+    return tally
+
+
+async def in_turn(src: KnowledgeSource, *, pass_end: float) -> None:
+    """A mirrored source's copies brought to its wanted tags at the end of its sync turn,
+    which holds its lease and its private scope: `src` carries the mirror the turn wrote
+    in. Bounded from the turn's end, whatever is left of the pass's start window: no page
+    or batch starts TURN_SECONDS after it, nor within TURN_SECONDS of the pass's end
+    (`pass_end`, time.monotonic()), and it writes TURN_BATCHES of RETAG_BATCH copies and
+    reads `turn_pages()` pages at most. A failure is the turn's note, as a mirror's one
+    code, never its text; the next turn tries again."""
+    owner = catalog_tags.source_owner(src)
+    if owner is None:
+        return
+    now = time.monotonic()
+    budget = PassBudget(now, min(now + TURN_SECONDS, pass_end - TURN_SECONDS))
+    try:
+        with query_tag(catalog_tags.ROUTE):
+            w, state = await _fresh(owner)
+            if due(w, state, utc_now()):
+                await catalog_tags.retag(
+                    owner, w, state, budget, batches=TURN_BATCHES, pages=turn_pages()
+                )
+    except Exception:  # noqa: BLE001 — the turn's record stands; the next turn retags
+        # Nothing of a mirror leaves its scope: the pass notes its one code.
+        pass_context.note_failure(RuntimeError("SYNC_FAILED"), "catalog retag")

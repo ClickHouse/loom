@@ -160,7 +160,7 @@ def test_the_tracker_keeps_and_names_a_held_namespace(monkeypatch: pytest.Monkey
         return None
 
     async def authority(*_a: Any, **_k: Any) -> Any:
-        return SimpleNamespace(namespaces=["trk-held", "trk-free"])
+        return "acme/trk", SimpleNamespace(namespaces=["trk-held", "trk-free"])
 
     @asynccontextmanager
     async def lock(*_a: Any) -> Any:

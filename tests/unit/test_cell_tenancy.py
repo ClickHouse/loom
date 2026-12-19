@@ -2481,32 +2481,26 @@ def test_the_mcp_pre_check_of_a_sign_up_org_configured_here_is_a_503(
     assert rows == [(raised.value.code, "sign-up", True)]
 
 
-@pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])
-def test_the_mcp_pre_check_checks_the_org_a_tracker_call_acts_in(
-    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, token_org: str
+def test_the_mcp_pre_check_checks_the_caller_org_a_tracker_call_acts_in(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A tracker call naming no org acts in the tracker org, as over HTTP
-    (`gates.org_for_op`): no default fills in the caller's, so the caller's org, placed in
-    another cell, is not checked for it. A call naming the caller's org is."""
-    monkeypatch.setattr(settings, "tracker_org", "held")
+    """A tracker call naming no org acts in the caller's org, as any other op does
+    (`mcp_identity.filled_org`), so that org, placed in another cell, is checked for it."""
     rows = _pre_check_rows(monkeypatch)
     args = {"namespace": "tracker-held", "numbers": [1]}
-    assert _pre_check(_auth(token_org), args, "tracker.item") is None
-    assert rows == []
-    answer = _pre_check(_auth(token_org), {**args, "org": "placed-elsewhere"}, "tracker.item")
+    answer = _pre_check(_auth("placed-elsewhere"), args, "tracker.item")
     assert answer is not None
     assert answer["result"]["structuredContent"]["code"] == "WRONG_CELL"
     assert "us-1" in str(answer)
     assert rows == [("WRONG_CELL", "placed-elsewhere", False)]
 
 
-@pytest.mark.parametrize("args", [{}, {"org": "o"}])
+@pytest.mark.parametrize("args", [{}, {"org": "acme"}])
 def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
 ) -> None:
     """Over `_call_tool`, the org the pre-check resolves (and checks when it is the
-    caller's own) is the one the handler runs in: the tracker org for a call naming
-    none."""
+    caller's own) is the one the handler runs in: the caller's for a call naming none."""
     import dataclasses
 
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -2514,7 +2508,6 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     from tests.unit.ch_fake import RecordingCH
 
     monkeypatch.setattr(settings, "cell", "eu-1")
-    monkeypatch.setattr(settings, "tracker_org", "acme")
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(tenancy, "_held", {"o", "acme"})
@@ -2542,7 +2535,7 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     params = {"name": op.mcp_tool_name, "arguments": arguments}
     result = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "tracker"))["result"]
     assert result["isError"] is False, result
-    assert ran == checked == [args.get("org", "acme")]
+    assert ran == checked == [args.get("org", "o")]
 
 
 @pytest.mark.parametrize("token_org", ["placed-elsewhere", "*"])

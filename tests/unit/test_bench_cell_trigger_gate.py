@@ -2462,7 +2462,7 @@ def native_guard_edges(monkeypatch, config, events):
     monkeypatch.setattr(repos, "settings", native_settings)
     monkeypatch.setattr(cell, "_view", cell._View())
     monkeypatch.setattr(cell, "_deployment_id", "")
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     monkeypatch.setattr(tenancy, "_held", set())
     tenancy._elsewhere.clear()
     monkeypatch.setattr(ch, "get_client", Client)

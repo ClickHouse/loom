@@ -8,9 +8,9 @@ hint reaches carries one: a response's hint on both transports, the `mentor` sec
 `context.pack`, the mentor line of the MCP handshake, and `mentor.brief` as JSON and as
 the CLI's table.
 
-The tracker sources belong to the org `LOOM_TRACKER_ORG` names. A profile of that org
-lists the configured sources that have a credential. A profile of any other org, and
-every profile while the setting is empty, lists none: `tracker_unused` stays quiet, the
+The tracker sources belong to the org their namespace entries name. A profile of that
+org lists the configured sources that have a credential. A profile of any other org, and
+every profile while no entry names an org, lists none: `tracker_unused` stays quiet, the
 `tracker` plane is not available and the per-call rules name no tracker op.
 
 Profiles are read through the fake store of `tests.unit.test_mentor`; the tracker
@@ -19,6 +19,7 @@ registry is the real one, fed by settings. No ClickHouse."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -64,7 +65,7 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "mentor_ttl_seconds", 3600, raising=False)
     monkeypatch.setattr(settings, "mentor_max_hints_per_session", 6, raising=False)
     # No tracker source until a case configures one.
-    for name in ("tracker_org", "tracker_sources_json", "tracker_credentials_json"):
+    for name in ("tracker_sources_json", "tracker_credentials_json"):
         monkeypatch.setattr(settings, name, "", raising=False)
     monkeypatch.setattr(settings, "tracker_self_service_enabled", False, raising=False)
     yield
@@ -268,15 +269,18 @@ def test_a_registry_that_could_not_be_read_leaves_the_code_index_unknown(
 def tracker_of_acme(monkeypatch: pytest.MonkeyPatch) -> None:
     """The tracker sources belong to org `acme`: one source with a credential. The agent
     made 40 writes, 12 of them tagged as test results, in an org with no code entry."""
-    monkeypatch.setattr(settings, "tracker_org", "acme", raising=False)
-    monkeypatch.setattr(settings, "tracker_sources_json", tracker_sources_json(source=_SOURCE))
+    monkeypatch.setattr(
+        settings,
+        "tracker_sources_json",
+        tracker_sources_json({"acme/widgets": "tracker-acme"}, org="acme", source=_SOURCE),
+    )
     monkeypatch.setattr(
         settings, "tracker_credentials_json", tracker_credentials_json(source=_SOURCE)
     )
     _wired(monkeypatch, tm._store(tm._usage(memory__set=40), 5, tracker_tagged_sets=12))
 
 
-def test_a_profile_of_the_tracker_org_lists_its_sources(tracker_of_acme: None) -> None:
+def test_a_profile_of_the_sources_org_lists_its_sources(tracker_of_acme: None) -> None:
     profile = _profile("acme")
     assert profile.facts["tracker_sources"] == [_SOURCE]
     hint = profile.hint("tracker_unused")
@@ -294,10 +298,13 @@ def test_a_profile_of_another_org_lists_no_tracker_source(tracker_of_acme: None)
     assert [s for s in profile.skipped if s.startswith("tracker_sources")] == []
 
 
-def test_no_profile_lists_a_tracker_source_while_no_org_is_the_tracker_org(
+def test_no_profile_lists_a_tracker_source_whose_entries_name_no_org(
     tracker_of_acme: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "tracker_org", "", raising=False)
+    unowned = json.loads(settings.tracker_sources_json)
+    for entry in unowned["namespaces"].values():
+        del entry["org"]
+    monkeypatch.setattr(settings, "tracker_sources_json", json.dumps(unowned))
     profile = _profile("acme")
     assert profile.facts["tracker_sources"] == []
     assert "tracker_unused" not in tm._codes(profile)
@@ -322,7 +329,7 @@ def test_a_write_in_another_org_is_pointed_at_no_tracker_op(tracker_of_acme: Non
     assert "memory_schema.register" in text and "tracker." not in text
 
 
-def test_a_stack_trace_written_in_the_tracker_org_is_pointed_at_tracker_similar(
+def test_a_stack_trace_written_in_the_sources_org_is_pointed_at_tracker_similar(
     tracker_of_acme: None,
 ) -> None:
     _profile("acme")

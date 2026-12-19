@@ -895,8 +895,8 @@ _WORKERS: tuple[_Worker, ...] = (
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
     # released legal hold let go: per namespace a page of the deferred deletions no hold
-    # covers any more. A pass that left work it could do at once is followed by the next
-    # one after the behind interval.
+    # covers any more, then gives each card owner's copies its card's tags. A pass that
+    # left work it could do at once is followed by the next one after the behind interval.
     _Worker(
         "knowledge_source_governance",
         "server.knowledge.workers.source_governance",
@@ -1304,10 +1304,6 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "knowledge_document_purge": (
         "purges documents removed for privacy, at their owner's instruction"
     ),
-    "knowledge_source_governance": (
-        "removes documents by age at the source owner's instruction, and runs what a"
-        " released legal hold let go: deletions their writers asked for"
-    ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
@@ -1485,6 +1481,8 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_pr_history": _picks("server.code.workers.pr_history._run"),
     "code_pr_decisions": _picks("server.code.workers.pr_decisions._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
+    # Its other legs delete by age or at the writer's request; the catalogue leg writes.
+    "knowledge_source_governance": _picks("server.knowledge.app.catalog_leg.run_once"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     # spends an org's store quota: the pick read takes `refused`, each source's slice is
     # checked with org_registry.takes_work

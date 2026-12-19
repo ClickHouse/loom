@@ -94,8 +94,8 @@ request ID for any slow operation so you can inspect both records.
 - **PR history.** History of a symbol, path or line, review briefs, a pre-PR duplicate
   check and bisect candidates, as on the [code index page](code-intelligence.md).
 - **Tracker records.** Duplicate issue checks, issue-to-PR links and flaky tests, read live
-  from the team's own ClickHouse. Needs `LOOM_TRACKER_ORG` and a registered tracker
-  source. [Tracker plane](../features/tracker/overview.md)
+  from the team's own ClickHouse. Needs a tracker source registered in the org.
+  [Tracker plane](../features/tracker/overview.md)
 - **Traces and cost.** Loom emits OpenTelemetry and records its own model spend per
   operation; Langfuse and ClickStack are optional sinks.
   [Telemetry](../features/observability/telemetry.md) ·

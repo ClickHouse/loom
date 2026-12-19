@@ -2086,8 +2086,8 @@ async def _update(
         )
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     if repo not in (None, src.repo):
-        # The sync retags the source's documents: an agent may not close marks on
-        # protected ones that way.
+        # The catalogue leg (a mirrored source's sync turn) retags the source's documents:
+        # an agent may not close marks on protected ones that way.
         await document_rules.judge_scope_change(
             input.org,
             act="source_repo",
@@ -2277,7 +2277,8 @@ async def _commit_update(
             await start_soon(updated, state)
         elif _switches(updated) != _switches(fresh):
             # Only a switch changes: every other column is carried forward, and nothing is
-            # listed again; the sync turns retag the documents of a changed repository.
+            # listed again; the catalogue leg (a mirrored source's sync turn) retags the
+            # documents of a changed repository or author choice.
             await store.insert_source(updated)
     return updated, change
 

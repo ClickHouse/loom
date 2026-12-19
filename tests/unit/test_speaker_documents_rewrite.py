@@ -23,12 +23,14 @@ from server.erasure.domain import speaker_match as sm
 from server.knowledge.api.models_knowledge import KnowledgeUpsertOutput
 from server.knowledge.app import speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain import card_tags
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.store.pg_documents import HeadMoved
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import BEN, DEMO, NS, ORG, SHIP
 
 URI = "zoom://acme/meetings/planning"
+MEETING = "meeting_transcript"
 
 
 def _answer(*, written: bool, revision: int) -> KnowledgeUpsertOutput:
@@ -145,10 +147,19 @@ async def test_the_same_words_in_a_kept_turn_are_no_leak(funnel: Funnel) -> None
     assert r.written and not r.leaked
 
 
+# A source that tags its meetings with their author, whose card holds one tag.
+_WANTED = card_tags.Wanted(
+    admin=("topic:planning",),
+    author_types=frozenset({MEETING}),
+    prefixes=("created:", "author:"),  # a recording source's
+)
+
+
 def _authored(d: Any, author: str) -> Any:
-    """`d` stamped with `author` and tagged with them and one other tag."""
-    metadata = {**json.loads(d.row.metadata), "source_author": author}
-    tags = [*d.row.tags, f"author:{author}", "topic:planning"]
+    """`d` by `author` as a write stamps it (`card_tags.stamp`): tagged with them and the
+    card's tag, the card's alone listed in `source_catalog_tags`."""
+    meta = {**json.loads(d.row.metadata), "source_author": author, "source_item_type": MEETING}
+    tags, metadata = card_tags.stamp(_WANTED, d.row.tags, uri=URI, metadata=meta)
     row = d.row.model_copy(update={"metadata": json.dumps(metadata), "tags": tags})
     return dataclasses.replace(d, row=row)
 
@@ -157,13 +168,25 @@ async def test_a_removed_author_leaves_the_metadata_and_takes_their_tag(funnel: 
     d = _authored(sw.meeting(URI, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]), "Ana Ruiz")
     await _rewrite(d)
     [(body, _kw)] = funnel.calls
-    assert body.metadata == {"ingested_format": "transcript"}
+    assert body.metadata == {
+        "ingested_format": "transcript",
+        "source_item_type": MEETING,
+        "source_catalog_tags": ["topic:planning"],
+    }
     assert body.tags == ["source:zoom", "topic:planning"]
+    # Their name is in no tag and no metadata value of the stored rewrite: the stamp never
+    # listed their tag, so a build that knows nothing of it takes their name off as well.
+    assert "Ana Ruiz" not in json.dumps([body.metadata, body.tags])
 
 
 async def test_a_kept_author_keeps_the_metadata_and_their_tag(funnel: Funnel) -> None:
     d = _authored(sw.meeting(URI, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]), "Ben Ode")
     await _rewrite(d)
     [(body, _kw)] = funnel.calls
-    assert body.metadata == {"ingested_format": "transcript", "source_author": "Ben Ode"}
+    assert body.metadata == {
+        "ingested_format": "transcript",
+        "source_author": "Ben Ode",
+        "source_item_type": MEETING,
+        "source_catalog_tags": ["topic:planning"],
+    }
     assert body.tags == ["source:zoom", "author:Ben Ode", "topic:planning"]
