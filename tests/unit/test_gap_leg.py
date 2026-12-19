@@ -235,17 +235,6 @@ _ANCHOR = "2023-05-05"
 _IN_WINDOW = datetime(2023, 5, 7)
 
 
-def _temporal(q: SearchQuery) -> SearchQuery:
-    """`q` as a temporal search with a hard tag, its plane on so the mode holds."""
-    return replace(
-        q,
-        tags=["ops"],
-        query_anchor_iso=_ANCHOR,
-        anchor_window_days=7,
-        execution_planes=("fact", "temporal"),
-    )
-
-
 # The OR keyword, as a word: not the start of ORDER, not the end of color.
 _OR = re.compile(r"\bOR\b", re.IGNORECASE)
 
@@ -351,5 +340,13 @@ async def test_a_temporal_searchs_date_window_keeps_the_other_filters(
         await stored.insert("loom.memory_embeddings", documents)
     else:
         overlay = gap_leg.overlay(documents, {})
-    hits = await vector_search(_temporal(_query(overlay, "temporal", False)), ch=_Legs(stored))
+    q = replace(
+        _query(overlay, "temporal", False),
+        tags=["ops"],
+        query_anchor_iso=_ANCHOR,
+        anchor_window_days=7,
+        # The temporal plane on, or the search falls back to semantic.
+        execution_planes=["fact", "temporal"],
+    )
+    hits = await vector_search(q, ch=_Legs(stored))
     assert [h.memory_key for h in hits] == ["kept"]
