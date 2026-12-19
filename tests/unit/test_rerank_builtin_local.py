@@ -387,7 +387,7 @@ def _warned(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-async def _loaded(alias: str = "minilm-l6") -> None:
+async def _loaded(alias: str = catalog.DEFAULT_LOCAL_RERANK_MODEL) -> None:
     """Start `alias`'s load, as a first rerank does, and wait for it to end."""
     reranker = local_rerank.reranker(alias)
     try:
@@ -1055,6 +1055,39 @@ async def test_a_cancelled_displaced_or_displacing_search_holds_no_slot_or_seat(
         assert await other == [1.0]
     assert (turns.seat, turns.holder, turns.slot.locked()) == (None, None, False)
     assert await asyncio.wait_for(reranker.scores("q", ["n 2"], 5, org="c"), 1) == [2.0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seated", ["a", None])
+async def test_a_search_its_estimate_rules_out_takes_no_seat(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, seated: str | None
+) -> None:
+    """A search of org b whose budget is shorter than the alias's last inference here took
+    for as much text keeps its order as busy at once: waiting would leave it less time
+    still. It takes no seat, so org a's waiter keeps it and runs next, and an empty seat
+    stays empty."""
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    stub_model.hold = threading.Event()
+    try:
+        if seated is None:
+            held = asyncio.create_task(reranker.scores("q", ["h 1"], 30, org="a"))
+            await _until(lambda: len(stub_model.calls) == 1)
+        else:
+            held, waiting = await _held_with_seat(reranker, "a", seated)
+        seat = turns.seat
+        turns.rate[alias] = 0.01  # a pair of "o 1" against "q" takes about 1 s
+        with pytest.raises(local_rerank.Busy):
+            await asyncio.wait_for(reranker.scores("q", ["o 1"], 0.5, org="b"), 0.1)
+        assert turns.seat is seat
+    finally:
+        stub_model.hold.set()
+    assert await held == [1.0]
+    if seated is not None:
+        assert await waiting == [1.0]
 
 
 @pytest.mark.asyncio
