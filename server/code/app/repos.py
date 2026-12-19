@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-import re
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any, NamedTuple
 
@@ -23,7 +22,12 @@ from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index import repo_documents
-from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
+from server.code.domain.index.remote import (
+    PUBLIC_HOST,
+    remote_parts,
+    repo_key,
+    stated_repo_key,
+)
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
 from server.core import pg, pg_registry
@@ -48,15 +52,14 @@ CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
 
 
 def repo_slug(value: str) -> str:
-    """`owner/name`, lowercased, from a repository name or URL — the same reduction the
-    plugin's shunt applies to `git remote get-url origin` (`repoSlug` in lib/code-shunt.mjs), so
-    the two sides agree on the key; the plugin applies it to the remote without its user
-    info. '' when the value has no owner/name."""
-    v = str(value or "").strip().rstrip("/")
-    if v.endswith(".git"):
-        v = v[:-4]
-    parts = [x for x in re.split(r"[:/]", v) if x]
-    return f"{parts[-2]}/{parts[-1]}".lower() if len(parts) >= 2 else ""
+    """The key `code.repos` matches a candidate and a configured entry by: the last two
+    parts of `remote_parts` of a repository name or URL. For a reference with a
+    repository identity (`identity_parts`) the key holds no `@` and is the owner/name
+    the Python client names a checkout by (`owner_name` in loom/_checkout.py); a value
+    with no identity, which a registry entry can hold, is keyed by the same two parts.
+    '' when the value has fewer than two parts: a bare name, or a URL with a host alone."""
+    parts = remote_parts(value)
+    return "/".join(parts[-2:]) if len(parts) >= 2 else ""
 
 
 async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
@@ -745,17 +748,7 @@ async def _repo_directory_state(
             if str(r["classification"]) == "restricted":
                 restricted_rows.add(key)
         if subs or own_subs:
-            grants = await ch.query_all(
-                """
-                SELECT org, namespace, status, toString(role) AS role,
-                       lower(subject) AS spelling
-                FROM loom.namespace_grants FINAL
-                WHERE (org, lower(subject)) IN {subs:Array(Tuple(String, String))}
-                  AND revoked_at IS NULL
-                  AND (org, namespace) IN {keys:Array(Tuple(String, String))}
-                """,
-                params={"subs": list(dict.fromkeys(subs + own_subs)), "keys": keys},
-            )
+            grants = await _keyed_grants(ch, list(dict.fromkeys(subs + own_subs)), keys)
             # A delegated token's gate reads its creator's rows; a row under both spellings
             # counts for both (a token minted for its creator's own subject).
             theirs, mine = set(subs), set(own_subs)
@@ -909,12 +902,54 @@ async def _policy_rows(ch: Any, keys: list[tuple[str, str]]) -> list[dict[str, A
     return rows
 
 
+async def _keyed_grants(
+    ch: Any, subs: list[tuple[str, str]], keys: list[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The rows not revoked on `keys` under any of `subs`, (org, lowered spelling) pairs."""
+    if pg.enabled():
+        return await pg.fetch_rows(
+            """
+            SELECT org, namespace, status, role, lower(subject) AS spelling
+            FROM loom.namespace_grants
+            WHERE (org, lower(subject)) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+              AND revoked_at IS NULL
+              AND (org, namespace) IN (SELECT * FROM unnest($3::text[], $4::text[]))
+            """,
+            [o for o, _ in subs],
+            [s for _, s in subs],
+            [o for o, _ in keys],
+            [n for _, n in keys],
+        )
+    return list(
+        await ch.query_all(
+            """
+                SELECT org, namespace, status, toString(role) AS role,
+                       lower(subject) AS spelling
+                FROM loom.namespace_grants FINAL
+                WHERE (org, lower(subject)) IN {subs:Array(Tuple(String, String))}
+                  AND revoked_at IS NULL
+                  AND (org, namespace) IN {keys:Array(Tuple(String, String))}
+                """,
+            params={"subs": subs, "keys": keys},
+        )
+    )
+
+
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:
     """The configured entries on which ANY subject holds an
     active admin grant — one grouped statement over the grants table for all
     keys, the same predicate `grant_role_for` applies to one subject. Not
     the caller's grants: the question is "does anyone maintain it", so the
     page offers adopt only on a truly ownerless entry."""
+    if pg.enabled():
+        found = await pg.fetch_rows(
+            "SELECT DISTINCT org, namespace FROM loom.namespace_grants"
+            f" WHERE role = 'admin' AND {LIVE_GRANT}"
+            " AND (org, namespace) IN (SELECT * FROM unnest($1::text[], $2::text[]))",
+            [o for o, _ in keys],
+            [n for _, n in keys],
+        )
+        return {(str(r["org"]), str(r["namespace"])) for r in found}
     rows = await ch.query_all(
         """
         SELECT org, namespace

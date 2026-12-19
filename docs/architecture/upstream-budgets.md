@@ -168,6 +168,60 @@ hashing it. Every write of the key drops a principal idle for two leases, and a 
 writes again keeps its principals until the org's deletion. A removed source's budgets
 stay until the org is deleted; a credential used again reads them as its state.
 
+## Callers
+
+Every request of a knowledge-source client draws one call from its budget before it is
+sent and reports its answer after (`server/clients/upstream_draw.py`): `draw`, the send,
+`observed`, then the client's own reading of the answer. The entry point opens the scope
+the draws name (`server/knowledge/app/source_draw.py`): the org, the source's credential
+(its account connection's id, else the source's own id), the source's kind as the
+upstream, the principal and a deadline. Sources that hold one connection share its
+budgets; two sources that each hold a copy of one credential, such as two chat sources on
+one token, have a budget each.
+
+| Entry point                                                         | Scope                                                                                                                           |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| a sync turn, every kind's, a transcript backfill and a store check  | `sync`, principal `sync` (`backfill`, `store_check`), until the pass's end (a store check: its slice's)                         |
+| `knowledge.source.add`, `update`, `check`, `rotate` and `set_rules` | `live`, the caller, within each probe's bound; `add` draws on the id it gives the source, a dry run on the name it checks       |
+| a live search and the revalidation of its hits                      | `live`, the caller, until the search's deadline                                                                                 |
+| `knowledge.source.push.configure` / a drive channel's renewal       | `live`, the caller / `sync`, principal `push`, within `LOOM_KNOWLEDGE_SOURCE_PUSH_PROVIDER_TIMEOUT_S`, a cleanup within its own |
+| `erasure.speaker_preview`'s chat lookups                            | `live`, the caller, on the source with the lowest id holding the token                                                          |
+
+A draw outside a scope raises `RuntimeError`: an upstream call nobody accounts for fails
+closed. A refusal is waited out while its wait fits the scope's deadline and is at most
+10 seconds for a sync turn, 5 for a live call; the bound is per refusal, so only a
+deadline bounds a draw's total wait. A longer refusal raises `BudgetDenied`, which each
+client raises as its own rate-limit error, so a turn ends `rate_limited` and records as
+`paused_until` when the budget lets its next request out: the stored pause, else the end
+of the refusal's wait. A refusal the turn waited out records nothing. An op's probe holds
+its draws to its own time bound (`LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S`), and a chat
+probe's channel checks go out together as one batch (`upstream_draw.step`): a class drawn
+one at a time takes them at once, and its later draws wait until the rate has paid them
+back. `add` draws before the source exists, on the budget of the id it gives the source,
+so what its probes spend holds back the source's first turns; an add refused after its
+probes leaves the budget of an id no source holds, until the org's deletion. A dry run,
+which stores nothing, draws on the budget of the namespace and name it checks, so every
+check before an add of one name shares one budget. A store that does not answer raises
+`Unavailable`, and every later draw of the scope raises it too with no store call, so a
+flapping store lets nothing through unmetered; a turn that met it ends
+`upstream_budget_unavailable`, charges no file a pass for it, and is not listed by the
+failing sources read. An unchanged header limit is reported at most once a minute per
+process. `tests/integration/test_upstream_draw_fleet.py` runs processes that take this
+path on each store: together they draw the declared rate and never pass it, a
+`Retry-After` answered to one of them stops them all until it ends, and a store that is
+down lets no call out.
+
+A client passes its upstream's published rate as `documented`, used for a method class
+the source declares nothing for: the chat client draws each method as its own class, at
+50 a minute (`conversations.*`, `users.conversations`, `users.lookupByEmail`) or 100 a
+minute (`users.info`), one at a time, and `auth.test` at the unknown-limit rate; the page
+store draws at one request every 0.35 seconds. A chat answer that says `ratelimited` in a
+200 body, and a refusal that names a rate limit, report as a 429; a chat rate limit that
+names no wait reports the minute the chat upstream advises. The tracker and drive clients
+keep the sleeps between one walk's pages and draw at the unknown-limit rate on top of
+them. Not drawn: an identity provider's token endpoint, and the operator's tracker feed,
+which holds no source credential and paces its own pages (`linear.graphql_undrawn`).
+
 ## Settings
 
 | Setting                              | Default | What                                                                |
@@ -185,6 +239,10 @@ Each is live: a draw reads it, so a change applies at the next draw
 - `server/core/gcra.py`: `decide`, `reserve`, `release`, `observe`, `parse_headers`.
 - `server/core/upstream_budget.py`: `acquire`, `reserve`, `release`, `report`,
   `states_for`, `_PgBudgets`, `_KeeperBudgets`.
+- `server/clients/upstream_draw.py`: `scope`, `step`, `draw`, `observed`, `credential_ref`,
+  `denial`.
+- `server/knowledge/app/source_draw.py`: `key_parts`, `sync_scope`, `live_scope`,
+  `adding_scope`.
 - `schemas/pg_migrations/106_upstream_budgets.sql`,
   `schemas/migrations/269_upstream_budgets_km.sql`.
 
@@ -194,3 +252,4 @@ Each is live: a draw reads it, so a change applies at the next draw
   changes the state write durably.
 - A decision uses the store's clock from its read.
 - A store that cannot answer refuses the draw.
+- No knowledge-source request is sent before its draw, and none outside a scope.

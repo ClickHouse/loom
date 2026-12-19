@@ -16,7 +16,8 @@ from server.core.naming import present
 from server.observability import degradations, genai
 from server.transport._common import ledger_identity
 from server.transport.arg_check import _note, attach, search_ignored_block, served
-from server.transport.lean_results import keep_coverage, mcp_op_result, tool_text
+from server.transport.assistant_call import assistant_call
+from server.transport.lean_results import fit_worklist, keep_coverage, mcp_op_result, tool_text
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
 from server.transport.mcp_runs import caller_session
@@ -123,13 +124,16 @@ def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     unconverted), for the namespace the call addressed. The arguments it did not
     read are named in `ignored_args` and a text line. An answer that found
     nothing usable ends with the call's request id, as a text line and as a key."""
+    from server.memory.api.models_loom_search import SearchInput
     from server.transport.mcp_tools import search_answer
 
+    asked = call.input_obj
     answer = search_answer(
         result.model_dump(),
         call.arguments,
         call.rl_ns,
         caller_session(call.auth, call.mcp_session_id),
+        reviewed_only=isinstance(asked, SearchInput) and asked.reviewed_only,
     )
     structured = degradations.on_response(_coerce_bigints(answer["structuredContent"]))
     if notes := structured.get("degraded"):
@@ -222,6 +226,10 @@ async def _success_response(
         lean_dict = {**lean_dict, "namespace_resolved": resolved}
     if isinstance(lean_dict, dict):  # a non-home default says so
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
+    if op.name == "namespace.worklist" and assistant_call() and isinstance(lean_dict, dict):
+        from server.settings import settings
+
+        lean_dict = fit_worklist(lean_dict, settings.assistant_max_tool_result_chars)
     return request_work.flag_response(
         _ok(
             req_id,

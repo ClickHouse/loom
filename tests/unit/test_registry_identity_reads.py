@@ -44,8 +44,8 @@ from server.memory.app import served_reads
 from tests.unit._registry_seams import Seams, install
 
 ORG = "acme"
-# The sharing summary's read of the caller's grants: it holds one, whose visibility the
-# summary then reads.
+# The sharing summary's read of the caller's grants, from ClickHouse or, under Postgres,
+# from the grants' head: it holds one, whose visibility the summary then reads.
 _MY_GRANTS = "SELECT namespace, role, granted_at"
 
 
@@ -53,6 +53,7 @@ _MY_GRANTS = "SELECT namespace, role, granted_at"
 def seams(monkeypatch: pytest.MonkeyPatch) -> Iterator[Seams]:
     out = install(monkeypatch)
     out.answers = {_MY_GRANTS: [{"namespace": "ns", "role": "viewer", "granted_at": None}]}
+    out.pg_answers = dict(out.answers)
     monkeypatch.setattr(ch.get_client(), "_client", object())  # connected
     namespace_kinds.reset_cache()
     namespace_visibility.reset()

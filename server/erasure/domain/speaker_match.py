@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Protocol
 
 from server.core.hashing import sha256_value
+from server.core.principals import UNMAPPED, USER
 from server.erasure.domain.person_hash import (
     HashedNeedles,
     Needles,
@@ -168,6 +169,28 @@ def _hashed(org: str, kind: str, value: str) -> str:
         return person_hash(org, kind, value)  # type: ignore[arg-type]
     except ValueError:
         return ""
+
+
+def receipt_spellings(
+    person: PersonKeys, values: Iterable[str]
+) -> tuple[frozenset[str], frozenset[str]]:
+    """(unmapped, addresses): of the values receipts and ledger rows name people by, the
+    person's, lower-cased as the erasure predicates bind them. An `unmapped:<id>` value is
+    the person's when its id is one of their chat member ids or addresses; another value,
+    a `user:` audience entry's included, when it is one of their addresses. An address
+    may still be a Loom principal's, which the caller checks."""
+    unmapped: set[str] = set()
+    addresses: set[str] = set()
+    for v in values:
+        if v.lower().startswith(USER):
+            v = v[len(USER) :]
+        if v.lower().startswith(UNMAPPED):
+            ident = v[len(UNMAPPED) :]
+            if ident and (person.has_slack(ident) or person.has_email(ident)):
+                unmapped.add(v.lower())
+        elif "@" in v and person.has_email(v):
+            addresses.add(v.lower())
+    return frozenset(unmapped), frozenset(addresses)
 
 
 @dataclass(frozen=True, slots=True)

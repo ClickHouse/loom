@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.auth import grant_claims, jit, login, sso_links
-from server.core import grant_cache, pg, pg_mirrors, pg_registry
+from server.core import grant_cache, pg, pg_grants, pg_mirrors, pg_registry
 from server.settings import settings
 from tests.unit import org_connection_fake
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -100,6 +100,11 @@ def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
         return [{c: r[c] for c in columns} for r in rows if _HEAD_READS[where](r, *args)]
 
     monkeypatch.setattr(pg_registry, "select", head_select)
+
+    async def no_grant(where: str, *args: Any) -> bool:
+        return False  # the grants' head holds no row, as the ClickHouse table here holds none
+
+    monkeypatch.setattr(pg_grants, "exists", no_grant)
     monkeypatch.setattr(settings, "oidc_issuer", "https://idp.deployment.example")
     monkeypatch.setattr(settings, "platform_admins", "victim@b.example,sso@b.example")
 

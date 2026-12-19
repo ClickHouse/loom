@@ -51,7 +51,7 @@ from server.cli._ingest_http import (
     thread_turns,
 )
 from server.cli._ingest_off_record import (
-    LedgerMark,
+    LedgerRead,
     LedgerScope,
     OffView,
     kept_turns,
@@ -754,7 +754,7 @@ class _Run:
             self.scopes[info.project] = tags
         return self.scopes[info.project]
 
-    def ledger_for(self, info: SessionInfo) -> Callable[[str], LedgerMark | None] | None:
+    def ledger_for(self, info: SessionInfo) -> LedgerRead | None:
         if not self.reads_target:
             return None
         return ledger_reader(

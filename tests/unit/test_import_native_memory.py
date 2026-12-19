@@ -31,7 +31,7 @@ from server.cli._apply import APPLY_HINT, dry_run_hint
 from server.cli._client import DEFAULT_BASE_URL
 from server.cli._ingest_off_record import (
     LEDGER_ONLY,
-    LEDGER_UNREADABLE,
+    LEDGER_UNNAMED,
     LedgerScope,
 )
 from server.cli._ingest_sessions import StatusLine
@@ -1531,7 +1531,7 @@ def _off_setup(env: Env, monkeypatch: pytest.MonkeyPatch, case: str) -> str | No
         return ""
     if case == "plugin_namespace_unresolved":
         monkeypatch.setattr(LedgerScope, "namespaces", lambda self, project: None)
-        return f"its session: {LEDGER_UNREADABLE}"
+        return f"its session: {LEDGER_UNNAMED}"
     span = [_span(before, after)]
     if case == "no_origin_any_off":
         write_session_record(env.home, "S", spans=span, main_root=here)

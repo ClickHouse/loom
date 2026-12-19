@@ -30,6 +30,8 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.operations.base import Role, grant_rank
 from tests.unit.principals import acting_as
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 _ACCESS = "source-private-access"
 _REFRESH = "source-private-refresh"
 _ROTATED = "source-private-rotated-refresh"

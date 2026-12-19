@@ -31,6 +31,7 @@ import weakref
 from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -1721,6 +1722,24 @@ def skip_scan_sql(table: str) -> str:
 
 def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
+
+
+async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+    """The rows of `sql` as a ClickHouse read returns them: dicts, times naive UTC. No row
+    holds text Postgres cannot store (`unstorable`), so a statement that matches rows on its
+    arguments matches none when one holds such text, and is not sent; a caller whose list
+    argument is an exclusion (`<> ALL`, `NOT ... = ANY`) leaves those elements out first."""
+    if unstorable(args):
+        return []
+    return [_naive_times(row) for row in await fetch(sql, *args)]
+
+
+def _naive_times(record: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(record)
+    for column, value in out.items():
+        if isinstance(value, datetime) and value.tzinfo is not None:
+            out[column] = value.astimezone(UTC).replace(tzinfo=None)
+    return out
 
 
 async def table_stats(tables: Sequence[str]) -> list[Any]:

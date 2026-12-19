@@ -271,9 +271,10 @@ Then the list is narrowed:
   `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES`, default 10,000) are read, in the caller's list
   order: a scoped token's order, or a delegated token's named list; otherwise by name. A
   scoped token keeps its first ones; for anyone else the cut drops public namespaces
-  before private ones. Memory, knowledge and conversation search name the rest in
-  `namespaces_skipped` (every page of a paged memory search too), and `loom_search` says
-  so in its text; address one by name to read it.
+  before private ones. Memory and knowledge search name the rest in
+  `namespaces_skipped` (every page of a paged memory search too); conversation search,
+  `skill.list` and `loom_search` name them on a `partial` coverage leg with reason
+  `fanout_limit`, and `loom_search` says so in its text; address one by name to read it.
 
 The addressed namespace is always searched, and first: the fan-out only widens a search.
 Memory search then reads in tiers. For a scoped token the other namespaces follow in its
@@ -768,8 +769,13 @@ How a caller gets a token at all is the deployment's identity mode
 - **`gateway`**: an upstream identity layer authenticates people and mints short-lived
   Loom tokens with the shared secret; Loom only verifies. A subject in
   `LOOM_TRUSTED_CALLERS` may act for an end user with `X-Loom-On-Behalf-Of`, and every
-  ledger row records the real caller. A service whose users have no Loom account signs a
-  short-lived token per request for a `user:<id>` instead, with a key registered for it
+  ledger row records the real caller. Acting as itself, such a subject can name an
+  upstream user with no Loom account with `X-Loom-Unmapped-Person`, which grants nothing:
+  the call's read receipts record `person = unmapped:<id>`, and when the call names no
+  user its ledger row is filed under that id
+  ([read receipts](../architecture/read-receipts.md#an-unmapped-person)). A service whose
+  users have no Loom account signs a short-lived token per request for a `user:<id>`
+  instead, with a key registered for it
   as an end-user issuer ([act for a service's end users](../guides/tokens-and-grants.md#act-for-a-services-end-users)).
 
 ## Collections

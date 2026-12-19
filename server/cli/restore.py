@@ -476,7 +476,7 @@ async def _reconcile(
     if not await repo_registry.read_registry(ch):
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
-    await _rebuild_namespaces_mirror(ch, steps)
+    await _access_heads(ch, steps)
     if store == "clickhouse":
         # No rows: a head held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
@@ -553,6 +553,13 @@ async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
             print(f"  org deletion reopened: {org}")
 
 
+async def _access_heads(ch: Any, steps: list[StepTime]) -> None:
+    """The namespace registry's mirror rebuilt from its head, then the grants', groups' and
+    collection tree's heads copied again where the restore undid their copies."""
+    await _rebuild_namespaces_mirror(ch, steps)
+    await _copy_access_heads(ch, steps)
+
+
 async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
     """The registry's head is the authority whichever store went back: its mirror is
     rebuilt from it, and the deliveries it owed are met. A Postgres restored to before the
@@ -604,6 +611,24 @@ async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[Ste
             f"  shared copies: {enqueued} heads to publish again, {deleted} projection rows deleted"
         )
     return 0
+
+
+async def _copy_access_heads(ch: Any, steps: list[StepTime]) -> None:
+    """The grants', groups' and collection tree's heads are the authority whichever store
+    went back. A Postgres restored to before a head's copy ended copies again the
+    ClickHouse rows that copy left, frozen; nothing reads those rows but the copy, so a
+    ClickHouse restore leaves them as it finds them."""
+    from server.boot import COPY_COLLECTIONS, COPY_GRANTS, COPY_GROUPS
+    from server.core import mode_steps, pg_grants, pg_groups
+
+    copies = {
+        COPY_GRANTS: pg_grants.copy_step(ch),
+        COPY_GROUPS: pg_groups.groups_copy_step(ch),
+        COPY_COLLECTIONS: pg_groups.collections_copy_step(ch),
+    }
+    with _timed(steps, "access_heads"):
+        for name, step in copies.items():
+            await mode_steps.run_once(name, step)
 
 
 async def _erasures(

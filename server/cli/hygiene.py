@@ -1117,10 +1117,13 @@ async def _re_verify_speaker(row: Mapping[str, Any], *, resume: bool) -> int:
     from server.erasure.app import speaker_saga
     from server.erasure.app.saga import input_from_ledger_row, request_row_template, run_saga
     from server.erasure.store import census as erasure_census
+    from server.erasure.store import mutations as erasure_mutations
 
     org, erasure_id = str(row["org"]), str(row["id"])
     run = await speaker_saga.start_run(org, erasure_id, str(row["scope_value"]), row)
-    residue = await speaker_saga.speaker_residue(run)
+    # The receipts and ledger rows count up to the second the erasure was recorded in.
+    with erasure_mutations.recorded_scope(row["requested_at"]):
+        residue = await speaker_saga.speaker_residue(run)
     done = set(row.get("steps_completed") or [])
     print(f"  {erasure_id} {org}/speaker attempts={row['attempts']} steps_done={len(done)}")
     print(f"    last: {str(row.get('failure_reason') or '')[:160]}")

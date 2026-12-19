@@ -806,6 +806,10 @@ user info is not counted), a bound the two commands do not have.
 checkout's origin: its `owner/name`, or the `host/name` of an origin whose path has one
 part. For an origin with no identity, or one whose reduction is one part, it asks
 nothing, and its `client:code-access` line holds no part of the origin.
+`code.repos` matches a candidate and a configured repository by the last two parts of
+the reduction of each, the repository's being that of its `repo`, so a repository whose
+`repo` is an HTTPS or SSH remote with a port or a login and a path of one part is found
+by its `host/name`.
 The coding-agent plugins send `host/owner/name`, `owner/name`, the `host/name` of a
 remote whose path has one part, or `repo:<id>`. Where a
 `loom docs` command looks up the repository of the checkout's origin, a lookup the

@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import named
+from server.core.read_envelope import Coverage
 from server.erasure.api.erasure import ErasureStatus
 from server.knowledge.domain.conversations import ConversationRole
 from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
@@ -648,9 +649,10 @@ class ConversationSearchOutput(BaseModel):
     # Matching turns, best first (newest first under order "recent"); a meaning-only hit
     # clears the similarity floor.
     hits: list[_ConversationHit]
-    # Namespaces of the caller an all_mine search did not read because it stops
-    # at `memory_search_fanout_max_namespaces`; address one by name to search it.
-    namespaces_skipped: list[str] = Field(default_factory=list)
+    # What the search read: one `conversations` leg, partly searched with the readable
+    # namespaces an all_mine search left unread past `memory_search_fanout_max_namespaces`
+    # (address one by name to search it), and one sentence.
+    coverage: Coverage | None = None
     # More turns matched the words than `conversation_search_max_candidates`: the newest
     # months were scored and older matches left out.
     lexical_truncated: bool = False

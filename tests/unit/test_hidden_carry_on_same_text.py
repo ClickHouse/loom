@@ -32,7 +32,7 @@ from server.knowledge.domain.hidden_text import HiddenMarks, Part, join_parts, s
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.observability import metrics
-from server.settings import settings
+from tests.unit.embedder_tokens import set_windows
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_instance_consolidation import SOURCE, _finish
 from tests.unit.test_knowledge_writes import _Store
@@ -67,8 +67,7 @@ def _head(content: str = RENDERED.content, hidden_json: str = SPANS, **over: Any
 
 @pytest.fixture(autouse=True)
 def _sizes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "knowledge_chunk_size", 1200)
-    monkeypatch.setattr(settings, "knowledge_chunk_stride", 1000)
+    set_windows(monkeypatch, 300, 0.83)
 
 
 def test_the_same_text_keeps_the_heads_marks() -> None:

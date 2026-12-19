@@ -1275,10 +1275,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.suggestion_decide": (
         "sdk_method",
         "plugin_hook",
+        "dashboard",
     ),
     "memory.suggestions": (
         "sdk_method",
         "plugin_hook",
+        "dashboard",
     ),
     "memory.sweep_expired": (
         "sdk_method",

@@ -56,6 +56,7 @@ CACHE_NAMES = frozenset(
         "auth.grants",
         "auth.inheriting_tokens",
         "auth.issuer_keys",
+        "auth.member_values",
         "auth.oidc_discovery",
         "auth.org_connections",
         "auth.org_issuers",
@@ -235,6 +236,7 @@ CACHE_NAMES = frozenset(
         "transport.mcp_instructed",
         "transport.mcp_runs",
         "transport.mcp_startup_recalls",
+        "upstream.reported_limits",
     }
 )
 # The caches whose `maxsize` is a callable reading a setting of their own, so a

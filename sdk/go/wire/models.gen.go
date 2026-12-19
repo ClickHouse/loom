@@ -61,6 +61,7 @@ type AdminUsersOutput struct {
 	TotalPendingElevations   *int64             `json:"total_pending_elevations,omitempty"`
 	TotalActiveLast7D        *int64             `json:"total_active_last_7d,omitempty"`
 	PlatformAdminsConfigured []string           `json:"platform_admins_configured"`
+	OrgAdminCount            Optional[int64]    `json:"org_admin_count,omitempty"`
 }
 
 // AgentUseNote is a model used by Loom operations.
@@ -1104,17 +1105,17 @@ type ChunkModelCount struct {
 
 // ChunkStats is a model used by Loom operations.
 type ChunkStats struct {
-	Size           int64           `json:"size"`
-	Stride         int64           `json:"stride"`
-	Chunks         int64           `json:"chunks"`
-	MinChars       int64           `json:"min_chars"`
-	MedianChars    int64           `json:"median_chars"`
-	P90Chars       int64           `json:"p90_chars"`
-	MaxChars       int64           `json:"max_chars"`
-	Sections       int64           `json:"sections"`
-	SectionsCut    int64           `json:"sections_cut"`
-	MaxInputTokens int64           `json:"max_input_tokens"`
-	OverInputLimit Optional[int64] `json:"over_input_limit,omitempty"`
+	ContentClass   string  `json:"content_class"`
+	WindowTokens   int64   `json:"window_tokens"`
+	StrideShare    float64 `json:"stride_share"`
+	Chunks         int64   `json:"chunks"`
+	MinChars       int64   `json:"min_chars"`
+	MedianChars    int64   `json:"median_chars"`
+	P90Chars       int64   `json:"p90_chars"`
+	MaxChars       int64   `json:"max_chars"`
+	Sections       int64   `json:"sections"`
+	SectionsCut    int64   `json:"sections_cut"`
+	MaxInputTokens int64   `json:"max_input_tokens"`
 }
 
 // ChunkTotals is a model used by Loom operations.
@@ -1134,14 +1135,15 @@ type ChunkingPreview struct {
 
 // ChunkingSample is a model used by Loom operations.
 type ChunkingSample struct {
-	Cap             int64           `json:"cap"`
-	Population      Optional[int64] `json:"population,omitempty"`
-	Documents       int64           `json:"documents"`
-	Unread          int64           `json:"unread"`
-	LoadCap         int64           `json:"load_cap"`
-	EmbedderModel   string          `json:"embedder_model"`
-	InputTokenLimit Optional[int64] `json:"input_token_limit,omitempty"`
-	Current         ChunkStats      `json:"current"`
+	Cap             int64             `json:"cap"`
+	Population      Optional[int64]   `json:"population,omitempty"`
+	Documents       int64             `json:"documents"`
+	Unread          int64             `json:"unread"`
+	LoadCap         int64             `json:"load_cap"`
+	EmbedderModel   string            `json:"embedder_model"`
+	InputTokenLimit Optional[int64]   `json:"input_token_limit,omitempty"`
+	Classes         *map[string]int64 `json:"classes,omitempty"`
+	Current         ChunkStats        `json:"current"`
 }
 
 // Citation is a model used by Loom operations.
@@ -5012,14 +5014,14 @@ type ConversationSearchInput struct {
 
 // ConversationSearchOutput is the response from conversation.search.
 type ConversationSearchOutput struct {
-	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored          *bool              `json:"mirrored,omitempty"`
-	Degraded          *[]string          `json:"degraded,omitempty"`
-	Hits              []ConversationHit  `json:"hits"`
-	NamespacesSkipped *[]string          `json:"namespaces_skipped,omitempty"`
-	LexicalTruncated  *bool              `json:"lexical_truncated,omitempty"`
-	EmptyNote         *string            `json:"empty_note,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Hits             []ConversationHit  `json:"hits"`
+	Coverage         Optional[Coverage] `json:"coverage,omitempty"`
+	LexicalTruncated *bool              `json:"lexical_truncated,omitempty"`
+	EmptyNote        *string            `json:"empty_note,omitempty"`
 }
 
 // ConversationSearchSavedMessagesInput is the request to conversation.search_saved_messages.
@@ -5568,48 +5570,74 @@ type CostSummaryInput struct {
 	TrafficClass  Optional[string] `json:"traffic_class,omitempty"`
 	InstanceLabel Optional[string] `json:"instance_label,omitempty"`
 	IncludeCache  *bool            `json:"include_cache,omitempty"`
+	Measures      *[]string        `json:"measures,omitempty"`
 }
 
 // CostSummaryOutput is the response from cost.summary.
 type CostSummaryOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	Rows             []CostSummaryRow   `json:"rows"`
-	TotalOps         int64              `json:"total_ops"`
-	TotalErrors      int64              `json:"total_errors"`
-	TotalUnpricedOps *int64             `json:"total_unpriced_ops,omitempty"`
-	TotalCostUsd     float64            `json:"total_cost_usd"`
-	CacheHits        *int64             `json:"cache_hits,omitempty"`
-	CacheSavedUsd    *float64           `json:"cache_saved_usd,omitempty"`
+	IgnoredArgs           *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored              *bool              `json:"mirrored,omitempty"`
+	Degraded              *[]string          `json:"degraded,omitempty"`
+	Rows                  []CostSummaryRow   `json:"rows"`
+	TotalOps              int64              `json:"total_ops"`
+	TotalErrors           int64              `json:"total_errors"`
+	TotalUnpricedOps      *int64             `json:"total_unpriced_ops,omitempty"`
+	TotalCostUsd          float64            `json:"total_cost_usd"`
+	CacheHits             *int64             `json:"cache_hits,omitempty"`
+	CacheSavedUsd         *float64           `json:"cache_saved_usd,omitempty"`
+	GroupByValues         *[]string          `json:"group_by_values,omitempty"`
+	TotalStorageBytes     Optional[int64]    `json:"total_storage_bytes,omitempty"`
+	TotalIndexMemoryBytes Optional[int64]    `json:"total_index_memory_bytes,omitempty"`
+	TotalComputeCPUS      Optional[float64]  `json:"total_compute_cpu_s,omitempty"`
+	TotalEstimatedCostUsd Optional[float64]  `json:"total_estimated_cost_usd,omitempty"`
+	Estimated             *bool              `json:"estimated,omitempty"`
+	ComputeFrom           Optional[string]   `json:"compute_from,omitempty"`
 }
 
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow struct {
-	Namespace           Optional[string] `json:"namespace,omitempty"`
-	Agent               Optional[string] `json:"agent,omitempty"`
-	Day                 Optional[string] `json:"day,omitempty"`
-	Operation           Optional[string] `json:"operation,omitempty"`
-	MemoryKey           Optional[string] `json:"memory_key,omitempty"`
-	UserID              Optional[string] `json:"user_id,omitempty"`
-	Model               Optional[string] `json:"model,omitempty"`
-	TrafficClass        Optional[string] `json:"traffic_class,omitempty"`
-	InstanceLabel       Optional[string] `json:"instance_label,omitempty"`
-	BuildCommit         Optional[string] `json:"build_commit,omitempty"`
-	Ops                 int64            `json:"ops"`
-	Errors              int64            `json:"errors"`
-	Tokens              int64            `json:"tokens"`
-	EmbedTokens         int64            `json:"embed_tokens"`
-	CostUsd             float64          `json:"cost_usd"`
-	LatencyP50Ms        float64          `json:"latency_p50_ms"`
-	LatencyP95Ms        float64          `json:"latency_p95_ms"`
-	LatencyP99Ms        float64          `json:"latency_p99_ms"`
-	CacheHits           *int64           `json:"cache_hits,omitempty"`
-	CacheSavedUsd       *float64         `json:"cache_saved_usd,omitempty"`
-	ResponseTokens      Optional[int64]  `json:"response_tokens,omitempty"`
-	ResponseTokensBasis *string          `json:"response_tokens_basis,omitempty"`
-	UnpricedOps         *int64           `json:"unpriced_ops,omitempty"`
+	Namespace           Optional[string]    `json:"namespace,omitempty"`
+	Agent               Optional[string]    `json:"agent,omitempty"`
+	Day                 Optional[string]    `json:"day,omitempty"`
+	Operation           Optional[string]    `json:"operation,omitempty"`
+	MemoryKey           Optional[string]    `json:"memory_key,omitempty"`
+	UserID              Optional[string]    `json:"user_id,omitempty"`
+	Model               Optional[string]    `json:"model,omitempty"`
+	TrafficClass        Optional[string]    `json:"traffic_class,omitempty"`
+	InstanceLabel       Optional[string]    `json:"instance_label,omitempty"`
+	BuildCommit         Optional[string]    `json:"build_commit,omitempty"`
+	Bot                 Optional[string]    `json:"bot,omitempty"`
+	Source              Optional[string]    `json:"source,omitempty"`
+	SourceName          Optional[string]    `json:"source_name,omitempty"`
+	IdpGroup            Optional[string]    `json:"idp_group,omitempty"`
+	Ops                 int64               `json:"ops"`
+	Errors              int64               `json:"errors"`
+	Tokens              int64               `json:"tokens"`
+	EmbedTokens         int64               `json:"embed_tokens"`
+	CostUsd             float64             `json:"cost_usd"`
+	LatencyP50Ms        float64             `json:"latency_p50_ms"`
+	LatencyP95Ms        float64             `json:"latency_p95_ms"`
+	LatencyP99Ms        float64             `json:"latency_p99_ms"`
+	CacheHits           *int64              `json:"cache_hits,omitempty"`
+	CacheSavedUsd       *float64            `json:"cache_saved_usd,omitempty"`
+	ResponseTokens      Optional[int64]     `json:"response_tokens,omitempty"`
+	ResponseTokensBasis *string             `json:"response_tokens_basis,omitempty"`
+	UnpricedOps         *int64              `json:"unpriced_ops,omitempty"`
+	PromptID            Optional[string]    `json:"prompt_id,omitempty"`
+	RunID               Optional[string]    `json:"run_id,omitempty"`
+	SessionID           Optional[string]    `json:"session_id,omitempty"`
+	StartedAt           Optional[string]    `json:"started_at,omitempty"`
+	Calls               Optional[int64]     `json:"calls,omitempty"`
+	CallsEmpty          Optional[int64]     `json:"calls_empty,omitempty"`
+	LoomMs              Optional[int64]     `json:"loom_ms,omitempty"`
+	ProviderWaitMs      Optional[int64]     `json:"provider_wait_ms,omitempty"`
+	FirstEvidenceMs     Optional[int64]     `json:"first_evidence_ms,omitempty"`
+	TopOps              Optional[[]OpCount] `json:"top_ops,omitempty"`
+	StorageBytes        Optional[int64]     `json:"storage_bytes,omitempty"`
+	IndexMemoryBytes    Optional[int64]     `json:"index_memory_bytes,omitempty"`
+	ComputeCPUS         Optional[float64]   `json:"compute_cpu_s,omitempty"`
+	EstimatedCostUsd    Optional[float64]   `json:"estimated_cost_usd,omitempty"`
 }
 
 // CountBlock is a model used by Loom operations.
@@ -10780,6 +10808,7 @@ type KnowledgeSourceSync struct {
 	VerifiedGapSeconds            *int64                `json:"verified_gap_seconds,omitempty"`
 	OutsideBound                  *string               `json:"outside_bound,omitempty"`
 	NextDueAt                     *string               `json:"next_due_at,omitempty"`
+	PausedUntil                   *string               `json:"paused_until,omitempty"`
 	SlackChangesReflectedAt       *string               `json:"slack_changes_reflected_at,omitempty"`
 	SlackReplyEditsReflectedAt    *string               `json:"slack_reply_edits_reflected_at,omitempty"`
 	SlackOldReplyEditsReflectedAt *string               `json:"slack_old_reply_edits_reflected_at,omitempty"`
@@ -13145,6 +13174,7 @@ type MemoryGetInput struct {
 	Fields                 *[]string        `json:"fields,omitempty"`
 	Follow                 *bool            `json:"follow,omitempty"`
 	IncludeReviews         *bool            `json:"include_reviews,omitempty"`
+	IncludeShared          *bool            `json:"include_shared,omitempty"`
 }
 
 // MemoryGetOutput is the response from memory.get.
@@ -13237,6 +13267,7 @@ type MemoryGetOutput struct {
 	LockedBy            *string                     `json:"locked_by,omitempty"`
 	RecallByAgent       *[]RecallByAgent            `json:"recall_by_agent,omitempty"`
 	Sensitivity         *string                     `json:"sensitivity,omitempty"`
+	Shared              Optional[bool]              `json:"shared,omitempty"`
 }
 
 // MemoryHealthFootprint is a model used by Loom operations.
@@ -15099,6 +15130,7 @@ type MemorySuggestionsInput struct {
 	MemoryKeys *[]string        `json:"memory_keys,omitempty"`
 	Workstream *string          `json:"workstream,omitempty"`
 	CountOnly  *bool            `json:"count_only,omitempty"`
+	Fresh      *bool            `json:"fresh,omitempty"`
 	Limit      *int64           `json:"limit,omitempty"`
 	Cursor     *string          `json:"cursor,omitempty"`
 }
@@ -15615,6 +15647,7 @@ type ModelMemoryGetOutput struct {
 	LockedBy            *string                     `json:"locked_by,omitempty"`
 	RecallByAgent       *[]RecallByAgent            `json:"recall_by_agent,omitempty"`
 	Sensitivity         *string                     `json:"sensitivity,omitempty"`
+	Shared              Optional[bool]              `json:"shared,omitempty"`
 }
 
 // ModelNamespaceGuideGetOutput is a model used by Loom operations.
@@ -16659,6 +16692,12 @@ type OpCapability struct {
 	RequestFields      *[]string         `json:"request_fields,omitempty"`
 	ResponseFields     *[]string         `json:"response_fields,omitempty"`
 	Toolsets           *[]string         `json:"toolsets,omitempty"`
+}
+
+// OpCount is a model used by Loom operations.
+type OpCount struct {
+	Op string `json:"op"`
+	N  int64  `json:"n"`
 }
 
 // OpenDraftOut is a model used by Loom operations.
@@ -20056,44 +20095,44 @@ type SearchHit struct {
 
 // SearchInput is a model used by Loom operations.
 type SearchInput struct {
-	Org            string           `json:"org"`
-	Namespace      string           `json:"namespace"`
-	Agent          *string          `json:"agent,omitempty"`
-	Query          string           `json:"query"`
-	Phrase         Optional[string] `json:"phrase,omitempty"`
-	TopK           *int64           `json:"top_k,omitempty"`
-	Tags           *[]string        `json:"tags,omitempty"`
-	KindsFirst     *[]string        `json:"kinds_first,omitempty"`
-	NamespaceScope Optional[string] `json:"namespace_scope,omitempty"`
-	KnownAsOf      Optional[string] `json:"known_as_of,omitempty"`
-	AsOf           Optional[string] `json:"as_of,omitempty"`
-	Since          Optional[string] `json:"since,omitempty"`
-	Until          Optional[string] `json:"until,omitempty"`
-	Recipe         *string          `json:"recipe,omitempty"`
-	Bodies         *string          `json:"bodies,omitempty"`
-	Explain        *bool            `json:"explain,omitempty"`
-	Live           *bool            `json:"live,omitempty"`
-	ReviewedOnly   *bool            `json:"reviewed_only,omitempty"`
-	IncludeScoped  *bool            `json:"include_scoped,omitempty"`
-	Page           *string          `json:"page,omitempty"`
-	IncludeTurns   *bool            `json:"include_turns,omitempty"`
+	Org            string             `json:"org"`
+	Namespace      string             `json:"namespace"`
+	Agent          *string            `json:"agent,omitempty"`
+	Query          string             `json:"query"`
+	Phrase         Optional[string]   `json:"phrase,omitempty"`
+	TopK           *int64             `json:"top_k,omitempty"`
+	Tags           *[]string          `json:"tags,omitempty"`
+	KindsFirst     *[]string          `json:"kinds_first,omitempty"`
+	NamespaceScope Optional[string]   `json:"namespace_scope,omitempty"`
+	KnownAsOf      Optional[string]   `json:"known_as_of,omitempty"`
+	AsOf           Optional[string]   `json:"as_of,omitempty"`
+	Since          Optional[string]   `json:"since,omitempty"`
+	Until          Optional[string]   `json:"until,omitempty"`
+	Recipe         *string            `json:"recipe,omitempty"`
+	Bodies         *string            `json:"bodies,omitempty"`
+	Explain        *bool              `json:"explain,omitempty"`
+	Live           *bool              `json:"live,omitempty"`
+	ReviewedOnly   *bool              `json:"reviewed_only,omitempty"`
+	IncludeScoped  *bool              `json:"include_scoped,omitempty"`
+	Page           *string            `json:"page,omitempty"`
+	IncludeTurns   *bool              `json:"include_turns,omitempty"`
+	Sections       Optional[[]string] `json:"sections,omitempty"`
+	Coverage       *string            `json:"coverage,omitempty"`
 }
 
 // SearchOutput is a model used by Loom operations.
 type SearchOutput struct {
-	IgnoredArgs       *[]string                            `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string                   `json:"did_you_mean,omitempty"`
-	Mirrored          *bool                                `json:"mirrored,omitempty"`
-	Degraded          *[]string                            `json:"degraded,omitempty"`
-	Coverage          Optional[Coverage]                   `json:"coverage,omitempty"`
-	Tracker           Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
-	Live              Optional[LiveSearchResults]          `json:"live,omitempty"`
-	Memory            *SearchSection                       `json:"memory,omitempty"`
-	Knowledge         *SearchSection                       `json:"knowledge,omitempty"`
-	Profile           *map[string]json.RawMessage          `json:"profile,omitempty"`
-	Conversations     *map[string]json.RawMessage          `json:"conversations,omitempty"`
-	Withheld          Optional[map[string]json.RawMessage] `json:"withheld,omitempty"`
-	NamespacesSkipped *[]string                            `json:"namespaces_skipped,omitempty"`
+	IgnoredArgs   *[]string                            `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string                   `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                                `json:"mirrored,omitempty"`
+	Degraded      *[]string                            `json:"degraded,omitempty"`
+	Coverage      Optional[Coverage]                   `json:"coverage,omitempty"`
+	Tracker       Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
+	Live          Optional[LiveSearchResults]          `json:"live,omitempty"`
+	Memory        *SearchSection                       `json:"memory,omitempty"`
+	Knowledge     *SearchSection                       `json:"knowledge,omitempty"`
+	Profile       *map[string]json.RawMessage          `json:"profile,omitempty"`
+	Conversations *map[string]json.RawMessage          `json:"conversations,omitempty"`
 }
 
 // SearchQueryInput is the request to search.query.
@@ -20722,7 +20761,7 @@ type SkillListOutput struct {
 	Skills              *[]SkillRow        `json:"skills,omitempty"`
 	Total               *int64             `json:"total,omitempty"`
 	NextCursor          *string            `json:"next_cursor,omitempty"`
-	NamespacesSkipped   *[]string          `json:"namespaces_skipped,omitempty"`
+	Coverage            Optional[Coverage] `json:"coverage,omitempty"`
 	NamespacesNotListed *[]string          `json:"namespaces_not_listed,omitempty"`
 }
 
@@ -22949,13 +22988,14 @@ type UserNamespaceGrant struct {
 
 // UserSummary is a model used by Loom operations.
 type UserSummary struct {
-	Subject         string               `json:"subject"`
-	ContactEmail    string               `json:"contact_email"`
-	Grants          []UserNamespaceGrant `json:"grants"`
-	IsPlatformAdmin bool                 `json:"is_platform_admin"`
-	IsOrgAdmin      Optional[bool]       `json:"is_org_admin,omitempty"`
-	LastActive      Optional[string]     `json:"last_active,omitempty"`
-	HasPasswordAuth *bool                `json:"has_password_auth,omitempty"`
+	Subject          string               `json:"subject"`
+	ContactEmail     string               `json:"contact_email"`
+	Grants           []UserNamespaceGrant `json:"grants"`
+	IsPlatformAdmin  bool                 `json:"is_platform_admin"`
+	IsOrgAdmin       Optional[bool]       `json:"is_org_admin,omitempty"`
+	LastActive       Optional[string]     `json:"last_active,omitempty"`
+	HasPasswordAuth  *bool                `json:"has_password_auth,omitempty"`
+	IsServiceAccount Optional[bool]       `json:"is_service_account,omitempty"`
 }
 
 // ValidBasis is a model used by Loom operations.
@@ -23012,32 +23052,34 @@ type VectorSearchSetInput struct {
 
 // VectorSearchSetOutput is a model used by Loom operations.
 type VectorSearchSetOutput struct {
-	IgnoredArgs    *[]string                       `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string              `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                           `json:"mirrored,omitempty"`
-	Degraded       *[]string                       `json:"degraded,omitempty"`
-	Method         string                          `json:"method"`
-	State          string                          `json:"state"`
-	Serving        bool                            `json:"serving"`
-	Reason         *string                         `json:"reason,omitempty"`
-	Detail         *string                         `json:"detail,omitempty"`
-	EmbeddingModel string                          `json:"embedding_model"`
-	EmbeddingDim   int64                           `json:"embedding_dim"`
-	ChunksLive     int64                           `json:"chunks_live"`
-	ChunksIndexed  *int64                          `json:"chunks_indexed,omitempty"`
-	DeadShare      *float64                        `json:"dead_share,omitempty"`
-	Parts          *int64                          `json:"parts,omitempty"`
-	CheckedRecall  Optional[float64]               `json:"checked_recall,omitempty"`
-	BuiltAt        Optional[string]                `json:"built_at,omitempty"`
-	VerifiedAt     Optional[string]                `json:"verified_at,omitempty"`
-	IndexBytes     *int64                          `json:"index_bytes,omitempty"`
-	MemoryBytes    *int64                          `json:"memory_bytes,omitempty"`
-	Estimate       VectorSearchEstimate            `json:"estimate"`
-	Reference      Optional[VectorSearchReference] `json:"reference,omitempty"`
-	Eligible       bool                            `json:"eligible"`
-	Refusal        *string                         `json:"refusal,omitempty"`
-	ClassDefaults  *[]VectorClassDefault           `json:"class_defaults,omitempty"`
-	Changed        *bool                           `json:"changed,omitempty"`
+	IgnoredArgs     *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                           `json:"mirrored,omitempty"`
+	Degraded        *[]string                       `json:"degraded,omitempty"`
+	Method          string                          `json:"method"`
+	State           string                          `json:"state"`
+	Serving         bool                            `json:"serving"`
+	Reason          *string                         `json:"reason,omitempty"`
+	Detail          *string                         `json:"detail,omitempty"`
+	EmbeddingModel  string                          `json:"embedding_model"`
+	EmbeddingDim    int64                           `json:"embedding_dim"`
+	ChunksLive      int64                           `json:"chunks_live"`
+	ChunksIndexed   *int64                          `json:"chunks_indexed,omitempty"`
+	DeadShare       *float64                        `json:"dead_share,omitempty"`
+	Parts           *int64                          `json:"parts,omitempty"`
+	CheckedRecall   Optional[float64]               `json:"checked_recall,omitempty"`
+	BuiltAt         Optional[string]                `json:"built_at,omitempty"`
+	VerifiedAt      Optional[string]                `json:"verified_at,omitempty"`
+	IndexBytes      *int64                          `json:"index_bytes,omitempty"`
+	MemoryBytes     *int64                          `json:"memory_bytes,omitempty"`
+	MemoryCountedBy *string                         `json:"memory_counted_by,omitempty"`
+	BudgetLimit     *string                         `json:"budget_limit,omitempty"`
+	Estimate        VectorSearchEstimate            `json:"estimate"`
+	Reference       Optional[VectorSearchReference] `json:"reference,omitempty"`
+	Eligible        bool                            `json:"eligible"`
+	Refusal         *string                         `json:"refusal,omitempty"`
+	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	Changed         *bool                           `json:"changed,omitempty"`
 }
 
 // VectorSearchStatusInput is a model used by Loom operations.
@@ -23048,31 +23090,33 @@ type VectorSearchStatusInput struct {
 
 // VectorSearchStatusOutput is a model used by Loom operations.
 type VectorSearchStatusOutput struct {
-	IgnoredArgs    *[]string                       `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string              `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                           `json:"mirrored,omitempty"`
-	Degraded       *[]string                       `json:"degraded,omitempty"`
-	Method         string                          `json:"method"`
-	State          string                          `json:"state"`
-	Serving        bool                            `json:"serving"`
-	Reason         *string                         `json:"reason,omitempty"`
-	Detail         *string                         `json:"detail,omitempty"`
-	EmbeddingModel string                          `json:"embedding_model"`
-	EmbeddingDim   int64                           `json:"embedding_dim"`
-	ChunksLive     int64                           `json:"chunks_live"`
-	ChunksIndexed  *int64                          `json:"chunks_indexed,omitempty"`
-	DeadShare      *float64                        `json:"dead_share,omitempty"`
-	Parts          *int64                          `json:"parts,omitempty"`
-	CheckedRecall  Optional[float64]               `json:"checked_recall,omitempty"`
-	BuiltAt        Optional[string]                `json:"built_at,omitempty"`
-	VerifiedAt     Optional[string]                `json:"verified_at,omitempty"`
-	IndexBytes     *int64                          `json:"index_bytes,omitempty"`
-	MemoryBytes    *int64                          `json:"memory_bytes,omitempty"`
-	Estimate       VectorSearchEstimate            `json:"estimate"`
-	Reference      Optional[VectorSearchReference] `json:"reference,omitempty"`
-	Eligible       bool                            `json:"eligible"`
-	Refusal        *string                         `json:"refusal,omitempty"`
-	ClassDefaults  *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	IgnoredArgs     *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                           `json:"mirrored,omitempty"`
+	Degraded        *[]string                       `json:"degraded,omitempty"`
+	Method          string                          `json:"method"`
+	State           string                          `json:"state"`
+	Serving         bool                            `json:"serving"`
+	Reason          *string                         `json:"reason,omitempty"`
+	Detail          *string                         `json:"detail,omitempty"`
+	EmbeddingModel  string                          `json:"embedding_model"`
+	EmbeddingDim    int64                           `json:"embedding_dim"`
+	ChunksLive      int64                           `json:"chunks_live"`
+	ChunksIndexed   *int64                          `json:"chunks_indexed,omitempty"`
+	DeadShare       *float64                        `json:"dead_share,omitempty"`
+	Parts           *int64                          `json:"parts,omitempty"`
+	CheckedRecall   Optional[float64]               `json:"checked_recall,omitempty"`
+	BuiltAt         Optional[string]                `json:"built_at,omitempty"`
+	VerifiedAt      Optional[string]                `json:"verified_at,omitempty"`
+	IndexBytes      *int64                          `json:"index_bytes,omitempty"`
+	MemoryBytes     *int64                          `json:"memory_bytes,omitempty"`
+	MemoryCountedBy *string                         `json:"memory_counted_by,omitempty"`
+	BudgetLimit     *string                         `json:"budget_limit,omitempty"`
+	Estimate        VectorSearchEstimate            `json:"estimate"`
+	Reference       Optional[VectorSearchReference] `json:"reference,omitempty"`
+	Eligible        bool                            `json:"eligible"`
+	Refusal         *string                         `json:"refusal,omitempty"`
+	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

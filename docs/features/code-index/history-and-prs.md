@@ -1283,7 +1283,7 @@ as presence linked to it, its decisions and a summary of those runs' checks.
 | `receipt`        | after your position here                                                                                                                           |
 | `date`           | the date, the date and time, or after the pull request a `next_since` token names                                                                  |
 | `commit`         | after the commit's time on the repository's git mirror; a commit the mirror does not hold, or a host with no mirror, is refused (422): pass a date |
-| `default`        | the last 30 days: you kept no position here in the last 190 days, or read receipts are off                                                         |
+| `default`        | the last 30 days: you kept no position here inside the receipt retention (190 days by default), or read receipts are off                           |
 
 The list holds the pull requests merged into the namespace's branch, inside the indexed
 head ([the bound](#history-stays-inside-the-indexed-head)), after the start and up to
@@ -1315,7 +1315,8 @@ Each pull request carries:
 
 A read moves no position. With `remember: true` the newest pull request listed becomes
 your position for the scope: one read receipt of kind `code_catch_up` under your token's
-subject, kept 190 days and erased with your other receipts
+subject, kept `retention_read_receipts_days` (190 days by default) and erased with your
+other receipts
 ([catch-up cursors](../../architecture/read-receipts.md#catch-up-cursors)). A position is
 kept per person, code namespace and scope, so `src/` and `src/billing/` have one each, and
 it never moves back: the newest pull request a position names wins. An agent sets

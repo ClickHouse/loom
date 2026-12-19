@@ -273,6 +273,8 @@ def build() -> str:
         "    # The op's `agent` defaults to every agent's rows (\"*\"): `Agent.call` sends",
         '    # "*" there, not its own name, unless the caller names an agent.',
         "    every_agent: bool = False",
+        "    # The op's contract number (`Operation.contract`); 0 while its schema is not pinned.",
+        "    contract: int = 0",
         "",
         "",
         "OpName = Literal[",
@@ -296,6 +298,7 @@ def build() -> str:
             f"{json.dumps(f.maturity)}, {f.budget_p99_ms}, {f.audit}, {f.read_only}"
             + (f", client_timeout_s={f.client_timeout_s}" if f.client_timeout_s else "")
             + (", every_agent=True" if f.every_agent else "")
+            + (f", contract={f.contract}" if f.contract else "")
             + "),"
         )
     out += [

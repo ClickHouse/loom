@@ -16,6 +16,7 @@ undecided one. `explain=true` on the call keeps everything.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -153,7 +154,9 @@ def lean(payload: Any, *, top: bool = False) -> Any:
 def coverage_field(output_model: Any) -> str | None:
     """The output field typed as the shared coverage block (`read_envelope.Coverage`), or
     None. Found by type: other outputs have a `coverage` field of their own (an
-    extraction report, a level, a ratio), and those are not this block."""
+    extraction report, a level, a ratio), and those are not this block. The block answers
+    for another time exactly when its `clock` is set: `search.query` answers a block on
+    every request."""
     fields = getattr(output_model, "model_fields", None) or {}
     for name, info in fields.items():
         if info.annotation is Coverage or Coverage in get_args(info.annotation):
@@ -391,6 +394,25 @@ def mcp_op_result(
     return out
 
 
+def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
+    """A worklist answer an assistant connection returns, cut toward `bound` characters as
+    `Tools._request` measures a result: its listed rows dropped from the end until it fits
+    or none is left, and the kind of a dropped row marked truncated, so every kind's total
+    still says how many wait. `limit` bounds the rows, not a row's own fields: an upstream
+    change, or the open drafts of a stale section's document."""
+    rows_key = "entries" if answer.get("entries") else "items"
+    rows = list(answer.get(rows_key) or [])
+    out = {**answer, rows_key: rows}
+    cut: set[str] = set()
+    while rows and len(json.dumps(out, ensure_ascii=False)) > bound:
+        cut.add(str(rows.pop().get("kind")))
+        out["kinds"] = [
+            {**k, "truncated": True} if k.get("kind") in cut else k
+            for k in answer.get("kinds") or []
+        ]
+    return out
+
+
 # What a duplicate check tells the model. About half of an untrimmed
 # `loom_tracker_duplicate_check` answer is the fit's statistics, the
 # thresholds, per-leg timings and top lists, per-namespace legs and each
@@ -546,8 +568,8 @@ def lean_search_result(
     it is the placeholder of a row no user wrote, and
     `namespace` when it is the caller's home namespace; the memory section
     drops its zero counters. `explain=true` adds a `why` per hit to that shape
-    when `why` is given. An answer that has `coverage` keeps the block whole and
-    `PAST_TIME_HIT_KEEP` on each memory hit."""
+    when `why` is given. The coverage block stays whole, and an answer for another time
+    (a block with `clock`) keeps `PAST_TIME_HIT_KEEP` on each memory hit."""
     explain = bool(arguments and arguments.get("explain"))
     if explain and why is not None and isinstance(payload, dict):
         out: Any = _explained_search(payload, why)
@@ -558,14 +580,15 @@ def lean_search_result(
     bodies = (arguments or {}).get("bodies")
     lean_knowledge_hits(out.get("knowledge"), bodies, home_ns)
     lean_conversation_hits(out.get("conversations"), bodies, home_ns)
-    # An answer for another time carries its coverage block whole.
+    # The answer carries its coverage block whole.
     coverage = payload.get("coverage") if isinstance(payload, dict) else None
     if coverage is not None:
         out["coverage"] = coverage
     mem = out.get("memory")
     if not isinstance(mem, dict):
         return out
-    full_hits = (payload.get("memory") or {}).get("results") or [] if coverage is not None else []
+    past = isinstance(coverage, dict) and coverage.get("clock") is not None
+    full_hits = (payload.get("memory") or {}).get("results") or [] if past else []
     for i, h in enumerate(mem.get("results") or []):
         if not isinstance(h, dict):
             continue

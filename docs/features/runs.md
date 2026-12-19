@@ -64,9 +64,10 @@ does not prove that the server wrote it: a build that does not reserve the key s
 client's value there ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
 The server also writes `role` (from `run.begin`), `recalled_keys` (from `run.complete`),
 `retain` (on every close: the mode that close applied, which
-[rows written later take](#what-happens-to-the-rows-a-run-wrote))
-and `closed_by` (on a close the server makes itself; every close drops the stored one,
-and one a client sends is dropped),
+[rows written later take](#what-happens-to-the-rows-a-run-wrote)),
+`closed_by` (on a close the server makes itself; every close drops the stored one,
+and one a client sends is dropped) and `closes` (on a close after the client's own: how
+many times the client has closed the run; one a client sends is dropped),
 and on a session's own run `implicit`, `transport` and `subject`, so a client's value
 under one of those names can be replaced.
 
@@ -1401,8 +1402,12 @@ answers without the session's reads while a rolling upgrade lasts
 
 ### What is not listed
 
-- **A read that wrote no receipt**: a request that runs a mirror leg and the other cases
-  of [what gets none](../architecture/read-receipts.md#what-gets-none).
+- **A read that wrote no receipt**: the cases of
+  [what gets none](../architecture/read-receipts.md#what-gets-none).
+- **A private answer**: a request that runs a mirror leg, an answer made under private
+  work and one that carries an item under a reserved name write their receipts to
+  `loom.read_receipts_private`, which the list does not read
+  ([the private store](../architecture/read-receipts.md#the-private-store)).
 - **An item of a namespace the call did not name.** A receipt is filed under the
   namespace that holds the item, and the call reads the run's namespace and the ones it
   names. A report keeps only keys of the run's namespace.
@@ -1578,8 +1583,9 @@ The input:
 | `limit`          | The revisions listed, 1 to 50, 10 by default.                                                                                                                                                          |
 | `run_namespaces` | Other namespaces whose run rows are read, at most 100 (`@me` is the end user's personal collection). Each needs the viewer role, else the call is refused with 403. Empty: the item's namespace alone. |
 
-`since` must be before `until` and before now, and the window spans at most 190 days,
-as long as a receipt is kept; a call outside either rule is refused with 422. The
+`since` must be before `until` and before now, and the window spans at most
+`retention_read_receipts_days` (190 by default), as long as a receipt is kept; a call
+outside either rule is refused with 422. The
 answer's `since` and `until` are the window that was read.
 
 A revision is one content: versions that hold the same content are one revision, by the
@@ -2139,7 +2145,10 @@ memories to `memories_used` (500 at most a run), its checks, commits, metadata, 
 keys, summary and, when it sends one, its `final_response`; its reflection replaces the
 run's, tagged with the status the run keeps. Its `retain` applies when it names a mode
 other than the one the run's last close applied; with none, that mode stands and is not
-applied again. The answer carries `already_closed: true` with the first close's status.
+applied again. The answer carries `already_closed: true` with the first close's status,
+and the run's `metadata.closes` counts the client's closes, so its replay says "Closed 2
+times" beside the status and, over the final response, that it is the newest of those
+closes' responses while the status is the first close's.
 So a coding plugin's session-end close, which comes after the agent's own `run.complete`,
 records the session's response, checks and off-the-record mark without judging the run
 again, and a close sent twice credits nothing the second time.
@@ -2732,12 +2741,13 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   them answers `match: "none"`.
 - `run.list` with `served_key` reads the newest 1,000 runs that were served the item,
   those served in the same second in the order of their ids.
-- `run.revision_runs` lists at most 50 revisions a call, reads a window of at most 190
-  days (30 by default), and reads at most 512 served pairs of version and content of
-  the item, the newest first. It takes at most 100 names in `run_namespaces` and lists
-  at most 50 runs a revision. Its read of the run rows grows with the run rows of the
-  namespaces read; past the ceiling of a caller-shaped read it is refused with 422 and
-  asks for fewer run namespaces or a shorter window.
+- `run.revision_runs` lists at most 50 revisions a call, reads a window of 30 days by
+  default and at most `retention_read_receipts_days`, and reads at most 512 served
+  pairs of version and content of the item, the newest first. It takes at most 100
+  names in `run_namespaces` and lists at most 50 runs a revision. Its read of the run
+  rows grows with the run rows of the namespaces read; past the ceiling of a
+  caller-shaped read it is refused with 422 and asks for fewer run namespaces or a
+  shorter window.
 - `run.compare_revisions` compares two revisions a call, over the same window, pairs and
   `run_namespaces` bounds. A task set takes at most 20 values of at most 256 characters
   for each field, and a side lists at most ten values of each.

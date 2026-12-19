@@ -5,6 +5,9 @@
   loom docs cat <address> [--lines A:B | --lines A: | --lines A | --turns] [-n] [--json]
   loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]
 
+`ls` calls `knowledge.list`, `cat` calls `knowledge.get` and `grep` calls `knowledge.grep`;
+`loom call <op> --help` lists every field.
+
 A path is a document's source_uri, or `knowledge:<namespace>/<source_uri>` when the command
 reads more than one namespace (`--in`); `cat` reads either, and without --namespace a file
 of the current checkout as its repository's document. `cat -n` and `grep` print a line

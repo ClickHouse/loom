@@ -32,9 +32,10 @@ from server.cli._apply import APPLY_HINT
 from server.cli._ingest_http import ledger_mark, ledger_reader
 from server.cli._ingest_off_record import (
     LEDGER_ONLY,
-    LEDGER_UNREADABLE,
+    LEDGER_UNNAMED,
     NOT_DURABLE,
     LedgerMark,
+    LedgerUnread,
     ledger_scope,
 )
 from server.cli._ingest_sessions import (
@@ -1072,7 +1073,8 @@ def test_ledger_unreadable_skips_plugin_sessions(
     write_claude_session(home, "s1", FOUR)
     _with_gemini(home)
     srv.run_list_refused = {"n"}
-    _assert_skipped_whole(srv, capsys, LEDGER_UNREADABLE)
+    unread = "the run ledger of namespace 'n' could not be read to check for off-the-record marks"
+    _assert_skipped_whole(srv, capsys, unread)
 
 
 def test_ledger_waits_out_a_429(
@@ -1115,6 +1117,8 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
     monkeypatch: pytest.MonkeyPatch,
     cause: str,
 ) -> None:
+    """Fails when a session whose plugin ledger cannot be read is imported, or its skip
+    does not name the namespace it could not read, or why no namespace was read."""
     src = write_claude_session(home, "s1", FOUR)
     _with_gemini(home)
     if cause == "refused":
@@ -1127,7 +1131,12 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         )
     assert _run("--discover", *APPLY) == 0
     out = capsys.readouterr().out
-    assert f"claude-code s1: skipped: {LEDGER_UNREADABLE}" in out
+    why = {
+        "refused": "the run ledger of namespace 'coding' could not be read to check for "
+        "off-the-record marks",
+        "project_scope_unknown": LEDGER_UNNAMED,
+    }[cause]
+    assert f"claude-code s1: skipped: {why}" in out
     assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"g1"}
 
 
@@ -1262,7 +1271,16 @@ def test_ledger_with_no_runs_is_not_off(srv: Server) -> None:
     read = ledger_reader("http://x", "o", ("n", "m"), {})
     srv.runs["m"] = {"s1": [{"metadata": {"off_record_spans": 5}}]}
     assert read("s1") == LedgerMark(off=True, spans=5)
-    assert ledger_reader("http://x", "o", None, {})("s1") is None
+    assert ledger_reader("http://x", "o", None, {})("s1") == LedgerUnread("")
+
+
+def test_the_ledger_reader_names_the_namespace_it_could_not_read(srv: Server) -> None:
+    """Fails when an unread ledger reads as a mark, or names another namespace than the
+    first one that could not be read."""
+    srv.runs = {"n": {"s1": [{"metadata": {"off_record_spans": 1}}]}}
+    srv.run_list_refused = {"My App", "m"}
+    read = ledger_reader("http://x", "o", ("n", "My App", "m"), {})
+    assert read("s1") == LedgerUnread("My App")
 
 
 def test_ledger_full_page_bad_value_or_wildcard_session_is_unreadable(srv: Server) -> None:

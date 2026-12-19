@@ -3929,6 +3929,9 @@ type OntologyEntry = wire.OntologyEntry
 // OpCapability is a model used by Loom operations.
 type OpCapability = wire.OpCapability
 
+// OpCount is a model used by Loom operations.
+type OpCount = wire.OpCount
+
 // OpenDraftOut is a model used by Loom operations.
 type OpenDraftOut = wire.OpenDraftOut
 
@@ -14197,6 +14200,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.review_brief":          {{"order", ""}},
 	"code.repo.set_documents":    {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}},
 	"code.repo.set_pr_decisions": {{"read_back", "read_back"}},
+	"cost.summary":               {{"measures", ""}},
 	"decision.precedents":        {{"namespaces", ""}},
 	"decision.record":            {{"depends_on", ""}, {"supersedes", ""}},
 	"erasure.list":               {{"person_email", ""}},

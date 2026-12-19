@@ -18,6 +18,7 @@ from typing import Any, get_args
 from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
+from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.app.discussion_hits import evidence_labels, low_confidence_line, said_day
@@ -29,9 +30,9 @@ from server.knowledge.domain.session_refs import (
     turn_line_from_wire,
 )
 from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
-from server.memory.api.models_loom_search import SearchInput, SearchOutput
+from server.memory.api.models_loom_search import SearchInput, SearchOutput, SectionName
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app.loom_search.answer_first import withheld_note
+from server.memory.app.loom_search.answer_first import held_back_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change, served_label
 from server.memory.domain.check_flags import check_lines
@@ -160,7 +161,8 @@ def _synthetic_tool_descriptors(
                 "readOnlyHint": not writes,
                 "destructiveHint": writes,
             }
-    if "coding" in toolset_parts(toolset):
+    parts = toolset_parts(toolset)
+    if "coding" in parts:
         # The coding tier's activation text (same triggers,
         # one line, no persona-tone clause) and search text (derived).
         for d in out:
@@ -168,17 +170,40 @@ def _synthetic_tool_descriptors(
                 d["description"] = _CODING_TOOL_DESCRIPTIONS[d["name"]]
             elif d["name"] == _LOOM_SEARCH_TOOL_NAME:
                 d["description"] = coding_search_description(d["description"])
-                # The coding listing sits at its end-state ceiling: the date window is
-                # not listed there, and a call that sends it is still served.
-                props = d["inputSchema"]["properties"]
-                d["inputSchema"]["properties"] = {
-                    k: v for k, v in props.items() if k not in _UNLISTED_CODING_SEARCH_FIELDS
-                }
+    unlisted = frozenset().union(*(_UNLISTED_SEARCH_FIELDS.get(part, ()) for part in parts))
+    for d in out:
+        if d["name"] == _LOOM_SEARCH_TOOL_NAME and unlisted:
+            props = d["inputSchema"]["properties"]
+            d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in unlisted}
     return out
 
 
-# The loom_search fields the coding tier's listing leaves out.
-_UNLISTED_CODING_SEARCH_FIELDS = frozenset({"since", "until"})
+# The loom_search fields a tier's listing leaves out, since the listing sits at its
+# ceiling; a call that sends one is still served. The coding and tasks tiers leave out
+# the section options, and the coding tier the date window too.
+_UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
+    "coding": frozenset({"since", "until", "sections", "coverage"}),
+    "tasks": frozenset({"sections", "coverage"}),
+}
+
+
+# loom_search's section options, with search.query's own values so listing and
+# validation agree.
+_SECTION_OPTIONS: dict[str, Any] = {
+    "sections": {
+        "type": "array",
+        "items": {"type": "string", "enum": list(get_args(SectionName))},
+        "minItems": 1,
+        "maxItems": 8,
+        "description": "Corpora to search; unset searches all.",
+    },
+    "coverage": {
+        "type": "string",
+        "enum": list(get_args(CoverageView)),
+        "default": "summary",
+        "description": "full lists every leg and namespace.",
+    },
+}
 
 
 # search.query names no body budget: its memory leg spends memory.search's default.
@@ -314,6 +339,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "before it."
                         ),
                     },
+                    **_SECTION_OPTIONS,
                     "bodies": {
                         "type": "string",
                         "enum": ["full", "excerpt", "none", "unit"],
@@ -1179,32 +1205,86 @@ def _memory_section_lines(
     return out
 
 
-# How many skipped namespaces the loom_search text names before "and N more".
+# How many skipped namespaces the loom_search text names before "+N more".
 _SKIPPED_NAMED = 5
 
 
+def _held_back(payload: dict[str, Any]) -> str:
+    """The clause naming the hits the answer's legs held back, "" when none was."""
+    return held_back_note(payload.get("coverage") or {}, payload["memory"])
+
+
+def _not_read(payload: dict[str, Any]) -> str:
+    """The line naming the readable namespaces a limit left unread, from the coverage
+    legs; "" when none was."""
+    # Each distinct list of names a leg left unread, with the names the summary view cut
+    # from it to a count.
+    unread = list(
+        dict.fromkeys(
+            (tuple(leg.get("namespaces") or ()), int(leg.get("namespaces_more") or 0))
+            for leg in (payload.get("coverage") or {}).get("legs") or ()
+            if leg.get("reason") in UNREAD_REASONS
+        )
+    )
+    names = list(dict.fromkeys(ns for listed, _ in unread for ns in listed))
+    total = max([len(names), *(len(listed) + cut for listed, cut in unread)])
+    if not total:
+        return ""
+    shown = names[:_SKIPPED_NAMED]
+    more = total - len(shown)
+    # Two lists, one of them cut, may share the names cut: their count is a floor.
+    floor = "" if len(unread) == 1 or not any(cut for _, cut in unread) else "at least "
+    # The summary view can count every name and name none: `coverage: "full"` names them.
+    if not shown:
+        listed = f"{floor}{more} namespaces"
+    elif more:
+        listed = f"{', '.join(shown)} ({floor or '+'}{more} more)"
+    else:
+        listed = ", ".join(shown)
+    return f"Not read: {listed}; name one to search it."
+
+
 def _covered(payload: dict[str, Any]) -> list[str]:
-    """The first line of the text of an answer for another time: what it covers (the
-    time, the one namespace searched and what is today's). None with no time field."""
-    coverage = payload.get("coverage")
-    return [str(coverage["summary"])] if coverage else []
+    """The first line of the text: the coverage summary, which says what the answer
+    covers (each section searched or not and why; at another time, the time, the one
+    namespace searched and what is today's)."""
+    summary = (payload.get("coverage") or {}).get("summary")
+    return [str(summary)] if summary else []
 
 
-# The sections a `reviewed_only` search answers as not run (`fanout.NOT_SEARCHED`).
-_SKIPPABLE = ("knowledge", "profile", "conversations")
+# The sections the count line counts, in its order, each with its word there.
+_COUNTED = (
+    ("memory", "memory"),
+    ("profile", "profile"),
+    ("knowledge", "knowledge"),
+    ("conversations", "conversation"),
+)
+
+
+def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str, int]]:
+    """The word and hits (`counts`, in `_COUNTED`'s order) of each section the count line
+    counts: those whose coverage leg served a search, and at another time the memory
+    section alone. A section the request left out, or one skipped, cut off or failed,
+    gets no count, since a zero would read as "searched, nothing found": the coverage
+    summary the text starts with names it."""
+    cov = payload.get("coverage") or {}
+    if cov.get("clock") is not None:
+        return [("memory", counts[0])]
+    served = {leg.get("leg") for leg in cov.get("legs") or () if leg.get("state") in SERVED_STATES}
+    return [(word, n) for (name, word), n in zip(_COUNTED, counts, strict=True) if name in served]
 
 
 def _not_searched(payload: dict[str, Any], arguments: dict[str, Any]) -> str:
-    """The line of a `reviewed_only` answer that names what was not searched: the
-    sections the answer marks `skipped`, the tracker, and the live sources when the call
-    asked for them. "" for any other answer."""
-    skipped = [
-        name for name in _SKIPPABLE if (payload.get(name) or {}).get("skipped") == "reviewed_only"
+    """The line of a `reviewed_only` answer that names the corpora it did not search: the
+    legs its coverage lists as skipped by the filter, and the live sources when the call
+    asked for them; "" when it left none out."""
+    names = [
+        str(leg.get("leg"))
+        for leg in (payload.get("coverage") or {}).get("legs") or ()
+        if (leg.get("state"), leg.get("reason")) == ("skipped", "filtered_out")
     ]
-    if not skipped:
-        return ""
-    names = [*skipped, "tracker", *(["live sources"] if arguments.get("live") else [])]
-    return f"Not searched (reviewed_only): {', '.join(names)}"
+    names += ["live sources"] if arguments.get("live") else []
+    return f"Not searched (reviewed_only): {', '.join(names)}" if names else ""
 
 
 def _count_lines(
@@ -1212,25 +1292,26 @@ def _count_lines(
     arguments: dict[str, Any],
     top_k: int,
     counts: tuple[int, int, int, int],
+    *,
+    reviewed_only: bool,
 ) -> list[str]:
-    """The lines the text starts with: the tracker verdict and the count of each
-    section's hits (`counts`: memory, profile, knowledge, conversations). A
-    `reviewed_only` answer counts its memory hits alone and names what it did not search."""
-    mem_n, prof_n, know_n, conv_n = counts
+    """The lines the text starts with: the tracker verdict and the hits of each section
+    that served a search (`_counted`; `counts`: memory, profile, knowledge,
+    conversations). A `reviewed_only` answer says its hits were verified by another
+    person and names what it did not search."""
     query = arguments.get("query", "")
-    if not_searched := _not_searched(payload, arguments):
-        # No count is printed for a section that did not run: a zero would read as
-        # "searched, nothing found".
-        return [
-            f"loom_search '{query}': {mem_n} memory hit{'' if mem_n == 1 else 's'} "
-            f"verified by another person.{withheld_note(payload)}",
-            not_searched,
-        ]
-    return tracker_text_lines(payload.get("tracker"), top_k) + [
-        f"loom_search '{query}': {mem_n} memory, {prof_n} profile, "
-        f"{know_n} knowledge, {conv_n} conversation hit"
-        f"{'' if (mem_n + prof_n + know_n + conv_n) == 1 else 's'}.{withheld_note(payload)}"
-    ]
+    lines = tracker_text_lines(payload.get("tracker"), top_k)
+    if counted := _counted(payload, counts):
+        hits = sum(n for _, n in counted)
+        each = ", ".join(f"{n} {word}" for word, n in counted)
+        verified = " verified by another person" if reviewed_only else ""
+        lines.append(
+            f"loom_search '{query}': {each} hit{'' if hits == 1 else 's'}{verified}."
+            f"{_held_back(payload)}"
+        )
+    if reviewed_only and (not_searched := _not_searched(payload, arguments)):
+        lines.append(not_searched)
+    return lines
 
 
 def _conversation_lines(
@@ -1301,15 +1382,21 @@ def _knowledge_hit_lines(
 
 
 def search_answer(
-    payload: dict[str, Any], arguments: dict[str, Any], namespace: str, session: CallerSession
+    payload: dict[str, Any],
+    arguments: dict[str, Any],
+    namespace: str,
+    session: CallerSession,
+    *,
+    reviewed_only: bool = False,
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
     summary clients read first — the tracker verdict, the counts, a line for each
     name a person marked not an entity, then each section's hits — and the lean
     structured result. `payload` is the op's output as the handler assembled it;
-    `namespace` the one it addressed.
-    A `reviewed_only` answer counts its memory hits alone and names what it did
-    not search (`_count_lines`)."""
+    `namespace` the one it addressed; `reviewed_only` the validated input's flag, which
+    the raw `arguments` may spell as a string or a number.
+    The counts name only the sections that served a search, and a `reviewed_only`
+    answer names what it did not search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
     mem_hits = payload["memory"].get("results") or []
@@ -1318,16 +1405,14 @@ def search_answer(
     conv = payload["conversations"]
     conv_hits = conv.get("results") or conv.get("hits") or []
     lines = _count_lines(
-        payload, arguments, top_k, (len(mem_hits), len(prof_hits), len(know_hits), len(conv_hits))
+        payload,
+        arguments,
+        top_k,
+        (len(mem_hits), len(prof_hits), len(know_hits), len(conv_hits)),
+        reviewed_only=reviewed_only,
     )
-    if skipped := payload.get("namespaces_skipped"):
-        named = ", ".join(skipped[:_SKIPPED_NAMED])
-        more = len(skipped) - _SKIPPED_NAMED
-        lines.append(
-            f"Not read, over the fan-out cap: {named}"
-            + (f" and {more} more (namespaces_skipped)" if more > 0 else "")
-            + "."
-        )
+    if not_read := _not_read(payload):
+        lines.append(not_read)
     # The memory section's `identity` block prints nothing but one line for each name a
     # person marked not an entity, with or without hits.
     lines.extend(

@@ -6,6 +6,8 @@
     ["https://made-up@git.example/api.git", "https://git.example/api.git"],
     ["https://ci@corp.example:made-up@git.example/acme/api.git", "https://git.example/acme/api.git"],
     ["ssh://git@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git"],
+    ["https://git.example:8443/api.git", "https://git.example:8443/api.git"],
+    ["ssh://git@git.example:2222/api.git", "ssh://git.example:2222/api.git"],
     ["helper::https://ci:made-up@git.example/acme/api", "helper::https://git.example/acme/api"],
     ["a::b::https://ci:made-up@git.example/acme/api", "a::b::https://git.example/acme/api"],
     ["HTTPS://ci:made-up@git.example/acme/api.git", "HTTPS://git.example/acme/api.git"],

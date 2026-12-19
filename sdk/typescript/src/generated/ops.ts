@@ -19,6 +19,7 @@ export interface UserSummary {
   is_org_admin?: boolean | null;
   last_active?: string | null;
   has_password_auth?: boolean;
+  is_service_account?: boolean | null;
 }
 
 export interface UserNamespaceGrant {
@@ -37,6 +38,7 @@ export interface AdminUsersOutput {
   total_pending_elevations?: number;
   total_active_last_7d?: number;
   platform_admins_configured: string[];
+  org_admin_count?: number | null;
 }
 
 export interface AgentsConnectedInput {
@@ -4228,9 +4230,102 @@ export interface ConversationHit {
   deletable?: boolean;
 }
 
+export interface Coverage {
+  complete: boolean;
+  legs?: LegCoverage[];
+  sources?: SourceCoverage[];
+  sources_current?: number | null;
+  sources_more?: number | null;
+  withheld?: Record<string, number>;
+  trimmed?: Record<string, number>;
+  gaps?: Gap[];
+  facet_counts_scope?: string | null;
+  delegation?: string | null;
+  summary: string;
+  clock?: "record" | "world" | "both" | null;
+  known_as_of?: string | null;
+  record_defaulted?: boolean | null;
+  as_of?: string | null;
+  namespace?: string | null;
+  kinds?: KindCoverage[] | null;
+  todays?: string[] | null;
+  precision?: Precision | null;
+  retention_days?: number | null;
+  valid_basis?: ValidBasis | null;
+}
+
+export interface LegCoverage {
+  leg: string;
+  state: "searched" | "partial" | "cut_off" | "rate_limited" | "unavailable" | "skipped" | "refused" | "not_found";
+  reason?: string | null;
+  hits?: number | null;
+  ms?: number | null;
+  namespaces?: string[] | null;
+  namespaces_more?: number | null;
+  held_back?: HeldBack | null;
+  vector?: VectorLeg[] | null;
+  rerank?: RerankLeg | null;
+  lexical?: string | null;
+  literal?: string | null;
+  tier?: string | null;
+}
+
+export interface HeldBack {
+  count: number;
+  reason: "home_fact_leads" | "tracker_verdict_leads" | "loom_output" | "below_precision_floor";
+}
+
+export interface VectorLeg {
+  namespace: string;
+  method: string;
+  skipped?: string | null;
+}
+
+export interface RerankLeg {
+  endpoint: string;
+  state: "applied" | "skipped";
+  reason?: string | null;
+}
+
+export interface SourceCoverage {
+  name: string;
+  kind: string;
+  mode?: string | null;
+  state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
+  last_synced_at?: string | null;
+  lag_bound_s?: number | null;
+}
+
+export interface Gap {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
+  count?: number | null;
+}
+
+export interface KindCoverage {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  level: "exact" | "identified" | "today_only" | "none";
+  retained_from?: string | null;
+  reason?: string | null;
+}
+
+export interface Precision {
+  record_clock?: "server_stamp_ns";
+  tolerance_s?: number;
+  settle_s: number;
+  documents_s?: number;
+  settled: boolean;
+}
+
+export interface ValidBasis {
+  stated?: number;
+  anchor?: number;
+  first_write?: number;
+}
+
 export interface ConversationSearchOutput {
   hits: ConversationHit[];
-  namespaces_skipped?: string[];
+  coverage?: Coverage | null;
   lexical_truncated?: boolean;
   empty_note?: string;
 }
@@ -4429,13 +4524,14 @@ export interface CostSummaryInput {
   /** Inclusive upper bound */
   to_date: string; // date
   /** Dimensions to GROUP BY. Defaults to operation-level rollup. */
-  group_by?: Array<"namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model" | "traffic_class" | "instance_label" | "build_commit">;
+  group_by?: Array<"namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model" | "traffic_class" | "instance_label" | "build_commit" | "prompt_id" | "run_id" | "session_id" | "bot" | "source" | "idp_group">;
   agent?: string | null;
   operation?: string | null;
   user_id?: string | null;
   traffic_class?: string | null;
   instance_label?: string | null;
   include_cache?: boolean;
+  measures?: Array<"storage" | "index_memory" | "compute">;
 }
 
 export interface CostSummaryRow {
@@ -4449,6 +4545,10 @@ export interface CostSummaryRow {
   traffic_class?: string | null;
   instance_label?: string | null;
   build_commit?: string | null;
+  bot?: string | null;
+  source?: string | null;
+  source_name?: string | null;
+  idp_group?: string | null;
   ops: number;
   errors: number;
   tokens: number;
@@ -4462,6 +4562,25 @@ export interface CostSummaryRow {
   response_tokens?: number | null;
   response_tokens_basis?: "estimated_bytes_by_class";
   unpriced_ops?: number;
+  prompt_id?: string | null;
+  run_id?: string | null;
+  session_id?: string | null;
+  started_at?: string | null;
+  calls?: number | null;
+  calls_empty?: number | null;
+  loom_ms?: number | null;
+  provider_wait_ms?: number | null;
+  first_evidence_ms?: number | null;
+  top_ops?: OpCount[] | null;
+  storage_bytes?: number | null;
+  index_memory_bytes?: number | null;
+  compute_cpu_s?: number | null;
+  estimated_cost_usd?: number | null;
+}
+
+export interface OpCount {
+  op: string;
+  n: number;
 }
 
 export interface CostSummaryOutput {
@@ -4472,6 +4591,13 @@ export interface CostSummaryOutput {
   total_cost_usd: number;
   cache_hits?: number;
   cache_saved_usd?: number;
+  group_by_values?: string[];
+  total_storage_bytes?: number | null;
+  total_index_memory_bytes?: number | null;
+  total_compute_cpu_s?: number | null;
+  total_estimated_cost_usd?: number | null;
+  estimated?: boolean;
+  compute_from?: string | null;
 }
 
 export interface CuratorOpinionsRequestInput {
@@ -5722,99 +5848,6 @@ export interface IdentityDecisionRef {
   decision: "same" | "not_entity";
   actor: string;
   decided_at: string; // date-time
-}
-
-export interface Coverage {
-  complete: boolean;
-  legs?: LegCoverage[];
-  sources?: SourceCoverage[];
-  sources_current?: number | null;
-  sources_more?: number | null;
-  withheld?: Record<string, number>;
-  trimmed?: Record<string, number>;
-  gaps?: Gap[];
-  facet_counts_scope?: string | null;
-  delegation?: string | null;
-  summary: string;
-  clock?: "record" | "world" | "both" | null;
-  known_as_of?: string | null;
-  record_defaulted?: boolean | null;
-  as_of?: string | null;
-  namespace?: string | null;
-  kinds?: KindCoverage[] | null;
-  todays?: string[] | null;
-  precision?: Precision | null;
-  retention_days?: number | null;
-  valid_basis?: ValidBasis | null;
-}
-
-export interface LegCoverage {
-  leg: string;
-  state: "searched" | "partial" | "cut_off" | "rate_limited" | "unavailable" | "skipped" | "refused" | "not_found";
-  reason?: string | null;
-  hits?: number | null;
-  ms?: number | null;
-  namespaces?: string[] | null;
-  namespaces_more?: number | null;
-  held_back?: HeldBack | null;
-  vector?: VectorLeg[] | null;
-  rerank?: RerankLeg | null;
-  lexical?: string | null;
-  literal?: string | null;
-  tier?: string | null;
-}
-
-export interface HeldBack {
-  count: number;
-  reason: "home_fact_leads" | "tracker_verdict_leads" | "loom_output" | "below_precision_floor";
-}
-
-export interface VectorLeg {
-  namespace: string;
-  method: string;
-  skipped?: string | null;
-}
-
-export interface RerankLeg {
-  endpoint: string;
-  state: "applied" | "skipped";
-  reason?: string | null;
-}
-
-export interface SourceCoverage {
-  name: string;
-  kind: string;
-  mode?: string | null;
-  state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
-  last_synced_at?: string | null;
-  lag_bound_s?: number | null;
-}
-
-export interface Gap {
-  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
-  count?: number | null;
-}
-
-export interface KindCoverage {
-  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  level: "exact" | "identified" | "today_only" | "none";
-  retained_from?: string | null;
-  reason?: string | null;
-}
-
-export interface Precision {
-  record_clock?: "server_stamp_ns";
-  tolerance_s?: number;
-  settle_s: number;
-  documents_s?: number;
-  settled: boolean;
-}
-
-export interface ValidBasis {
-  stated?: number;
-  anchor?: number;
-  first_write?: number;
 }
 
 export interface FactsListOutput {
@@ -9623,8 +9656,10 @@ export interface KnowledgeSourceSync {
   verified_gap_seconds?: number;
   /** `withhold` when the source's sync passes arrive less often than the bound past which its copies are withheld, `delete` when less often than the bound past which */
   outside_bound?: string;
-  /** For a source assigned to a worker subject: when its next sync pass is due, ISO UTC; empty while it waits for a person or is paused. For a source whose last sync */
+  /** For a source assigned to a worker subject: when its next sync pass is due, ISO UTC; empty while it waits for a person or is paused. Empty for every other source */
   next_due_at?: string;
+  /** When the last sync pass ended rate_limited: when the source's upstream budget lets the next request out, ISO UTC. Empty otherwise. */
+  paused_until?: string;
   /** Slack only: every change Slack's history shows (a message deleted or edited, a thread deleted, a reply added or deleted) made before this time is reflected in L */
   slack_changes_reflected_at?: string;
   /** Slack only: every edit of a reply made before this time, in a thread with a message in the last 7 days, is reflected in Loom, ISO UTC; usually about 20 hours be */
@@ -11359,7 +11394,7 @@ export interface KnowledgeVectorSearchSetOutput {
   method: "brute_force" | "hnsw";
   state: "off" | "building" | "ready" | "failed";
   serving: boolean;
-  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "cache_too_small" | "disabled";
+  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "queued" | "held" | "disabled";
   detail?: string;
   embedding_model: string;
   embedding_dim: number;
@@ -11372,6 +11407,8 @@ export interface KnowledgeVectorSearchSetOutput {
   verified_at?: string | null;
   index_bytes?: number;
   memory_bytes?: number;
+  memory_counted_by?: "observed" | "block_capacity";
+  budget_limit?: string;
   estimate: VectorSearchEstimate;
   reference?: VectorSearchReference | null;
   eligible: boolean;
@@ -11389,7 +11426,7 @@ export interface KnowledgeVectorSearchStatusOutput {
   method: "brute_force" | "hnsw";
   state: "off" | "building" | "ready" | "failed";
   serving: boolean;
-  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "cache_too_small" | "disabled";
+  reason?: "" | "building" | "merging" | "page_size" | "filtered" | "unverified" | "erasure" | "fleet_upgrading" | "recall_check_failed" | "queued" | "held" | "disabled";
   detail?: string;
   embedding_model: string;
   embedding_dim: number;
@@ -11402,6 +11439,8 @@ export interface KnowledgeVectorSearchStatusOutput {
   verified_at?: string | null;
   index_bytes?: number;
   memory_bytes?: number;
+  memory_counted_by?: "observed" | "block_capacity";
+  budget_limit?: string;
   estimate: VectorSearchEstimate;
   reference?: VectorSearchReference | null;
   eligible: boolean;
@@ -12212,6 +12251,7 @@ export interface MemoryGetOutput {
   locked_by?: string;
   recall_by_agent?: RecallByAgent[];
   sensitivity?: string;
+  shared?: boolean | null;
 }
 
 export interface EventRef {
@@ -13384,6 +13424,7 @@ export interface MemoryGetInput {
   fields?: string[];
   follow?: boolean;
   include_reviews?: boolean;
+  include_shared?: boolean;
 }
 
 export interface MemoryGetByIdInput {
@@ -15387,6 +15428,7 @@ export interface MemorySuggestionsInput {
   memory_keys?: string[];
   workstream?: string;
   count_only?: boolean;
+  fresh?: boolean;
   limit?: number;
   cursor?: string;
 }
@@ -16781,8 +16823,9 @@ export interface ChunkingPreview {
 }
 
 export interface ChunkStats {
-  size: number;
-  stride: number;
+  content_class: string;
+  window_tokens: number;
+  stride_share: number;
   chunks: number;
   min_chars: number;
   median_chars: number;
@@ -16791,7 +16834,6 @@ export interface ChunkStats {
   sections: number;
   sections_cut: number;
   max_input_tokens: number;
-  over_input_limit?: number | null;
 }
 
 export interface ChunkingSample {
@@ -16802,6 +16844,7 @@ export interface ChunkingSample {
   load_cap: number;
   embedder_model: string;
   input_token_limit?: number | null;
+  classes?: Record<string, number>;
   current: ChunkStats;
 }
 
@@ -19000,6 +19043,8 @@ export interface SearchQueryInput {
   include_scoped?: boolean;
   page?: string;
   include_turns?: boolean;
+  sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker"> | null;
+  coverage?: "summary" | "full";
 }
 
 export interface LiveSearchResults {
@@ -19036,8 +19081,6 @@ export interface SearchQueryOutput {
   knowledge?: SearchSection;
   profile?: Record<string, unknown>;
   conversations?: Record<string, unknown>;
-  withheld?: Record<string, unknown> | null;
-  namespaces_skipped?: string[];
 }
 
 export interface SessionBriefCloseInput {
@@ -19524,7 +19567,7 @@ export interface SkillListOutput {
   skills?: SkillRow[];
   total?: number;
   next_cursor?: string;
-  namespaces_skipped?: string[];
+  coverage?: Coverage | null;
   namespaces_not_listed?: string[];
 }
 
@@ -21940,7 +21983,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "cost.agent_summary", group: "cost", method: "agentSummary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "cost.budget_status", group: "cost", method: "budgetStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "cost.record_turns", group: "cost", method: "recordTurns", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
-  { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"measures": ""} },
   { name: "curator.opinions_request", group: "curator", method: "opinionsRequest", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },

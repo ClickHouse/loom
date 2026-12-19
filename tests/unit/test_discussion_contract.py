@@ -53,7 +53,7 @@ def test_speakers_in_the_order_they_first_speak() -> None:
         _turn(3, 4, 5, "ben"),
         _turn(4, 6, 7, ""),
     ]
-    assert speakers_of(turns) == ("Ben", "Ana")
+    assert speakers_of(t.speaker for t in turns) == ("Ben", "Ana")
 
 
 def test_new_fields_default_to_zero() -> None:

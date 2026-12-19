@@ -124,7 +124,8 @@ LIST_PAGE_ROWS = 200
 # The words `--scope` takes and the `namespace_scope` each sends.
 # tests/unit/test_sdk_skill_commands.py holds the values to the op's.
 SCOPES = {"this": "this", "all": "all_mine"}
-# How many of the namespaces a list left unread its text names; `--json` holds them all.
+# How many of the namespaces a list left unread its text names; `--json` holds every
+# name the answer's coverage holds.
 SKIPPED_NAMED = 20
 # The classes `--source-class` takes: the ones a caller may declare for text that is not
 # its own. tests/unit/test_sdk_skill_save_command.py holds them to the server's set.
@@ -722,13 +723,17 @@ def render_list(answer: dict[str, Any], count: str = "", session: Sequence[str] 
             line += f"  [{skill.get('state')}{open_draft}]"
         lines.append(line)
     lines.append(count or _count_line(answer))
-    skipped = answer.get("namespaces_skipped") or []
-    if skipped:
+    skipped, unnamed = _not_read(answer)
+    if skipped or unnamed:
         # The count above is of the namespaces read: these qualify it.
-        more = len(skipped) - SKIPPED_NAMED
-        rest = f" and {more:,} more (--json names them all)" if more > 0 else ""
+        more = max(len(skipped) - SKIPPED_NAMED, 0) + unnamed
+        named = ", ".join(skipped[:SKIPPED_NAMED])
+        if not named:
+            named = f"{unnamed:,} namespaces"
+        elif more:
+            named += f" and {more:,} more" + ("" if unnamed else " (--json names them all)")
         lines += [
-            f"Not read: {', '.join(str(name) for name in skipped[:SKIPPED_NAMED])}{rest}",
+            f"Not read: {named}",
             "  A list reads the namespace addressed and a capped number of your others. "
             "To list one of these:",
             f"  loom skill list --namespace <namespace> --scope this{tail}",
@@ -741,6 +746,18 @@ def render_list(answer: dict[str, Any], count: str = "", session: Sequence[str] 
             f"  loom namespace take-up <namespace>{tail}",
         ]
     return "\n".join(_shown(line) for line in lines)
+
+
+def _not_read(answer: dict[str, Any]) -> tuple[list[str], int]:
+    """The namespaces a list left unread past the fan-out's cap that its coverage names,
+    and how many more it counts without naming them."""
+    legs = [
+        leg
+        for leg in (answer.get("coverage") or {}).get("legs") or []
+        if leg.get("reason") == "fanout_limit"
+    ]
+    names = [str(name) for leg in legs for name in leg.get("namespaces") or []]
+    return names, sum(int(leg.get("namespaces_more") or 0) for leg in legs)
 
 
 def _text(text: object) -> str:

@@ -129,7 +129,6 @@ _DECISION = "decision.record"
 
 # The changes that take statements off the path, with the release each lands in.
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
-_GRANTS = ("grants read from Postgres", "N+1")
 _HEADS = ("document heads in Postgres", "N+2")
 _RECORD_HEADS = ("record heads in Postgres", "N")
 
@@ -161,22 +160,10 @@ P_ALLOWED: tuple[Allowed, ...] = (
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
-    *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
-    # What a user erasure reads of the user's grants, identity and documents.
+    # What a user erasure reads of the user's identity and documents.
     *_allowed(
         (_USER_ERASURE,),
         [
-            *_seq("erasure.store.steps_principals.rewrite_live_rows", "collections"),
-            *_seq("identity.store.grants.live_rows_of", "namespace_grants"),
-            *_seq("identity.store.grants.rows_granted_by", "namespace_grants"),
-        ],
-        _GRANTS,
-    ),
-    *_allowed(
-        (_USER_ERASURE,),
-        [
-            "final:collections",
-            "final:principal_groups",
             *_seq("auth.aliases.spellings", "namespaces"),
         ],
         _SETTINGS,
@@ -650,7 +637,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_living_documents._delete_user_links", "document_link_targets"
             ),
             *_seq("erasure.store.steps_living_documents.resting_pages_by_user", "document_links"),
-            *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
+            *_seq("erasure.store.steps_memory._delete_spend", "agent_spend_hourly"),
             *_seq("erasure.store.steps_memory._delete_suggestion_versions", "memory_suggestions"),
             *_seq("erasure.store.steps_memory._scrub_link_cursors", "code_index_state"),
             *_seq("erasure.store.steps_memory._scrub_rescan_entries", "code_index_state"),

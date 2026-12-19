@@ -186,7 +186,20 @@ matches only a call with `include_scoped: true` (their sections are below).
   },
   "knowledge": { "results": [] },
   "profile": { "results": [] },
-  "conversations": { "results": [] }
+  "conversations": { "results": [] },
+  "coverage": {
+    "complete": true,
+    "legs": [
+      { "leg": "memory", "state": "searched", "hits": 1 },
+      { "leg": "knowledge", "state": "searched", "hits": 0 },
+      { "leg": "profile", "state": "searched", "hits": 0 },
+      { "leg": "conversations", "state": "searched", "hits": 0 }
+    ],
+    "sources": [],
+    "withheld": {},
+    "trimmed": {},
+    "summary": "Searched memory, documents, the profile, conversations."
+  }
 }
 ```
 
@@ -201,11 +214,25 @@ row:
   "memory": { "results": [], "abstain": true, "candidates_total": 0 },
   "knowledge": { "results": [] },
   "profile": { "results": [] },
-  "conversations": { "results": [] }
+  "conversations": { "results": [] },
+  "coverage": {
+    "complete": true,
+    "legs": [
+      { "leg": "memory", "state": "searched", "hits": 0 },
+      { "leg": "knowledge", "state": "searched", "hits": 0 },
+      { "leg": "profile", "state": "searched", "hits": 0 },
+      { "leg": "conversations", "state": "searched", "hits": 0 }
+    ],
+    "sources": [],
+    "withheld": {},
+    "trimmed": {},
+    "summary": "Searched memory, documents, the profile, conversations. An empty result is not evidence of absence."
+  }
 }
 ```
 
-`knowledge`, `profile` and `conversations` always answer `{"results": []}`. A
+`knowledge`, `profile` and `conversations` always answer `{"results": []}`, and
+`coverage` lists the four as searched, with the memory hits counted. A
 document a `knowledge.upsert` or `knowledge.add` stored is read back with
 `knowledge.get`; no search answers it.
 

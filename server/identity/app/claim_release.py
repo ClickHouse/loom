@@ -170,14 +170,22 @@ async def _release(
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
     # Revoke all grants by inserting tombstone rows.
-    grants = await ch.query_all(
-        """
-        SELECT subject, role, granted_by FROM loom.namespace_grants FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-              AND revoked_at IS NULL
-        """,
-        params={"org": org, "ns": namespace},
-    )
+    if pg.enabled():
+        grants = await pg.fetch_rows(
+            "SELECT subject, role, granted_by FROM loom.namespace_grants"
+            " WHERE org = $1 AND namespace = $2 AND revoked_at IS NULL",
+            org,
+            namespace,
+        )
+    else:
+        grants = await ch.query_all(
+            """
+            SELECT subject, role, granted_by FROM loom.namespace_grants FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+                  AND revoked_at IS NULL
+            """,
+            params={"org": org, "ns": namespace},
+        )
     grants_count = len({g["subject"] for g in grants})
     if grants:
         tombstones = [

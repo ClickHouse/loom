@@ -57,6 +57,7 @@ import { VIEW_LOADERS, preloadView } from "./views/registry";
 import {
   useStore,
   pathnameView,
+  missingPage,
   linkedNamespace,
   addressPageNamespace,
   collectionLinkView,
@@ -180,6 +181,7 @@ const SKIP =
 // The assistant panel and its behaviour load the first time it opens (lib/assistantDock.ts).
 const AssistantPanel = lazy(() => import("./layout/AssistantPanel").then((m) => ({ default: m.AssistantPanel })));
 
+const PageNotFound = lazy(() => import("./components/PageNotFound"));
 const NamespaceNoAccess = lazy(() =>
   import("./components/NamespaceNoAccess").then((m) => ({ default: m.NamespaceNoAccess })),
 );
@@ -305,6 +307,7 @@ export default function App() {
       // (the sheet put the focus back on its launcher), and an overlay closes on Back.
       if (assistantPopstate(e.state)) return;
       const v = pathnameView();
+      useStore.setState({ pageMissing: missingPage(v) });
       if (!v) {
         // A /help entry an earlier build pushed: its page on the docs site.
         const docs = helpAddressDocs(window.location);
@@ -392,6 +395,8 @@ export default function App() {
 
         // A link that names a collection as its namespace opens it in the Library instead.
         const initial = collectionLinkView(pathnameView());
+        // An address no page answers says so, over the landing page, and stays as it came.
+        useStore.setState({ pageMissing: missingPage(initial) });
 
         // Auth-disabled mode (LOOM_AUTH_REQUIRED=false): no TokenGate, and no whoami (it
         // answers unauthenticated without a token). The page acts as the server's single
@@ -805,6 +810,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const mine = useStore((s) => s.myNamespaces);
   const denied = useStore((s) => s.deniedNamespace);
+  const missing = useStore((s) => s.pageMissing);
+  if (missing) return <PageNotFound />;
   // A link to a namespace the account cannot read shows that, never the view: on the
   // namespace under it the view would read data the link did not ask for.
   if (denied && view !== "connected-accounts" && view !== "worker-connect")

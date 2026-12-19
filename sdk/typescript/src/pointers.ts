@@ -242,7 +242,7 @@ const SECRET_ASSIGNMENT_RE =
 // `redis-cli -a …`) or in its environment (`PGPASSWORD=…`): the flag or name and a quote
 // stay, the value goes, to its end.
 const PASSWORD_ARGUMENT_RE =
-  /((?:\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,256}?[ \t](?:-p|--pass(?:word)?=)|\b(?:clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t]--password(?:=|[ \t]{1,8})|\bmongosh\b[^\n]{0,256}?[ \t]-p[ \t]{0,8}|\bredis-cli\b[^\n]{0,256}?[ \t](?:-a|--pass)[ \t]{1,8}|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)["']?)(?![$<{%\[-])[^\s"']{6,}/g;
+  /((?:\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,256}?[ \t](?:-p|--pass(?:word)?=)|\b(?:clickhouse-client|mongosh)\b[^\n]{0,256}?[ \t]--password(?:=|[ \t]{1,8})|\bmongosh\b[^\n]{0,256}?[ \t]-p[ \t]{0,8}|\bredis-cli\b[^\n]{0,256}?[ \t](?:-a|--pass)[ \t]{1,8}|\b[A-Z][A-Z0-9_]{0,63}(?:PASSWORD|PASSWD|_PWD)=)["']?)(?![$<{%[-])[^\s"']{6,}/g;
 // A link's signature (`&sig=…`, `?X-…-Signature=…`) or the token that grants access by
 // itself (`?token=…`, `&key=…`), a value with a digit and a letter, to its end: the
 // parameter stays, the value goes.
@@ -275,22 +275,24 @@ const REDACT_MARGIN = 16 * 1024;
  *  tokens, bearer and basic credentials and URL passwords replaced, as the coding-agent
  *  plugins' `redactSecrets` does. sdk/testdata/secret_vectors.json holds the cases. */
 export function redactSecrets(text: string): string {
-  return text
-    .replace(PRIVATE_KEY_RE, "[redacted private key]")
-    .replace(TOKEN_SHAPES_RE, "[redacted]")
-    .replace(SECRET_ASSIGNMENT_RE, (_match, name: string, value: string) => {
-      const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
-      return `${name}${quote}[redacted]${quote}`;
-    })
-    // before the link rules, so a JWT in a link's query goes whole
-    .replace(JWT_RE, "[redacted]")
-    .replace(PASSWORD_ARGUMENT_RE, "$1[redacted]")
-    .replace(SIGNED_LINK_RE, "$1[redacted]")
-    .replace(CAPABILITY_URL_RE, "$1[redacted]")
-    .replace(WEBHOOK_URL_RE, (_match, host?: string, other?: string) => `${host ?? other}[redacted]`)
-    .replace(BEARER_RE, "$1 [redacted]")
-    .replace(BASIC_AUTH_RE, "$1 [redacted]")
-    .replace(URL_CREDENTIALS_RE, "$1[redacted]@");
+  return (
+    text
+      .replace(PRIVATE_KEY_RE, "[redacted private key]")
+      .replace(TOKEN_SHAPES_RE, "[redacted]")
+      .replace(SECRET_ASSIGNMENT_RE, (_match, name: string, value: string) => {
+        const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
+        return `${name}${quote}[redacted]${quote}`;
+      })
+      // before the link rules, so a JWT in a link's query goes whole
+      .replace(JWT_RE, "[redacted]")
+      .replace(PASSWORD_ARGUMENT_RE, "$1[redacted]")
+      .replace(SIGNED_LINK_RE, "$1[redacted]")
+      .replace(CAPABILITY_URL_RE, "$1[redacted]")
+      .replace(WEBHOOK_URL_RE, (_match, host?: string, other?: string) => `${host ?? other}[redacted]`)
+      .replace(BEARER_RE, "$1 [redacted]")
+      .replace(BASIC_AUTH_RE, "$1 [redacted]")
+      .replace(URL_CREDENTIALS_RE, "$1[redacted]@")
+  );
 }
 
 /** `redactSecrets` over the head of `text` its caller keeps (`max` characters, plus a

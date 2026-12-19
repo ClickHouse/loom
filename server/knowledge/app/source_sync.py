@@ -116,7 +116,7 @@ from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, TypeGuard
 from uuid import UUID
 
-from server.clients import gdrive
+from server.clients import gdrive, upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.code.app.index import repo_registry
 from server.code.app.index.pass_budget import PassBudget, rotate_to
@@ -126,7 +126,7 @@ from server.code.domain.index.repos import (
     repo_members,
     require_registry_read,
 )
-from server.core import leases, org_quota, org_registry
+from server.core import leases, org_quota, org_registry, source_context, upstream_budget
 from server.core.ch import sequential_reads
 from server.core.errors import (
     ChecksRequiredError,
@@ -145,6 +145,7 @@ from server.knowledge.app import (
     extractors,
     legal_holds,
     private_sync,
+    source_draw,
     source_gate,
     source_retag,
     suite_checks,
@@ -165,6 +166,7 @@ from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_U
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_rules import RulesUnreadable
 from server.knowledge.domain.sources import (
+    BUDGET_UNAVAILABLE,
     CHECKS_HELD_RECORDED,
     CUT_DOCUMENTS,
     CUT_RATE_LIMITED,
@@ -195,7 +197,7 @@ from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
 from server.llm import customer
 from server.memory.domain.provenance import pipeline_actor
-from server.observability import audit
+from server.observability import audit, cost_accumulator
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.holds import Held, hold_seconds
@@ -422,6 +424,9 @@ class TurnResult:
     # tried: `_record_turn` merges them into the sync state's `blocked`.
     blocked: list[str] = field(default_factory=list)
     block_checked: tuple[str, ...] = ()
+    # A rate-limited turn: when the source's upstream budget lets the next request out,
+    # ISO UTC; '' on any other ending.
+    paused_until: str = ""
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -855,6 +860,12 @@ def _requested(states: dict[str, dict[str, str]], src: KnowledgeSource) -> str:
     return str(detail.get("requested_at") or "")
 
 
+def _turn_operation(worker: str) -> str:
+    """The operation of a sync turn's one ledger row and of its statements' tag: its own,
+    so the mining calls' share of the cap (`_over_cap`) counts no sync spend."""
+    return f"worker.{worker}.turn"
+
+
 @contextlib.asynccontextmanager
 async def _source_turn(src: KnowledgeSource, worker: str = WORKER) -> AsyncIterator[leases.Lease]:
     """The source's lease (LeaseBusy when another copy holds it), its tenant for
@@ -867,6 +878,54 @@ async def _source_turn(src: KnowledgeSource, worker: str = WORKER) -> AsyncItera
     ) as lease:
         with customer.for_org(src.org, namespace=src.namespace), pipeline_actor(SYNC_WORKER_ACTOR):
             yield lease
+
+
+@dataclass
+class _TurnOutcome:
+    """How a sync turn ended, as its ledger row reports it: '' for a turn that did not
+    fail, else the status the pass tallies it under (`_turn_failed`), or the name of the
+    exception that ended it."""
+
+    error_code: str = ""
+
+
+@contextlib.contextmanager
+def _turn_row(src: KnowledgeSource, worker: str) -> Iterator[_TurnOutcome]:
+    """The sync turn's source turn and its one ledger row, written at its end whatever it
+    spent, with the turn's own spend alone (a Slack lane's turn runs beside others) under
+    its source and turn id, and with how it ended: the caller sets the outcome it yields
+    from the turn's result, and a raise sets the exception's name. Entered once
+    `_turn_start` read the registration, for a pass's turn and a prompt turn alike: a
+    prompt turn's marker names its source alone, so the start's reads carry the worker's
+    tag and no turn id. A mirror's turn writes none: its spend goes to the mirror's
+    private ledger (`private_sync.mirror_costs`)."""
+    from server.workers.cost_event import emit_worker_cost_event_for
+
+    outcome = _TurnOutcome()
+    if _mirrored(src):
+        yield outcome
+        return
+    operation = _turn_operation(worker)
+    started = time.monotonic()
+    with (
+        source_context.for_source(src.source_id, operation=operation),
+        cost_accumulator.isolated_op(),
+    ):
+        try:
+            yield outcome
+        except BaseException as e:
+            outcome.error_code = type(e).__name__
+            raise
+        finally:
+            emit_worker_cost_event_for(
+                org=src.org,
+                namespace=src.namespace,
+                operation=operation,
+                started=started,
+                always=True,
+                success=not outcome.error_code,
+                error_code=outcome.error_code,
+            )
 
 
 async def _sync_one(
@@ -959,40 +1018,30 @@ async def _sync_turn(
     prompt: bool = False,
     lease_wait_s: float = source_ops.SOURCES_LEASE_WAIT_S,
 ) -> TurnResult | None:
+    worker = REQUEST_WORKER if prompt else WORKER
     try:
-        async with _source_turn(src, REQUEST_WORKER if prompt else WORKER):
+        async with _source_turn(src, worker):
             # A start that fails (a busy sources lease) ends the turn here: no turn
             # runs on the pass's older copy, and nothing is written.
             src, state = await _turn_start(src, prompt=prompt, wait_s=lease_wait_s)
-            gate: source_gate.Gate | None = None
-            try:
-                if src.credential_mode == "connected":
-                    from server.knowledge.app.source_sync_connected import ensure_current
-
-                    await ensure_current(src)
-                if served(src):  # retention and holds read first: unread, nothing is listed
-                    gate = await source_gate.open_gate(src, state)
-                with (
-                    source_gate.bound(gate),
-                    discussion_writes.pass_reads(run.suppressors, run.holds),
-                ):
-                    turn = await _turn_of(src)(src, await _read_held(src, state), run)
-                if src.credential_mode == "connected":
-                    await ensure_current(src)
-            except source_gate.Blocked as b:
-                turn = TurnResult()
-                turn.block(b)  # nothing listed, fetched, written or retired
-            except SourceGone:
-                log.info("knowledge_source_sync: %s was removed during its turn", _cursor_of(src))
-                return None
-            except Exception as e:  # noqa: BLE001 — recorded as the source's failed turn
-                if not _mirrored(src):
-                    log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
-                turn = TurnResult()
-                turn.fail("failed", type(e).__name__)
-            await _close_gate(gate, turn)
-            await _retag(src, state, turn)
-            await _write_state(src, state, turn, wait_s=lease_wait_s)
+            with _turn_row(src, worker) as outcome:
+                # Every upstream call of the turn draws from the source's budget, waiting
+                # out a refusal until the pass's end: a turn runs past the pass's start
+                # window.
+                with source_draw.sync_scope(src, deadline=_pass_end(run)) as draws:
+                    try:
+                        turn, gate = await _kind_turn(src, state, run)
+                    except SourceGone:
+                        log.info(
+                            "knowledge_source_sync: %s was removed during its turn",
+                            _cursor_of(src),
+                        )
+                        return None
+                _budget_ending(src, turn, draws)
+                await _close_gate(gate, turn)
+                await _retag(src, state, turn)
+                await _write_state(src, state, turn, wait_s=lease_wait_s)
+                outcome.error_code = turn.status if _turn_failed(src, turn) else ""
     except leases.LeaseBusy:
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
         return None
@@ -1024,6 +1073,53 @@ async def _sync_turn(
     return turn
 
 
+async def _kind_turn(
+    src: KnowledgeSource, state: dict[str, str], run: Pass
+) -> tuple[TurnResult, source_gate.Gate | None]:
+    """The turn's own work in its draw scope, the connected credential checked around it:
+    how it ended, and the gate it opened. Raises SourceGone."""
+    gate: source_gate.Gate | None = None
+    try:
+        if src.credential_mode == "connected":
+            from server.knowledge.app.source_sync_connected import ensure_current
+
+            await ensure_current(src)
+        if served(src):  # retention and holds read first: unread, nothing is listed
+            gate = await source_gate.open_gate(src, state)
+        with source_gate.bound(gate), discussion_writes.pass_reads(run.suppressors, run.holds):
+            turn = await _turn_of(src)(src, await _read_held(src, state), run)
+        if src.credential_mode == "connected":
+            await ensure_current(src)
+    except upstream_budget.Unavailable:
+        turn = TurnResult()
+        turn.fail(BUDGET_UNAVAILABLE, BUDGET_UNAVAILABLE)
+    except source_gate.Blocked as b:
+        turn = TurnResult()
+        turn.block(b)  # nothing listed, fetched, written or retired
+    except SourceGone:
+        raise
+    except Exception as e:  # noqa: BLE001 — recorded as the source's failed turn
+        if not _mirrored(src):
+            log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
+        turn = TurnResult()
+        turn.fail("failed", type(e).__name__)
+    return turn, gate
+
+
+def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.DrawScope) -> None:
+    """What the turn's draws say about its ending. Once the budget store did not answer,
+    the scope sent nothing more, whether a kind's own handler swallowed the error or the
+    turn ended on it: the turn ends `upstream_budget_unavailable`, a transient status,
+    and `wait` charged no file for it. A rate-limited turn records when the budget lets
+    the next request out."""
+    if draws.unavailable:
+        turn.fail(BUDGET_UNAVAILABLE, BUDGET_UNAVAILABLE)
+    if turn.status == BUDGET_UNAVAILABLE:
+        log.info("knowledge_source_sync: %s: upstream budget store unavailable", _cursor_of(src))
+    elif turn.status == "rate_limited" and draws.paused_until is not None:
+        turn.paused_until = draws.paused_until.replace(microsecond=0).isoformat()
+
+
 async def _close_gate(gate: source_gate.Gate | None, turn: TurnResult) -> None:
     """What the turn's gate learned, into the turn: the kept-out ids by reason, the
     states it read (so `_record_turn` clears a block they no longer raise), and its new
@@ -1046,11 +1142,7 @@ def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
     result.checks_held += turn.checks_held_total
     if turn.cut:
         result.cut_on(turn.pass_bound)
-    failed = turn.status != "ok" and not (
-        turn.status == "provider_removed"
-        and src.kind == "recording"
-        and src.config.get("provider") == "meet"
-    )
+    failed = _turn_failed(src, turn)
     # A refused credential is left out of the tally (`PassResult.refused_orgs`); one the
     # deployment's secret no longer opens is the deployment's, and counts.
     if failed and turn.status == "credential_invalid" and source_ops.credential_of(src, warn=False):
@@ -1060,6 +1152,16 @@ def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
     if failed:
         result.failed += 1
         result.errors.append(f"{_cursor_of(src)}: {turn.status} {turn.error}".strip())
+
+
+def _turn_failed(src: KnowledgeSource, turn: TurnResult) -> bool:
+    """Whether a finished turn counts as failed: any status but ok, save a recording its
+    meeting provider removed."""
+    return turn.status != "ok" and not (
+        turn.status == "provider_removed"
+        and src.kind == "recording"
+        and src.config.get("provider") == "meet"
+    )
 
 
 def _mirrored(src: KnowledgeSource) -> bool:
@@ -2110,9 +2212,14 @@ def _over_size(f: dict[str, Any]) -> bool:
 
 def wait(f: dict[str, Any], turn: TurnResult, reason: str, error: str) -> str:
     """One more pass this file waited on its revision; unconverted once it waited
-    `_WAIT_PASSES`, else the turn stays incomplete. Always `waiting`: the entry
-    stays once exhausted too, so a given-up file is tried again only when it
-    changes or `start_waits` grants a retry."""
+    `_WAIT_PASSES`, else the turn stays incomplete. `waiting`: the entry stays once
+    exhausted too, so a given-up file is tried again only when it changes or
+    `start_waits` grants a retry. `stop` once the turn's upstream budget store stopped
+    answering, whatever failed: every later request of the turn would fail on the store,
+    so the turn ends `upstream_budget_unavailable` and no file is charged a pass."""
+    if (draws := upstream_draw.current()) is not None and draws.unavailable:
+        turn.fail(BUDGET_UNAVAILABLE, BUDGET_UNAVAILABLE)
+        return "stop"
     file_id, revision = str(f["id"]), str(f.get("modifiedTime") or "")
     entry = _waiting(turn, f)
     passes = int(entry[1]) + 1 if entry is not None else 1
@@ -2544,6 +2651,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         unconverted_reasons=turn.reasons,
         skipped=turn.skipped,
         error=turn.error or turn.state_error,
+        paused_until=turn.paused_until,
     )
     detail.update(turn.kind_state)
     blocked = merge_blocked(detail.get("blocked"), checked=turn.block_checked, found=turn.blocked)
@@ -2901,10 +3009,14 @@ def _not_now(
     return ""
 
 
+def _pass_end(run: Pass) -> float:
+    """The pass's deadline (time.monotonic()), where the supervisor cuts it."""
+    return run.budget.started + float(settings.knowledge_source_sync_max_pass_seconds)
+
+
 def _read_deadline(run: Pass) -> float:
     """When a document's model reads stop: shortly before the pass's deadline."""
-    deadline = run.budget.started + float(settings.knowledge_source_sync_max_pass_seconds)
-    return deadline - _MINE_MARGIN_S
+    return _pass_end(run) - _MINE_MARGIN_S
 
 
 def _full_read_s() -> float:
@@ -2945,28 +3057,31 @@ async def _extract_source(
     raised = ""
     try:
         async with _source_turn(src) as lease:
-            with sequential_reads():
-                states = await store.read_states(
-                    src.org, src.namespace, {src.name: src.source_id}, maps=True
-                )
-            detail = json_object((states.get(src.name) or {}).get("detail", ""))
-            mined.waits = _extract_waits(detail)
-            todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC)))
+            # The documents' rows carry the source and the leg's own turn id, which its
+            # statements' CPU joins by. No mirror's document is mined (`_extract_pending`).
+            with source_context.for_source(src.source_id, operation=f"worker.{WORKER}"):
+                with sequential_reads():
+                    states = await store.read_states(
+                        src.org, src.namespace, {src.name: src.source_id}, maps=True
+                    )
+                detail = json_object((states.get(src.name) or {}).get("detail", ""))
+                mined.waits = _extract_waits(detail)
+                todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC)))
 
-            def may_write() -> bool:
-                return lease.held and not pass_context.stop_requested()
+                def may_write() -> bool:
+                    return lease.held and not pass_context.stop_requested()
 
-            try:
-                await _extract_all(src, todo, run, result, mined, may_write)
-            except Exception:
-                # What was settled before the failure stays settled.
+                try:
+                    await _extract_all(src, todo, run, result, mined, may_write)
+                except Exception:
+                    # What was settled before the failure stays settled.
+                    await _write_mined(src, mined, docs, pending=len(todo) - len(mined.settled))
+                    raise
+                if mined.stop == "stopped":
+                    return mined.stop  # the pass was stopped: it writes nothing more
+                if mined.lease_lost:
+                    return ""  # the lease is lost: the copy that holds it now records the turn
                 await _write_mined(src, mined, docs, pending=len(todo) - len(mined.settled))
-                raise
-            if mined.stop == "stopped":
-                return mined.stop  # the pass was stopped: it writes nothing more
-            if mined.lease_lost:
-                return ""  # the lease is lost: the copy that holds it now records the turn
-            await _write_mined(src, mined, docs, pending=len(todo) - len(mined.settled))
     except (leases.LeaseBusy, leases.LeaseLost, SourceGone):
         # Busy or lost: the copy holding the lease records the turn; a removed source has
         # none to record.
@@ -3085,13 +3200,12 @@ async def _mine(
 ) -> ExtractReport:
     """`extract_document` on one document, its spend billed to the source's namespace,
     which the cap reads. Run as its own task, so the cost accumulator it binds leaves
-    the pass's own (the sync's embedding spend) as it was. Once its writes finished, the
-    decisions it recorded from a held document that quote a person a speaker erasure
-    keeps out go (`speaker_saga.after_mined`): memory is not held."""
+    the pass's own as it was. Once its writes finished, the decisions it recorded from a
+    held document that quote a person a speaker erasure keeps out go
+    (`speaker_saga.after_mined`): memory is not held."""
     from server.core.background import TaskSet
     from server.erasure.app import speaker_saga  # it imports this plane's app modules
     from server.memory.app.decision_extract import extract_document, finish_writes
-    from server.observability import cost_accumulator
     from server.workers.cost_event import emit_worker_cost_event_for
 
     started = time.monotonic()

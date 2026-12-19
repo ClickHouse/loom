@@ -471,12 +471,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }
 
-# Modules that name `loom.documents` or `loom.chunks`: `store` (walked above),
-# `listed` (functions of it are in APPLIES or EXEMPT), `text` (it names the table in
-# prose, a setting or DDL and holds no statement that reads its rows), or, separated
+# Modules that name `loom.documents` or `loom.chunks`: `store` (walked above), `listed`
+# (functions of it are in APPLIES or EXEMPT), `text` (it names the table in prose, a
+# constant, a setting or DDL and holds no statement that reads its rows), or, separated
 # by commas, one part for each kind of statement it holds: `through: <function>` (the
-# statements take their WHERE from that APPLIES function, or their keys from a
-# statement that did) and reasons of REASONS.
+# statements take their WHERE from that APPLIES function, or their keys from a statement
+# that did) and reasons of REASONS.
 TABLE_MODULES: dict[str, str] = {
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",

@@ -57,9 +57,10 @@ import { useOpReason } from "../lib/useOpReason";
 
 const TAB = "Copy rules";
 
-/** What a copy rule is and is not: under the tabs, or in the empty state. */
-const DESCRIPTION =
-  "A copy rule proposes memories from another namespace to this one's reviewers. It approves nothing and gives nobody access to the source. To limit what agents may write here, use a guardrail policy.";
+/** What a copy rule is and is not, beside Copy live to namespace… which writes at once:
+ *  under the tabs, or in the empty state. */
+const description = (namespace: string) =>
+  `A copy rule proposes each new memory it selects in another namespace to ${namespace} for review: nothing lands until a reviewer approves it, and nobody gets access to the source. To write one memory's live copy here now, use Copy live to namespace… on the memory. To limit what agents may write here, use a guardrail policy.`;
 
 const HEADERS = [
   { label: "Rule" },
@@ -276,13 +277,19 @@ function RuleList() {
         <p className="m-0 text-sm text-text-muted">{COPY_RULES_ABSENT}</p>
       ) : empty ? (
         <>
-          <ListState kind="empty" icon="copy" title="No copy rules" description={DESCRIPTION} actions={add} />
+          <ListState
+            kind="empty"
+            icon="copy"
+            title="No copy rules"
+            description={description(identity.namespace)}
+            actions={add}
+          />
           {/* A deleted rule's records outlive it. */}
           <PastRuns />
         </>
       ) : (
         <>
-          <p className="mb-4 max-w-2xl text-sm text-text-muted">{DESCRIPTION}</p>
+          <p className="mb-4 max-w-2xl text-sm text-text-muted">{description(identity.namespace)}</p>
           {read?.error != null ? (
             <ListState
               kind="error"

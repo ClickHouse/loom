@@ -160,23 +160,38 @@ async def _extract_auth(request: Request) -> AuthInfo | None:
 
     Returns None if no token is present (allowed only when auth_required=False).
     Raises HTTPException(401) on present-but-invalid tokens, or on missing
-    tokens when auth_required=True.
+    tokens when auth_required=True. Binds the request's `X-Loom-Unmapped-Person`
+    (`server.auth.unmapped_person`) once the identity is known, a 422 for a value a
+    trusted caller may send but malformed.
     """
     # Counts its own refusals; an end-user token is served here.
     auth = await verify_bearer_header(
         request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
     )
-    if auth is None:
-        if settings.auth_actually_required():
-            raise missing_bearer(surface="op")
-        return None
+    if auth is None and settings.auth_actually_required():
+        raise missing_bearer(surface="op")
 
+    from server.auth import unmapped_person
     from server.auth.gateway import effective_auth
 
+    effective = auth
+    if auth is not None:
+        try:
+            effective = effective_auth(auth, request.headers.get("X-Loom-On-Behalf-Of") or "")
+        except PermissionError as e:
+            raise refused_acting_for(e, surface="op") from e
     try:
-        return effective_auth(auth, request.headers.get("X-Loom-On-Behalf-Of") or "")
-    except PermissionError as e:
-        raise refused_acting_for(e, surface="op") from e
+        unmapped_person.bind(effective, request.headers.get(unmapped_person.HEADER))
+    except ValueError as e:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "message": unmapped_person.MALFORMED,
+                "reason": "unmapped_person_invalid",
+            },
+        ) from e
+    return effective
 
 
 def _resolve_personal(
@@ -1148,11 +1163,16 @@ def _emit_event(
 async def _route_miss(request: Request, exc: Exception) -> Response:
     """A 404, answered by the app's handler of every HTTP error. A POST to `/v1/<name>`
     that matched no route names no operation, and is answered as `loom_op` answers one:
-    `UNKNOWN_OP` with the closest names."""
+    `UNKNOWN_OP` with the closest names. A browser's page load of a path no route serves
+    outside the API is the dashboard's, which says no page is there (`missing_page`)."""
     from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    from server.identity.app.dashboard_routes import missing_page
 
     name = request.url.path.removeprefix("/v1/")
     missed = "endpoint" not in request.scope  # a matched route raises its own 404
+    if missed and (page := await missing_page(request)) is not None:
+        return page
     if request.method == "POST" and missed and name != request.url.path and "/" not in name:
         # The search is linear in the name: it runs only on a name the answer can repeat.
         known = shown_name(name) is not None
