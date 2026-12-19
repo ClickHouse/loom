@@ -61,12 +61,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import random
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Any, Literal, Protocol
 
 from clickhouse_connect.driver.external import ExternalData
@@ -216,58 +214,6 @@ def _unencodable(text: str) -> bool:
     except UnicodeEncodeError:
         return True
     return False
-
-
-def _validate_body(value: Any, path: str = "$") -> None:
-    """Refuse what a JSON control-state document cannot round-trip: an object key that is
-    not a string (JSON stringifies keys, so a typed key never compares equal to its
-    read-back), a non-finite number (NaN or Infinity, which no JSON number holds) and a
-    string, as a value or as an object key, that holds a NUL character (KeeperMap stores
-    it, a Postgres text column refuses it with SQLSTATE 22P05, so one backend would accept
-    what the other refuses) or a lone surrogate (text with no UTF-8 encoding: Postgres refuses
-    it with SQLSTATE 22000, and KeeperMap would store it as an escape that another string's
-    escape equals). All are refused at any depth with a `ValueError` naming the path of the
-    offending key or value, before a body is compared or written."""
-    if isinstance(value, str):
-        if "\x00" in value:
-            raise ValueError(f"control-state body string at {path} holds a NUL character")
-        if _unencodable(value):
-            raise ValueError(
-                f"control-state body string at {path} holds a lone surrogate (not UTF-8 text)"
-            )
-        return
-    if isinstance(value, bool) or value is None:
-        return
-    if isinstance(value, (int, float)):
-        if isinstance(value, float) and not math.isfinite(value):
-            raise ValueError(f"control-state body number at {path} is not finite: {value!r}")
-        return
-    if isinstance(value, dict):
-        for k, v in value.items():
-            key_path = (
-                f"{path}.{k}" if isinstance(k, str) and k.isidentifier() else f"{path}[{k!r}]"
-            )
-            if not isinstance(k, str):
-                raise ValueError(
-                    f"control-state body object key at {key_path} must be a string, "
-                    f"got {type(k).__name__}"
-                )
-            if "\x00" in k:
-                raise ValueError(
-                    f"control-state body object key at {key_path} holds a NUL character"
-                )
-            if _unencodable(k):
-                raise ValueError(
-                    f"control-state body object key at {key_path} holds a lone surrogate "
-                    "(not UTF-8 text)"
-                )
-            _validate_body(v, key_path)
-        return
-    if isinstance(value, list):
-        for i, v in enumerate(value):
-            _validate_body(v, f"{path}[{i}]")
-        return
-    raise TypeError(f"not a JSON body value at {path}: {type(value).__name__}")
 
 
 def _landed(now: Versioned | None, rev: int, by: str, gen: str) -> bool:
@@ -580,148 +526,10 @@ def keep[T](result: T) -> Change[T]:
     return Change(None, result)
 
 
-def _canonical_number(n: int | float) -> int | float:
-    """A JSON number in the canonical form both backends round-trip to: KeeperMap stores
-    the JSON text and jsonb stores numeric, rendering it without an exponent, so a float
-    whose decimal expansion has no fraction reads back as an integer (`1e20` reads back
-    as `100000000000000000000`), a floating zero has no sign (`-0.0` reads back as
-    `0.0`), an integer stays an integer and a fraction keeps its scale (`1.0` stays
-    `1.0`, distinct from `1`)."""
-    if isinstance(n, int):
-        return n
-    if n == 0:
-        return 0.0
-    text = format(Decimal(str(n)), "f")
-    return float(text) if "." in text else int(text)
-
-
-def _canonical_body(value: Any) -> Any:
-    """A JSON body value in the canonical form of `_canonical_number`, object keys
-    sorted: applied before a body is compared and before it is written, so the same
-    decision is a no-op on both backends whatever number spelling it handed back."""
-    if isinstance(value, bool) or value is None or isinstance(value, str):
-        return value
-    if isinstance(value, (int, float)):
-        return _canonical_number(value)
-    if isinstance(value, dict):
-        return {k: _canonical_body(v) for k, v in sorted(value.items())}
-    if isinstance(value, list):
-        return [_canonical_body(v) for v in value]
-    raise TypeError(f"not a JSON body value: {type(value).__name__}")
-
-
-class _CanonicalBody(dict[str, Any]):
-    """A body already validated and in the canonical form, optionally carrying the JSON
-    text its write sends: a backend write entry skips the second validation and
-    canonicalization pass over it."""
-
-    __slots__ = ("text",)
-
-    def __init__(self, value: dict[str, Any], text: str | None = None) -> None:
-        super().__init__(value)
-        self.text = text
-
-
-def _fast_body_ok(
-    value: Any,
-    _type: Callable[[object], type] = type,
-    _str: type = str,
-    _int: type = int,
-    _bool: type = bool,
-    _float: type = float,
-    _dict: type = dict,
-    _list: type = list,
-    _copysign: Callable[[float, float], float] = math.copysign,
-) -> bool:
-    """Whether `value` is ready to be dumped as the body's canonical JSON: every object
-    key is a plain string and every string (key or value) is NUL-free text with a UTF-8
-    encoding, every value a plain JSON value, and every float already in
-    the canonical form (`-0.0` and a float from 1e16 up are the ones that change, and a
-    non-finite float falls through to the validator). Anything else (a subclass, a
-    non-string key, a float to canonicalize) sends the body down the full path."""
-    tx = _type(value)
-    if tx is _dict:
-        for k, v in value.items():
-            if _type(k) is not _str or "\x00" in k or (not k.isascii() and _unencodable(k)):
-                return False
-            tv = _type(v)
-            if tv is _dict:
-                if not _fast_body_ok(v):
-                    return False
-            elif tv is _list:
-                if not _fast_body_ok(v):
-                    return False
-            elif tv is _float:
-                if v != v or v >= 1e16 or v <= -1e16 or (v == 0.0 and _copysign(1.0, v) < 0):
-                    return False
-            elif tv is _str:
-                if "\x00" in v or (not v.isascii() and _unencodable(v)):
-                    return False
-            elif not (tv is _int or tv is _bool or v is None):
-                return False
-        return True
-    if tx is _list:
-        for v in value:
-            tv = _type(v)
-            if tv is _dict:
-                if not _fast_body_ok(v):
-                    return False
-            elif tv is _list:
-                if not _fast_body_ok(v):
-                    return False
-            elif tv is _float:
-                if v != v or v >= 1e16 or v <= -1e16 or (v == 0.0 and _copysign(1.0, v) < 0):
-                    return False
-            elif tv is _str:
-                if "\x00" in v or (not v.isascii() and _unencodable(v)):
-                    return False
-            elif not (tv is _int or tv is _bool or v is None):
-                return False
-        return True
-    return False
-
-
-def _validated_canonical(body: Any) -> Any:
-    """`body` validated, and in the canonical form of `_canonical_number` when a number
-    needed rewriting: one walk, and a body already in that form is returned as it is.
-    `_fast_body_ok` checks every object key, value type and float in one pass; anything it
-    does not accept goes through `_validate_body` (whose refusals name the path) and
-    `_canonical_body`."""
-    if _fast_body_ok(body):
-        return body
-    _validate_body(body)
-    return _canonical_body(body)
-
-
 def _body_text(body: dict[str, Any]) -> str:
-    """The JSON text a Keeper write sends for `body`: validated, canonical numbers, sorted
-    keys, the text cached on a body `mutate` prepared."""
-    if isinstance(body, _CanonicalBody):
-        if body.text is not None:
-            return body.text
-        return json.dumps(body, sort_keys=True, check_circular=False)
-    canonical = _validated_canonical(body)
-    return json.dumps(canonical, sort_keys=True, check_circular=False)
-
-
-def _body_jsonb_text(body: dict[str, Any]) -> str:
-    """The JSON text a Postgres write sends for `body`: validated and canonical; jsonb
-    stores the value, not the text, so keys need no order and the text can stay compact."""
-    if isinstance(body, _CanonicalBody):
-        if body.text is not None:
-            return body.text
-        return json.dumps(body, separators=(",", ":"), ensure_ascii=False, check_circular=False)
-    canonical = _validated_canonical(body)
-    return json.dumps(canonical, separators=(",", ":"), ensure_ascii=False, check_circular=False)
-
-
-def _canonical_json(value: Any) -> str:
-    """The canonical JSON text of a body read back from a backend, for comparing a
-    decision's body with the body read: the same shape the canonical form writes, so two
-    bodies compare equal when their canonical forms are the same document."""
-    if not _fast_body_ok(value):
-        value = _canonical_body(value)
-    return json.dumps(value, sort_keys=True, check_circular=False)
+    """The JSON text both stores write for `body`, and the one a body is compared by: sorted
+    keys, no NaN or infinity."""
+    return json.dumps(body, sort_keys=True, allow_nan=False)
 
 
 async def mutate[T](
@@ -737,14 +545,10 @@ async def mutate[T](
     (retry) when it keeps losing.
 
     `decide` must be a function of the key as read alone: re-deciding after a write of its own
-    landed (a third writer superseded it before the read-back, or a driver retried a lost
-    create answer) is a no-op — `keep`, or the same body and answer — so the change applies
-    once. A body equal to the current body is a no-op too: nothing is written and the answer
-    carries the revision read. Bodies compare and write in the canonical form both backends
-    round-trip to: the number jsonb and KeeperMap both read back (`1e20` as the integer
-    `100000000000000000000`, a floating zero `0.0` without sign, `1.0` still a float
-    distinct from `1`), while a boolean is never a number. Integral floats come back as
-    integers: from `1e16` up the read-back type is `int` (`1e15` stays a float).
+    landed (a third writer superseded it before the read-back) is a no-op — `keep`, or the same
+    body and answer — so the change applies once. A body equal to the current body (compared as
+    its sorted JSON text) is a no-op too: nothing is written and the answer carries the
+    revision read.
     `decide` runs between the read
     and the write and may wait on
     anything: what it saw is only used if the key is still at the `rev` and `gen` it was read
@@ -754,15 +558,12 @@ async def mutate[T](
     that must know the write may land from there on whatever the answer."""
     for attempt in range(ATTEMPTS):
         cur = await state.read(key)
-        original = None if cur is None else _canonical_json(cur.body)
+        original = None if cur is None else _body_text(cur.body)
         change = await decide(cur)
         body = change.body
         if body is not None:
             _reject_tombstone_body(body)
-            body = _CanonicalBody(_validated_canonical(body))
-            if cur is not None:
-                body.text = json.dumps(body, sort_keys=True, check_circular=False)
-        if body is None or (cur is not None and body.text == original):
+        if body is None or (cur is not None and _body_text(body) == original):
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
             before_write()

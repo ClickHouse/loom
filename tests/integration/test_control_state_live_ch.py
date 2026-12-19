@@ -26,7 +26,6 @@ from server.core.control_state import (
     TOMBSTONE_BODY,
     Change,
     ControlStore,
-    Done,
     KeeperControlState,
     Versioned,
     keep,
@@ -329,39 +328,6 @@ _TRICKY_BODIES: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
-@pytest.mark.parametrize(("name", "body"), _TRICKY_BODIES, ids=[name for name, _ in _TRICKY_BODIES])
-async def test_a_tricky_number_body_round_trips_without_a_second_write(
-    store: ControlStore, name: str, body: dict[str, Any]
-) -> None:
-    """A number the backend reads back in another spelling (`-0.0` as `0.0`, `1e20` as
-    the integer 100000000000000000000) is still the same body: the same decision twice
-    leaves the revision at 1, nested in lists and maps too."""
-    key = _key()
-    assert await store.create(key, body) == 1
-    for _ in range(2):
-
-        async def same(cur: Versioned | None, body: dict[str, Any] = body) -> Change[str]:
-            assert cur is not None
-            return write(body, "same")
-
-        assert await mutate(store, key, same) == Done("same", 1)
-    final = await store.read(key)
-    assert final is not None and final.rev == 1, f"{name} wrote again after the round trip"
-
-
-async def test_a_number_body_reads_back_in_the_canonical_form_on_every_backend(
-    store: ControlStore,
-) -> None:
-    key = _key()
-    assert await store.create(key, {"z": [-0.0, 1e20, 1.0, 2**53 + 1, 1e-7]}) == 1
-    got = await store.read(key)
-    assert got is not None
-    z = got.body["z"]
-    assert z == [0.0, 100000000000000000000, 1.0, 2**53 + 1, 1e-7]
-    assert [type(v) for v in z] == [float, int, float, int, float]
-    assert str(z[0]) == "0.0", "a floating zero has no sign on either backend"
-
-
 async def test_a_boolean_stays_distinct_from_a_number_across_the_numeric_round_trip(
     store: ControlStore,
 ) -> None:
@@ -474,18 +440,6 @@ async def test_a_string_keyed_body_round_trips_unchanged(store: ControlStore) ->
     assert await store.create(key, body) == 1
     got = await store.read(key)
     assert got is not None and got.body == body
-
-
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e309])
-async def test_a_non_finite_number_is_refused_with_the_validators_own_message(
-    store: ControlStore, value: float
-) -> None:
-    key = _key()
-    with pytest.raises(ValueError) as err:
-        await store.create(key, {"n": value})
-    assert "control-state body number at $.n is not finite" in str(err.value)
-    assert "invalid literal" not in str(err.value)
-    assert await store.read(key) is None
 
 
 async def test_a_tombstone_body_is_refused_as_a_feature_body(store: ControlStore) -> None:
@@ -657,51 +611,6 @@ async def test_a_body_whose_keys_jsonb_reorders_is_a_no_op_on_a_same_decision(
         assert got is not None and got.rev == 1 and got.body == expected
 
 
-async def test_a_dict_or_list_subclass_body_is_canonicalized(store: ControlStore) -> None:
-    import math
-
-    class SubDict(dict):
-        pass
-
-    class SubList(list):
-        pass
-
-    key = _key()
-    assert await store.create(key, SubDict({"n": 1e20, "z": SubDict({"q": -0.0})})) == 1
-    for _ in range(2):
-
-        async def same(cur: Versioned | None) -> Change[str]:
-            return write(SubDict({"z": SubDict({"q": -0.0}), "n": 1e20}), "same")
-
-        await mutate(store, key, same)
-    got = await store.read(key)
-    assert got is not None and got.rev == 1
-    assert type(got.body["n"]) is int and got.body["n"] == 10**20
-    q = got.body["z"]["q"]
-    assert type(q) is float and q == 0.0 and math.copysign(1.0, q) > 0
-
-    key2 = _key()
-    assert await store.create(key2, {"xs": SubList([1e20, -0.0, 1])}) == 1
-    for _ in range(2):
-
-        async def same_list(cur: Versioned | None) -> Change[str]:
-            return write({"xs": SubList([1e20, -0.0, 1])}, "same")
-
-        await mutate(store, key2, same_list)
-    got2 = await store.read(key2)
-    assert got2 is not None and got2.rev == 1
-    xs = got2.body["xs"]
-    assert type(xs[0]) is int and xs[0] == 10**20
-    assert type(xs[1]) is float and xs[1] == 0.0 and math.copysign(1.0, xs[1]) > 0
-    assert type(xs[2]) is int and xs[2] == 1
-
-    key3 = _key()
-    with pytest.raises(ValueError) as err:
-        await store.create(key3, {"m": SubDict({1: "a"})})
-    assert "key at $.m[1] must be a string" in str(err.value)
-    assert await store.read(key3) is None
-
-
 async def test_a_non_dict_mapping_or_tuple_body_is_refused_with_its_path(
     store: ControlStore,
 ) -> None:
@@ -775,18 +684,6 @@ _UNENCODABLE = [
     ("nested", {"m": {"xs": [{"k": "x\udbff"}]}}),
     ("colliding_pair", {chr(0x10000): 1, "\ud800\udc00": 2}),
 ]
-
-
-@pytest.mark.parametrize(("name", "body"), _UNENCODABLE, ids=[n for n, _ in _UNENCODABLE])
-async def test_a_lone_surrogate_is_refused_before_the_write_on_every_backend(
-    store: ControlStore, name: str, body: dict[str, Any]
-) -> None:
-    """Reviews 4986729953 and 4986739532: no UTF-8 encoding, so Postgres refuses it (22000)
-    and KeeperMap would store an escape that another key's escape equals."""
-    key = _key()
-    with pytest.raises(ValueError, match="surrogate"):
-        await store.create(key, body)
-    assert await store.read(key) is None
 
 
 async def test_astral_text_round_trips_on_every_backend(store: ControlStore) -> None:

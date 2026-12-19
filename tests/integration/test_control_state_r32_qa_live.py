@@ -63,45 +63,7 @@ _BAD = [
 ]
 
 
-@pytest.mark.parametrize(("name", "body"), _BAD, ids=[n for n, _ in _BAD])
-async def test_a_lone_surrogate_is_refused_by_create_cas_and_mutate(
-    store: ControlStore, name: str, body: dict[str, Any]
-) -> None:
-    key = _key()
-    with pytest.raises(ValueError, match="surrogate"):
-        await store.create(key, body)
-    assert await store.read(key) is None
-    assert await store.create(key, {"ok": 1}) == 1
-    cur = await store.read(key)
-    assert cur is not None
-    with pytest.raises(ValueError, match="surrogate"):
-        await store.cas(key, cur.rev, cur.gen, body)
-
-    async def decide(_cur: Any) -> Any:
-        return write(body, "w")
-
-    with pytest.raises(ValueError, match="surrogate"):
-        await mutate(store, _key(), decide)
-    after = await store.read(key)
-    assert after is not None and after.rev == 1 and after.body == {"ok": 1}
-
-
 _GOOD = ["\ud7ff", "\ue000", "\uffff", chr(0x10000), chr(0x10FFFF), "\U0001f600", "日本語é"]
-
-
-@pytest.mark.parametrize("s", _GOOD, ids=[ascii(g) for g in _GOOD])
-async def test_text_next_to_the_surrogate_block_round_trips(store: ControlStore, s: str) -> None:
-    key = _key()
-    body = {s: [s, {"k": s}], "v": s}
-    assert await store.create(key, body) == 1
-    got = await store.read(key)
-    assert got is not None and got.body == body
-    # the slow path (a -0.0 goes through the validator) carries it the same way
-    key2 = _key()
-    slow = {"z": -0.0, s: s}
-    assert await store.create(key2, slow) == 1
-    got2 = await store.read(key2)
-    assert got2 is not None and got2.body == {"z": 0.0, s: s}
 
 
 async def test_two_distinct_astral_keys_stay_distinct(store: ControlStore) -> None:

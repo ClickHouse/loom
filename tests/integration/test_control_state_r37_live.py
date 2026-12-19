@@ -5,8 +5,6 @@ stores (4988427136, 4988545859)."""
 # ruff: noqa: F811
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 from server.core import control_state as cs
@@ -14,14 +12,6 @@ from server.core.control_state import ControlStore
 from tests.integration.test_control_state_live_ch import _key, store  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
-
-
-async def _connected(ch_client: Any) -> Any:
-    from server.core.ch import get_client
-
-    client = get_client()
-    await client.connect()
-    return client
 
 
 _NUL = "cs:before\x00after"

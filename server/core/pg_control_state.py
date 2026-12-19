@@ -27,7 +27,7 @@ from server.core import pg, write_deadline
 from server.core.control_state import (
     TOMBSTONE_BODY,
     Versioned,
-    _body_jsonb_text,
+    _body_text,
     check_key,
     is_tombstone,
 )
@@ -100,7 +100,7 @@ class PgControlState:
         another writer deleted after the insert landed."""
         check_key(key)
         _reject_tombstone_body(body)
-        body_text = _body_jsonb_text(body)
+        body_text = _body_text(body)
         by = secrets.token_hex(8)
         gen = secrets.token_hex(8)
         write_deadline.check("a control-state create")
@@ -119,7 +119,7 @@ class PgControlState:
     async def _revive(
         self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
     ) -> int | Literal[False]:
-        body_text = _body_jsonb_text(body)
+        body_text = _body_text(body)
         write_deadline.check("a control-state revive")
         row = await pg.fetchrow(
             REVIVE, key, tombstone.rev, tombstone.gen, by, gen, body_text, TOMBSTONE_BODY
@@ -132,7 +132,7 @@ class PgControlState:
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         check_key(key)
         _reject_tombstone_body(body)
-        body_text = _body_jsonb_text(body)
+        body_text = _body_text(body)
         write_deadline.check("a control-state write")
         row = await pg.fetchrow(
             UPDATE, key, rev, gen, secrets.token_hex(8), body_text, TOMBSTONE_BODY
