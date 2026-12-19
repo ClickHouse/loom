@@ -701,8 +701,9 @@ Upgrading to the first release after 1.4 does not roll: it is
    `LOOM_DOCUMENT_OBJECT_STORE=s3`, since the previous build reads a bucket row's empty
    `data` and answers its download `410 BLOB_GONE` (rule 9); and
    `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, since the previous build's git jobs could write
-   the mirror's packs through a tier checkout (rule 64). Save a local embedder in Admin ›
-   Models only then as well, when the previous build cannot read one: a process of that
+   the mirror's packs through a tier checkout (rule 64). Wait until then to save a local
+   embedder, a local LLM or an embedding-only configuration in Settings › Models & keys
+   if the previous build cannot read that choice. A process of that
    build refuses to start on one, and one already running stops applying model changes
    (rule 177).
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
@@ -1713,8 +1714,8 @@ DELETE FROM loom.memory_usage_events
 WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
 ```
 
-Before rolling back to a build that
-cannot read a local embedder saved in Admin › Models, reset the model settings to the
+Before rolling back to a build that cannot read a saved local embedder, local LLM or
+embedding-only configuration, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the
 reset. A failed one is retried (Retry rebuild in Admin › Models, or

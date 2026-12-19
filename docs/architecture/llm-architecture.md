@@ -322,13 +322,18 @@ low.
 an inferred provider. `loom doctor`'s `llm_provider` line warns when the key is missing.
 The stock `.env` pins `LOOM_LLM_PROVIDER=fake`.
 
-| Provider    | Module                    | Key                                                 |
-| ----------- | ------------------------- | --------------------------------------------------- |
-| `openai`    | `server/llm/openai.py`    | `OPENAI_API_KEY`                                    |
-| `anthropic` | `server/llm/anthropic.py` | `ANTHROPIC_API_KEY`                                 |
-| `bedrock`   | `server/llm/bedrock.py`   | deployment AWS role or SDK credential chain         |
-| `local`     | `server/llm/local.py`     | none: chat completions at `LOOM_LOCAL_LLM_BASE_URL` |
-| `fake`      | `server/llm/fake.py`      | none                                                |
+| Provider    | Module                    | Key                                         |
+| ----------- | ------------------------- | ------------------------------------------- |
+| `openai`    | `server/llm/openai.py`    | `OPENAI_API_KEY`                            |
+| `anthropic` | `server/llm/anthropic.py` | `ANTHROPIC_API_KEY`                         |
+| `bedrock`   | `server/llm/bedrock.py`   | deployment AWS role or SDK credential chain |
+| `local`     | `server/llm/local.py`     | none for a local chat completions server    |
+| `fake`      | `server/llm/fake.py`      | none                                        |
+
+Local jobs use the API root saved in **Models & keys** or, when the LLM follows
+the environment, `LOOM_LOCAL_LLM_BASE_URL`. The exact-prompt cache includes the local
+root in its key. A connection check learns model limits on its own client so testing
+another server with the same model name leaves running calls alone.
 
 Per-stage models (`LOOM_MEMORY_ASK_SYNTH_MODEL`, `LOOM_CODE_SUMMARY_MODEL` and the other
 `*_model` settings) build their own client with `get_llm_client_for_model`, inferring
