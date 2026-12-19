@@ -166,7 +166,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
             path = _checkout.relative_path(checkout, path)
         except ValueError as e:
             return _usage(str(e))
-        # the canonical remote, never a URL `--repo` named: it can hold a credential
+        # the checkout's remote, its host and path, never a URL `--repo` named: it can
+        # hold a credential
         repo, pushed = checkout.remote, not at
         at = at or _checkout.pushed_commit(checkout)
         differs = bool(at) and _checkout.differs(checkout, path, at)

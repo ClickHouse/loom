@@ -173,14 +173,51 @@ def test_outside_a_checkout_the_repository_must_be_named(
     assert code == 2 and "pass --repo" in err and not server.sent
 
 
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "https://ci:made-up@git.example/acme",
+        "https://git.example/acme/api.git?name=made-up",
+        "https://git.example/acme/api#made-up",
+        "https://git.example/acme/api@v2",
+    ],
+)
 def test_a_repo_url_that_names_no_repository_is_refused_unsent(
-    monkeypatch, tmp_path, outside, capsys
+    monkeypatch, tmp_path, outside, capsys, repo: str
 ) -> None:
+    """Fails when a URL that is none of the forms the refusal offers is sent: one of a
+    host and a name alone, or of a host, an owner and a name with a `?`, a `#` or an
+    `@` after the host; or when the refusal holds a part of it."""
     server = _wired(monkeypatch, tmp_path, _Server(LISTED))
-    code, out, err = _catch_up(capsys, "src/", "--repo", "https://sam:tok@github.com/acme")
+    code, out, err = _catch_up(capsys, "src/", "--repo", repo)
     assert (code, out) == (2, "") and not server.sent
-    refusal = "--repo names no repository: owner/name, host/owner/name or a URL"
-    assert err == f"loom catch-up: {refusal}\n"
+    assert err == (
+        "loom catch-up: --repo names no repository: pass repo:<id>, a code namespace, an "
+        "owner/name or host/owner/name with no @, ? or #, or a URL of a host, an owner and "
+        "a name with no @, ? or # after the host\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("named", "sent_as"),
+    [
+        ("repo:884bf4d01f", "repo:884bf4d01f"),
+        ("code-team", "code-team"),
+        ("acme/api", "acme/api"),
+        ("git.example/acme/api", "git.example/acme/api"),
+        ("https://git.example/acme/api.git", "git.example/acme/api"),
+    ],
+)
+def test_each_form_the_refusal_of_a_repo_offers_is_taken(
+    monkeypatch, tmp_path, outside, capsys, named: str, sent_as: str
+) -> None:
+    """Fails when `--repo` with a form the refusal offers is refused, when a name is
+    sent as another text than the one given, or when a URL that names a host, an owner
+    and a name is sent otherwise than as that `host/owner/name`."""
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    code, _, err = _catch_up(capsys, "src/", "--repo", named)
+    assert (code, err) == (0, "")
+    assert [sent["repo"] for sent in server.sent] == [sent_as]
 
 
 def test_a_repo_url_whose_user_name_holds_an_at_sign_is_sent_as_its_host_owner_and_name(
@@ -288,6 +325,26 @@ def test_in_a_checkout_a_path_is_read_from_the_current_directory(
         assert (code, err) == (0, "")
         assert server.sent[-1] == {**scope, "limit": 100, "repo": "github.com/acme/api"}
     assert "tok" not in json.dumps(server.sent)
+
+
+def test_a_checkout_of_a_nested_repository_is_sent_by_every_part_of_its_path(
+    monkeypatch, tmp_path, checkout, capsys
+) -> None:
+    """Fails when the repository sent for a checkout whose origin's path has more than
+    two parts leaves a part out, so the server matches its name by other parts than it
+    does for a `--repo` of the same URL; or when `--repo` given as the last two parts,
+    the checkout's `owner/name`, is not read as the checkout."""
+    git(checkout, "remote", "set-url", "origin", "https://ci:made-up@git.example/acme/1234/api.git")
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    for argv in (["a.py"], ["a.py", "--repo", "1234/api"]):
+        code, _, err = _catch_up(capsys, *argv)
+        assert (code, err) == (0, "")
+        assert server.sent[-1] == {
+            "path": "src/a.py",
+            "limit": 100,
+            "repo": "git.example/acme/1234/api",
+        }
+    assert "made-up" not in json.dumps(server.sent)
 
 
 def test_a_path_outside_the_checkout_exits_2(monkeypatch, tmp_path, checkout, capsys) -> None:

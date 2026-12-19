@@ -1771,11 +1771,27 @@ test("the setup line needs this session's own lookup to find the checkout in an 
   // A checkout with no git remote can be in no index, and no lookup runs for it.
   const bare = checkout(t, null);
   execFileSync("git", ["init", "-q"], { cwd: bare.dir });
-  for (const client of [undefined, "codex"]) {
-    const out = await startSession(loom.url, bare.dir, bare.home, { client, env: client ? {} : PLUGIN });
+  // Neither can one whose remote has no repository identity.
+  const unnamed = checkout(t, null);
+  execFileSync("git", ["init", "-q"], { cwd: unnamed.dir });
+  execFileSync("git", ["remote", "add", "origin", "https://git.example/acme/api@v2"], { cwd: unnamed.dir });
+  // Nor one whose remote is a local path written with backslashes.
+  const local = checkout(t, null);
+  execFileSync("git", ["init", "-q"], { cwd: local.dir });
+  execFileSync("git", ["remote", "add", "origin", "C:\\repo\\app"], { cwd: local.dir });
+  for (const [client, { dir, home }] of [
+    [undefined, bare],
+    ["codex", bare],
+    [undefined, unnamed],
+    [undefined, local],
+  ]) {
+    const out = await startSession(loom.url, dir, home, { client, env: client ? {} : PLUGIN });
     // The first line: no setup line ahead of it.
-    assert.match(out, /^# Loom code index: this checkout has no git remote, so no index was looked up\.\n/);
-    assert.doesNotMatch(out, /instruction block/);
+    assert.match(
+      out,
+      /^# Loom code index: this checkout has no git remote that names a repository, so no index was looked up\.\n/,
+    );
+    assert.doesNotMatch(out, /instruction block|git\.example|acme|\\repo/);
   }
   // The session's answer is the one setup reads: it writes nothing there.
   assert.equal(readCache(bare.dir, Date.now(), bare.home, { serverUrl: loom.url, token: TOKEN }).indexed, false);

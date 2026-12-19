@@ -186,7 +186,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
                 scope = _in_repository(checkout, kind, scope)
             except ValueError as e:
                 return _usage(str(e))
-        # the canonical remote, never a URL `--repo` named: it can hold a credential
+        # the checkout's remote, its host and path, never a URL `--repo` named: it can
+        # hold a credential
         repo = checkout.remote
     else:
         try:
