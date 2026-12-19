@@ -214,7 +214,12 @@ def _lost_outcome(outcome: Outcome, status: str, reason: str) -> Outcome:
 
 def _unserved(leg: LegResult, state: LegState, reason: str | None) -> LegResult:
     """`leg` with none of its hits served."""
-    return replace(leg, state=state, reason=reason, rows=0, items=(), locators=())
+    return replace(leg, state=state, reason=reason, rows=0, bytes=0, items=(), locators=())
+
+
+def _hit_bytes(hits: Sequence[live_provider_search.LiveProviderHit]) -> int:
+    """The bytes a leg counts for `hits`: their titles and texts."""
+    return sum(len(hit.title) + len(hit.content) for hit in hits)
 
 
 @dataclass
@@ -361,7 +366,7 @@ def _connected_runner(
         parts[leg.id] = Contribution(authority, hits, ask.named, leg.id)
         return EngineAnswer(
             items=tuple(_item(source, hit) for hit in hits),
-            bytes=sum(len(hit.title) + len(hit.content) for hit in hits),
+            bytes=_hit_bytes(hits),
             unplaceable=page.unplaceable,
         )
 
@@ -413,9 +418,10 @@ def _fill(
     results: Sequence[LegResult], parts: dict[str, Contribution], budget: int, *, named: bool
 ) -> tuple[list[Contribution], list[LegResult]]:
     """The hits served, `budget` at most, taken leg by leg in order, and each leg as
-    served: it keeps its state with the hits served, none when earlier legs filled the
-    budget. A named source whose hits were all displaced reads `cut_off` with `hits`;
-    an unnamed one was searched as asked, since its quota only shares out the budget."""
+    served: it keeps its state with the hits served and their bytes, none when earlier
+    legs filled the budget. A named source whose hits were all displaced reads `cut_off`
+    with `hits`; an unnamed one was searched as asked, since its quota only shares out
+    the budget."""
     kept: list[Contribution] = []
     legs: list[LegResult] = []
     left = budget
@@ -428,7 +434,9 @@ def _fill(
                 kept.append(replace(part, hits=take))
             if take or not named:
                 n = len(take)
-                r = replace(r, rows=n, items=r.items[:n], locators=r.locators[:n])
+                r = replace(
+                    r, rows=n, bytes=_hit_bytes(take), items=r.items[:n], locators=r.locators[:n]
+                )
             else:
                 r = _unserved(r, "cut_off", "hits")
         legs.append(r)

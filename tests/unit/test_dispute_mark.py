@@ -562,7 +562,7 @@ async def test_a_hit_served_with_source_bodies_has_no_mark(namespace: dict[str, 
     it, and the other claim is no item of the answer."""
     _put(namespace, (A, THIRTY), (B, NINETY))
     notes: Notes = {}
-    token = read_receipts._notes.set(notes)
+    token = read_receipts._notes.set(read_receipts._Bag(notes))
     try:
         [hit] = await _attach(_hit(A))
     finally:
@@ -577,7 +577,7 @@ async def test_the_other_claims_of_a_mark_are_noted_as_served(namespace: dict[st
     _put(namespace, (A, THIRTY))
     _put(namespace, (B, NINETY), version=3)
     notes: Notes = {}
-    token = read_receipts._notes.set(notes)
+    token = read_receipts._notes.set(read_receipts._Bag(notes))
     try:
         hits = await _attach(_hit(A))
     finally:

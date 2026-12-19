@@ -433,7 +433,7 @@ source without it is complete. Its shape is that of a table of documents:
 | `item_id`                  | `String`               | the document's address within the table, `<repository>#<number>` |
 | `repository`               | `String`               | the repository, as the source's allowlist spells it              |
 | `title`, `body`, `link`    | `String`               | the title, the whole text and the issue's page                   |
-| `tags`                     | `Array(String)`        | the labels and `state:<state>`                                   |
+| `tags`                     | `Array(String)`        | `repository:<repository>`, the labels and `state:<state>`        |
 | `created_at`, `updated_at` | `DateTime64(3, 'UTC')` | upstream times                                                   |
 | `changed_at`               | `DateTime64(3, 'UTC')` | when the row was last written; rows are listed by it             |
 | `content_sha256`           | `String`               | the hash of `body`                                               |
@@ -449,7 +449,10 @@ documents, one source for each repository
 Its profile maps `id` to `item_id`, `updated_at` to `changed_at`, `date` to
 `updated_at`, `revision` to `content_sha256`, `private` to `is_private` and `container`
 to `repository`; `title`, `body`, `link`, `tags`, `deleted` and `fresh_until` keep
-their names.
+their names. The reader keeps the first 32 tags of a row, each of at most 64
+characters, and its log counts the rest. `repository:<repository>` comes first, so the
+labels cannot push it out, but a repository whose `owner/name` passes 53 characters
+has none in its copies.
 
 ### Feature columns
 

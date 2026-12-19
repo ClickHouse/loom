@@ -2386,7 +2386,9 @@ Search the namespace's memories.
 | `render` | `Literal['', 'reader']` | `''` | render="reader": also return `reader_block` + `reader_instructions`, the hits rendered and instructed the way memory.ask reads them. |
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
-| `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
+| `tags` | `list[str]` | *(computed)* | Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost under `tags_soft`. |
+| `tags_every` | `bool` | `False` | True keeps only rows carrying every one of `tags`, not any one; default false. |
+| `exclude_tags` | `list[str]` | *(computed)* | Rows carrying any of these tags are left out of the results; default none. |
 | `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine', 'taken_up'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. "taken_up" reads input.namespace as "this" does and answers up to three hits of the… |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
@@ -2527,7 +2529,9 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `render` | `Literal['', 'reader']` | `''` | render="reader": also return `reader_block` + `reader_instructions`, the hits rendered and instructed the way memory.ask reads them. |
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
-| `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
+| `tags` | `list[str]` | *(computed)* | Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost under `tags_soft`. |
+| `tags_every` | `bool` | `False` | True keeps only rows carrying every one of `tags`, not any one; default false. |
+| `exclude_tags` | `list[str]` | *(computed)* | Rows carrying any of these tags are left out of the results; default none. |
 | `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
