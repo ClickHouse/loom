@@ -237,14 +237,25 @@ def canonical_remote(url: str) -> str:
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
+def _host_and_path(reference: str) -> str:
+    """The host and path of a remote URL or a host/owner/name reference: every part of
+    its reduction (`_identity_parts`) joined; '' for one that names no host, owner and
+    name (`canonical_remote`). Every part, not the first three: the server derives the
+    id from the first three and matches a name by the last two, so a repository whose
+    path has more than two parts is found by either."""
+    parts = _identity_parts(reference)
+    return "/".join(parts) if len(parts) >= 3 else ""
+
+
 @dataclass(frozen=True, slots=True)
 class Checkout:
     """The checkout a command runs in."""
 
     root: str
-    # Its origin as `canonical_remote` gives it, never the URL itself, which can hold a
-    # credential; '' without an origin that names a host, owner and name, and for an
-    # origin with no repository identity.
+    # Its origin as a command sends a `--repo` that names it (`repo_reference`), the host
+    # and every part of the path, never the URL itself, which can hold a credential; ''
+    # without an origin that names a host, owner and name, and for an origin with no
+    # repository identity.
     remote: str
     head_sha: str
     # HEAD's branch; 'HEAD' when detached.
@@ -259,7 +270,7 @@ def find(cwd: str | None = None) -> Checkout | None:
     if root is None or not head:
         return None
     branch = git(["rev-parse", "--abbrev-ref", "HEAD"], root) or ""
-    return Checkout(root, canonical_remote(origin_repo(root)), head, branch)
+    return Checkout(root, _host_and_path(origin_repo(root)), head, branch)
 
 
 def relative_path(checkout: Checkout, path: str, *, cwd: str | None = None) -> str:
@@ -297,16 +308,18 @@ def differs(checkout: Checkout, rel: str, commit: str) -> bool:
 
 def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool:
     """Whether a command's paths and commit come from `checkout`: `repo` names the
-    checkout's origin (its host/owner/name, or its owner/name when it names no host), or
-    neither `repo` nor `namespace` is given. A code namespace, named by either, or another
-    repository is read as outside a checkout: the server resolves its repository."""
+    checkout's origin, or neither `repo` nor `namespace` is given. A `repo` that names a
+    host names the origin when the host/owner/name of both agree, the first three parts
+    of each; one that names none, an owner/name, when it is the last two parts of the
+    origin's path. A code namespace, named by either, or another repository is read as
+    outside a checkout: the server resolves its repository."""
     if not repo:
         return not namespace
     if not checkout.remote:
         return False
     full = canonical_remote(repo)
     if full:
-        return full == checkout.remote
+        return full == canonical_remote(checkout.remote)
     return owner_name(repo) == owner_name(checkout.remote)
 
 
@@ -335,17 +348,14 @@ def unnamed(repo: str) -> bool:
 def repo_reference(repo: str, *, option: str = "--repo") -> str:
     """The repository the value of a command's `option` names, as the command sends and
     prints it: the host and path of a remote URL or a host/owner/name reference, every
-    part of its reduction (`_identity_parts`) joined, so read without the user info of a
-    URL; else the value itself (an owner/name, a code namespace or a `repo:<id>`); ''
-    for none. Every part is sent, not the first three: the server derives the id from
-    the first three and matches a name by the last two, so a repository whose path has
-    more than two parts is found by either. ValueError(`NOT_NAMED`, which names
-    `option`) for a value that is `unnamed`: a URL that names no repository, and any
-    value with an `@`, a `?` or a `#` that names none."""
+    part of it (`_host_and_path`), so read without the user info of a URL; else the
+    value itself (an owner/name, a code namespace or a `repo:<id>`); '' for none. A
+    checkout is named the same way (`Checkout.remote`). ValueError(`NOT_NAMED`, which
+    names `option`) for a value that is `unnamed`: a URL that names no repository, and
+    any value with an `@`, a `?` or a `#` that names none."""
     if unnamed(repo):
         raise ValueError(NOT_NAMED.format(option=option))
-    parts = _identity_parts(repo)
-    return "/".join(parts) if len(parts) >= 3 else repo
+    return _host_and_path(repo) or repo
 
 
 def no_repository(checkout: Checkout | None) -> str:

@@ -101,13 +101,14 @@ def test_a_repo_reference_holds_every_part_of_a_path_of_more_than_two_parts(ref:
 
 @pytest.mark.parametrize("host", ["git.example", "mirror.example"])
 def test_the_reference_sent_names_a_nested_repository_to_the_server(
-    monkeypatch: pytest.MonkeyPatch, host: str
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: str
 ) -> None:
     """Fails when the server does not resolve the reference a command sends, for a
     checkout or a `--repo` of a repository whose path has more than two parts, to that
     repository: by its id under the host the registry holds, and by its name, the last
-    two parts, under another host name. The registry here is the real resolver over that
-    repository and one named by the first two parts of the same path."""
+    two parts, under another host name; or when a checkout is named by another text
+    than a `--repo` of its origin's URL. The registry here is the real resolver over
+    that repository and one named by the first two parts of the same path."""
     nested = code_registry_fake.entry(
         "code-api", "acme/platform/api", f"https://{NESTED}.git", org="o"
     )
@@ -115,9 +116,18 @@ def test_the_reference_sent_names_a_nested_repository_to_the_server(
         "code-platform", "acme/platform", "https://other.example/acme/platform.git", org="o"
     )
     code_registry_fake.configure(monkeypatch, nested, other)
-    sent = _checkout.repo_reference(f"https://ci:made-up@{host}/acme/platform/api.git")
-    found = repo_scope.resolve_repository("o", sent)
-    assert found is not None and found.code_namespace == "code-api"
+    url = f"https://ci:made-up@{host}/acme/platform/api.git"
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", url)
+    checkout = _checkout.find(str(work))
+    assert checkout is not None
+    sent = {"--repo": _checkout.repo_reference(url), "checkout": checkout.remote}
+    resolved = {
+        how: getattr(repo_scope.resolve_repository("o", reference), "code_namespace", None)
+        for how, reference in sent.items()
+    }
+    assert resolved == {"--repo": "code-api", "checkout": "code-api"}
+    assert sent["checkout"] == sent["--repo"]
 
 
 NAMED = "https://git.example/acme/api.git"
@@ -494,6 +504,28 @@ def test_digits_after_the_colon_of_login_at_host_are_the_owner(tmp_path: Path) -
     git(work, "remote", "set-url", "origin", origin)
     found = _checkout.find(str(work))
     assert found is not None and found.remote == "git.example/1234/api"
+
+
+def test_a_checkout_of_a_nested_repository_is_named_by_every_part_of_its_path(
+    tmp_path: Path,
+) -> None:
+    """Fails when the remote of a checkout whose origin's path has more than two parts
+    leaves a part out or holds a part of the user info; when a `--repo` given as its
+    `owner/name`, the last two parts of that path, reads as another repository, or one
+    given as the first two parts reads as the checkout; or when the origin's URL does
+    not read as the checkout, or a URL of another repository does."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", "https://ci:made-up@git.example/acme/1234/api.git")
+    found = _checkout.find(str(work))
+    assert found is not None and found.remote == "git.example/acme/1234/api"
+    repos = (
+        "1234/api",
+        "acme/1234",
+        "https://git.example/acme/1234/api.git",
+        "https://git.example/acme/5678/api.git",
+    )
+    reads = [_checkout.reads_checkout(found, repo, None) for repo in repos]
+    assert reads == [True, False, True, False]
 
 
 def test_the_push_remote_is_the_one_git_pushes_the_branch_to(

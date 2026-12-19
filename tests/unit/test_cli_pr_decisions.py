@@ -982,6 +982,23 @@ def test_forgejo_makes_no_gh_call(monkeypatch, tmp_path, capsys) -> None:
     assert gh.calls == []
 
 
+def test_a_checkout_of_a_nested_repository_is_sent_as_its_host_owner_and_name(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    """Fails when the repository sent or printed for a checkout whose origin's path has
+    more than two parts is another text than the `host/owner/name` a `--repo` of the
+    origin's URL names, the first three parts of its reduction, or holds a part of the
+    user info."""
+    url = "https://ci:made-up@git.example/acme/1234/api.git"
+    _checkout(monkeypatch, tmp_path, "feat/x", url)
+    server, gh = _wire(monkeypatch, tmp_path, _Server(_answer(body=None, forge="")))
+    for argv in (["12"], ["12", "--repo", url]):
+        code, out, _ = _pr(capsys, *argv)
+        assert code == 0 and out.splitlines()[-1].startswith("acme/1234 is on git.example: ")
+        assert server.sent[-1]["repo"] == "git.example/acme/1234"
+    assert gh.calls == [] and "made-up" not in json.dumps(server.sent)
+
+
 # ------------------------------------------------------------------- applying
 
 

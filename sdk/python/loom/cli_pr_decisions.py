@@ -252,7 +252,8 @@ def _repository(args: argparse.Namespace, checkout: _checkout.Checkout | None) -
         full = _checkout.canonical_remote(viewed) or _checkout.canonical_remote(
             f"{GITHUB}/{viewed}"
         )
-        repo = full or (checkout.remote if checkout else "")
+        # The host/owner/name: a checkout's remote holds every part of its origin's path.
+        repo = full or (_checkout.canonical_remote(checkout.remote) if checkout else "")
         named = viewed or PR_LINES["this_directory"]
         if not repo and checkout and _checkout.unnamed(_checkout.origin_repo(checkout.root)):
             _fail(ORIGIN_NOT_NAMED)

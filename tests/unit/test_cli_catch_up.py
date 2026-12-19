@@ -327,6 +327,26 @@ def test_in_a_checkout_a_path_is_read_from_the_current_directory(
     assert "tok" not in json.dumps(server.sent)
 
 
+def test_a_checkout_of_a_nested_repository_is_sent_by_every_part_of_its_path(
+    monkeypatch, tmp_path, checkout, capsys
+) -> None:
+    """Fails when the repository sent for a checkout whose origin's path has more than
+    two parts leaves a part out, so the server matches its name by other parts than it
+    does for a `--repo` of the same URL; or when `--repo` given as the last two parts,
+    the checkout's `owner/name`, is not read as the checkout."""
+    git(checkout, "remote", "set-url", "origin", "https://ci:made-up@git.example/acme/1234/api.git")
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    for argv in (["a.py"], ["a.py", "--repo", "1234/api"]):
+        code, _, err = _catch_up(capsys, *argv)
+        assert (code, err) == (0, "")
+        assert server.sent[-1] == {
+            "path": "src/a.py",
+            "limit": 100,
+            "repo": "git.example/acme/1234/api",
+        }
+    assert "made-up" not in json.dumps(server.sent)
+
+
 def test_a_path_outside_the_checkout_exits_2(monkeypatch, tmp_path, checkout, capsys) -> None:
     server = _wired(monkeypatch, tmp_path, _Server(LISTED))
     code, out, err = _catch_up(capsys, "../../elsewhere.py")

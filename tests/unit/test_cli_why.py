@@ -301,6 +301,28 @@ def test_in_a_checkout_the_origin_path_and_pushed_commit_are_sent(
         )
 
 
+def test_a_checkout_of_a_nested_repository_is_sent_by_every_part_of_its_path(
+    monkeypatch, tmp_path, checkout, capsys
+) -> None:
+    """Fails when the repository sent for a checkout whose origin's path has more than
+    two parts leaves a part out, so the server matches its name by other parts than it
+    does for a `--repo` of the same URL; or when `--repo` given as the last two parts,
+    the checkout's `owner/name`, is not read as the checkout."""
+    work, pushed = checkout
+    git(work, "remote", "set-url", "origin", "https://ci:made-up@git.example/acme/1234/api.git")
+    server = _wired(monkeypatch, tmp_path, _Server({**FOUND, "verdict": "no_readable_run"}))
+    for argv in (["a.py:1-2"], ["a.py:1-2", "--repo", "1234/api"]):
+        code, _, err = _why(capsys, *argv)
+        assert (code, err) == (0, "")
+        sent = server.sent[-1]
+        assert (sent["repo"], sent["path"], sent["at_commit"]) == (
+            "git.example/acme/1234/api",
+            "src/a.py",
+            pushed,
+        )
+    assert "made-up" not in json.dumps(server.sent)
+
+
 def _refusal(message: str, reason: str = "") -> dict[str, Any]:
     detail = {"code": "VALIDATION_FAILED", "message": message}
     return {"detail": {**detail, "reason": reason} if reason else detail}
