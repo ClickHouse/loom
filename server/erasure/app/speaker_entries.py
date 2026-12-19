@@ -11,8 +11,7 @@ from typing import Any
 
 from server.erasure.domain.speaker_match import HashedPerson, SuppressionEntry
 from server.erasure.store import speaker_suppressions as store
-
-MAX_ACTIVE_ENTRIES = store.MAX_ACTIVE_ENTRIES
+from server.settings import settings
 
 
 def entry_id_of(erasure_id: str, namespace: str) -> str:
@@ -44,6 +43,10 @@ def decode(org: str, row: Mapping[str, Any]) -> SuppressionEntry:
         decision_reach=None if reach is None else tuple(_strings(reach)),
         include_naming_decisions=_flag(row.get("include_naming_decisions")),
         state=str(row.get("state") or "active"),
+        added=frozenset(_strings(row.get("added_sha256", []))),
+        forms=frozenset(_strings(row.get("form_sha256", []))),
+        units=frozenset(_strings(row.get("unit_sha256", []))),
+        limited=bool(row.get("limited")),
     )
 
 
@@ -53,12 +56,32 @@ def _strings(value: object) -> list[str]:
     return list(value)
 
 
+def _past(cap: int) -> ValueError:
+    return ValueError(
+        f"more than {cap:,} active suppression entries (erasure_keep_out_max_entries)"
+    )
+
+
 async def active_entries(org: str, namespace: str) -> tuple[SuppressionEntry, ...]:
     """The namespace's active entries in creation order. ValueError on an undecodable row
-    or more than MAX_ACTIVE_ENTRIES: a partial list would let a person's words back in."""
-    rows = await store.active_entries(org, namespace)
-    if len(rows) > MAX_ACTIVE_ENTRIES:
-        raise ValueError(f"more than {MAX_ACTIVE_ENTRIES:,} active suppression entries")
+    or more than `erasure_keep_out_max_entries`: a partial list would let a person's
+    words back in."""
+    cap = settings.erasure_keep_out_max_entries
+    rows = await store.active_entries(org, namespace, limit=cap + 1)
+    if len(rows) > cap:
+        raise _past(cap)
+    return tuple(decode(org, r) for r in rows)
+
+
+async def erased_whole_at(
+    org: str, namespace: str, address_sha256: str
+) -> tuple[SuppressionEntry, ...]:
+    """The namespace's active entries that erased the document at `address_sha256` whole,
+    in creation order. ValueError as `active_entries`."""
+    cap = settings.erasure_keep_out_max_entries
+    rows = await store.entries_erased_whole_at(org, namespace, address_sha256, limit=cap + 1)
+    if len(rows) > cap:
+        raise _past(cap)
     return tuple(decode(org, r) for r in rows)
 
 
@@ -73,8 +96,10 @@ async def active_count(org: str, namespace: str) -> int:
 
 
 async def entry_ids(org: str, namespace: str) -> frozenset[str]:
-    """The ids of the namespace's active entries. ValueError past MAX_ACTIVE_ENTRIES."""
-    ids = await store.entry_ids(org, namespace)
-    if len(ids) > MAX_ACTIVE_ENTRIES:
-        raise ValueError(f"more than {MAX_ACTIVE_ENTRIES:,} active suppression entries")
+    """The ids of the namespace's active entries. ValueError past
+    `erasure_keep_out_max_entries`."""
+    cap = settings.erasure_keep_out_max_entries
+    ids = await store.entry_ids(org, namespace, limit=cap + 1)
+    if len(ids) > cap:
+        raise _past(cap)
     return frozenset(ids)

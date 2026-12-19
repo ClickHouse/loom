@@ -81,6 +81,8 @@ def entry_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
             f"{_plural(int(e.get('turns_dropped') or 0), 'turn', 'turns')} kept out of "
             f"{_plural(int(e.get('documents_dropped') or 0), 'document', 'documents')}"
         )
+        if comments := int(e.get("comments_dropped") or 0):
+            kept += f" and {_plural(comments, 'comment', 'comments')} out of change history"
         if last := _day(e.get("last_dropped_at")):
             kept += f", last {last}"
         out.append(_SEP.join([_line(e.get("entry_id")), _day(e.get("created_at")), kept]))

@@ -34159,6 +34159,8 @@ impl ErasureRequestInput {
 pub enum SpeakerPreviewDocumentMatchBasis {
     #[serde(rename = "email")]
     Email,
+    #[serde(rename = "uid")]
+    Uid,
     #[serde(rename = "slack_id")]
     SlackId,
     #[serde(rename = "name_only")]
@@ -34574,6 +34576,8 @@ pub struct SuppressionIdentifierCounts {
     pub emails: Integer,
     pub slack_user_ids: Integer,
     pub speaker_names: Integer,
+    #[serde(default = "default_suppression_identifier_counts_upstream_ids")]
+    pub upstream_ids: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34587,6 +34591,8 @@ pub struct SuppressionEntryOut {
     #[serde(default = "default_suppression_entry_out_requester")]
     pub requester: String,
     pub turns_dropped: Integer,
+    #[serde(default = "default_suppression_entry_out_comments_dropped")]
+    pub comments_dropped: Integer,
     pub documents_dropped: Integer,
     #[serde(default = "default_suppression_entry_out_last_dropped_at")]
     pub last_dropped_at: Option<String>,
@@ -111028,8 +111034,14 @@ fn default_erasure_status_output_name_only_not_erased() -> Option<Integer> {
 fn default_erasure_status_output_deleted_documents_purged() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_suppression_identifier_counts_upstream_ids() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_suppression_entry_out_requester() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suppression_entry_out_comments_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_suppression_entry_out_last_dropped_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

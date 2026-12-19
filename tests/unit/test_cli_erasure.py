@@ -959,7 +959,9 @@ def test_suppressions_list_prints_two_lines_an_entry_and_sends_the_email(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     quiet = {**ENTRY, "entry_id": "sx_0b7d141a2c9e", "requester": "", "reference": ""}
-    quiet |= {"turns_dropped": 1, "documents_dropped": 1, "last_dropped_at": None}
+    quiet |= {"turns_dropped": 1, "documents_dropped": 2, "last_dropped_at": None}
+    # Change-history rows kept out, and the person named by an upstream account too.
+    quiet |= {"comments_dropped": 3, "identifiers": {**ENTRY["identifiers"], "upstream_ids": 1}}
     wire = wired((200, {"entries": [ENTRY, quiet], "next_cursor": None}))
     code, out, _ = _suppressions(
         capsys, "list", "--namespace", "eng", "--email", "ana@acme.com", "--limit", "20"
@@ -972,8 +974,8 @@ def test_suppressions_list_prints_two_lines_an_entry_and_sends_the_email(
         "sx_41a2c9e0b7d1  2026-12-03  14 turns kept out of 3 documents, last 2026-12-09",
         "    a person (2 emails, 1 name) · PRIV-4411 · erasure "
         "3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11 · requested by dana@acme.com",
-        "sx_0b7d141a2c9e  2026-12-03  1 turn kept out of 1 document",
-        "    a person (2 emails, 1 name) · erasure 3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11",
+        "sx_0b7d141a2c9e  2026-12-03  1 turn kept out of 2 documents and 3 comments out of change history",
+        "    a person (2 emails, 1 account, 1 name) · erasure 3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11",
     ]
 
 

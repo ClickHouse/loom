@@ -15838,7 +15838,7 @@ class SpeakerPreviewDocument(TypedDict, total=False):
     revision: Required[int]
     matched_names: Required[list[str]]
     selected_names: Required[list[str]]
-    match_basis: Required[Literal["email", "slack_id", "name_only"]]
+    match_basis: Required[Literal["email", "uid", "slack_id", "name_only"]]
     turns: Required[int]
     turn_sha256s: Required[list[str]]
     participant_only: NotRequired[bool]
@@ -15994,6 +15994,7 @@ class SuppressionEntryOut(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     requester: NotRequired[str]
     turns_dropped: Required[int]
+    comments_dropped: NotRequired[int]
     documents_dropped: Required[int]
     last_dropped_at: NotRequired[Optional[str]]
     retitle_later: Required[bool]
@@ -16003,6 +16004,7 @@ class SuppressionIdentifierCounts(TypedDict, total=False):
     emails: Required[int]
     slack_user_ids: Required[int]
     speaker_names: Required[int]
+    upstream_ids: NotRequired[int]
 
 
 class ErasureSuppressionsRemoveInput(TypedDict, total=False):

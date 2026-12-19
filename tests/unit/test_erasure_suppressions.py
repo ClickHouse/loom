@@ -28,11 +28,13 @@ from server.erasure.app import speaker_entries, suppressions
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import ledger
 from server.erasure.store import speaker_suppressions as store
+from server.knowledge.app import suppression
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.suppression import SUPPRESSED_EVENT
 from server.observability.audit import audit_row
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.code_fixtures import repo_config
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -72,6 +74,11 @@ def _entry(erasure_id: str, created_at: datetime, *, email: str, reference: str)
         "decision_reach": [NS],
         "include_naming_decisions": 1,
         "retitle_later": 1,
+        "uid_sha256": [person_hash(ORG, "uid", f"github:{email.partition('@')[0]}-dev")],
+        "added_sha256": [address_sha256("gdrive://f/5")],
+        "form_sha256": [person_hash(ORG, "form", email)],
+        "unit_sha256": [address_sha256("slack://t/6")],
+        "limited": 1,
         "counts": json.dumps({"emails": 1, "slack_user_ids": 0, "speaker_names": 1}),
         "state": "active",
         "created_at": created_at.isoformat(sep=" "),
@@ -86,8 +93,41 @@ def _dropped(entry_id: str, uri: str, turns: int, at: datetime, *, ns: str = NS)
         "erasure_id": ANA,
         "address_sha256": address_sha256(uri),
         "turns": turns,
+        "comments": 0,
+        "source_id": "src-1",
+        "reason": "excluded: person",
     }
     return audit_row(SUPPRESSED_EVENT, ORG, ns, "process:sync", subject, ts=at)
+
+
+async def _change_history_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The `speaker.suppressed` rows Ana's entry writes, by her login `ana-dev`, over two
+    change-history passes of change 7, as each writer writes them: its history row, two
+    of her review comments on it, then its item row."""
+    from server.code.app.pr_keep_out import WORKER_ACTOR, KeepOut
+
+    at = datetime(2026, 12, 8, 8, 0)
+    rows: list[dict[str, Any]] = []
+
+    async def emit_many(event: str, *, org: str, namespace: str, actor: str, **kw: Any) -> None:
+        rows.extend(audit_row(event, org, namespace, actor, s, ts=at) for s in kw["subjects"])
+
+    monkeypatch.setattr(suppression.audit, "emit_many", emit_many)
+    ana = _entry(ANA, DEC_3, email="ana@acme.com", reference="PRIV-4411") | {"limited": 0}
+    cfg = repo_config(
+        org=ORG, namespace=NS, repo="acme/app", git_remote="https://github.com/acme/app.git"
+    )
+    entries = [speaker_entries.decode(ORG, ana)]
+    keep = KeepOut(cfg, WORKER_ACTOR, suppression.Suppressor.of(ORG, entries))
+    for _ in range(2):
+        for table, written in (
+            ("code_pr_history", [{"pr_number": 7, "author": "ana-dev", "title": "t"}]),
+            ("code_pr_reviews", [{"pr_number": 7, "author": "ana-dev", "body": "b"}] * 2),
+            ("code_gh_items", [{"number": 7, "is_pr": True, "author": "ana-dev", "title": "t"}]),
+        ):
+            await keep.blank(table, [dict(r) for r in written])
+            await keep.audit()
+    return rows
 
 
 def _ledger(erasure_id: str, namespaces: list[str], *, days_ago: int = 1) -> dict[str, Any]:
@@ -155,6 +195,7 @@ async def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
             _dropped(ANA_ENTRY, "zoom://m/2", 2, datetime(2026, 12, 9, 8, 0)),
             # A mirrored source's copy: filed under the mirror, counted for nobody.
             _dropped(ANA_ENTRY, "gdrive://f/3", 9, datetime(2026, 12, 10, 8, 0), ns=MIRROR),
+            *await _change_history_rows(monkeypatch),
         ],
     )
     await ch.insert("loom.erasure_requests", [_ledger(ANA, [NS]), _ledger(BEN, [NS, "vault"])])
@@ -195,14 +236,23 @@ async def test_entries_are_listed_newest_first_with_what_each_kept_out(kept: Kep
         "PRIV-4411",
         DEC_3,
     )
-    assert ana.identifiers.model_dump() == {"emails": 1, "slack_user_ids": 0, "speaker_names": 1}
+    assert ana.identifiers.model_dump() == {
+        "emails": 1,
+        "slack_user_ids": 0,
+        "speaker_names": 1,
+        "upstream_ids": 1,
+    }
     assert ana.retitle_later is True
     # 3, 4, 4 for the thread and 2 for the meeting; the mirror's 9 is not the namespace's.
-    assert (ana.turns_dropped, ana.documents_dropped) == (6, 2)
+    # Change 7 over two passes: its own text once (history and item rows) and two review
+    # comments, in no document.
+    assert (ana.turns_dropped, ana.comments_dropped, ana.documents_dropped) == (6, 3, 2)
     assert ana.last_dropped_at is not None
     assert ana.last_dropped_at.replace(tzinfo=None) == datetime(2026, 12, 9, 8, 0)
     # No hash of the person is answered.
-    assert person_hash(ORG, "email", "ana@acme.com") not in out.model_dump_json()
+    answered = out.model_dump_json()
+    assert person_hash(ORG, "email", "ana@acme.com") not in answered
+    assert person_hash(ORG, "uid", "github:ana-dev") not in answered
 
 
 async def test_a_page_ends_with_a_cursor_that_reads_the_next_one(kept: KeptCH) -> None:
@@ -306,6 +356,25 @@ async def test_remove_writes_the_next_version_and_the_suppressor_drops_the_entry
     assert before["selected"] and before["include_naming_decisions"] == 1
     assert [e.entry_id for e in (await _list()).entries] == [BEN_ENTRY]
     # The rows the suppressor decodes (`speaker_entries.active_entries`, faked in conftest).
-    assert [r["entry_id"] for r in await store.active_entries(ORG, NS)] == [BEN_ENTRY]
+    assert [r["entry_id"] for r in await store.active_entries(ORG, NS, limit=10)] == [BEN_ENTRY]
     again = await _remove(ANA_ENTRY, ANA_ENTRY)
     assert (again.removed, again.returns) == (False, suppressions.RETURNS)
+
+
+async def test_a_writes_content_test_reads_only_the_active_entries_that_erased_its_address(
+    kept: KeptCH,
+) -> None:
+    """`entries_erased_whole_at`, the one read a write that applies no suppressor makes (a
+    worker's put, a move, an upload): the active entries whose `added_sha256` holds the
+    address, in creation order, and none once an entry is removed."""
+    at = address_sha256("gdrive://f/5")
+
+    async def erased(address: str, ns: str = NS) -> list[str]:
+        rows = await store.entries_erased_whole_at(ORG, ns, address, limit=10)
+        return [r["entry_id"] for r in rows]
+
+    assert await erased(at) == [ANA_ENTRY, BEN_ENTRY]
+    assert await erased(address_sha256("gdrive://f/6")) == []
+    assert await erased(at, "vault") == []
+    await _remove(ANA_ENTRY, ANA_ENTRY)
+    assert await erased(at) == [BEN_ENTRY]

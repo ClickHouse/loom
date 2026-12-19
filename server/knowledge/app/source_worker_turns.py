@@ -24,7 +24,9 @@ The source's exclusion list (`source_exclusions`) is read by two of them. `put` 
 list takes that answer as any other. `claim` retires the copies the source still holds
 of listed documents before it starts a turn, and answers the turn the upstream ids of
 the list it read, which the worker drops from its listing. A list that cannot be read
-starts no turn and ends the one an upload belongs to.
+starts no turn and ends the one an upload belongs to. `put` answers `unchanged` too for
+a version a person erasure's keep-out holds, and retires the copy
+(docs/architecture/speaker-erasure.md#upstream-ids-forms-and-change-history).
 
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
@@ -102,6 +104,7 @@ from server.knowledge.app import (
     source_claims,
     source_exclusions,
     source_retirements,
+    suppression,
     writes,
 )
 from server.knowledge.app import sources as source_ops
@@ -979,6 +982,30 @@ async def _excluded(turn: Turn, uri: str) -> bool:
         raise _lost() from None
 
 
+async def _kept_out(turn: Turn, uri: str, title: str, text: str) -> bool:
+    """Whether a person erasure's keep-out holds this version of the document at `uri`
+    (`suppression.kept_out_by_store`: an entry of the namespace erased it whole and the
+    title or text writes one of the person's forms). The source's copy is then retired
+    under the turn, as a reported one is, a legal hold keeping it with a deferral. A
+    keep-out list that cannot be read ends the turn (CLAIM_LOST, its lease given back), as
+    an unreadable exclusion list does: nothing is stored that could bring the person's
+    words back."""
+    src = turn.src
+    try:
+        if await suppression.kept_out_by_store(src.org, src.namespace, uri, title, text) is None:
+            return False
+    except suppression.SuppressionUnreadable:
+        await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
+        raise _lost() from None
+    item = _retirement(src, retirement_queue.KEPT_OUT)
+    if held := await source_retirements.copies_at(item, [uri]):
+        await _still_current(turn)
+        await source_retirements.retire_listed(
+            item, held, records=source_retirements.Deferrals.of(item)
+        )
+    return True
+
+
 def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str]:
     """The stored link, the stored source date ('' for none) and the stored title of an
     upload, or invalid input. No message echoes a field."""
@@ -1074,8 +1101,8 @@ async def handle_knowledge_source_worker_put(
         raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
     link, modified_at, title = _checked_upload(input)
     uri = assigned_uri(src.source_id, input.document_id)
-    if await _excluded(turn, uri):
-        # No status of its own: a worker that does not know one fails its turn on it.
+    # No status of its own for either: a worker that does not know one fails its turn on it.
+    if await _excluded(turn, uri) or await _kept_out(turn, uri, title, text):
         await _admitted(turn, uri)
         return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
     tags = [

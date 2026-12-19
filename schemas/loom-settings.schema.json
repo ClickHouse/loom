@@ -3430,6 +3430,13 @@
           "type": "integer",
           "description": "Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it."
         },
+        "erasure_keep_out_max_entries": {
+          "default": 10000,
+          "maximum": 50000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The most people one namespace keeps out after person erasures: an erasure is refused `suppressions_full` at it, and a write that reads the whole list fails closed past it. A value above 10,000 is accepted once every live process reads it."
+        },
         "erasure_ledger_days": {
           "default": 89,
           "maximum": 89,

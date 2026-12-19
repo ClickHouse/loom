@@ -955,12 +955,15 @@ caller without the writer role on the namespace is refused by the namespace gate
 
 **The turn ops.** `knowledge.source.worker.put` reads the list after it has proved the
 turn and checked the upload: for a listed address it writes nothing and answers
-`unchanged`, a status every worker already handles. `knowledge.source.worker.claim`
-reads the list under the turn lease before it answers a turn and retires every live
-copy at a listed address in the source's key range. The op does not take the turn
-lease, so an upload that passed its check before the document was listed can still
-write its copy; the claim of the next turn retires it. The same claim retires a copy
-written through a replica that does not read the list.
+`unchanged`, a status every worker already handles. It answers `unchanged` the same way
+for a version a person erasure's keep-out holds, and retires the source's copy at the
+address with the reason `kept_out`
+([speaker erasure](speaker-erasure.md#upstream-ids-forms-and-change-history)).
+`knowledge.source.worker.claim` reads the list under the turn lease before it answers a
+turn and retires every live copy at a listed address in the source's key range. The op
+does not take the turn lease, so an upload that passed its check before the document was
+listed can still write its copy; the claim of the next turn retires it. The same claim
+retires a copy written through a replica that does not read the list.
 
 **What the worker skips.** A claimed turn's `excluded` holds the `document_id` of each
 entry whose address is the one the source stores that id at, from the read of the list

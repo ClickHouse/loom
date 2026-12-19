@@ -599,10 +599,6 @@ class Pass:
     formats: dict[str, bool | None] = field(default_factory=dict)
     # Names the removal records the pass's retirements a legal hold keeps back write.
     pass_id: str = field(default_factory=lambda: "p_" + uuid.uuid4().hex[:12])
-    # The speaker suppressors and the held sets ungated turns read, one of each per source
-    # a pass (`discussion_writes.pass_reads`).
-    suppressors: dict[tuple[str, str, str], suppression.Suppressor] = field(default_factory=dict)
-    holds: dict[tuple[str, str, str], HeldSet] = field(default_factory=dict)
     # The source workers that gave a watch call no answer in this pass, by the channel's
     # deadline or for a failed connection: no later turn of the pass sends them one, so a
     # worker that hangs costs the pass one deadline and not one a source.
@@ -1150,7 +1146,7 @@ async def _kind_turn(
             await ensure_current(src)
         if governed(src):  # retention, holds and rules read first: unread, nothing is listed
             gate = await _opened_gate(src, state)
-        with source_gate.bound(gate), discussion_writes.pass_reads(run.suppressors, run.holds):
+        with source_gate.bound(gate), discussion_writes.turn_reads():
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
             await revalidation.run_phase(src, state, run, turn)
         if src.credential_mode == "connected":
@@ -2503,7 +2499,8 @@ async def _extracted(
 def counted(turn: TurnResult, written: bool) -> str:
     """The outcome of a write step: `written`, or `skipped` for an address another writer
     took, or the exclusion list came to name, during the fetch (counted as the check
-    before the fetch counts it)."""
+    before the fetch counts it), and for a version a keep-out entry holds
+    (`write_document`)."""
     if not written:
         turn.skipped += 1
         return "skipped"
@@ -2594,6 +2591,7 @@ async def write_document(
     description: str | None = None,
     item_meta: ItemMeta | None = None,
     kind_tags: Sequence[str] = (),
+    suppressor: suppression.Suppressor | None = None,
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
     `mimeType`, and what the upstream says of it: `createdTime`, `author` and
@@ -2622,8 +2620,12 @@ async def write_document(
     chat item with its starter), else `source_gate.meta_of`. Its container, labels and
     path are recorded in the metadata for the rules that judge the stored copy
     (`recorded_fields`), and a stored copy drops the governance note at `uri`
-    (`Gate.wrote`). ExclusionsUnreadable as `_may_write`; RulesUnreadable when the rules
-    cannot be read."""
+    (`Gate.wrote`). A version a keep-out entry of the namespace holds (a document a person
+    erasure erased whole, whose title or text writes one of the person's forms) is not
+    written and its stored copy is retired (False); `suppressor` is the one the caller
+    applied (`write_item`), else the turn's. ExclusionsUnreadable as `_may_write`;
+    RulesUnreadable when the rules cannot be read; SuppressionUnreadable as
+    `discussion_writes.turn_suppressor`."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
@@ -2659,13 +2661,20 @@ async def write_document(
         free = await _may_write(src, uri)
     if not free or await source_gate.recheck(src, f, uri, seen, fetched=True):
         return False
+    title = str(f.get("name") or "")
+    suppress = suppressor or await discussion_writes.turn_suppressor(src)
+    if await suppress.kept_out_by(uri, title, content):
+        # Retired as an upstream deletion retires one, so no earlier version reads as
+        # current; a legal hold keeps it.
+        await retire(src, uri)
+        return False
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
     request = KnowledgeUpsertInput(
         org=src.org,
         namespace=namespace,
         source_uri=uri,
         content=content,
-        title=str(f.get("name") or ""),
+        title=title,
         description=description
         if description is not None
         else convert.description_of(

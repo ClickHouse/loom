@@ -5555,7 +5555,7 @@ export interface SpeakerPreviewDocument {
   revision: number;
   matched_names: string[];
   selected_names: string[];
-  match_basis: "email" | "slack_id" | "name_only";
+  match_basis: "email" | "uid" | "slack_id" | "name_only";
   turns: number;
   turn_sha256s: string[];
   participant_only?: boolean;
@@ -5693,6 +5693,7 @@ export interface SuppressionEntryOut {
   created_at: string; // date-time
   requester?: string;
   turns_dropped: number;
+  comments_dropped?: number;
   documents_dropped: number;
   last_dropped_at?: string | null;
   retitle_later: boolean;
@@ -5702,6 +5703,7 @@ export interface SuppressionIdentifierCounts {
   emails: number;
   slack_user_ids: number;
   speaker_names: number;
+  upstream_ids?: number;
 }
 
 export interface ErasureSuppressionsListOutput {

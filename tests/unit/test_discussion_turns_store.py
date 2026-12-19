@@ -96,7 +96,7 @@ def _chat() -> TurnMap:
         kind="chat",
         item_type="slack_thread",
         participants=(
-            Participant("Ana Ruiz", "ana@acme.com", "U0123ABCD"),
+            Participant("Ana Ruiz", "ana@acme.com", "U0123ABCD", store_kind="slack"),
             Participant("Monitor", "", "B0123ALRT", non_human=True),
         ),
         turns=(
@@ -109,6 +109,9 @@ def _chat() -> TurnMap:
 def test_a_chat_row_keeps_each_turns_author_and_a_bots_flag() -> None:
     row = turn_row(_doc(), _chat(), version=1)
     assert row["turn_author_kind"] == ["person", "bot"]
+    # The member's upstream id: its source kind with the store id, and keyed by it.
+    assert json.loads(row["participants"])[0]["store_kind"] == "slack"
+    assert "uid:slack:U0123ABCD" in row["speaker_keys"]
     assert json.loads(row["participants"])[1] == {
         "name": "Monitor",
         "email": "",

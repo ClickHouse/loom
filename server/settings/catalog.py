@@ -2602,6 +2602,10 @@ class ErasureSettings(BaseModel):
     # ledger reads). An unfinished one (running or abandoned) is kept 90 days, as long as
     # ClickHouse's ledger keeps it: the erasure fences hold on it.
     erasure_ledger_days: Annotated[int, LIVE] = Field(default=89, ge=1, le=89)
+    # The most people one namespace keeps out after person erasures: an erasure is refused
+    # `suppressions_full` at it, and a write that reads the whole list fails closed past it.
+    # A value above 10,000 is accepted once every live process reads it.
+    erasure_keep_out_max_entries: Annotated[int, LIVE] = Field(default=10_000, ge=1_000, le=50_000)
 
     # ---- org deletion ----
     # Days after an org's suspension before org.delete may delete it; `immediate` with a

@@ -681,5 +681,35 @@ describe("SpeakerErasure", () => {
       ).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
     });
+
+    it("names the namespace and the setting when the namespace keeps out as many people as it allows", async () => {
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      vi.mocked(requestSpeakerErasure).mockRejectedValueOnce(
+        new ApiError({
+          status: 409,
+          code: "PRECONDITION_FAILED",
+          message: "eng already keeps the words of 2,000 erased people out of later syncs",
+          detail: {
+            code: "PRECONDITION_FAILED",
+            reason: "suppressions_full",
+            namespace: "eng",
+            setting: "erasure_keep_out_max_entries",
+          },
+        }),
+      );
+      render(<SpeakerErasure onBack={() => undefined} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+      await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+      expect(
+        await screen.findByText(
+          "eng already keeps out of later syncs as many erased people as erasure_keep_out_max_entries allows. " +
+            "Remove entries no longer needed under Words kept out, or have a platform admin raise " +
+            "erasure_keep_out_max_entries, then erase again.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/10,000/)).not.toBeInTheDocument();
+    });
   });
 });
