@@ -22,7 +22,7 @@ from server.memory.app.loom_search.fanout import (
 from server.memory.app.loom_search.plan import build_plan
 from server.memory.app.loom_search.sections import BudgetDeadline
 from server.memory.app.search import date_window
-from server.observability import degradations
+from server.observability import degradations, metrics
 
 # The kinds the search returns with no time field and not with one.
 _LEFT_OUT_AT_A_PAST_TIME: tuple[Kind, ...] = ("documents", "conversations", "tracker")
@@ -101,6 +101,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         empty = not any(leg.hits for leg in cov.legs)
         coverage = finish_coverage(cov, empty=empty, view=plan.view)
+        metrics.record_coverage("search.query", coverage)
         applied = [plan.live_applied] if plan.live_applied is not None else []
         out = SearchOutput.model_validate({**payload, "coverage": coverage, "applied": applied})
         out._memory_hits = served

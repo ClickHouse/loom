@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.auth import aliases, pg_sso_links
-from server.core import boot_copies, grant_cache, mode_steps, pg, pg_registry
+from server.core import boot_copies, governance_journal, grant_cache, mode_steps, pg, pg_registry
 from server.core.ch import get_client
 from server.core.versions import next_version
 
@@ -66,17 +66,21 @@ async def reach(org: str, *, platform_org: str = "") -> pg_sso_links.Reach:
     of an org with a serving connection; within `platform_org` alone when a sign-in under
     `oidc_jit_org_mode=personal` names the org it signs in to."""
     from server.auth import org_connections
-    from server.settings import settings
 
     if org:
         return pg_sso_links.Reach(org=org)
+    closed = tuple(sorted(await org_connections.closed_orgs()))
+    return _own_idp_view(org=platform_org, closed=closed)
+
+
+def _own_idp_view(*, org: str = "", closed: tuple[str, ...] = ()) -> pg_sso_links.Reach:
+    """What the deployment's own IdP reads, in `org` alone when named: no account an org's
+    connection made, no link one made, and no account of the `closed` orgs."""
+    from server.settings import settings
+
     own = settings.oidc_issuer.rstrip("/")
     return pg_sso_links.Reach(
-        org=platform_org,
-        env=True,
-        tag=ORG_SSO_TAG,
-        closed=tuple(sorted(await org_connections.closed_orgs())),
-        issuers=("", own, f"{own}/"),
+        org=org, env=True, tag=ORG_SSO_TAG, closed=closed, issuers=("", own, f"{own}/")
     )
 
 
@@ -125,13 +129,22 @@ async def unlinked_in_domain(domain: str, org: str = "") -> list[dict[str, Any]]
     )
 
 
-async def reached_by_sso(emails: list[str]) -> set[str]:
-    """Which of `emails` a sign-in through the deployment's own IdP already reaches: an
-    SSO account, or a link, in its view (`reach`)."""
+async def reached_by_sso(emails: list[str]) -> dict[str, bool]:
+    """Which of `emails` an SSO account or a link names, in every org, for `loom sso adopt`:
+    each maps to True when the deployment's own IdP reaches one now, and to False when only
+    orgs whose connection serves name it: that IdP reaches it again once the connection is
+    turned off. Under Postgres it leaves out what an org's connection made, which that IdP
+    never reaches."""
     if not emails:
-        return set()
+        return {}
     if pg.enabled():
-        return await pg_sso_links.reached(emails, await reach(""))
+        from server.auth import org_connections
+
+        closed = await org_connections.closed_orgs()
+        reaches_now: dict[str, bool] = {}
+        for email, org in await pg_sso_links.reached(emails, _own_idp_view()):
+            reaches_now[email] = reaches_now.get(email, False) or org not in closed
+        return reaches_now
     rows = await get_client().query_all(
         f"""
         SELECT contact_email AS email FROM loom.namespaces FINAL
@@ -142,7 +155,7 @@ async def reached_by_sso(emails: list[str]) -> set[str]:
         """,
         params={"emails": emails},
     )
-    return {r["email"] for r in rows}
+    return dict.fromkeys((r["email"] for r in rows), True)
 
 
 async def link(
@@ -212,7 +225,8 @@ async def _passwordless(
     `names` alone when given."""
     if pg.enabled():
         where = (
-            "org = $1 AND owner_email = $2 AND contact_email = $3 AND active AND password_hash = ''"
+            f"org = $1 AND {pg_registry.exactly('owner_email', '$2')} AND contact_email = $3"
+            " AND active AND password_hash = ''"
         )
         args: list[Any] = [org, owner, email]
         if names is not None:
@@ -346,16 +360,33 @@ async def _write(
         return
     orgs = sorted({org for org, _ in accounts})
     if pg.enabled():
-        try:
+        address = email.strip().lower()
+        written = [
+            {
+                "email": address,
+                "org": org,
+                "namespace": namespace,
+                "linked": bool(linked),
+                "hosted_domain": hosted_domain,
+                "issuer": issuer,
+                "linked_by": by,
+            }
+            for org, namespace in accounts
+        ]
+
+        async def write_head() -> None:
             with identity_write(*orgs):
                 await pg_sso_links.write(
-                    email.strip().lower(),
+                    address,
                     accounts,
                     by,
                     linked=bool(linked),
                     hosted_domain=hosted_domain,
                     issuer=issuer,
                 )
+
+        try:
+            await governance_journal.governed_write(TABLE, written, write_head)
         finally:
             for org in orgs:
                 aliases.invalidate_org(org)
@@ -372,24 +403,26 @@ async def _write(
         for org in orgs:
             await announced.enter_async_context(grant_cache.announced(org))
         try:
-            with identity_write(*orgs):
-                await ch.insert(
-                    TABLE,
-                    [
-                        {
-                            "email": email.strip().lower(),
-                            "org": org,
-                            "namespace": namespace,
-                            "linked": linked,
-                            "hosted_domain": hosted_domain,
-                            "issuer": issuer,
-                            "linked_by": by,
-                            "linked_at": now,
-                            "version": version,
-                        }
-                        for org, namespace in accounts
-                    ],
-                )
+            rows = [
+                {
+                    "email": email.strip().lower(),
+                    "org": org,
+                    "namespace": namespace,
+                    "linked": linked,
+                    "hosted_domain": hosted_domain,
+                    "issuer": issuer,
+                    "linked_by": by,
+                    "linked_at": now,
+                    "version": version,
+                }
+                for org, namespace in accounts
+            ]
+
+            async def write() -> None:
+                with identity_write(*orgs):
+                    await ch.insert(TABLE, rows)
+
+            await governance_journal.governed_write(TABLE, rows, write)
         finally:
             for org in orgs:
                 aliases.invalidate_org(org)

@@ -72,11 +72,13 @@ def _row_lookup(node: ast.AST) -> ast.Constant | None:
 
 def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str]]:
     """(field, line, where) for every `x.<field>` and every string naming a field but
-    three: the key of a dict whose value there is `settings.<the same field>` (an answer
+    four: the key of a dict whose value there is `settings.<the same field>` (an answer
     that names a setting by its own name, `/v1/health`, whose read the attribute is
     checked as), the name a readiness check is registered under
-    (`readiness.register("<name>", check)`), and the setting an answer's `Applied` names
-    as the bound of an option (`Applied(..., setting="<name>")`), which read no setting.
+    (`readiness.register("<name>", check)`), the setting an answer's `Applied` names as
+    the bound of an option (`Applied(..., setting="<name>")`), and a key of the governance
+    inventory's `GOVERNED_SETTINGS`, which names a setting whose override it classifies:
+    the last three read no setting.
     `where` is "call" for a read in a plain function body."""
     out: list[tuple[str, int, str]] = []
     not_reads = (
@@ -102,6 +104,14 @@ def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str
             if isinstance(node, ast.Call) and ast.unparse(node.func) == "Applied"
             for keyword in node.keywords
             if keyword.arg == "setting"
+        }
+        | {
+            id(key)
+            for node in tree.body
+            if isinstance(node, ast.AnnAssign)
+            and ast.unparse(node.target) == "GOVERNED_SETTINGS"
+            and isinstance(node.value, ast.Dict)
+            for key in node.value.keys
         }
     )
 

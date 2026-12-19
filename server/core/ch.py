@@ -55,6 +55,7 @@ from server.core.ch_statement_text import capture_statement, statement_digest, s
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.tenant_pool import TenantPool, current_key, share_reserve
@@ -1366,27 +1367,6 @@ def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
     return OverloadedError(message, retry_after_s=_POOL_RETRY_AFTER_S)
 
 
-async def acquire_slot(slots: asyncio.Semaphore, what: str, **extra: Any) -> None:
-    """One of `slots`, or 503 OVERLOADED after `ch_pool_wait_ms`. Each caller
-    (ClickHouse streams, the document bucket's streams and transfers, knowledge.grep)
-    passes slots of its own and names them in `what` for the error, which carries
-    `extra` (a `reason`)."""
-    wait_ms = int(settings.ch_pool_wait_ms)
-    if wait_ms <= 0:
-        await slots.acquire()
-        return
-    try:
-        await asyncio.wait_for(slots.acquire(), timeout=wait_ms / 1000.0)
-    except TimeoutError:
-        from server.core.errors import OverloadedError
-
-        raise OverloadedError(
-            f"every {what} of this process is busy; retry shortly",
-            retry_after_s=_POOL_RETRY_AFTER_S,
-            **extra,
-        ) from None
-
-
 # A JSON string stays a string. With these on (ClickHouse's default) text parsed into the
 # JSON type, by an insert into a JSON column or by a cast, keeps a string that reads as a
 # date or a time as Date or DateTime64, and renders it in another spelling.
@@ -2116,6 +2096,9 @@ class CHClient:
         inactive replicas returns: every active replica applied it."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
+        from server.core import governance_journal
+
+        governance_journal.observe_statement(sql)
         cls = statement_class(sql)
         inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
@@ -2176,6 +2159,9 @@ class CHClient:
         if not rows:
             return
         settings = await _guard_statement("", table, settings)
+        from server.core import governance_journal
+
+        governance_journal.observe_insert(table, rows)
         # Refused before the reads and the bookkeeping it makes for the rows; each attempt
         # checks again.
         write_deadline.check("a ClickHouse insert")

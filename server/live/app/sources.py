@@ -27,6 +27,7 @@ from server.auth import authz
 from server.auth.context import current_auth, principal_of
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import ErasureRunningError, NotFoundError, ValidationError
+from server.core.listed_names import quoted_scope
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.live.api.models_sources import (
     RESERVED_NAMES,
@@ -530,8 +531,8 @@ async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
                     )
                 except ErasureRunningError:
                     raise ErasureRunningError(
-                        f"an erasure of {org}/{namespace} may still run; reseal again once "
-                        "it finishes"
+                        f"an erasure of {quoted_scope(org, namespace)} may still run; "
+                        "reseal again once it finishes"
                     ) from None
             count += 1
     return count, lost

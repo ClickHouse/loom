@@ -40,6 +40,7 @@ from itertools import product
 from typing import Any
 
 from server.core.diagnostics import public_only
+from server.core.read_envelope import Coverage, selected_legs
 from server.observability.token_estimate import estimate_value
 from server.settings import settings as _settings
 
@@ -56,6 +57,7 @@ _search_plane_hits: Any = None
 _search_assist: Any = None
 _search_session_truncated: Any = None
 _search_session_hits: Any = None
+_search_coverage_incomplete: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
 _meter_lost: Any = None
@@ -227,6 +229,7 @@ def _init_search_instruments(meter: Any) -> None:
     global _search_results, _search_top_similarity, _search_confidence
     global _search_judged_relevance, _search_judge_verdict, _search_abstain
     global _search_plane_hits, _search_assist, _search_session_truncated, _search_session_hits
+    global _search_coverage_incomplete
     # --- Retrieval quality -------------------------------------------
     # The core question: did the search find anything, and did it know
     # how sure it was?
@@ -301,6 +304,14 @@ def _init_search_instruments(meter: Any) -> None:
     _search_session_hits = meter.create_counter(
         name="loom.search.session_hits",
         description="Session search hits served, by source and match",
+        unit="1",
+    )
+    # A search answer whose coverage is not complete, once per reason: a leg not fully
+    # searched, a source not current or copies withheld. Tells which part of the data
+    # plane leaves answers short.
+    _search_coverage_incomplete = meter.create_counter(
+        name="loom.search.coverage_incomplete",
+        description="Search answers whose coverage is incomplete, by operation and reason",
         unit="1",
     )
 
@@ -1425,6 +1436,32 @@ def record_tracker_edges_dropped(*, reason: str, n: int) -> None:
         _tracker_edges_dropped.add(int(n), attributes={"loom.tracker.reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+@public_only
+def record_coverage(op: str, cov: Coverage) -> None:
+    """One `loom.search.coverage_incomplete` count per distinct reason of an answer of
+    `op` whose coverage is not complete: `leg_<state>` for a selected leg not searched,
+    `source_<state>` for a source not current, `withheld_<reason>` for copies left out.
+    Labels are bounded: the op is one of the search ops, the reasons come from the
+    coverage vocabularies. Never raises."""
+    if _search_coverage_incomplete is None or cov.complete:
+        return
+    try:
+        for reason in coverage_reasons(cov):
+            _search_coverage_incomplete.add(1, attributes={"loom.operation": op, "reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def coverage_reasons(cov: Coverage) -> list[str]:
+    """Why `cov` is not complete, each reason once, in the block's order."""
+    reasons = [
+        *(f"leg_{leg.state}" for leg in selected_legs(cov.legs) if leg.state != "searched"),
+        *(f"source_{source.state}" for source in cov.sources if source.state != "current"),
+        *(f"withheld_{reason}" for reason, n in cov.withheld.items() if n > 0),
+    ]
+    return list(dict.fromkeys(reasons))
 
 
 UNLISTED_MODEL = "unlisted"

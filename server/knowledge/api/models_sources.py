@@ -328,7 +328,19 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
 # Exclusion rules (`knowledge.source.set_rules`; docs/architecture/source-governance.md)
 # ---------------------------------------------------------------------------------------
 
-RuleKind = Literal["title_contains", "participant", "meeting", "occurrence", "thread", "document"]
+RuleKind = Literal[
+    "title_contains",
+    "participant",
+    "meeting",
+    "occurrence",
+    "thread",
+    "document",
+    "author",
+    "label",
+    "container",
+    "path_prefix",
+    "min_length",
+]
 _RuleValue = Annotated[str, Field(max_length=MAX_LINK_CHARS)]
 
 
@@ -356,8 +368,13 @@ class RuleInput(BaseModel):
         max_length=3,
         description="The kind's typed value: {text}, {email} | {slack_user_id} | "
         "{speaker_name}, {meeting_id}, {meeting_id, date, timezone}, {permalink} | "
-        "{channel_id, thread_ts}, or {address}: a document's stored address, or a Drive or "
-        "Slack link to it, which the server resolves to the address.",
+        "{channel_id, thread_ts}, {address}: a document's stored address, or a Drive or "
+        "Slack link to it, which the server resolves to the address; {author_id}: the "
+        'upstream account id of who started or wrote the item | {non_human: "true"}: any '
+        "bot, app, integration or webhook; {label}: 1 to 100 characters, any case; "
+        "{container_id}: a channel, project, space, folder or repository id, not its name; "
+        "{path}: a path from the container's root, matching it and everything below; or "
+        "{chars}: 1 to 1,000,000, keeping out an item whose text is shorter.",
         fail_fast=True,
     )
     note: str = Field(
@@ -384,7 +401,7 @@ class RuleSample(BaseModel):
     matched_field: str = Field(
         ...,
         description="What matched: topic, title, first_line, participant, meeting_id, "
-        "starts_at, thread or address.",
+        "starts_at, thread, address, author, label, container, path or length.",
     )
     matched_text: str = Field(..., description="The matched field's value, at most 200 characters.")
 
@@ -394,7 +411,8 @@ class RuleUnchecked(BaseModel):
     reason: str = Field(
         default="",
         description="Why: no_participant_data, no_participant_emails, no_slack_ids, "
-        "no_topic or text_not_read; '' with count 0.",
+        "no_topic, text_not_read, no_author, no_labels, no_container, no_path or no_chars; "
+        "'' with count 0.",
     )
 
 
@@ -558,6 +576,16 @@ class KnowledgeSourceChannel(BaseModel):
     # When reading started (add or read_again), ISO UTC; threads whose first message is up
     # to backfill_days earlier are read too. '' in a probe's answer.
     read_from: str = ""
+    # The UTC day (YYYY-MM-DD) reading reaches back to: backfill_days before read_from,
+    # never before the source retention's cut-off. '' in a probe's answer.
+    read_floor: str = ""
+    # The UTC day (YYYY-MM-DD) of the oldest message Slack returned for the channel in its
+    # last completed walk; '' before one, and when that walk returned no message.
+    oldest_seen: str = ""
+    # Stored copies older than oldest_seen that Slack no longer returns and Loom keeps, as
+    # the last completed walk counted them: Slack's history stops showing old messages,
+    # which is no evidence that they were deleted.
+    beyond_api_window: int = 0
 
 
 _PARTICIPANTS = Literal["", "available", "unavailable"]
@@ -1093,12 +1121,17 @@ class KnowledgeSourceEntry(BaseModel):
     # (`knowledge.source.exclude`); 0 for a list that cannot be read, and for a mirrored
     # source, whose list is not shown.
     excluded: int = 0
-    # Slack only, to a caller shown the items: each channel with its name, status and
-    # when reading started; [] otherwise.
+    # Slack only, to a caller shown the items: each channel with its name, status, when
+    # reading started, its read floor, the oldest day Slack returned and the copies kept
+    # that Slack no longer returns; [] otherwise.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only, to a caller shown the items: how many days before each channel was added
     # its threads are also read; None otherwise.
     backfill_days: int | None = None
+    # Slack only, to a caller shown the items: the backfill window in days, or the source
+    # retention when shorter, which counts back from today, not from a channel's
+    # read_from; each channel's read_floor is the day it reads back to. None otherwise.
+    read_floor_days: int | None = None
     # Slack only, to a caller shown the items: the notice to post in each channel, as it
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
@@ -1391,9 +1424,10 @@ class KnowledgeSourceAddInput(BaseModel):
         ge=0,
         le=MAX_BACKFILL_DAYS,
         description="slack only: how many days before each channel is added its threads are "
-        "also read, 0-365; default 30; fixed once the source is added, and used for channels "
-        "added later. A thread is read when its first message is inside the window; one "
-        "started earlier is never read, even when people reply to it later.",
+        "also read, 0-3,650; default 30; used for channels added later, and changed with "
+        "knowledge.source.update. Above 365 it waits until every Loom process knows the "
+        "bound (503 until then). A thread is read when its first message is inside the "
+        "window; one started earlier is never read, even when people reply to it later.",
     )
     retention: SourceRetentionInput | None = Field(
         None,
@@ -1447,7 +1481,7 @@ class KnowledgeSourceAddOutput(BaseModel):
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
     author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # Slack only: each channel with its name and status; a real add also says when
-    # reading started. [] for other kinds.
+    # reading started and its read floor. [] for other kinds.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only: how many days before each channel is added its threads are also read;
     # None for other kinds.
@@ -1465,24 +1499,26 @@ class KnowledgeSourceAddOutput(BaseModel):
 class KnowledgeSourceUpdateInput(BaseModel):
     """Add items to a registered document source or remove them, change a gdrive
     source's file kinds, turn a shared source's decision mining on or off
-    (`mine_decisions`), a recording source's recording links (`recording_links`,
-    turned on with `confirm`), or a Slack source's opt-out reaction (`optout_reaction`,
-    set with `confirm`). A namespace admin may for a shared source, and its owner, with
-    writer, for a connected one. The added items are probed with the source's credential
-    or its owner's connection (every one, or the 20 given last) before anything is
-    stored, and a changed `include` probes the file items the source keeps; a probe that
-    fails stores nothing. Removing every item is refused: remove the source instead. A
-    crawl update requires org and namespace administration and reapproves its exact
-    selectors, items and credential for a fresh generation; it probes the delegation,
-    not the items, which each sync pass checks as each selected person. `paused` alone
-    pauses or resumes a worker source, the only other change this operation makes to one: a
-    source worker's registration for its owner, with writer, or a namespace admin, and a
-    source assigned to a worker subject for the subject that assigned it
-    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin. The card
-    fields (`description`, `tags`, `item_descriptions`, `item_tags`, `authority`) set the
-    source's card, of any kind, for a namespace admin, sent with no other change; a text
-    that instructs agents or links to another origin, or a tag Loom sets itself, is
-    refused and nothing is written."""
+    (`mine_decisions`), a recording source's recording links (`recording_links`, turned
+    on with `confirm`), or a Slack source's opt-out reaction (`optout_reaction`, set
+    with `confirm`) and backfill window (`backfill_days`: a wider one is read over the
+    next sync passes, a narrower one removes nothing, and one over 365 days answers 503
+    until every Loom process knows the bound). A namespace admin may for a shared
+    source, and its owner, with writer, for a connected one. The added items are probed
+    with the source's credential or its owner's connection (every one, or the 20 given
+    last) before anything is stored, and a changed `include` probes the file items the
+    source keeps; a probe that fails stores nothing. Removing every item is refused:
+    remove the source instead. A crawl update requires org and namespace administration
+    and reapproves its exact selectors, items and credential for a fresh generation; it
+    probes the delegation, not the items, which each sync pass checks as each selected
+    person. `paused` alone pauses or resumes a worker source, the only other change this
+    operation makes to one: a source worker's registration for its owner, with writer,
+    or a namespace admin, and a source assigned to a worker subject for the subject that
+    assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs
+    admin. The card fields (`description`, `tags`, `item_descriptions`, `item_tags`,
+    `authority`) set the source's card, of any kind, for a namespace admin, sent with no
+    other change; a text that instructs agents or links to another origin, or a tag Loom
+    sets itself, is refused and nothing is written."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -1559,9 +1595,17 @@ class KnowledgeSourceUpdateInput(BaseModel):
     members_notified: bool | None = Field(
         None,
         description="slack only: true says the caller posted the notice in each channel "
-        "added or read again; required with add_items, add_links or read_again on a slack "
+        "added or read again, or in every channel when backfill_days widens the window; "
+        "required with add_items, add_links, read_again or a wider backfill_days on a slack "
         "source (without it the call checks the channels and answers the notice, writing "
         "nothing), recorded in the audit log, and refused on MCP: a person gives it.",
+    )
+    backfill_days: int | None = Field(
+        None,
+        ge=0,
+        le=MAX_BACKFILL_DAYS,
+        description="slack only: a new backfill window, 0-3,650 days, default unchanged; a "
+        "wider one needs members_notified.",
     )
     read_again: list[str] = Field(
         default_factory=list,
@@ -1632,9 +1676,17 @@ class KnowledgeSourceUpdateOutput(BaseModel):
         description="With `copies` `expiring`: when the paused source's copies are deleted "
         "unless it is resumed and verified first, ISO UTC; '' otherwise.",
     )
-    # Slack only: each channel as now stored, with its name, status and when reading
-    # started; [] for other kinds.
+    # Slack only: each channel as now stored, with its name, status, when reading
+    # started, its read floor, the oldest day Slack returned and the copies kept that
+    # Slack no longer returns; [] for other kinds.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
+    # Slack only: how many days before each channel was added its threads are read, as in
+    # force after the call; None for other kinds.
+    backfill_days: int | None = None
+    # Slack only: the backfill window in days after the call, or the source retention when
+    # shorter, which counts back from today, not from a channel's read_from; each
+    # channel's read_floor is the day it reads back to. None for other kinds.
+    read_floor_days: int | None = None
     # Slack only: the notice to post in each channel as it reads after the update, so a
     # client can tell when it changed; '' for other kinds, and when it could not be built.
     notice: str = ""
@@ -1872,12 +1924,17 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # source, whose list is withheld. Its entries name copies only the readers each copy's
     # access admits may know of.
     exclusions: list[KnowledgeSourceExclusion] = Field(default_factory=list)
-    # Slack only, to a caller shown the items: each channel with its name, status and
-    # when reading started; [] otherwise.
+    # Slack only, to a caller shown the items: each channel with its name, status, when
+    # reading started, its read floor, the oldest day Slack returned and the copies kept
+    # that Slack no longer returns; [] otherwise.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only, to a caller shown the items: how many days before each channel was added
     # its threads are also read; None otherwise.
     backfill_days: int | None = None
+    # Slack only, to a caller shown the items: the backfill window in days, or the source
+    # retention when shorter, which counts back from today, not from a channel's
+    # read_from; each channel's read_floor is the day it reads back to. None otherwise.
+    read_floor_days: int | None = None
     # Slack only, to a caller shown the items: the notice to post in each channel, as it
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""

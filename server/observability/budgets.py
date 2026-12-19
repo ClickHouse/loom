@@ -231,6 +231,27 @@ def get_overrides() -> BudgetOverrides:
     return _overrides
 
 
+def fallback_ms(op_name: str, *, consumer: str = "") -> int | None:
+    """The budget `op_name` is held to with no runtime override of its own (with
+    `consumer`, that consumer's for the op): the rules after it in the order the module
+    docstring gives. None for an op this build does not declare, or every op ("*")."""
+    from server.settings.catalog import OP_BUDGETS_P99_MS
+
+    declared = OP_BUDGETS_P99_MS.get(op_name)
+    if declared is None:
+        return None
+    if consumer:
+        entry = _overrides.settings_map().get(consumer) or {}
+        value = entry.get(op_name, entry.get(ANY_OP))
+        if value is not None:
+            return _apply(value, declared)
+        own = _overrides.get(op_name)
+        if own is not None:
+            return own
+    value = _overrides.op_settings_map().get(op_name)
+    return _apply(value, declared) if value is not None else declared
+
+
 def declared_budget_ms(op_name: str, declared_ms: int) -> int:
     """The budget the operation declares for THIS request: the shape the
     handler noted (`server.observability.budget_shape`) when

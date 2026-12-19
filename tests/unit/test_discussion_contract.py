@@ -160,7 +160,18 @@ def test_item_meta_fields() -> None:
     assert (meta.participants_known, meta.item_rules_only) == (False, False)
     names = [f.name for f in dataclasses.fields(ItemMeta)]
     assert names[:5] == ["item_id", "address", "item_type", "item_time", "title"]
-    assert names[-1] == "item_rules_only"
+    # The fields the field rules compare, each None where the item does not say it.
+    assert names[names.index("item_rules_only") :] == [
+        "item_rules_only",
+        "author_id",
+        "author_non_human",
+        "labels",
+        "container",
+        "path",
+        "chars",
+        "fetched",
+    ]
+    assert (meta.author_id, meta.labels, meta.chars, meta.fetched) == (None, None, None, False)
 
 
 def test_a_section_map_has_no_turns() -> None:

@@ -1,6 +1,6 @@
-// The Review queue's count of pending suggestions, which `namespace.worklist` does not
-// count: `memory.suggestions` with `count_only`. Apart from `api/suggestions.ts`, so the
-// page's count does not load the Suggestions tab's client.
+// The Review queue's count of pending suggestions, which the page's `namespace.worklist`
+// read leaves out (`REVIEW_KINDS`): `memory.suggestions` with `count_only`. Apart from
+// `api/suggestions.ts`, so the page's count does not load the Suggestions tab's client.
 import { post } from "../api";
 import { isOpAbsent } from "../lib/opAbsent";
 
