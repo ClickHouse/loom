@@ -79,13 +79,13 @@ def place(*targets: HoldTargetInput, dry_run: bool = False, ns: str = NS) -> Any
     return asyncio.run(legal_holds.handle_knowledge_legal_hold_place(body))
 
 
-def update(hold_id: str = "H-7", **kw: Any) -> Any:
-    body = KnowledgeLegalHoldUpdateInput(org=ORG, namespace=NS, hold_id=hold_id, **kw)
+def update(hold_id: str = "H-7", *, ns: str = NS, **kw: Any) -> Any:
+    body = KnowledgeLegalHoldUpdateInput(org=ORG, namespace=ns, hold_id=hold_id, **kw)
     return asyncio.run(legal_holds.handle_knowledge_legal_hold_update(body))
 
 
-def release(hold_id: str = "H-7", **kw: Any) -> Any:
-    body = KnowledgeLegalHoldReleaseInput(org=ORG, namespace=NS, hold_id=hold_id, **kw)
+def release(hold_id: str = "H-7", *, ns: str = NS, **kw: Any) -> Any:
+    body = KnowledgeLegalHoldReleaseInput(org=ORG, namespace=ns, hold_id=hold_id, **kw)
     return asyncio.run(legal_holds.handle_knowledge_legal_hold_release(body))
 
 
@@ -670,6 +670,18 @@ def test_a_repository_the_hold_does_not_name_is_refused_by_its_id(corpus: HoldsW
 
 # ---- a refusal names the namespace as a quoted name, and a hold id in fixed words ----
 
+# A namespace and the quoted name a refusal writes for it.
+_NAMESPACES = pytest.mark.parametrize(
+    ("ns", "written"),
+    [
+        (NS, f"'{NS}'"),
+        ("team'\"api", r"'team\x27\x22api'"),
+        ("team\u200bapi", "'team\\u200bapi'"),
+        ("a" * 2048, "(name not shown)"),
+    ],
+    ids=["plain", "both quote marks", "zero-width character", "2048 characters"],
+)
+
 
 def _refused_in(path: str, ns: str) -> LoomServerError:
     """The refusal of a source, a document or the hold H-7 that namespace `ns` does not
@@ -702,16 +714,7 @@ def _refused_in(path: str, ns: str) -> LoomServerError:
     ],
     ids=["place source", "place document", "get"],
 )
-@pytest.mark.parametrize(
-    ("ns", "written"),
-    [
-        (NS, f"'{NS}'"),
-        ("team'\"api", r"'team\x27\x22api'"),
-        ("team\u200bapi", "'team\\u200bapi'"),
-        ("a" * 2048, "(name not shown)"),
-    ],
-    ids=["plain", "both quote marks", "zero-width character", "2048 characters"],
-)
+@_NAMESPACES
 def test_a_hold_refusal_writes_the_namespace_as_a_quoted_name(
     corpus: HoldsWorld, path: str, error: str, text: str, line: str, ns: str, written: str
 ) -> None:
@@ -727,17 +730,21 @@ def test_a_hold_refusal_writes_the_namespace_as_a_quoted_name(
 
 @pytest.mark.parametrize(
     "call",
-    [lambda: update("H-7", reason="Matter 2026-15"), lambda: release("H-7")],
+    [lambda ns: update("H-7", ns=ns, reason="Matter 2026-15"), lambda ns: release("H-7", ns=ns)],
     ids=["update", "release"],
 )
+@_NAMESPACES
 def test_update_and_release_name_the_namespace_of_a_missing_hold_as_a_quoted_name(
-    corpus: HoldsWorld, call: Callable[[], Any]
+    corpus: HoldsWorld, call: Callable[[str], Any], ns: str, written: str
 ) -> None:
     """Fails when update or release answers a hold the namespace does not have with any
-    text but the hold's id and the namespace as a quoted name."""
+    text but the hold's id and the namespace as a quoted name, or when the first line the
+    request ledger keeps of the refusal holds a part of the name."""
     with pytest.raises(NotFoundError) as e:
-        call()
-    assert e.value.message == f"no legal hold H-7 in '{NS}'"
+        call(ns)
+    assert e.value.message == f"no legal hold H-7 in {written}"
+    kept = "'…'" if written.startswith("'") else written
+    assert bounded_error(e.value) == ("NotFoundError", f"no legal hold H-7 in {kept}")
 
 
 @pytest.mark.parametrize(
@@ -759,11 +766,12 @@ def test_a_hold_id_that_is_not_h_number_is_refused_in_fixed_words(
     with pytest.raises(pydantic.ValidationError) as e:
         model(org=ORG, namespace=NS, hold_id=sent)
     listed = validation_errors(e.value)
-    assert [(error["loc"], error["msg"]) for error in listed] == [
-        (["hold_id"], "a legal hold id is H-<number>")
-    ]
-    kept = ("ValidationError", "hold_id: a legal hold id is H-<number>")
-    assert bounded_error(validation_note(listed)) == kept
+    words = (
+        "a legal hold id is H-<number>, where the number is at least 1, has no leading zero "
+        "and has at most nine digits"
+    )
+    assert [(error["loc"], error["msg"]) for error in listed] == [(["hold_id"], words)]
+    assert bounded_error(validation_note(listed)) == ("ValidationError", f"hold_id: {words}")
 
 
 @pytest.mark.parametrize("sent", ["H-7", "h-7", " h-7 "])
