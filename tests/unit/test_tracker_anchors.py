@@ -203,6 +203,9 @@ class _Src:
     def __init__(self, restricted: bool) -> None:
         self.cfg = type("C", (), {"restricted": restricted})()
 
+    async def lacking(self, needs, *, any_of=()):
+        return []  # the fake provides every input
+
     async def version_exposure(self, org, ns, *, version, limit=20):
         return {
             "version": version,

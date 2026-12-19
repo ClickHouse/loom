@@ -193,13 +193,14 @@ python scripts/codegen/sdk_go_gen.py                       # Go wire models and 
 python scripts/codegen/op_reach_census.py --write-manifest # server/operations/reach_manifest.py
 python scripts/codegen/docs_reference.py                   # generated regions of docs/reference/*.md
 python scripts/codegen/plugin_eval_tools.py                # integrations/claude-code-plugin/evals/mocks/loom/_tools.json
+LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py  # tests/unit/snapshots/sdk_public_api.json
 make format
 make lint          # ruff, gates, every generator with --check, the reach census --check, Biome's dashboard accessibility rules
 make typecheck
 make test-unit     # reach census, MCP listing budget
 ```
 
-CI fails when a generated file is stale. The generated SDK files give every client the op at once: `agent.call("calibration.get", {...})` in Python and TypeScript is typed against the new TypedDicts and interfaces. A hand-written method on an SDK client (`sdk/python/loom/<group>.py`) is optional; add one for a common verb. It counts as a reach path.
+CI fails when a generated file is stale. The generated SDK files give every client the op at once: `agent.call("calibration.get", {...})` in Python and TypeScript is typed against the new TypedDicts and interfaces. A hand-written method on an SDK client (`sdk/python/loom/<group>.py`) is optional; add one for a common verb. It counts as a reach path, and the SDK surface snapshot records it, so run the snapshot line above after adding one.
 
 `python scripts/codegen/wire_changelog.py <rev_a> <rev_b>` prints what changed for clients between two revisions. The release notes are built from it.
 
@@ -211,7 +212,7 @@ CI fails when a generated file is stale. The generated SDK files give every clie
 - [ ] Toolset placement and, if listed, a description.
 - [ ] For an op in the surface census: its row, its dashboard and MCP placement, its
       feature page bullet and a row for each dedicated command ([step 5](#5-check-reach-and-maturity)).
-- [ ] Tests named above pass; generated files regenerated.
+- [ ] Tests named above pass; generated files and the SDK surface snapshot (`tests/unit/snapshots/sdk_public_api.json`) regenerated.
 - [ ] The feature page that owns the op links its anchor in the
       [operations reference](../reference/operations.md).
 

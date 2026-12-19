@@ -20,7 +20,7 @@ from server.auth.grant_claims import (
     to_its_end_within_claims,
     trusts_change,
 )
-from server.core import pg, pg_grants, pg_mirrors, pg_registry
+from server.core import pg, pg_grants, pg_registry
 from server.core.errors import AuthInsufficientError, GrantBusyError
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
@@ -165,7 +165,16 @@ async def _verified_elsewhere(org: str, namespace: str, email: str) -> bool:
     from server.core.ch import get_client, own_write_reads
     from server.core.grant_sql import VERIFIED_EMAIL_SQL
 
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT 1 AS held FROM loom.namespaces AS n WHERE n.org = $1 AND n.namespace <> $2"
+            f" AND n.active AND n.contact_email = $3 AND {pg_grants.VERIFIED_EMAIL} LIMIT 1",
+            org,
+            namespace,
+            email,
+        )
+        return bool(rows)
+    with own_write_reads():
         row = await get_client().query_one(
             f"""
             SELECT 1 AS held FROM loom.namespaces FINAL

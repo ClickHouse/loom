@@ -7720,6 +7720,11 @@ settings:
   # Seconds the tracker source contract check may take when a listing reports it. [live]
   # tracker_contract_check_budget_s: 3.0
 
+  # Rows of each feature table a contract check samples to tell real data from empty or
+  # all-zero values; the first rows read, in no order, within half the check's budget.
+  # [live]
+  # tracker_feature_sample_rows: 1000
+
   # Seconds a namespace's stored duplicate-check fit is cached. [live]
   # tracker_dupcheck_fit_ttl_s: 300.0
 

@@ -746,16 +746,40 @@ class TrackerSourceAddOutput(BaseModel):
     audiences: list[AudienceCheck] = Field(default_factory=list)
 
 
+class TemplateReadiness(BaseModel):
+    """Whether a source provides what one `tracker.answer` template decides on."""
+
+    template: str
+    access: Literal["public", "restricted"]
+    # `unchecked` without a source, or when the source did not answer
+    status: Literal["ready", "not_provided", "unchecked"]
+    # The deciding inputs (`table`, `table.column`, a setting) the source lacks.
+    not_provided: list[str] = Field(default_factory=list)
+    # Part of the answer -> the inputs it lacks; the answer leaves the part out and names it.
+    parts_not_provided: dict[str, list[str]] = Field(default_factory=dict)
+    # Step parameter -> the inputs it would need and the source lacks.
+    when_not_provided: dict[str, list[str]] = Field(default_factory=dict)
+    # Every input the template declares, deciding or shown.
+    inputs: list[str] = Field(default_factory=list)
+
+
 class TrackerContractInput(BaseModel):
     """The record contract as the register page shows it before anyone
     connects: every table loom reads, required or optional,
     each column's family, the type a view writes, whether a default is safe,
     what it holds — and a `CREATE OR REPLACE VIEW` template per table with
-    every column at its typed default. No I/O; the same for every caller."""
+    every column at its typed default; and each template's inputs. No I/O and
+    the same for every caller, unless `source` names a tracker source the
+    caller can view: then each template's readiness on it."""
 
     org: str = Field(..., description="The org.")
     database: str = Field(
         "<database>", description="The database the templates name (default a placeholder)."
+    )
+    source: str = Field(
+        "",
+        description="A tracker source whose readiness to report; empty reports declared "
+        "inputs only.",
     )
 
 
@@ -767,6 +791,8 @@ class TrackerContractOutput(BaseModel):
     tables: list[dict[str, Any]] = Field(default_factory=list)
     # Table name -> a `CREATE OR REPLACE VIEW` template with every column at its typed default.
     templates: dict[str, str] = Field(default_factory=dict)
+    # Each tracker.answer template's inputs; with `source`, its readiness on that source.
+    readiness: list[TemplateReadiness] = Field(default_factory=list)
 
 
 class TrackerSourceInspectInput(BaseModel):
@@ -852,6 +878,8 @@ class TrackerSourceCheckOutput(BaseModel):
     view_templates: dict[str, str] = Field(default_factory=dict)
     # One audience check per restricted namespace that reads the source.
     audiences: list[AudienceCheck] = Field(default_factory=list)
+    # Each tracker.answer template's readiness on the source; `unchecked` when unreachable.
+    readiness: list[TemplateReadiness] = Field(default_factory=list)
 
 
 class TrackerSourceSetAudienceInput(BaseModel):

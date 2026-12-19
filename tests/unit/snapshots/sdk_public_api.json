@@ -2637,6 +2637,10 @@
               "body",
               "options"
             ],
+            "source_set_audience": [
+              "body",
+              "options"
+            ],
             "source_set_mapping": [
               "body",
               "options"

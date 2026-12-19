@@ -536,6 +536,7 @@
  "tracker_dupcheck_pr_wait_s",
  "tracker_dupcheck_recent_ttl_s",
  "tracker_error_names_ttl_s",
+ "tracker_feature_sample_rows",
  "tracker_freshness_budget_s",
  "tracker_patch_line_timeout_s",
  "tracker_snapshot_ttl_s",

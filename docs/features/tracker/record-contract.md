@@ -323,31 +323,77 @@ reported `incomplete` and treated as absent. A present table needs only its mini
 other column a statement reads on it (`columns.py`) that the source lacks reads its alias,
 or else a typed default, and `tracker.source.check` lists it under `defaulted`.
 
-These reads answer `not_provided` when the source lacks their table or reads a column
-they decide on as a default:
+Each `tracker.answer` template declares the inputs it decides on: tables, `table.column`s
+and the restricted repository setting. A template whose input the source lacks, or reads
+as a default (an alias with no columns of its own), answers `not_provided`, unread: a
+default would answer "nothing exists". A part of an answer whose input is lacking is left
+out and named, and the rest is served. A column a template only displays, such as a title,
+a URL or an excerpt, renders blank when it is a default and never decides a row or a count.
 
-- the `tracker.similar` incident frames leg, without `core_incidents`;
-- the `tracker.answer` templates `prs_touching` (`github_prs.affected_file_paths`),
-  `test_gaps` and `component_risk` (`component_risk_snapshot.total_bugs` and
-  `gap_ratio`), without a read;
-- `incident_context`, when it can read neither the incident (`core_incidents`, under
-  the repository `LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident` names) nor the incident
-  lifecycle table.
+| Template             | Needs                                                                                           | Needs one of, or with a parameter                                                                                                                                   | Parts left out and named                                                                                                                                                         |
+| -------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `escalation_context` | `support_cases`; `LOOM_TRACKER_RESTRICTED_REPOS_JSON.escalation`                                | —                                                                                                                                                                   | `instances`: `rel_instance_mentions`                                                                                                                                             |
+| `incident_context`   | —                                                                                               | one of: `core_incidents` and `LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident`, or `slack_incidents`                                                                    | `rca`: `core_incidents` (`rca_confidence`, `rca_caused_by_prs`, `rca_fix_prs`); `lifecycle`: `slack_incidents`; `instances`: `rel_instance_mentions`                             |
+| `customer_state`     | —                                                                                               | one of its parts                                                                                                                                                    | `escalations`: `support_cases` (`org_name`, `created_at`); `instances`: the instance table (`org_name`, `state`); `incidents`: `slack_incidents` (`affected_orgs`, `created_at`) |
+| `area_incidents`     | `core_incidents`                                                                                | with `component`: `core_incidents` (`primary_component`)<br>with `path_prefix`: `core_incidents` (`top_function`)<br>with `untested`: `core_incidents` (`has_test`) | —                                                                                                                                                                                |
+| `area_escalations`   | `support_cases` (`created_at`)                                                                  | with `component`: `support_cases` (`primary_component`, `body`)<br>with `term`: `support_cases` (`body`)                                                            | —                                                                                                                                                                                |
+| `customers_in_area`  | `support_cases` (`org_name`, `created_at`, `severity_level`, `closed_at`)                       | with `component`: `support_cases` (`primary_component`, `body`)<br>with `term`: `support_cases` (`body`)                                                            | —                                                                                                                                                                                |
+| `similar_bugs`       | `qa_bugs` (`body`)                                                                              | with `component`: `qa_bugs` (`primary_component`)<br>with `version`: `qa_bugs` (`affected_versions`)                                                                | —                                                                                                                                                                                |
+| `area_open_issues`   | `github_issues` (`primary_component`)                                                           | with `severities`: `github_issues` (`severity_level`)                                                                                                               | —                                                                                                                                                                                |
+| `component_risk`     | `component_risk_snapshot` (`total_bugs`, `gap_ratio`)                                           | —                                                                                                                                                                   | —                                                                                                                                                                                |
+| `release_blockers`   | `release_items` (`issue_repo`, `status`, `issue_state`)                                         | —                                                                                                                                                                   | `fixes`: `github_prs` (`is_merged`)                                                                                                                                              |
+| `changelog`          | `github_prs` (`is_merged`, `changelog_category`, `minor_version`)                               | with `term`: `github_prs` (`changelog_entry`)                                                                                                                       | —                                                                                                                                                                                |
+| `prs_touching`       | `github_prs` (`affected_file_paths`, `is_merged`)                                               | —                                                                                                                                                                   | —                                                                                                                                                                                |
+| `person_activity`    | —                                                                                               | one of: `github_issues` (`author`), or `github_prs` (`author`)                                                                                                      | `merged`: `github_prs` (`author`); `reviewing`: `github_prs` (`reviewers`); `opened_issues`: `github_issues` (`author`); `escalated`: `support_cases` (`author`, `created_at`)   |
+| `test_gaps`          | `component_risk_snapshot` (`total_bugs`, `gap_ratio`, `bugs_without_test`)                      | —                                                                                                                                                                   | —                                                                                                                                                                                |
+| `flaky`              | `github_issues` (`is_flaky_test`)                                                               | —                                                                                                                                                                   | —                                                                                                                                                                                |
+| `slack_threads`      | `slack_threads` (`created_at`, `is_bot`)                                                        | with `channel`: `slack_threads` (`channel_name`)                                                                                                                    | —                                                                                                                                                                                |
+| `version_exposure`   | the instance table (`clickhouse_version`, `org_id`)                                             | —                                                                                                                                                                   | `running`: the instance table (`state`); `by_tier`: the instance table (`tier`, `cloud`, `state`); `top_orgs`: the instance table (`org_name`)                                   |
+| `version_limits`     | the instance table (`has_version_limit`, `version_limit_max`, `version_limit_reason`, `org_id`) | —                                                                                                                                                                   | —                                                                                                                                                                                |
+| `severity_board`     | `github_issues` (`primary_component`)                                                           | —                                                                                                                                                                   | `untested`: `github_issues` (`has_test`); `flaky`: `github_issues` (`is_flaky_test`); `bisected`: `github_issues` (`triage_bisect_outcome`)                                      |
+
+The instance table is the optional table keyed by `instance_id`
+([optional tables](#optional-tables)). `item` and `duplicates` read only required columns.
+A column with a parameter is needed only when the question sets it: `area_escalations`
+without a component or a term reads no `body`. An incident's `rca` and `instances` are read
+with the incident and need what it needs too: without `core_incidents` or
+`LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident`, the lifecycle row is served alone and both
+parts are named with what is lacking. A table the check left undescribed is read rather
+than answered `not_provided`, and a part on it is left out. A template that is only its
+parts, `customer_state`, answers `not_provided` naming every part's inputs when it holds
+none of them; on a namespace whose audience refuses the parts the source holds, it names
+those refusals (`audience:<table>`) with the inputs of the rest. `tracker.contract` lists
+each template's inputs, and with `source` its readiness on that source
+([checking a source](#checking-a-source)).
 
 A `not_provided` section of `tracker.answer` lists what its read needs and does not have
-under `lacking`, and its line names them.
+under `lacking`; a served section lists each part it left out under `parts_not_provided`.
+Each gets a line:
 
-These parts of a read are left out when their table is absent, and the read answers
-without them:
+```json
+{
+  "template": "incident_context",
+  "status": "served",
+  "parts_not_provided": {
+    "rca": [
+      "core_incidents.rca_confidence",
+      "core_incidents.rca_caused_by_prs",
+      "core_incidents.rca_fix_prs"
+    ]
+  }
+}
+```
 
-- the release health row (`tracker.release`, `memory.ask`) and the component risk row
-  (`tracker.component`, `memory.ask`), also when their counts are defaults;
-- the instance mentions (`rel_instance_mentions`) of the incident and escalation context
-  reads;
-- the incident lifecycle row of `incident_context`, which still answers with the incident.
+```text
+Incident, its lifecycle and the PRs that fix it: rca not provided, it needs core_incidents.rca_confidence, core_incidents.rca_caused_by_prs, core_incidents.rca_fix_prs (template incident_context).
+```
 
-The other reads of an optional table answer `tracker_unavailable` when it is absent, and
-read its defaults when it holds only its minimum.
+The `tracker.similar` incident frames leg answers `not_provided` without
+`core_incidents`. The release health row (`tracker.release`, `memory.ask`) and the
+component risk row (`tracker.component`, `memory.ask`) are left out when their table is
+absent or their counts are defaults. The other reads of an optional table answer
+`tracker_unavailable` when it is absent, and read its defaults when it holds only its
+minimum.
 
 | Table                                        | Minimum columns                                                                                                                                                                                        |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -407,9 +453,23 @@ their names.
 
 ### Feature columns
 
-Optional columns on required tables, reported present or absent. A feature column the
-source lacks reads its alias, or else a default (see [Aliases](#aliases)): the statements
-that read it answer as for a row without it, and the feature stays absent.
+Optional columns on required tables. A feature column the source lacks reads its alias,
+or else a default (see [Aliases](#aliases)): the statements that read it answer as for a
+row without it, and the feature stays absent.
+
+A column can be present and hold nothing, such as an `embedding` of empty or all-zero
+vectors. The check reads the first `LOOM_TRACKER_FEATURE_SAMPLE_ROWS` rows (1,000) of
+each table of a present feature, in no order, within half the check's budget, and counts
+how many hold each column and how many hold real data: a non-empty array, a vector with a
+non-zero element, a non-empty string, a time after the epoch, a non-zero number. A string
+or an array of strings is judged by its size alone, which ClickHouse reads from the size
+subcolumn without reading the text. A feature is advertised only when its columns are
+present and at least one table's sample holds real data. The report's `feature_samples`
+gives each table's verdict: `real`, `zero` (held, never real), `empty`, `no_rows`, or
+`unsampled: <error kind>` when the sample could not be read, which also caches the report
+for 60 s instead of the full TTL. A sample reads whichever rows come first, so a table
+whose first rows are empty and later ones are not reads as empty. A source that fails the
+contract serves no read, so its check samples nothing and advertises no feature.
 
 | Feature      | Columns                                             | Unlocks                                                                   |
 | ------------ | --------------------------------------------------- | ------------------------------------------------------------------------- |
@@ -427,21 +487,25 @@ that adds the alias (the query analyzer prunes it to the columns a statement rea
 alias with no columns of its own is a **default** (`defaulted`): every row reads `''`, `0`,
 `[]` or `NULL`, and the report says so, so a default is never mistaken for data.
 
-| Table                                            | Column                                                                                       | Accepted forms, in order                                                   |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `github_issues`                                  | `severity_level`                                                                             | `severity`                                                                 |
-| `github_issues`, `core_incidents`                | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)` (a JSON `metadata` column), else `NULL` |
-| `support_cases`                                  | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)`, else `NULL`                            |
-| `github_issues`                                  | `triage_bisect_outcome`, `triage_introduced_commit`, `triage_component`, `triage_confidence` | `''`                                                                       |
-| `github_issues`                                  | `triage_reproduces_on`, `triage_clean_on`                                                    | `[]`                                                                       |
-| `github_prs`                                     | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)`, else `toUInt8(tests_added > 0)`        |
-| `github_prs`                                     | `upstream_pr_number`                                                                         | `ifNull(toUInt32(metadata.original_pr_number.:Int64), 0)`, else `0`        |
-| `github_prs`                                     | `review_requests_test`                                                                       | `NULL`                                                                     |
-| `github_prs`                                     | `ci_result`                                                                                  | `''`                                                                       |
-| `github_prs`                                     | `test_types`, `src_components`                                                               | `[]`                                                                       |
-| `github_prs`                                     | `merged_at`                                                                                  | `if(is_merged = 1, closed_at, toDateTime64(0, 3))`                         |
-| `github_prs`, `core_incidents`                   | `severity_level`                                                                             | `''`                                                                       |
-| `qa_bugs` (the answer route's cross-source view) | `severity_level`, `has_test`                                                                 | `severity`; `toUInt8(metadata.has_test.:Bool)`, else `NULL`                |
+| Table                             | Column                                                                                       | Accepted forms, in order                                                   |
+| --------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `github_issues`                   | `severity_level`                                                                             | `severity`                                                                 |
+| `github_issues`, `core_incidents` | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)` (a JSON `metadata` column), else `NULL` |
+| `support_cases`                   | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)`, else `NULL`                            |
+| `github_issues`                   | `triage_bisect_outcome`, `triage_introduced_commit`, `triage_component`, `triage_confidence` | `''`                                                                       |
+| `github_issues`                   | `triage_reproduces_on`, `triage_clean_on`                                                    | `[]`                                                                       |
+| `github_prs`                      | `has_test`                                                                                   | `toUInt8(metadata.has_test.:Bool)`, else `toUInt8(tests_added > 0)`        |
+| `github_prs`                      | `upstream_pr_number`                                                                         | `ifNull(toUInt32(metadata.original_pr_number.:Int64), 0)`, else `0`        |
+| `github_prs`                      | `review_requests_test`                                                                       | `NULL`                                                                     |
+| `github_prs`                      | `ci_result`                                                                                  | `''`                                                                       |
+| `github_prs`                      | `test_types`, `src_components`                                                               | `[]`                                                                       |
+| `github_prs`                      | `merged_at`                                                                                  | `if(is_merged = 1, closed_at, toDateTime64(0, 3))`                         |
+| `github_prs`, `core_incidents`    | `severity_level`                                                                             | `''`                                                                       |
+| `core_incidents`                  | `rca_confidence`, `rca_caused_by_prs`, `rca_fix_prs`, `rca_notes`                            | `root_cause_confidence`, `caused_by_prs`, `fix_prs`, `root_cause_notes`    |
+| `qa_bugs`                         | `severity_level`, `has_test`                                                                 | `severity`; `toUInt8(metadata.has_test.:Bool)`, else `NULL`                |
+
+The root-cause columns have no default: a source without them, under either name, does
+not provide an incident's `rca` part, and the incident is served without it.
 
 A rename the contract does not list is still a missing column. Declare it in the source
 entry's `columns` map ([source entry options](#source-entry-options)), or add an `Alias`
@@ -516,7 +580,36 @@ if absent, and the report lists it under `refused`. A table whose `DESCRIBE` fai
 another way, such as a timeout, and the tables not yet described are unknown, listed
 under `undescribed`: a `tracker.answer` section that needs one is read, not answered
 `not_provided`, and the parts of a read listed under [optional tables](#optional-tables)
-are left out. `tracker.source.check` runs the check on demand.
+are left out. `tracker.source.check` runs the check on demand. The check also samples the
+[feature columns](#feature-columns).
+
+The check reports each template's **readiness**: `ready`, or `not_provided` with the
+deciding inputs the source lacks, the parts a ready template leaves out
+(`parts_not_provided`) and the inputs a parameter would need (`when_not_provided`). A
+template not provided does not fail the check or change its exit code. After the tables,
+the report of a source with every optional table but `support_cases`, whose
+`core_incidents` has no root-cause columns and whose `embedding` columns hold no real
+vector, reads:
+
+```text
+  templates: 18 ready, 3 not provided
+  not provided: escalation_context, it needs support_cases
+  not provided: incident_context, it needs core_incidents.rca_confidence, core_incidents.rca_caused_by_prs, core_incidents.rca_fix_prs (part rca)
+  not provided: customer_state, it needs support_cases, support_cases.org_name, support_cases.created_at (part escalations)
+  not provided: area_escalations, it needs support_cases, support_cases.created_at
+  not provided: customers_in_area, it needs support_cases, support_cases.org_name, support_cases.created_at, support_cases.severity_level, support_cases.closed_at
+  not provided: person_activity, it needs support_cases, support_cases.author, support_cases.created_at (part escalated)
+  features: vector=no (github_issues zero, github_prs empty), bisect=yes, merge_time=yes
+```
+
+The count is of templates not provided; a line ending in `(part ...)` names a part a
+ready template leaves out.
+
+`--json` adds `readiness`. `tracker.source.check` returns it as a list, and
+`tracker.contract` with `source` returns the same list for a caller in the tracker org
+(`LOOM_TRACKER_ORG`) who can view one of that source's namespaces, from the cached report or a check within
+`LOOM_TRACKER_CONTRACT_CHECK_BUDGET_S`; any other caller gets the answer an unknown name
+gets, `NOT_A_SOURCE`. A source that does not answer reports every template `unchecked`.
 
 The check also reports each restricted namespace's audience: whether it declares one
 (`ok`), what admits each restricted table's rows (`containers`, `values`,
@@ -534,6 +627,12 @@ Where a person or a program reaches each operation of this page that is not serv
 way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
 operation.
 
+- `tracker.contract` ([reference](../../reference/operations/tracker.md#trackercontract)):
+  the contract, its view templates and each template's inputs; with `source`, each
+  template's readiness on that source and the inputs it lacks. In the dashboard, the
+  Trackers list on the Repositories page shows readiness under Check now, and a
+  repository card's Details count the templates ready and not provided; from a terminal,
+  `loom call tracker.contract source=<name>`; over MCP, through `loom_op`.
 - `tracker.source.set_audience` ([reference](../../reference/operations/tracker.md#trackersourceset_audience)):
   a namespace admin declares a private namespace's repositories and audience values in the
   dashboard's Trackers list on the Repositories page (Edit audience, Check, Save);

@@ -990,6 +990,103 @@ before the run, and it gives them no verdict.
   repository, and the sessions' transcripts are not published: they hold the repositories'
   code.
 
+### Long tasks, task by task
+
+The 23 long tasks are the issues an earlier session without Loom needed 15 or more model
+requests for. Two published runs hold them, and the tables below give each task in each run:
+the mean dollars and seconds of a session, without and with Loom, over the repetitions that
+count in both arms. Dollars are the whole bill.
+
+**In the [issue-fix timeline](#issue-fix-timeline) run**: two repetitions a side, the plugin
+at its defaults, and a memory namespace that gathers along each repository's order.
+
+| Task                       | Repetitions | Dollars a session, without → with Loom | Change | Seconds a session, without → with Loom | Change |
+| -------------------------- | ----------- | -------------------------------------- | ------ | -------------------------------------- | ------ |
+| `astropy__astropy-18914`   | 2           | 0.192 → 0.166                          | −14%   | 77 → 61                                | −22%   |
+| `astropy__astropy-8946`    | 2           | 0.133 → 0.111                          | −17%   | 189 → 30                               | −84%   |
+| `psf__black-3855`          | 2           | 0.233 → 0.161                          | −31%   | 128 → 90                               | −30%   |
+| `psf__black-3926`          | 2           | 0.228 → 0.187                          | −18%   | 173 → 85                               | −51%   |
+| `psf__black-4231`          | 2           | 0.172 → 0.184                          | +7%    | 234 → 162                              | −31%   |
+| `pydata__xarray-10338`     | 2           | 0.153 → 0.160                          | +5%    | 50 → 84                                | +66%   |
+| `pylint-dev__pylint-11295` | 2           | 0.163 → 0.165                          | +1%    | 154 → 173                              | +13%   |
+| `pylint-dev__pylint-9126`  | 1           | 0.192 → 0.226                          | +18%   | 130 → 64                               | −51%   |
+| `python__mypy-11347`       | 2           | 0.145 → 0.134                          | −8%    | 193 → 85                               | −56%   |
+| `python__mypy-12358`       | 2           | 0.173 → 0.210                          | +22%   | 65 → 82                                | +26%   |
+| `python__mypy-12776`       | 2           | 0.176 → 0.129                          | −27%   | 330 → 196                              | −41%   |
+| `python__mypy-19110`       | 2           | 0.268 → 0.241                          | −10%   | 138 → 108                              | −22%   |
+| `python__mypy-20608`       | 2           | 0.347 → 0.393                          | +13%   | 273 → 225                              | −18%   |
+| `python__mypy-21102`       | 2           | 0.305 → 0.210                          | −31%   | 363 → 96                               | −74%   |
+| `python__mypy-21273`       | 2           | 0.282 → 0.184                          | −35%   | 315 → 111                              | −65%   |
+| `python__mypy-21528`       | 2           | 0.325 → 0.308                          | −5%    | 275 → 506                              | +84%   |
+| `python__mypy-21866`       | 2           | 0.332 → 0.223                          | −33%   | 650 → 182                              | −72%   |
+| `sympy__sympy-16498`       | 1           | 0.154 → 0.179                          | +17%   | 235 → 198                              | −16%   |
+| `sympy__sympy-23983`       | 2           | 0.161 → 0.176                          | +10%   | 207 → 272                              | +31%   |
+| `sympy__sympy-30268`       | 2           | 0.330 → 0.211                          | −36%   | 410 → 220                              | −46%   |
+| `sympy__sympy-30387`       | 2           | 0.573 → 0.479                          | −16%   | 464 → 398                              | −14%   |
+| `sympy__sympy-30714`       | 2           | 0.152 → 0.124                          | −18%   | 124 → 79                               | −36%   |
+| `sympy__sympy-pr30601`     | 2           | 0.220 → 0.267                          | +22%   | 329 → 254                              | −23%   |
+| All long tasks             | 44          | 0.238 → 0.210                          | −12%   | 242 → 165                              | −32%   |
+
+**In the [long-task benchmark](#long-task-issue-fixes)**: five counted repetitions a side,
+the plugin with conversation capture and working memory off, and the tasks in an order drawn
+at random.
+
+| Task                       | Repetitions | Dollars a session, without → with Loom | Change | Seconds a session, without → with Loom | Change |
+| -------------------------- | ----------- | -------------------------------------- | ------ | -------------------------------------- | ------ |
+| `astropy__astropy-18914`   | 5           | 0.203 → 0.136                          | −33%   | 99 → 57                                | −43%   |
+| `astropy__astropy-8946`    | 5           | 0.182 → 0.138                          | −24%   | 226 → 122                              | −46%   |
+| `psf__black-3855`          | 5           | 0.223 → 0.194                          | −13%   | 153 → 134                              | −13%   |
+| `psf__black-3926`          | 5           | 0.187 → 0.201                          | +8%    | 132 → 114                              | −14%   |
+| `psf__black-4231`          | 5           | 0.167 → 0.175                          | +5%    | 176 → 173                              | −2%    |
+| `pydata__xarray-10338`     | 5           | 0.146 → 0.150                          | +3%    | 55 → 66                                | +19%   |
+| `pylint-dev__pylint-11295` | 5           | 0.161 → 0.148                          | −8%    | 119 → 91                               | −24%   |
+| `pylint-dev__pylint-9126`  | 3           | 0.183 → 0.103                          | −44%   | 110 → 27                               | −76%   |
+| `python__mypy-11347`       | 5           | 0.126 → 0.130                          | +3%    | 124 → 99                               | −20%   |
+| `python__mypy-12358`       | 5           | 0.165 → 0.184                          | +12%   | 68 → 83                                | +22%   |
+| `python__mypy-12776`       | 5           | 0.188 → 0.190                          | +1%    | 248 → 300                              | +21%   |
+| `python__mypy-19110`       | 5           | 0.261 → 0.245                          | −6%    | 140 → 156                              | +12%   |
+| `python__mypy-20608`       | 5           | 0.383 → 0.409                          | +7%    | 365 → 345                              | −6%    |
+| `python__mypy-21102`       | 5           | 0.166 → 0.212                          | +28%   | 129 → 116                              | −10%   |
+| `python__mypy-21273`       | 3           | 0.197 → 0.185                          | −6%    | 197 → 160                              | −19%   |
+| `python__mypy-21528`       | 5           | 0.331 → 0.332                          | +0%    | 345 → 248                              | −28%   |
+| `python__mypy-21866`       | 5           | 0.213 → 0.316                          | +49%   | 286 → 367                              | +28%   |
+| `sympy__sympy-16498`       | 5           | 0.185 → 0.165                          | −11%   | 416 → 245                              | −41%   |
+| `sympy__sympy-23983`       | 5           | 0.161 → 0.184                          | +15%   | 278 → 222                              | −20%   |
+| `sympy__sympy-30268`       | 5           | 0.492 → 0.292                          | −41%   | 535 → 342                              | −36%   |
+| `sympy__sympy-30387`       | 5           | 0.351 → 0.353                          | +1%    | 314 → 319                              | +2%    |
+| `sympy__sympy-30714`       | 5           | 0.134 → 0.139                          | +3%    | 120 → 116                              | −3%    |
+| `sympy__sympy-pr30601`     | 5           | 0.295 → 0.277                          | −6%    | 551 → 385                              | −30%   |
+| All long tasks             | 111         | 0.223 → 0.214                          | −4%    | 228 → 190                              | −17%   |
+
+- **Cost.** In the timeline run a session with Loom costs less in 14 of the 23 tasks and
+  more in 9; over all long tasks the reader gives −11.6% [−18.7, −3.4], with p 0.078 in its
+  test over repositories, and the arm without Loom differs from itself between the two
+  repetitions by +12.8% [−2.9, +32.9] on 21 of these tasks. In the long-task benchmark a
+  session costs less in 10 tasks and more in 13, and cost is level: its reader prints both
+  groups together as −4.2% [−13.8, +5.3], a reading it shows apart and never as the result.
+- **Time.** In the timeline run a session with Loom takes less time in 18 of the 23 tasks
+  and more in 5; over all long tasks the reader gives −31.9% [−47.2, −11.2], with p 0.109
+  in its test over repositories, and the arm without Loom differs from itself by +42.7%
+  [+4.1, +97.0] seconds on 21 of these tasks. In the long-task benchmark a session takes
+  less time in 17 tasks and more in 6, and its reader prints both groups together as −16.9%
+  [−26.0, −5.7], shown apart. That run's section calls its time result weak evidence: the
+  noise floor of its newer group reads +26.8% [+1.1, +48.4], larger than the effect.
+- **Quality.** The two arms resolve roughly the same sessions in both runs: the hidden
+  tests pass on about as many patches with Loom as without, and the difference is inside
+  the run-to-run noise. Each run's own section gives its resolved sessions. The dollars and
+  seconds here are of every counted session, whether or not it resolved its issue.
+- **What a row is.** A task's row is a mean over one to five repetitions and has no
+  interval; it is not a result on its own. The direction of a task's change is the same in
+  both runs for 11 of the 23 tasks in dollars and for 16 in seconds. The long tasks are a
+  subset the timeline's pre-registration marked before the run and gives no verdict. On all
+  153 tasks of that run a session costs +4.5% [+0.7, +8.4] more with Loom, and a lower cost
+  per resolved issue is not shown.
+- **Reproduce the tables:**
+  `python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_timeline_sessions.tsv` and
+  `python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_long_sessions.tsv` print
+  the rows of the two tables from the committed sessions. The commands read rows; they run
+  no session.
+
 ### `code.ask` answer-cache threshold
 
 `code.ask` serves a cached answer when the nearest cached question clears a per-model

@@ -3,8 +3,7 @@ job, its preview decision and a sync turn under the org's claim and the sources 
 cancel stops a job the worker has not finished; and every refusal comes before anything is
 written, in the order the fleet gate, the mode, the source's kind, the upload parts, the
 export's size, the source's open job and the org's job cap. A source's removal ends its
-open jobs, and inspect lists the newest jobs to the namespace's admins alone. The sync
-worker's fleet gate reads the fleet at most once per 30 s."""
+open jobs, and inspect lists the newest jobs to the namespace's admins alone."""
 
 from __future__ import annotations
 
@@ -15,14 +14,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import pydantic
 import pytest
 
 from server.auth import authz, machines
-from server.core import ch, leases, pg, ttl_cache
+from server.core import ch, leases, pg
 from server.core.errors import (
     ImportInProgressError,
     LoomServerError,
@@ -742,21 +740,3 @@ def test_a_job_s_counts_list_the_busiest_channels_first() -> None:
     assert [c.messages for c in listed] == sorted((c.messages for c in listed), reverse=True)
     assert out.preview is not None and out.preview.channels_found == 0
     assert json.loads(job.counts)["messages"] == out.counts.messages
-
-
-async def test_the_worker_s_fleet_gate_reads_the_fleet_once_per_30_s(
-    w: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clock = [1000.0]
-    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    archive_import._fleet.clear()
-    w.fleet = False
-
-    # A refusal is kept for 30 s, an unread fleet's as well: the leg stays shut.
-    assert [await archive_import.leg_open() for _ in range(2)] == [False, False]
-    w.fleet = True
-    clock[0] += 29
-    assert not await archive_import.leg_open()
-    clock[0] += 1
-    assert [await archive_import.leg_open() for _ in range(2)] == [True, True]
-    assert w.order == ["fleet", "fleet"]

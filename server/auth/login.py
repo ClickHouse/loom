@@ -414,9 +414,11 @@ async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str]
     its row (`roles_at_issue`). A refresh never promotes. An account's stored
     email counts only when it is verified (`VERIFIED_EMAIL_SQL`), as at sign-in
     (`platform_roles`)."""
-    from server.core.grant_sql import VERIFIED_EMAIL_SQL
+    if pg.enabled():
+        row = await _refreshed_account(org, subject)
+    else:
+        from server.core.grant_sql import VERIFIED_EMAIL_SQL
 
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await get_client().query_one(
             """
             SELECT count() AS accounts,
@@ -435,6 +437,24 @@ async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str]
     return platform_roles(subject, verified_email=str(row.get("verified_email") or ""))
 
 
+async def _refreshed_account(org: str, subject: str) -> dict[str, Any] | None:
+    """`refreshed_roles`' read on the registry's and the links' heads: how many active
+    accounts of `org` `subject` owns, and the verified email of one, on the folded handle
+    with the exact match kept."""
+    from server.core import pg_grants
+
+    folded = pg_registry.folded
+    rows = await pg.fetch_rows(
+        "SELECT count(*) AS accounts, min(n.contact_email) FILTER (WHERE n.contact_email <> ''"
+        f" AND {pg_grants.VERIFIED_EMAIL}) AS verified_email FROM loom.namespaces AS n"
+        f" WHERE n.org = $1 AND {folded('n.owner_email')} = {folded('$2::text')}"
+        " AND n.owner_email = $2 AND n.active",
+        org,
+        subject,
+    )
+    return rows[0] if rows else None
+
+
 async def resolve_identity_for_email(
     email: str, *, org: str = "", platform_org: str = ""
 ) -> Identity | None:
@@ -446,35 +466,24 @@ async def resolve_identity_for_email(
     matching it would hand a stranger's namespace to whoever owns the address
     at the IdP. None when nothing matches. With `org`, for that org's own sign-in
     connection: only `org`'s accounts, and no platform role; else the deployment
-    IdP's view (`sso_links.env_scope`), within `platform_org` alone when a sign-in under
+    IdP's view (`sso_links.reach`), within `platform_org` alone when a sign-in under
     `oidc_jit_org_mode=personal` names the org it signs in to, so an email with accounts
     in several orgs signs in to the one named.
     """
-    from server.auth import sso_links
+    from server.auth import pg_sso_links, sso_links
 
     ident = email.strip().lower()
     if not ident:  # rows with no email (agents', bots') are nobody's to sign in as
         return None
-    ch = get_client()
-    seen = await sso_links.scope(org, platform_org=platform_org)
-    # Every org's accounts decide (two orgs naming the email refuse), so an org that owes
-    # the mirror its row is read from the head instead.
-    columns = (
-        "namespace",
-        "owner_email",
-        "org",
-        "password_hash",
-        "contact_email",
-        "active",
-        "tags",
-    )
-    with pg_registry.patching(columns, "contact_email = $2 AND active", ident) as patch:
-        params = {"ident": ident, **seen.params}
-        source = await patch.source(params)
-        rows = await ch.query_all(
+    if pg.enabled():
+        reach = await sso_links.reach(org, platform_org=platform_org)
+        rows = await pg_sso_links.reaching(ident, reach)
+    else:
+        seen = sso_links.scope(org, platform_org=platform_org)
+        rows = await get_client().query_all(
             f"""
             SELECT namespace, owner_email, org, password_hash, contact_email
-            FROM {source}
+            FROM loom.namespaces FINAL
             WHERE contact_email = {{ident:String}} AND active = 1{seen.rows}
               AND (password_hash = '' OR (org, namespace) IN (
                   SELECT org, namespace FROM loom.sso_links FINAL
@@ -482,7 +491,7 @@ async def resolve_identity_for_email(
               ))
             ORDER BY org, namespace
             """,
-            params=params,
+            params={"ident": ident, **seen.params},
         )
     if not rows:
         return None
