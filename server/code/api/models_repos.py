@@ -425,9 +425,9 @@ class CodeRepoSetShardGroupInput(BaseModel):
     repository (its trunk and its branches, which share one mirror) is written with the one
     named, and the oldest of them places the repository. The move takes effect on the next
     pass of the pods of both groups: the new owner clones the mirror and indexes from the
-    entries' watermarks, and the old owner's mirror is swept after `code_shard_grace_s`. A repository with an operator entry is not a
-    registry row: its group is its `shard_group` in the deployment configuration
-    (REPO_FROM_CONFIG). Only a platform admin may call it."""
+    entries' watermarks, and the old owner's mirror is swept after `code_shard_grace_s`. A
+    repository with an operator entry is not a registry row: its group is its `shard_group`
+    in the deployment configuration (REPO_FROM_CONFIG). Only a platform admin may call it."""
 
     org: str
     # Any namespace of the repository: its trunk or one of its branches.
