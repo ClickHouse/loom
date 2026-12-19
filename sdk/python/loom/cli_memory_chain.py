@@ -14,8 +14,8 @@ under `suggested (not accepted)`, the links and kinds suggested about the memori
 which are no part of the chain; then how many linked rows the chain reached that you cannot
 read or that do not exist (deleted, or linked before anyone wrote them), counted and never
 named; then `(cut: the chain is longer than this answer)` when the walk stopped short. A
-memory with no links prints `no links`, or `no links you can read` when every row it links
-with is one of those.
+memory with no links prints `no links`, or `no links to rows you can read` when every row it
+links with is one of those.
 
 Exit status: 0 on an answer, 1 when the key holds no memory you can read or the server
 refused, 2 on bad arguments.
@@ -83,7 +83,7 @@ def render(out: Mapping[str, Any]) -> list[str]:
     suggested = [_line(s.get("sentence", "")) for s in out.get("suggested") or []]
     hidden = int(out.get("not_shown") or 0)
     if not lines and not suggested:
-        lines.append("no links you can read" if hidden else "no links")
+        lines.append("no links to rows you can read" if hidden else "no links")
     if suggested:
         if lines:
             lines.append("")

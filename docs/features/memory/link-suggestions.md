@@ -130,8 +130,9 @@ person).
 - **Held memories.** With capture review on, a suggestion on a memory held for review is
   decided once the memory is kept; rejecting the memory drops its suggestions.
 
-A suggestion's memory that changed since the suggestion was made, or that the caller cannot
-read, is not listed.
+A suggestion is not listed when the caller cannot read one of its memories, or when one
+changed or was deleted since the suggestion was made; the list counts it in `hidden` and
+names none.
 
 ## Lifetime
 

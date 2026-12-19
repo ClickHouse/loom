@@ -32,7 +32,8 @@ from server.operations.base import MCP_HIDDEN
 class MemorySuggestionsInput(BaseModel):
     """Pending link and kind suggestions in the caller's read scope, newest first.
 
-    Those naming a row the caller cannot read are counted, never listed."""
+    Those naming a row the caller cannot read, or one that changed or was deleted since the
+    suggestion was made, are counted in `hidden`, never listed."""
 
     org: str
     namespace: str

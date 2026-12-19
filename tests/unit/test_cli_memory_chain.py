@@ -2,9 +2,9 @@
 as its wire model serves it. These tests fail when an edge prints other than as its one
 sentence in the answer's order, when a suggestion prints outside its header or as an
 edge, when the count of rows not shown leaves out the rows that do not exist, reads wrong
-in the singular or names nothing on an empty chain, when a cut answer prints no cut line, when `--json` prints other than the
-answer, when a missing key exits other than 1 with its own line, or when the flags send
-another direction or depth than they name."""
+in the singular or names nothing on an empty chain, when a cut answer prints no cut line,
+when `--json` prints other than the answer, when a missing key exits other than 1 with its
+own line, or when the flags send another direction or depth than they name."""
 
 from __future__ import annotations
 
@@ -135,8 +135,8 @@ def test_the_rows_not_shown_count_names_missing_rows_too() -> None:
     assert render(_answer((RESTS,), not_shown=2)) == [RESTS, NOT_SHOWN_TWO]
 
 
-def test_no_edges_with_rows_not_shown_prints_no_links_you_can_read() -> None:
-    assert render(_answer(not_shown=2)) == ["no links you can read", NOT_SHOWN_TWO]
+def test_no_edges_with_rows_not_shown_prints_no_links_to_rows_you_can_read() -> None:
+    assert render(_answer(not_shown=2)) == ["no links to rows you can read", NOT_SHOWN_TWO]
     assert render(_answer()) == ["no links"]
 
 
