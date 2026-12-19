@@ -115,36 +115,45 @@ can stop both when it receives Ctrl-C.
   minutes, for that start to serve, then prints its URL; one that finds it free after
   the other start ended without serving goes on itself.
 - Before it takes the lock, it writes the local-LLM preset into the directory's
-  `loom.env` (`server/cli/local_llm_preset.py`: the lines install.sh writes, which a unit
-  test holds install.sh to, with `LOOM_LOCAL_LLM_BASE_URL=http://localhost:11434/v1` and
-  no endpoint allowance, since loopback needs none). `--local-llm ollama` writes it over
-  whatever LLM the file chooses. `LOOM_LOCAL_MODELS=ollama`, which
-  `loom.lite.start(local_llm="ollama")` sets at each start it makes, writes it only on
-  the first start of a new directory (no `metadata/`, which every start leaves) with no
-  LLM chosen: no LLM provider, model or provider key in the environment or in
-  `loom.env`. A directory Lite has served can hold an LLM saved in Models & keys, which
-  its store keeps and a start does not read. Once written, the preset chooses one, so a
-  repeated start keeps the file's edits and the model it names. When the variable
-  writes nothing and no local LLM is chosen, the start says so: it names the option, or,
-  with `LOOM_ENV_FILE` naming another file or empty, that setting. A `LOOM_LLM_PROVIDER`
-  or `LOOM_LLM_MODEL` the environment sets to another LLM, in any letter case, wins over
-  `loom.env`: the start names it to unset, then the option to start with, and the flag
-  refuses (exit 2) ahead of the `LOOM_ENV_FILE` refusal below, since the preset's lines
-  in any file would lose to it. With neither the option nor the variable, and not `off`,
-  the same first start asks, on a terminal, while Ollama answers
-  `http://localhost:11434/api/version` and Lite reads the directory's own `loom.env`
-  (`LOOM_ENV_FILE` unset or naming that file). A decline, or the end of input, writes
-  nothing; the user service and `loom.lite.start` have no terminal
-  and are never asked, and on Unix neither is a start outside the terminal's foreground
-  process group, which a read would stop. The edit sets each preset key's first line in
-  place, drops a later line for it, appends the missing keys, and keeps every other line
-  and its line ending; a symlinked `loom.env` is written where it points, owner-only.
-  On Windows the data directory and the directory the file is written in must both pass
-  the privacy check, since a rewritten file takes the access list of its directory. Lite
-  edits only the directory's own file: with `LOOM_ENV_FILE` naming another, or empty, a
-  write the flag or the variable asks for refuses and prints the lines. Running before
-  the lock lets a start beside a running Lite, such as the user service, write the file;
-  it then says to restart that Lite.
+  `loom.env` (`server/cli/local_llm_preset.py`). Running before the lock lets a start
+  beside a running Lite, such as the user service, write the file; it then says to
+  restart that Lite.
+  - **The lines.** The preset holds the lines install.sh writes, which a unit test holds
+    install.sh to, with `LOOM_LOCAL_LLM_BASE_URL=http://localhost:11434/v1` and no
+    endpoint allowance, since loopback needs none.
+  - **The option.** `--local-llm ollama` writes it over whatever LLM the file chooses.
+    `--local-llm off`, or `LOOM_LOCAL_MODELS=off` without the option, writes nothing and
+    never asks.
+  - **The variable.** `LOOM_LOCAL_MODELS=ollama`, which
+    `loom.lite.start(local_llm="ollama")` sets at each start it makes, writes it only on
+    the first start of a new directory (no `metadata/`, which every start leaves) with
+    no LLM chosen: no LLM provider, model or provider key in the environment or in
+    `loom.env`. A directory Lite has served can hold an LLM saved in Models & keys,
+    which its store keeps and a start does not read. Once written, the preset chooses
+    one, so a repeated start keeps the file's edits and the model it names. When the
+    variable writes nothing and no local LLM is chosen, the start says so. It names the
+    option, or, with `LOOM_ENV_FILE` naming another file or empty, that setting.
+  - **The question.** With neither the option nor the variable, that first start asks,
+    on a terminal, while Ollama answers `http://localhost:11434/api/version` and Lite
+    reads the directory's own `loom.env` (`LOOM_ENV_FILE` unset or naming that file). A
+    decline, or the end of input, writes nothing. The user service and
+    `loom.lite.start` have no terminal and are never asked. On Unix neither is a start
+    outside the terminal's foreground process group, which a read would stop.
+  - **The environment's LLM.** A `LOOM_LLM_PROVIDER` or `LOOM_LLM_MODEL` the environment
+    sets to another LLM, in any letter case, wins over `loom.env`. With the variable, the
+    start names it to unset, then the option to start with. The option refuses (exit 2)
+    ahead of the `LOOM_ENV_FILE` refusal below, since the preset's lines in any file would
+    lose to it.
+  - **Another settings file.** Lite edits only the directory's own file. With
+    `LOOM_ENV_FILE` naming another file, or empty, a write the option or the variable
+    asks for refuses and prints the lines. The option refuses whatever that file or
+    Lite's environment holds, so its refusal says to start without it once the lines are
+    set.
+  - **The edit.** It sets each preset key's first line in place, drops a later line for
+    it, appends the missing keys, and keeps every other line and its line ending. A
+    symlinked `loom.env` is written where it points, owner-only. On Windows the data
+    directory and the directory the file is written in must both pass the privacy check,
+    since a rewritten file takes the access list of its directory.
 - A Loom serving the directory is the server `lite.json` names, when the process that
   answers `/v1/health` at its URL is that server (the body's `instance` is
   `hostname:pid`); it is reported, and nothing starts. A file that names any other

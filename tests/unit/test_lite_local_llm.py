@@ -678,7 +678,8 @@ def test_a_settings_file_lite_does_not_own_is_never_written(
     assert (started, code) == ([], 2)
     err = capsys.readouterr().err
     assert f"only into {data / lite.SETTINGS_FILE}" in err
-    assert ("in the file it names" if named else "in Lite's environment") in err
+    there = "in the file it names" if named else "in Lite's environment"
+    assert f"or set these lines {there} and start without the `--local-llm` option:\n" in err
     assert f"  LOOM_LLM_MODEL={MODEL}" in err
     assert other.read_text() == "LOOM_LLM_PROVIDER=openai\n"
     assert not (data / lite.SETTINGS_FILE).exists()
@@ -707,6 +708,23 @@ def test_a_settings_file_lite_does_not_own_is_never_written(
         f"preset only into {data / lite.SETTINGS_FILE}\n"
     ) in out
     assert "--local-llm" not in out and lite.SETTINGS_FILE + " chooses" not in out
+    # With the lines set where the refusal says, the option still refuses, and a start
+    # without it serves the local LLM.
+    if named:
+        other.write_text("".join(f"{k}={v}\n" for k, v in LITE_PRESET.items()))
+        env = {"LOOM_ENV_FILE": str(other)}
+    else:
+        env = {"LOOM_ENV_FILE": "", **LITE_PRESET}
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env, local_llm="ollama")
+    assert (started, code) == ([], 2)
+    err = capsys.readouterr().err
+    assert f"or set these lines {there} and start without the `--local-llm` option:\n" in err
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env)
+    assert (len(started), code) == (2, 0)
+    read = started[-1].env["LOOM_ENV_FILE"] or None
+    loaded = Settings(_env_file=read, storage="chdb")  # type: ignore[call-arg]
+    assert (loaded.llm_provider, loaded.llm_model) == ("local", MODEL)
+    assert not (data / lite.SETTINGS_FILE).exists()
 
 
 def test_the_variable_stops_a_start_whose_named_settings_file_chooses_no_llm(

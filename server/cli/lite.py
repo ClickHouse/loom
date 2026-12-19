@@ -680,6 +680,9 @@ def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | No
         if not choice:
             return False  # its settings come from a file this command does not edit
         there = "in the file it names" if named else "in Lite's environment"
+        # The option refuses here whatever that place holds; a start without it reads them.
+        if flag:
+            there += " and start without the `--local-llm` option"
         lines = local_llm_preset.preset(local_llm_preset.LITE_BASE_URL).items()
         print(
             f"✗ {elsewhere}: unset LOOM_ENV_FILE, or set these lines {there}:\n"
