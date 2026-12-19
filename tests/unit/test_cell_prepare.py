@@ -275,7 +275,7 @@ async def test_the_prefix_count_leaves_the_probe_out(monkeypatch) -> None:
         "eu-2/acme/ns/doc",
         "eu-2-scip/acme/ns/" + "0" * 32 + "/1-" + "1" * 32,
         "eu-2-offloads/acme/ns/u/" + "0" * 32,
-        # Another cell's probe under one of this cell's roots counts: only its own is left out.
+        # Another cell's probe under this cell's roots counts: only its own is left out.
         "eu-2-offloads/_cell_probe",
     ]
 
