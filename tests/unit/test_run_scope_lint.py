@@ -2,10 +2,11 @@
 
 A run-scope leak has one shape: a leg builds its own WHERE list instead of
 sharing the fact leg's `_build_where`, so `run_id` never reaches it. This
-lint finds every function in the two search modules whose SQL reads
-loom.memory_embeddings, loom.memory_chunks or loom.session_summaries and
-requires it to (a) mention `run_id`, (b) build its predicates through
-`_build_where`, or (c) be on the explicit allow-list below with a reason.
+lint finds every function in the retrieval and search packages and the tag
+filter whose SQL reads loom.memory_embeddings, loom.memory_chunks or
+loom.session_summaries and requires it to (a) mention `run_id`, (b) build its
+predicates through `_build_where`, or (c) be on the explicit allow-list below
+with a reason.
 """
 
 from __future__ import annotations
