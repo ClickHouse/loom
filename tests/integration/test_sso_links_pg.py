@@ -267,16 +267,25 @@ async def test_a_connection_and_the_deployments_idp_each_read_their_own_view(
     unlinked = await sso_links.unlinked_accounts("victim@b.example")
     assert [(a["org"], a["namespace"]) for a in unlinked] == [(beta, "victim")]
     emails = ["victim@b.example", "other@b.example", "sso@b.example", "frank@b.example"]
-    assert await sso_links.reached_by_sso(emails) == {"other@b.example", "sso@b.example"}
+    assert await sso_links.reached_by_sso(emails) == {
+        "other@b.example": True,
+        "sso@b.example": True,
+    }
     # Every row of an org whose connection serves is out of the deployment IdP's view.
     dave = await sso_links.reaching("dave@a.example")
     assert dave == ([] if acme_serves else [(acme, "u-dave")])
     # An adoption skips an address with an SSO account or link in such an org, as
-    # ClickHouse-only does: turning the connection off brings that one back.
+    # ClickHouse-only does: turning the connection off brings that one back. While the
+    # connection serves, the reason advises no password link, which would do the same.
     plan = await account_admin.adopt_plan("a.example", beta)
+    skip = (
+        "already signs in with SSO through an org's own connection"
+        if acme_serves
+        else "already signs in with SSO; link by its password instead"
+    )
     assert {(p["email"], p["skip"]) for p in plan} == {
-        ("dave@a.example", "already signs in with SSO; link by its password instead"),
-        ("gina@a.example", "already signs in with SSO; link by its password instead"),
+        ("dave@a.example", skip),
+        ("gina@a.example", skip),
     }
     # An operator's adoption reads every password account at the domain no link reaches.
     found = await sso_links.unlinked_in_domain("b.example", beta)

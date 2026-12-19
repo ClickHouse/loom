@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import re
 from contextlib import AsyncExitStack
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -71,16 +70,18 @@ async def reach(org: str, *, platform_org: str = "") -> pg_sso_links.Reach:
     if org:
         return pg_sso_links.Reach(org=org)
     closed = tuple(sorted(await org_connections.closed_orgs()))
-    return replace(_every_org(), org=platform_org, closed=closed)
+    return _own_idp_view(org=platform_org, closed=closed)
 
 
-def _every_org() -> pg_sso_links.Reach:
-    """The deployment's own IdP's view in every org, those with a serving connection too:
-    no account an org's connection made and no link one made."""
+def _own_idp_view(*, org: str = "", closed: tuple[str, ...] = ()) -> pg_sso_links.Reach:
+    """What the deployment's own IdP reads, in `org` alone when named: no account an org's
+    connection made, no link one made, and no account of the `closed` orgs."""
     from server.settings import settings
 
     own = settings.oidc_issuer.rstrip("/")
-    return pg_sso_links.Reach(env=True, tag=ORG_SSO_TAG, issuers=("", own, f"{own}/"))
+    return pg_sso_links.Reach(
+        org=org, env=True, tag=ORG_SSO_TAG, closed=closed, issuers=("", own, f"{own}/")
+    )
 
 
 # Active password accounts naming an email and not linked to it.
@@ -128,15 +129,22 @@ async def unlinked_in_domain(domain: str, org: str = "") -> list[dict[str, Any]]
     )
 
 
-async def reached_by_sso(emails: list[str]) -> set[str]:
-    """Which of `emails` an SSO account or a link names, in every org, for `loom sso adopt`.
-    Under Postgres it leaves out what an org's connection made, which the deployment's own
-    IdP never reaches, and keeps the rows of an org whose connection serves, which that IdP
-    reaches again once the connection is turned off."""
+async def reached_by_sso(emails: list[str]) -> dict[str, bool]:
+    """Which of `emails` an SSO account or a link names, in every org, for `loom sso adopt`:
+    each maps to whether the deployment's own IdP reaches one now. Under Postgres it leaves
+    out what an org's connection made, which that IdP never reaches, and maps to False an
+    address named only in orgs whose connection serves, which that IdP reaches again once
+    the connection is turned off."""
     if not emails:
-        return set()
+        return {}
     if pg.enabled():
-        return await pg_sso_links.reached(emails, _every_org())
+        from server.auth import org_connections
+
+        closed = await org_connections.closed_orgs()
+        now: dict[str, bool] = {}
+        for email, org in await pg_sso_links.reached(emails, _own_idp_view()):
+            now[email] = now.get(email, False) or org not in closed
+        return now
     rows = await get_client().query_all(
         f"""
         SELECT contact_email AS email FROM loom.namespaces FINAL
@@ -147,7 +155,7 @@ async def reached_by_sso(emails: list[str]) -> set[str]:
         """,
         params={"emails": emails},
     )
-    return {r["email"] for r in rows}
+    return dict.fromkeys((r["email"] for r in rows), True)
 
 
 async def link(

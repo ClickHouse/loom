@@ -43,10 +43,11 @@ _ACCOUNT = "n.org, n.namespace, n.owner_email, n.contact_email, n.password_hash"
 
 @dataclass(frozen=True)
 class Reach:
-    """Which accounts and links one sign-in's reads see (`sso_links.reach`): those of `org`
-    alone ('' for every org); with `env`, the deployment IdP's view, which leaves out the
-    accounts tagged `tag` and those of the `closed` orgs, and the links of an issuer not in
-    `issuers`. A link read beside its account (`_linked`) goes with the account."""
+    """Which accounts and links a read sees: those of `org` alone ('' for every org); with
+    `env`, the deployment IdP's filters, which leave out the accounts tagged `tag` and the
+    links of an issuer not in `issuers`; and, for its sign-ins (`sso_links.reach`), the
+    accounts of the `closed` orgs. A link read beside its account (`_linked`) goes with the
+    account."""
 
     org: str = ""
     env: bool = False
@@ -126,19 +127,20 @@ async def unlinked_at(suffix: str, org: str) -> list[dict[str, Any]]:
     )
 
 
-async def reached(emails: Sequence[str], reach: Reach) -> set[str]:
-    """Which of `emails` an SSO account or a link names, in `reach`."""
+async def reached(emails: Sequence[str], reach: Reach) -> set[tuple[str, str]]:
+    """Each (email, org) where an SSO account or a link of the org names one of `emails`, in
+    `reach`."""
     await mode_steps.ready(STEP)
     rows, links, values = reach.where(2)
     found = await pg.fetch_rows(
-        "SELECT n.contact_email AS email FROM loom.namespaces AS n "
+        "SELECT n.contact_email AS email, n.org FROM loom.namespaces AS n "
         f"WHERE n.active AND n.password_hash = '' AND n.contact_email = ANY($1::text[]){rows} "
-        "UNION SELECT l.email FROM loom.sso_links AS l "
+        "UNION SELECT l.email, l.org FROM loom.sso_links AS l "
         f"WHERE l.linked AND l.email = ANY($1::text[]){links}",
         pg.storable(emails),
         *values,
     )
-    return {str(r["email"]) for r in found}
+    return {(str(r["email"]), str(r["org"])) for r in found}
 
 
 async def reader_rows(org: str, subject: str, owner: str) -> list[dict[str, Any]]:

@@ -1241,8 +1241,8 @@ def test_an_operator_can_leave_a_bots_account_out_of_adoption(monkeypatch) -> No
             for e, ns in (("lee@acme.io", "lee"), ("CI-Bot@acme.io", "ci-bot"))
         ]
 
-    async def on_sso(emails: list[str]) -> set[str]:
-        return set()
+    async def on_sso(emails: list[str]) -> dict[str, bool]:
+        return {}
 
     monkeypatch.setattr(account_admin.sso_links, "unlinked_in_domain", unlinked)
     monkeypatch.setattr(account_admin.sso_links, "reached_by_sso", on_sso)
@@ -1255,6 +1255,36 @@ def test_an_operator_can_leave_a_bots_account_out_of_adoption(monkeypatch) -> No
         asyncio.run(account_admin.adopt_plan("acme.io", skip=["ci-bot@acme.co"]))
     with pytest.raises(ValueError, match="needs an email"):
         asyncio.run(account_admin.adopt_plan("acme.io", skip=[" "]))
+
+
+def test_an_address_only_an_orgs_connection_reaches_is_not_sent_to_a_password_link(
+    monkeypatch,
+) -> None:
+    # Only an org's own connection reaches dave: a password link through the deployment's
+    # IdP would leave that IdP reaching two accounts for him once the connection is off.
+    async def unlinked(domain: str, org: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "contact_email": e,
+                "org": "beta",
+                "namespace": ns,
+                "owner_email": ns,
+                "created_at": "",
+            }
+            for e, ns in (("dave@a.io", "dave"), ("lee@a.io", "lee"), ("kim@a.io", "kim"))
+        ]
+
+    async def on_sso(emails: list[str]) -> dict[str, bool]:
+        return {"dave@a.io": False, "lee@a.io": True}
+
+    monkeypatch.setattr(account_admin.sso_links, "unlinked_in_domain", unlinked)
+    monkeypatch.setattr(account_admin.sso_links, "reached_by_sso", on_sso)
+    plan = asyncio.run(account_admin.adopt_plan("a.io"))
+    assert {a["namespace"]: a["skip"] for a in plan} == {
+        "dave": "already signs in with SSO through an org's own connection",
+        "lee": "already signs in with SSO; link by its password instead",
+        "kim": "",
+    }
 
 
 def test_the_cli_refuses_an_adoption_whose_skip_matches_nothing(monkeypatch, capsys) -> None:
