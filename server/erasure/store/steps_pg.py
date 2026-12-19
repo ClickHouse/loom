@@ -3056,8 +3056,9 @@ def pg_census(scope_type: str) -> dict[str, str]:
 # The governance outbox, in Postgres and in ClickHouse (`census.NO_MEMORY_CONTENT`).
 GOVERNANCE_OUTBOX_REASON = (
     "One row per removal or governance change: ids, org-salted person hashes, offsets and "
-    "replay values, never memory content. Actor, user, subject and pattern ids and a "
-    "keep-out entry's person hashes stay plain until the row is journalled and sealed. "
+    "replay values, never memory content. Actor, user and subject ids, an erasure's scope, "
+    "a blacklist pattern and a keep-out entry's person hashes stay plain until the row is "
+    "journalled and sealed. "
     "Nothing journals, seals or drops outbox rows yet, so an erased person's ids stay here "
     "with no bound; once rows are journalled, they stay for at most the keep period (the "
     "longest backup interval plus 7 days) after it, when the row's day leaves the outbox."
@@ -3118,6 +3119,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.scim_users": (
         "the people the identity provider provisions (email, the emails list it sent, "
         "userName, active) and the subjects a deactivation revoked; no memory content."
+    ),
+    "loom.sso_links": (
+        "which accounts a person's single sign-on email is linked to, who linked each and "
+        "the domain and issuer that vouched for it; no memory content, and deleted with the "
+        "org."
     ),
     "loom.signing_keys": (
         "token signing keys sealed with the root secret, and the root secret's own record; "
@@ -3263,6 +3269,15 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "operator rate-limit, latency-budget, setting and org-limit overrides: numbers and "
         "operator-written names and patterns (namespaces, orgs, agents, tool globs), no "
         "memory content; copied once from the ClickHouse table at the first boot."
+    ),
+    "loom.provider_configuration": (
+        "the deployment's model provider configurations: sealed provider keys and rebuild "
+        "view recipes, model names, states and rebuild cursors, no memory content; copied "
+        "once from the ClickHouse table at the first boot."
+    ),
+    "loom.org_model_calls": (
+        "whether an org's data may go to a model, its lock, who set them and the admin's "
+        "note, no memory content; copied once from the ClickHouse table at the first boot."
     ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
@@ -3431,12 +3446,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 # datasets, source worker metadata, schema checks, originals' catalog and upload records,
 # document sources, push setup, mirrors, pending source retirements, record heads, jobs,
 # learnings queue, thread heads, working-memory blocks, conflict allowlist pairs, shared
-# heads, context offload heads, grants or collection tree rows live in, which the in-use
-# check reads, each with the condition that makes its row hold the name ('' for every
-# row). A redaction's row is not among them: it would hold the namespace in use for the
-# journal's horizon after its last memory went. The journal is: a namespace whose memories
-# all left their heads holds its revisions there alone, and a read of it plans and locks
-# every hourly partition (storage-authority.md, "The journal and the vector stage").
+# heads, context offload heads, grants, collection tree rows or single sign-on links live
+# in, which the in-use check reads, each with the condition that makes its row hold the name
+# ('' for every row). A redaction's row is not among them: it would hold the namespace in
+# use for the journal's horizon after its last memory went. The journal is: a namespace
+# whose memories all left their heads holds its revisions there alone, and a read of it
+# plans and locks every hourly partition (storage-authority.md, "The journal and the vector
+# stage").
 PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",
@@ -3474,6 +3490,8 @@ PG_IN_USE_TABLES: dict[str, str] = {
     "loom.context_offloads": "",
     "loom.namespace_grants": " AND " + LIVE_GRANT,
     "loom.collections": " AND NOT deleted",
+    # A link would sign a later owner of the name in as the linked person.
+    "loom.sso_links": " AND linked",
 }
 
 # The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
@@ -3498,12 +3516,12 @@ PG_IN_USE_LIVE: dict[str, tuple[str, str]] = {
 # The tables of PG_IN_USE_TABLES whose ClickHouse legs the in-use check leaves out, because
 # Postgres takes their writes and their ClickHouse rows go stale. A source retired in
 # Postgres stays `active` in ClickHouse, a forgotten mirror stays not `deleted`, and a grant
-# revoked or a collection deleted in Postgres stays live in its frozen ClickHouse row, so
-# those legs would keep a freed name in use. Every push setup ClickHouse holds is one the
-# first boot copied, so its leg would only repeat what Postgres answers. A table moved to
-# Postgres joins this set when its ClickHouse leg would do no more than that.
+# revoked, a collection deleted or a link unlinked in Postgres stays live in its frozen
+# ClickHouse row, so those legs would keep a freed name in use. Every push setup ClickHouse
+# holds is one the first boot copied, so its leg would only repeat what Postgres answers. A
+# table moved to Postgres joins this set when its ClickHouse leg would do no more than that.
 PG_IN_USE_FROZEN = frozenset(
-    {_SOURCES, _PUSH, _MIRRORS, "loom.namespace_grants", "loom.collections"}
+    {_SOURCES, _PUSH, _MIRRORS, "loom.namespace_grants", "loom.collections", "loom.sso_links"}
 )
 
 
@@ -3515,9 +3533,10 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     push setup, a live mirror, a pending source retirement, a record head, a job, a learning
     candidate or supporter, a task, a conversation thread head, a working-memory block, a
     conflict allowlist pair, a live repository entry, a live grant, a live tree row, a
-    shared head or a context offload head of (org, namespace): one committed but not yet
-    delivered to ClickHouse is in no census table there, a block, a pair or an offload head,
-    never sent there, is in none, and a grant's or a tree row's ClickHouse row is frozen
+    single sign-on link, a shared head or a context offload head of (org, namespace): one
+    committed but not yet delivered to ClickHouse is in no census table there, a block, a
+    pair or an offload head, never sent there, is in none, and a grant's, a tree row's or a
+    link's ClickHouse row is frozen
     (`PG_IN_USE_FROZEN`).
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has

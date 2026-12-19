@@ -16,11 +16,12 @@ from server.auth import machines
 from server.clients.recording import PARTICIPANT_SCOPES, PARTICIPANTS_SCOPE_NAMED, zoom_token
 from server.core import ch
 from server.core.ch import sequential_reads
-from server.core.errors import OverloadedError, RuleUncheckableError
+from server.core.errors import RuleUncheckableError
 from server.knowledge.api.models_sources import RuleOut, RuleSample
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
+from server.knowledge.domain.removals import PRIVACY_REMOVAL_MIGRATION
 from server.knowledge.domain.source_controls import Item, utc_instant
 from server.knowledge.domain.source_profile import is_profile_kind
 from server.knowledge.domain.source_rules import (
@@ -85,10 +86,16 @@ STORED_PART_METAS: dict[str, StoredPartMetas] = {
 async def require_rules_fleet() -> None:
     """A rule write is refused until every live replica runs the rules migration: a build
     before it would fetch an item a rule refuses."""
-    if not await machines.fleet_at(ch.get_client(), SOURCE_RULES_MIGRATION):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    await machines.require_fleet(ch.get_client(), SOURCE_RULES_MIGRATION)
+
+
+async def require_privacy_fleet() -> None:
+    """A removal that records its reason and requester (a `document` rule, a source removed
+    with its documents), and an exclusion of a mirrored source's copy, are refused until
+    every live replica runs the migration that adds them: a build before it rewrites a
+    rule row without them, reads the change as unreadable, does not count its removals as
+    privacy removals and enforces no list or rule of a mirrored source."""
+    await machines.require_fleet(ch.get_client(), PRIVACY_REMOVAL_MIGRATION)
 
 
 async def require_participants_readable(credential: str) -> None:
@@ -372,8 +379,7 @@ async def stored_matches(
     cursor = after
     while items := await gov_store.stored_items(
         src.org,
-        src.namespace,
-        domain.source_tag(src.name),
+        *domain.home(src),
         after=cursor,
         page=page,
         **_content_read(src),
@@ -403,8 +409,7 @@ async def copies_matched(
     for start in range(0, len(wanted), HOOK_PAGE):
         copies = await gov_store.stored_copies(
             src.org,
-            src.namespace,
-            domain.source_tag(src.name),
+            *domain.home(src),
             wanted[start : start + HOOK_PAGE],
             **_content_read(src),
         )
@@ -566,6 +571,7 @@ __all__ = [
     "excluded_items",
     "item_of",
     "require_participants_readable",
+    "require_privacy_fleet",
     "require_rules_fleet",
     "retitle_document_notes",
     "rule_counts",

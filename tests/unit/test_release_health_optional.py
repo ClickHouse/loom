@@ -72,6 +72,8 @@ def _unchecked(monkeypatch, described: rc.Described) -> list[str]:
                 for t, cols in described.items()
                 for c, ty in cols.items()
             ]
+        if sql.startswith("SELECT count() AS sampled, "):  # the check's feature samples
+            return []
         seen.append(sql)
         return []
 

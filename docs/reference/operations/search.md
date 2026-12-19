@@ -33,6 +33,7 @@ Search every plane of the caller's Loom content in one call.
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit']` | `'excerpt'` | What each memory hit carries: `excerpt` (the first 200 characters; a decision or a constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next` reads the rest), `none` (keys and scores only) or `unit` (whole values… |
 | `explain` | `bool` | `False` | Every section unwithheld, and the ranking terms of each memory hit. |
 | `live` | `bool` | `False` | Search the asker's connected sources without storing their results; off by default. |
+| `live_deadline_ms` | `int \| None` | `None` | Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`, clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped. |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `include_scoped` | `bool` | `False` | True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false leaves them out. |
 | `page` | `str` | `''` | A `memory.next_page` handle from an earlier answer, to read the memory leg's next page; empty = the first page. |
@@ -45,6 +46,7 @@ Search every plane of the caller's Loom content in one call.
 | `coverage` | `Coverage \| None` | What the answer covers: each section's leg (searched, partly searched past a namespace limit, cut off by the deadline, unavailable, or skipped by the request), the hits held back behind a leading answer, and one sentence. |
 | `tracker` | `dict[str, Any] \| None` | Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit names, or a scoped defect report's duplicate-check verdict even with no matches; absent for empty general search or an unavailable, failed or timed-out leg. |
 | `live` | `LiveSearchResults \| None` | Ephemeral connected-source hits; absent unless the optional live leg answered. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked, such as a `live_deadline_ms` past its ceiling; absent when every option was served as sent. |
 | `memory` | `SearchSection` | The `memory.search` result plus the scoped repository's decisions, rendered as a reader block, without the hits the calibration flagged below its threshold (unless every hit is flagged). |
 | `knowledge` | `SearchSection` | The `knowledge.search` result plus the scoped repository's documents, hits below the knowledge similarity floor dropped. |
 | `profile` | `dict[str, Any]` | Profile sections whose label or text matches the query words, then by meaning. |

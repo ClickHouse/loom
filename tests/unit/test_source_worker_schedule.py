@@ -233,9 +233,9 @@ def test_a_count_of_absent_observations_is_read_for_its_own_turn_alone() -> None
 
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     """Fails when a reader is shown the checkpoint or the turn's id, the counts, the
-    copies the turn retired or the retirement it holds land under another name than the
-    sync block's, or the copies a held count was measured against are shown when
-    nothing is held."""
+    copies the turn retired, the retirement it holds or the reader's own counts land
+    under another name than the sync block's, or the copies a held count was measured
+    against are shown when nothing is held."""
     detail = _ended(
         {
             "checkpoint": "cursor-1",
@@ -244,6 +244,7 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
             "retired": 5,
             "absent_held": 6,
             "copies": 40,
+            "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
         },
         listing="partial",
         error="rate_limited",
@@ -267,6 +268,7 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "removed": 5,
         "unconverted": 3,
         "unconverted_reasons": {"too_large": 1, "over_cap": 2},
+        "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
     }
     waiting = _ended({"copies": 40}, listing="partial", error="access_revoked")
     shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
@@ -275,6 +277,23 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     listed = _ended({}, listing="complete")
     shown = schedule.shown(listed, version=VERSION, interval=INTERVAL, now=NOW)
     assert shown["last_full_at"] == listed["last_full_at"] != ""
+    # A state no reader reported counts in, or one whose counts do not read, shows none:
+    # a count that does not read is left out, never shown as 0.
+    assert shown["reader_stats"] == {}
+    for stored in (
+        "2",
+        ["markdown_fallback"],
+        {"markdown_fallback": "2"},
+        {"markdown_fallback": True},
+        {"markdown_fallback": -1},
+    ):
+        unread = schedule.shown(
+            {"reader_stats": stored}, version=VERSION, interval=INTERVAL, now=NOW
+        )
+        assert unread["reader_stats"] == {}
+    mixed = {"reader_stats": {"markdown_fallback": "2", "redirects_followed": 3}}
+    shown = schedule.shown(mixed, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown["reader_stats"] == {"redirects_followed": 3}
 
 
 @pytest.mark.parametrize(
@@ -300,6 +319,25 @@ def test_the_cut_reason_follows_the_ended_turn(listing: str, error: str, expecte
     # The turn after it, complete and without an error, shows none.
     after = _ended(detail, now=NOW + timedelta(seconds=INTERVAL))
     assert schedule.shown(after, version=VERSION, interval=INTERVAL, now=NOW)["cut_reason"] == ""
+
+
+def test_a_cut_absence_check_shows_until_another_turn_ends() -> None:
+    """Fails when a turn whose time cut its absence check shows no reason, when the turn
+    after it keeps the word, or when a stamp a later turn did not clear, as a build
+    without the key leaves it, still shows the word after that turn ended."""
+
+    def word(detail: dict[str, Any]) -> str:
+        return str(
+            schedule.shown(detail, version=VERSION, interval=INTERVAL, now=NOW)["cut_reason"]
+        )
+
+    cut = _ended({}, absence_cut=True)
+    assert (word(cut), cut["absence_cut_at"]) == ("absence_check", cut["turn_ended_at"])
+    later = NOW + timedelta(seconds=INTERVAL)
+    after = _ended(cut, now=later)
+    assert word(after) == "" and "absence_cut_at" not in after
+    # A build that does not write the key ends the next turn: only the stamp moves.
+    assert word({**cut, "turn_ended_at": _iso(later)}) == ""
 
 
 DAY = schedule.SILENT_SECONDS
@@ -431,6 +469,25 @@ def test_a_first_pass_of_two_turns_keeps_no_gap() -> None:
     assert "verified_gap_s" not in rest
     at = {"version": VERSION, "now": NOW}
     assert schedule.shown(rest, interval=FULL, **at)["verified_gap_seconds"] == FULL
+
+
+def test_a_complete_turn_answers_an_acceptance_and_waits_its_interval() -> None:
+    """Fails when a complete turn keeps the request that accepts a held retirement, or
+    leaves the source due before its interval: a kept request starts the next turn at
+    once and full, so a source whose absence check never fits in one turn would run full
+    turns back to back with no back-off. The commit op calls `ended` the same way for a
+    turn whose absence check its time cut."""
+    asked = (NOW - timedelta(minutes=1)).isoformat(timespec="microseconds")
+    accepting = {"requested_at": asked, "full": True, "accept_absent": asked}
+    after = _ended(accepting)
+    assert not accepting.keys() & after.keys()
+    state = schedule.turn_state(after)
+    later = NOW + timedelta(seconds=INTERVAL)
+    assert schedule.due_at(state, version=VERSION, interval=INTERVAL, now=NOW) == later
+    assert not schedule.full(state, version=VERSION, full_interval=FULL, now=later)
+    # The sentinel: a turn whose listing goes on keeps the request for the next turn.
+    kept = _ended(accepting, listing="partial")
+    assert {k: kept[k] for k in accepting} == accepting
 
 
 def _held_record() -> dict[str, Any]:

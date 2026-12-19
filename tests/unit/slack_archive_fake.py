@@ -10,9 +10,10 @@ state builds the same bytes.
 
 `split(data, n)` cuts the file into upload parts, and `FakeUploads` holds them as
 `knowledge.upload` would have stored them: `install(monkeypatch)` answers the upload
-lookups (`ingestions.get_upload`, `pg_uploads.get`) and the originals' `blobs.locate`,
-`blobs.locate_many` and `blobs.read` from memory, recording each lookup's hashes and each
-read's hash and thread.
+lookups (`ingestions.get_upload`, `pg_uploads.get`, and the batch reads
+`ingestions.get_uploads` and `pg_uploads.get_many`) and the originals' `blobs.locate`,
+`blobs.locate_many` and `blobs.read` from memory, recording each batch read's ids, each
+lookup's hashes and each read's hash and thread.
 """
 
 from __future__ import annotations
@@ -163,6 +164,7 @@ class FakeUploads:
     # (org, namespace, upload id) -> the upload's row as the lookups answer it
     uploads: dict[tuple[str, str, str], dict[str, Any]] = field(default_factory=dict)
     unreadable: set[str] = field(default_factory=set)  # hashes `blobs.read` answers None for
+    batches: list[list[str]] = field(default_factory=list)  # the ids of each batch read
     locates: list[list[str]] = field(default_factory=list)  # the hashes of each `locate_many`
     reads: list[str] = field(default_factory=list)  # the hash of each `blobs.read`
     read_threads: list[int] = field(default_factory=list)  # the thread of each `blobs.read`
@@ -203,6 +205,8 @@ class FakeUploads:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> FakeUploads:
         monkeypatch.setattr(ingestions, "get_upload", self._get_upload)
         monkeypatch.setattr(pg_uploads, "get", self._get)
+        monkeypatch.setattr(ingestions, "get_uploads", self._get_uploads)
+        monkeypatch.setattr(pg_uploads, "get_many", self._get_many)
         monkeypatch.setattr(blobs, "locate", self._locate)
         monkeypatch.setattr(blobs, "locate_many", self._locate_many)
         monkeypatch.setattr(blobs, "read", self._read)
@@ -216,6 +220,18 @@ class FakeUploads:
 
     async def _get(self, org: str, namespace: str, upload_id: str) -> dict[str, Any] | None:
         return await self._get_upload(org, namespace, upload_id)
+
+    async def _get_uploads(
+        self, org: str, namespace: str, upload_ids: Sequence[str], *, ch: Any = None
+    ) -> dict[str, dict[str, Any]]:
+        self.batches.append(list(upload_ids))
+        found = {u: self.uploads.get((org, namespace, u)) for u in upload_ids}
+        return {u: dict(row) for u, row in found.items() if row is not None}
+
+    async def _get_many(
+        self, org: str, namespace: str, upload_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        return await self._get_uploads(org, namespace, upload_ids)
 
     async def _locate(
         self, org: str, namespace: str, sha: str, *, ch: Any = None

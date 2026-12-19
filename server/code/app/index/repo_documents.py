@@ -87,6 +87,7 @@ from datetime import UTC, datetime
 from itertools import batched
 from typing import Any
 
+from server.auth import machines
 from server.auth.context import current_auth_var
 from server.code.app.index import gitrepo
 from server.code.app.index.denylist import denylist_for, load_denylist
@@ -94,6 +95,7 @@ from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index.repos import repo_members
 from server.core import org_quota
+from server.core.ch import get_client
 from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
@@ -102,6 +104,7 @@ from server.knowledge.domain import convert
 from server.knowledge.domain.legal_holds import HoldsUnreadable, repository_record_name
 from server.knowledge.domain.removals import RETIREMENT_QUEUE
 from server.knowledge.domain.source_controls import new_pass_id
+from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR as ACTOR
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit
@@ -112,6 +115,30 @@ logger = logging.getLogger("loom.workers.code_ingest")
 
 # Stored documents one comparison page reads.
 COPIES_PAGE = 1000  # not a setting: a page; any size compares the same documents
+# A repository's files that are documents, at most, whatever the documents bound: each
+# comparison page reads the stored copies under FINAL from its first address to the end
+# of the repository's, so the comparison reads about the square of the documents.
+MAX_DOCUMENTS = 200_000  # not a setting: where that comparison stays in a pass's budget
+# The documents bound's default in a build before MAX_DOCUMENTS_MIGRATION, which reads it in
+# place of a bound above DOCUMENTS_BEFORE_GATE.
+DEFAULT_BEFORE_GATE = 50_000  # not a setting: the previous release's default of the bound
+
+
+async def _documents_bound() -> int | None:
+    """How many of a repository's files are documents, at most: the documents bound, held
+    to MAX_DOCUMENTS. Each build's pass retires what its own selection leaves out. Until
+    every live process runs MAX_DOCUMENTS_MIGRATION, a bound above DOCUMENTS_BEFORE_GATE
+    counts as the older build's default, DEFAULT_BEFORE_GATE, so both builds select and
+    retire the same files. None when the fleet cannot be read: held to that default, the
+    selection would retire every document past it."""
+    bound = settings.knowledge_source_max_documents
+    if bound > DOCUMENTS_BEFORE_GATE:
+        upgraded = await machines.fleet_state(get_client(), MAX_DOCUMENTS_MIGRATION)
+        if upgraded is None:
+            return None
+        if not upgraded:
+            return DEFAULT_BEFORE_GATE
+    return min(bound, MAX_DOCUMENTS)
 
 
 @contextlib.contextmanager
@@ -327,12 +354,18 @@ async def _bring_over(
     wanted: dict[str, str] = {}
     left_out = 0
     if on:
+        bound = await _documents_bound()
+        if bound is None:
+            # Nothing is selected, compared or retired, and the head stays: the next pass
+            # compares again.
+            keeps.result.cut(f"{cfg.namespace}:documents@fleet unread", cfg=cfg)
+            return None
         tree = await gitrepo.ls_tree_blobs(cfg.git_dir, head)
         refused = await _refusal(cfg, head, tree)
         wanted, left_out = docs.selected(
             {path: blob for path, blob in tree.items() if not refused(path)},
             options.paths,
-            settings.knowledge_source_max_documents,
+            bound,
         )
     # An entry with no id has no prefix of its own to compare.
     compared = await _compare(cfg, rid, options, wanted, budget) if rid else (0, {}, [])

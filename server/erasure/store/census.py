@@ -224,6 +224,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # Sealed provider setup is namespace configuration; retirement fences writers
     # before the settled deletion, including historical credential versions.
     Substrate("loom.knowledge_source_push", None, "knowledge_source_push.delete", None),
+    # A live source's specs: an admin's operation definitions, card text and golden
+    # parameters, deleted with the namespace beside the registrations.
+    Substrate("loom.live_specs", None, "live_sources.delete", None),
     # In the user scope `memory.tombstone` only stamps these rows, which the later steps
     # read the user's keys from; `memory.retire` owns them and deletes them.
     # A live summary built from the user's memories counts too: `memory.retire` retires
@@ -1016,16 +1019,29 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # user erasure, since a rule naming a person keeps that person's meetings out; a
     # speaker erasure rewrites a document rule's note that names the person
     # (source_rules.retitle_document_notes), so no title naming an erased speaker stays.
+    # And the source cards: an admin's description and tags of a source and its items,
+    # and who wrote them; no memory content.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
         "loom.knowledge_source_changes",
         "loom.knowledge_source_kept_items",
         "loom.knowledge_source_rules",
+        "loom.knowledge_source_cards",
+    ),
+    # The requester of a source removal and the admins who wrote, confirmed or removed a
+    # source's rules and changes, on the namespace-axis tables `knowledge_sources.retire`
+    # deletes: blanked in a user erasure and counted again by the step itself.
+    "source_rules.blank_requester": (
+        "loom.knowledge_source_rules",
+        "loom.knowledge_source_changes",
     ),
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.
     "query_history_sources.delete": ("loom.query_history_sources",),
+    # Connection settings, a sealed credential and the target's schema description; no
+    # memory content. Removed so an erased namespace cannot be read again.
+    "live_sources.delete": ("loom.live_sources",),
     # A namespace's copy rules: namespace names, typed predicates and the owner's
     # subject; and each rule's last run: times, counts and codes. No memory
     # value in either; deleted for the destination and for the source alike, not counted.

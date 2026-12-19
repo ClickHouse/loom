@@ -1,6 +1,9 @@
 """The committed long-task rows reproduce what the results page quotes, and the sealed texts are intact."""
 
 import hashlib
+import json
+import re
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -124,3 +127,52 @@ def test_sealed_texts_are_byte_for_byte() -> None:
         hashlib.sha256(RUN_OUTPUT.read_bytes()).hexdigest()
         == "9b4df08687e71f4cb6b8688f9d4170d6e0b7fdd77a945fd389428a199857af3f"
     )
+
+
+def test_the_task_by_task_tables_on_the_page_are_what_the_rows_give() -> None:
+    def cells(line: str) -> list[str]:
+        return [c.strip() for c in line.strip().strip("|").split("|")]
+
+    page = (ROOT / "docs/benchmarks/results.md").read_text(encoding="utf-8")
+    for lead_in, rows in (
+        ("**In the [issue-fix timeline]", "issue_fix_timeline_sessions.tsv"),
+        ("**In the [long-task benchmark]", "issue_fix_long_sessions.tsv"),
+    ):
+        block = page.split(lead_in)[1].split("\n\n")[1].splitlines()[2:]  # under the header rows
+        cmd = [sys.executable, str(BENCH / "by_task.py"), str(ROOT / "bench/results" / rows)]
+        out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.splitlines()
+        assert len(out) == 24 and [cells(x) for x in block] == [cells(x) for x in out]
+
+
+def test_the_tasks_table_links_each_report_and_both_commits() -> None:
+    report = runpy.run_path(str(BENCH / "by_task.py"))["report"]
+    page = (ROOT / "docs/benchmarks/issue-fix-long.md").read_text(encoding="utf-8")
+    commits = json.loads((ROOT / "bench/issue_fix_timeline/tasks.json").read_text(encoding="utf-8"))
+    commits = {t["id"]: t for t in commits}
+    tasks = json.loads((BENCH / "tasks.json").read_text(encoding="utf-8"))
+    for t in tasks:
+        (row,) = [x for x in page.splitlines() if x.startswith(f"| `{t['id']}`")]
+        repo = f"https://github.com/{t['repository']}"
+        assert f"({report(t)})" in row, t["id"]
+        for commit in ("base_commit", "fix_commit"):
+            assert f"({repo}/commit/{commits[t['id']][commit]})" in row, (t["id"], commit)
+    assert len(tasks) == 23
+
+
+def test_the_page_counts_the_repetitions_where_loom_saved_no_request() -> None:
+    page = " ".join((ROOT / "docs/benchmarks/results.md").read_text(encoding="utf-8").split())
+    for rows, repetitions in (
+        ("issue_fix_timeline_sessions.tsv", 44),
+        ("issue_fix_long_sessions.tsv", 111),
+    ):
+        cmd = [sys.executable, str(BENCH / "by_task.py"), str(ROOT / "bench/results" / rows)]
+        out = subprocess.run([*cmd, "requests"], capture_output=True, text=True, check=True).stdout
+        fewer, fewer_dearer, same, same_dearer, more, more_dearer = map(
+            int, re.findall(r"\d+", out)
+        )
+        assert fewer + same + more == repetitions
+        assert (
+            f"made fewer requests in {fewer} of the {repetitions} counted repetitions and cost more "
+            f"in {fewer_dearer} of those; as many in {same} and cost more in {same_dearer}; more in "
+            f"{more} and cost more in {more_dearer}." in page
+        ), rows

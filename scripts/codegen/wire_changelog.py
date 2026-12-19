@@ -114,7 +114,15 @@ def snapshot_at(rev: str, *, repo: Path, python: str | None = None) -> dict[str,
     return snap
 
 
-_COMPARED_ATTRS = ("required_role", "budget_p99_ms", "mcp_tier", "mcp_tool", "idempotent", "audit")
+_COMPARED_ATTRS = (
+    "required_role",
+    "budget_p99_ms",
+    "mcp_tier",
+    "mcp_tool",
+    "idempotent",
+    "replays",
+    "audit",
+)
 
 
 def diff_snapshots(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:

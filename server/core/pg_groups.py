@@ -55,7 +55,7 @@ COLLECTION_COLUMNS = ("org", "namespace", "parent", "owner", "created_at", "dele
 # The columns a writer sets: Postgres sets `version`, and members are rows.
 _GROUP_WRITTEN = tuple(c for c in GROUP_COLUMNS if c not in ("members", "version"))
 _COLLECTION_WRITTEN = tuple(c for c in COLLECTION_COLUMNS if c != "version")
-_VERSION_MAX = 2**63 - 1
+_VERSION_MAX = 2**63 - 1  # not a setting: the largest version a bigint column stores
 # Nanoseconds since the epoch on the Postgres clock, as the writers' `time.time_ns()`.
 _NOW_NS = "(extract(epoch FROM clock_timestamp()) * 1000000000)::bigint"
 
@@ -186,6 +186,81 @@ async def groups_with_members(org: str) -> list[str]:
         org,
     )
     return [str(r["group_id"]) for r in found]
+
+
+# Member rows a page of `memberships` reads: about 4 MiB of text, built in about 0.1 s.
+_MEMBERSHIPS_PAGE = 100_000  # not a setting: every size reads the same rows
+# A page of an org's memberships: the next member rows past the key ($2, $3) in key order,
+# folded per group first, so a deleted group is left out and the page's last key found per
+# group rather than per row. `n` counts the rows read, the deleted groups' included.
+_MEMBERSHIPS = """
+    SELECT
+        sum(p.n)::bigint AS n,
+        max(ARRAY[p.group_id, p.last]) AS last,
+        coalesce(string_agg(p.body, chr(10)) FILTER (WHERE NOT g.deleted), '') AS body
+    FROM (
+        SELECT
+            group_id,
+            count(*) AS n,
+            max(member) AS last,
+            string_agg(
+                json_build_object('member', member, 'group_id', group_id)::text, chr(10)
+            ) AS body
+        FROM (
+            SELECT group_id, member
+            FROM loom.principal_group_members
+            WHERE org = $1 AND (group_id, member) > ($2, $3)
+            ORDER BY group_id, member
+            LIMIT $4
+        ) AS page
+        GROUP BY group_id
+    ) AS p
+    JOIN loom.principal_groups g ON g.org = $1 AND g.group_id = p.group_id
+"""
+
+
+# The org's member rows, a deleted group's included, counted up to $2: about 0.1 s a
+# million rows, so an org past the ceiling is refused before any page is built.
+_MEMBER_ROWS = """
+    SELECT count(*) FROM (
+        SELECT 1 FROM loom.principal_group_members WHERE org = $1 LIMIT $2
+    ) AS r
+"""
+
+
+async def memberships(org: str, *, at_most: int | None) -> str | None:
+    """Each (member, group id) of the live groups of `org`, a JSON object a line ('' for
+    none), as text Postgres builds, so the server does no work per pair; None when the org
+    holds more than `at_most` member rows, a deleted group's included, counted before any
+    page is read; `at_most=None` reads with no bound. One statement over millions of rows
+    would outlast the statement timeout and hold the whole text in the backend's memory, so
+    the rows are read in pages of `_MEMBERSHIPS_PAGE`, on one connection and at one
+    snapshot."""
+    if pg.unstorable(org):
+        return ""
+    bodies: list[str] = []
+    # Before every key: a group id is never empty (`group_values`), and COLLATE "C" sorts
+    # the empty text before any other.
+    after = ["", ""]
+    async with pg.connection() as conn:
+        try:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                if (
+                    at_most is not None
+                    and await conn.fetchval(_MEMBER_ROWS, org, at_most + 1) > at_most
+                ):
+                    return None
+                while True:
+                    page = await conn.fetchrow(_MEMBERSHIPS, org, *after, _MEMBERSHIPS_PAGE)
+                    if page["body"]:
+                        bodies.append(page["body"])
+                    if (page["n"] or 0) < _MEMBERSHIPS_PAGE:
+                        break
+                    after = page["last"]
+        except Exception as e:
+            pg.raise_if_unavailable_on(conn, e)
+            raise
+    return "\n".join(bodies)
 
 
 _UPSERT_GROUP = (

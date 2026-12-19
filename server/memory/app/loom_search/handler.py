@@ -14,7 +14,11 @@ from server.core.request_work import mirror_marked
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time
-from server.memory.app.loom_search.fanout import SERVED_MEMORY_HITS, search_sections
+from server.memory.app.loom_search.fanout import (
+    SERVED_LIVE_LEGS,
+    SERVED_MEMORY_HITS,
+    search_sections,
+)
 from server.memory.app.loom_search.plan import build_plan
 from server.memory.app.loom_search.sections import BudgetDeadline
 from server.memory.app.search import date_window
@@ -94,10 +98,13 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     with private_work() if mirror_marked() else nullcontext():
         _record_gap_miss(input, payload, cov, plan.repo_namespace)
         served = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
+        live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         empty = not any(leg.hits for leg in cov.legs)
         coverage = finish_coverage(cov, empty=empty, view=plan.view)
-        out = SearchOutput.model_validate({**payload, "coverage": coverage})
+        applied = [plan.live_applied] if plan.live_applied is not None else []
+        out = SearchOutput.model_validate({**payload, "coverage": coverage, "applied": applied})
         out._memory_hits = served
+        out._live_legs = live_legs
         return out
 
 

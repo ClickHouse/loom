@@ -570,3 +570,14 @@ def test_only_the_hits_a_reply_serves_reach_the_ledger() -> None:
     bag = rw.begin()
     _lowered("doc://unserved.md", "k")
     assert "out_marked_sections" not in request_work_columns(bag)
+
+
+def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:
+    from server.core import idempotency
+
+    bag = rw.begin()
+    assert "out_idempotent_replay" not in request_work_columns(bag)
+    idempotency.note("memory.update", "conflict")  # counted, not an answer the row names
+    assert "out_idempotent_replay" not in request_work_columns(bag)
+    idempotency.note("memory.update", "committed")
+    assert request_work_columns(bag)["out_idempotent_replay"] == "committed"

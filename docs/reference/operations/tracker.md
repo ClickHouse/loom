@@ -84,12 +84,14 @@ The record contract as the register page shows it before anyone connects: every 
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org. |
 | `database` | `str` | `'<database>'` | The database the templates name (default a placeholder). |
+| `source` | `str` | `''` | A tracker source whose readiness to report; empty reports declared inputs only. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `database` | `str` | The database name the templates use (the placeholder `<database>` when none valid was given). |
 | `tables` | `list[dict[str, Any]]` | [{table, required, note, columns: [{name, family, type, must_map, note}]}] |
 | `templates` | `dict[str, str]` | Table name -> a `CREATE OR REPLACE VIEW` template with every column at its typed default. |
+| `readiness` | `list[TemplateReadiness]` | Each tracker.answer template's inputs; with `source`, its readiness on that source. |
 
 ## `tracker.duplicate_check`
 
@@ -119,7 +121,7 @@ Does this draft already exist?
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `verdict` | `str` | duplicate_of \| related \| none — `none` carries no items (file it) |
-| `items` | `list[dict[str, Any]]` | [{kind, number, repo, url, title, state, state_reason, component, created_at, score, confidence (null when uncalibrated), relation: duplicate \| related, relation_recorded: duplicate_of \| related_to \| fixed_by \| none (the QA graph's edge to… |
+| `items` | `list[dict[str, Any]]` | [{kind, number, repo, url, title, state, state_reason, component, created_at, score, confidence (null when uncalibrated), relation: duplicate \| related, relation_recorded: duplicate_of \| references \| fixed_by \| none (the QA graph's edge to… |
 | `undecided` | `bool` | the top candidate sits in [related, duplicate) AND shares the component: route the list to a human |
 | `epistemic` | `str` | calibrated (a stored fit scored the items) \| uncalibrated (no fit: `related` at most, confidence null) \| degraded (a leg, or one of several trackers, did not answer: a `none` is not clearance) \| unavailable (nobody read the record) |
 | `thresholds` | `dict[str, float]` | {duplicate, related} — the served thresholds on the probability scale |
@@ -248,7 +250,7 @@ The reports that already say it: duplicate and related issues / PRs for a pasted
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `items` | `list[dict[str, Any]]` | [{kind, number, title, state, state_reason, score, why: [lexical\|frames\| mentions\|vector, component, version, error_code, duplicate_of\| related_to\|fixed_by], relation: duplicate_of\|related_to\|fixed_by\|none (what the tracker graph records… |
+| `items` | `list[dict[str, Any]]` | [{kind, number, title, state, state_reason, score, why: [lexical\|frames\| mentions\|vector, component, version, error_code, duplicate_of\| references\|fixed_by], relation: duplicate_of\|references\|fixed_by\|none (what the tracker graph records… |
 | `query` | `dict[str, Any]` | what was searched: the query item (number, kind, known), the selected terms, the frames and where they came from (caller \| body), the wall; with the vector leg: `fresh_items` (items changed upstream since the pass's cursor, embedded on… |
 | `legs` | `dict[str, str]` | per leg: served \| empty \| skipped \| restricted_required \| zero_embedding \| not_computed \| tracker_unavailable — a leg that did not run is named, never silent (not_computed: the vector table holds no row for the namespace — the… |
 | `epistemic` | `str` | Always `lower_bound`: a miss does not prove no similar report exists. |
@@ -280,13 +282,14 @@ Register a tracker source: a ClickHouse endpoint and database holding the record
 | `name` | `str` | The registered source's name, normalised. |
 | `host` | `str` | The stored host (only the host part of a URL). |
 | `database` | `str` | The database the source reads. |
-| `namespaces` | `list[dict[str, Any]]` | [{namespace, repos, classification, join_policy}] |
+| `namespaces` | `list[dict[str, Any]]` | [{namespace, repos, classification, join_policy, audience (a restricted namespace's; null for none)}] |
 | `contract` | `dict[str, Any]` | The record-contract report (`ok`, missing tables and columns, type mismatches, …). |
 | `roles` | `list[str]` | Roles the credential holds; the read-only check reads their grants too. |
 | `my_role` | `str` | `admin` when the caller (a delegated token: the account that created it) becomes the namespaces' first admin; "" with auth off. |
 | `dry_run` | `bool` | A dry run says what it would write and writes nothing; view_templates = table → a CREATE OR REPLACE VIEW draft for each required table the schema fails on ({} when it meets the contract) |
 | `written` | `bool` | True when the source and its namespaces were stored; False on a dry run. |
 | `view_templates` | `dict[str, str]` | On a dry run: table -> a view draft for each required table the schema fails; `{}` when it meets the contract or a `mapping` was given. |
+| `audiences` | `list[AudienceCheck]` | One audience check per restricted namespace the add names; its declared containers are read once the source is stored, so a dry run leaves them unchecked. |
 
 ## `tracker.source.check`
 
@@ -306,6 +309,8 @@ Run the record-contract check on a configured tracker source now: the same read 
 | `reachable` | `bool` | False when the contract read failed or took over 8 s; `contract` then says why. |
 | `contract` | `dict[str, Any]` | The record-contract report; `{ok: None, summary}` when unreachable. |
 | `view_templates` | `dict[str, str]` | The view drafts for each required table the schema fails on |
+| `audiences` | `list[AudienceCheck]` | One audience check per restricted namespace that reads the source. |
+| `readiness` | `list[TemplateReadiness]` | Each tracker.answer template's readiness on the source; `unchecked` when unreachable. |
 
 ## `tracker.source.inspect`
 
@@ -386,6 +391,29 @@ Replace a registered source's credential.
 | `name` | `str` | The source whose credential was replaced. |
 | `contract` | `dict[str, Any]` | The record-contract report read with the new credential. |
 | `rotated_at` | `str` | When the credential was replaced, ISO UTC. |
+
+## `tracker.source.set_audience`
+
+Declare which restricted rows one restricted namespace of a registered tracker source serves.
+
+`POST /v1/tracker.source.set_audience` · not served over MCP · role `writer` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `name` | `str` | required | The tracker source's name. |
+| `namespace` | `str` | required | The restricted tracker namespace. |
+| `audience` | `Audience \| None` | `None` | Containers and audience values; null removes the audience. |
+| `dry_run` | `bool` | `False` | Check and write nothing. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The tracker source changed. |
+| `namespace` | `str` | The restricted tracker namespace whose audience was set. |
+| `audience` | `Audience \| None` | The audience as stored (normalised); null when removed. |
+| `check` | `AudienceCheck` | The namespace's audience check under the new audience. |
+| `dry_run` | `bool` | True when the call only checked. |
+| `written` | `bool` | True when the audience was stored; False on a dry run. |
 
 ## `tracker.source.set_mapping`
 

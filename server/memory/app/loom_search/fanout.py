@@ -18,6 +18,7 @@ returns it as is.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal
@@ -31,6 +32,7 @@ from server.core.read_envelope import (
     SERVED_STATES,
     Coverage,
     LegCoverage,
+    LegState,
     coverage_add_leg,
     coverage_trim,
     coverage_withhold,
@@ -40,6 +42,7 @@ from server.identity.app.request_scope import request_scope
 from server.knowledge.app import live_search, repo_docs, source_publication
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import mark_notes
+from server.live.domain.model import LegResult
 from server.memory.api.models_loom_search import LiveSearchHit, LiveSearchResults
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
@@ -620,10 +623,12 @@ class _TrackerSection:
 
 
 class _LiveSection:
-    """The asker's connected sources, read live and never stored. A caller with no
-    connected source to search is skipped. A failed search, or one whose hits fail their
-    publication check, raises; one whose deadline left sources unasked after others
-    answered serves their hits, partly searched."""
+    """The asker's connected sources, read live and never stored, each source its own
+    leg (`live:<name>`) listed after the section's. A caller with no connected source
+    to search is skipped. The section's leg is searched when every source's leg was,
+    partly searched when some were, and otherwise reads as its first source's leg; a
+    source whose leg failed, missed its deadline or lost its hits in the publication
+    check cuts only its own hits."""
 
     name = "live"
 
@@ -634,15 +639,19 @@ class _LiveSection:
         namespaces = (
             [*plan.namespaces, plan.repo_namespace] if plan.repo_namespace else plan.namespaces
         )
-        found = await live_search.search(plan.org, list(namespaces), plan.query, top_k=plan.top_k)
+        found = await live_search.search(
+            plan.org,
+            list(namespaces),
+            plan.query,
+            top_k=plan.top_k,
+            deadline_s=plan.live_deadline_s,
+        )
         if found is None:
             return SectionResult(self.name, None, _skipped(self.name, "not_configured"))
         if found.reason:
             return SectionResult(self.name, None, _skipped(self.name, "not_permitted"))
         with private_work() if request_work.mirror_marked() else nullcontext():
             found = await live_search.publish(found)
-            if not found.hits:
-                return _searched(self.name, None)
             bodies = plan.input.bodies != "none"
             hits = [
                 LiveSearchHit(
@@ -654,10 +663,64 @@ class _LiveSection:
                 )
                 for hit in found.hits
             ]
-            served = _searched(self.name, LiveSearchResults(results=hits))
-            if found.cut:
-                served.leg = LegCoverage(leg=self.name, state="partial", reason="timeout")
-            return served
+        legs = found.legs
+        state, reason = _live_state(legs)
+        value = LiveSearchResults(results=hits) if hits else None
+        return SectionResult(
+            self.name,
+            value,
+            LegCoverage(leg=self.name, state=state, reason=reason),
+            withheld={"unplaceable": sum(r.withheld.get("unplaceable", 0) for r in legs)},
+            legs=[
+                LegCoverage(
+                    leg=name,
+                    state=r.state,
+                    reason=r.reason,
+                    hits=r.rows,
+                    ms=r.stats.elapsed_ms if r.stats else None,
+                )
+                for name, r in zip(_live_leg_names(legs), legs, strict=True)
+            ],
+            live_legs=legs,
+        )
+
+
+def _live_state(legs: Sequence[LegResult]) -> tuple[LegState, str | None]:
+    """The live section's state: `searched` when every source's leg searched (or there
+    was none), `partial` when some served, whose legs say why, else the state and reason
+    of the first leg."""
+    if all(r.state == "searched" for r in legs):
+        return "searched", None
+    if any(r.state in SERVED_STATES for r in legs):
+        return "partial", None
+    return legs[0].state, legs[0].reason
+
+
+# not a setting: the coverage leg name's length bound (`LegCoverage.leg`)
+_LEG_NAME_MAX = 80
+
+
+def _live_leg_names(legs: Sequence[LegResult]) -> list[str]:
+    """`live:<source name>` for each leg, or `live:<namespace>/<source name>` for names
+    two legs share, the namespace cut from the left to fit the leg name's bound. Names
+    the cut leaves equal end in `#<n>`, the n-th of them; a source name has no `#`."""
+    shared = Counter(r.source_name for r in legs)
+    names = [_live_leg_name(r, shared[r.source_name] > 1) for r in legs]
+    equal = Counter(names)
+    seen: Counter[str] = Counter()
+    for i, (r, name) in enumerate(zip(legs, names, strict=True)):
+        if equal[name] > 1:
+            seen[name] += 1
+            names[i] = _live_leg_name(r, True, f"#{seen[name]}")
+    return names
+
+
+def _live_leg_name(r: LegResult, qualified: bool, tag: str = "") -> str:
+    name = f"live:{r.source_name}"
+    if qualified:
+        room = _LEG_NAME_MAX - len(name) - len(tag) - 1
+        name = f"live:{r.namespace[-room:] if room > 0 else ''}/{r.source_name}"
+    return name[: _LEG_NAME_MAX - len(tag)] + tag
 
 
 for _section in (
@@ -806,8 +869,10 @@ def _serve_the_others(
         else:
             payload[name] = _unserved(plan, section)
     live = results.get("live")
-    if live is not None and live.leg.state in SERVED_STATES and live.value is not None:
-        payload["live"] = live.value
+    if live is not None and live.leg.state in SERVED_STATES:
+        payload[SERVED_LIVE_LEGS] = live.live_legs
+        if live.value is not None:
+            payload["live"] = live.value
 
 
 def _coverage(
@@ -823,6 +888,8 @@ def _coverage(
             leg.hits = _hit_count(payload.get(result.name))
         leg.held_back = held_back_of(held.get(result.name, {}))
         coverage_add_leg(cov, leg)
+        for extra in result.legs:
+            coverage_add_leg(cov, extra)
         for withheld, n in result.withheld.items():
             coverage_withhold(cov, withheld, n)
         for trimmed, n in result.trimmed.items():
@@ -848,6 +915,8 @@ def _hit_count(section: Any) -> int:
 # models on the output (`SearchOutput._memory_hits`). The models ride in the payload, not
 # beside it, so a function that stands in for the fan-out returns sections alone.
 SERVED_MEMORY_HITS = "_memory_hits"
+# The same for the live legs the live section served (`SearchOutput._live_legs`).
+SERVED_LIVE_LEGS = "_live_legs"
 
 
 def _served_models(

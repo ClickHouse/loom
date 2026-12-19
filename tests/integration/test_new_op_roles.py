@@ -67,6 +67,12 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         "target": {"source_uri": "doc://canary"},
         "remove_what": "item",
     },
+    # A dry run the mode check accepts; the gate refuses it before the handler reads the id.
+    "knowledge.source.import_archive": {
+        "name": "chat",
+        "dry_run": True,
+        "upload_ids": [str(uuid.uuid4())],
+    },
     "knowledge.source.worker.claim": {"readers": ["canary"], "profile_digests": ["a" * 64]},
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
     "knowledge.source.worker_assign": {"selection": "listed", "items": [{"id": "canary"}]},

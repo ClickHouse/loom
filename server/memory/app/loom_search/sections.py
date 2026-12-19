@@ -26,8 +26,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from server.core import ch
+from server.core.background import retrieve_task
 from server.core.errors import LoomServerError, caller_text
 from server.core.read_envelope import (
+    Applied,
     CoverageView,
     LegCoverage,
     LegState,
@@ -41,6 +43,7 @@ from server.observability.budgets import request_time_left_s
 if TYPE_CHECKING:
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
+    from server.live.domain.model import LegResult
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
 
@@ -89,6 +92,11 @@ class SearchPlan:
     # with an empty access; None when the knowledge section does not run. A read of
     # mirrored items runs every section as private work.
     knowledge: tuple[RepoSearchRequest | Exception, ReadPlan] | None
+    # Seconds the live section may take: `live_deadline_ms`, else
+    # `knowledge_live_search_timeout_s`, at most `knowledge_live_search_timeout_max_s`.
+    live_deadline_s: float | None = None
+    # `live_deadline_ms` as the clamp served it; None when it was served as sent.
+    live_applied: Applied | None = None
 
 
 class Deadline(Protocol):
@@ -142,6 +150,10 @@ class SectionResult:
     sources: list[SourceCoverage] = field(default_factory=list)
     # The error the section raised: some are the call's answer rather than a leg's state.
     error: BaseException | None = None
+    # Legs the section ran besides its own, listed after it: one per live source.
+    legs: list[LegCoverage] = field(default_factory=list)
+    # What those live legs served, for the answer's read receipts.
+    live_legs: tuple[LegResult, ...] = ()
 
 
 class Section(Protocol):
@@ -282,7 +294,7 @@ async def _stop(tasks: Iterable[asyncio.Task[SectionResult]]) -> None:
     if running := [task for task in tasks if not task.done()]:
         await asyncio.wait(running, timeout=_CANCEL_WAIT_S)
     for task in tasks:
-        task.add_done_callback(_retrieve)
+        task.add_done_callback(retrieve_task)
 
 
 async def _timed(section: Section, plan: SearchPlan) -> SectionResult:
@@ -312,12 +324,6 @@ def _outcome(name: str, task: asyncio.Task[SectionResult]) -> SectionResult:
 def _cut(name: str) -> SectionResult:
     leg = LegCoverage(leg=name, state="cut_off", reason="deadline")
     return SectionResult(name, {"results": [], "cut_off": "deadline"}, leg)
-
-
-def _retrieve(task: asyncio.Task[Any]) -> None:
-    """Take a late section's outcome, so its error is not reported as never retrieved."""
-    if not task.cancelled():
-        task.exception()
 
 
 def _code(error: BaseException) -> str:

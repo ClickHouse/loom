@@ -350,10 +350,16 @@ What the pass does with the option:
   whose former document is under legal hold counts as a new document, since the held
   one is kept; so does a file whose former document an erasure still waits on, which
   is retired once every file is written, and a file with no former document.
-- At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents. The selected paths
-  past it, in path order, are left out and counted in `documents.left_out`. A file
-  larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, or an empty one, is not a
-  document.
+- At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents, and never more than
+  200,000: the comparison reads the stored documents in pages that each run to the end
+  of the repository's addresses, so its cost grows with the square of their number.
+  While a live server runs a release that reads no bound above 200,000, a setting above
+  it counts as that release's default, 50,000, so both releases select the same files
+  and neither retires what the other wrote. When the servers' versions cannot be read,
+  the pass leaves the documents as they are and the next pass compares again. The
+  selected paths past the bound, in path order, are left out and counted in
+  `documents.left_out`. A file larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`,
+  or an empty one, is not a document.
 - `code.repo.remove` erases the repository's namespace, these documents and the option
   included. An operator-configured entry taken out of the configuration without it gets
   no pass: its namespace keeps the documents with the rest of its index until the

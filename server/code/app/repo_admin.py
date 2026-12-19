@@ -1407,7 +1407,7 @@ async def handle_code_repo_set_documents(
     from server.code.store.index import CodeRepo
 
     # the knowledge plane imports server.code.app modules
-    from server.knowledge.app import anchor_reconcile
+    from server.knowledge.app import anchor_reconcile, catalog_admin
 
     _require_same_org(input.org)
     await reg.refresh_db_repos(force=True)
@@ -1444,6 +1444,15 @@ async def handle_code_repo_set_documents(
         body_marks=input.body_marks,
     )
     await _judge_anchor_switches(input.org, input.namespace, previous, wanted)
+    # After every refusal of the option and before its write: a refused call writes
+    # neither the card nor the option.
+    card = await catalog_admin.repository_card(
+        input.org,
+        input.namespace,
+        repo_id,
+        catalog_admin.card_fields_sent(input, catalog_admin.REPO_CARD_FIELDS),
+        origins=catalog_admin.origins_for_repository(cfg.git_remote, template),
+    )
     await repo.set_state(
         input.org,
         input.namespace,
@@ -1468,6 +1477,7 @@ async def handle_code_repo_set_documents(
         previous_auto_anchor_exclude=list(previous.auto_anchor_exclude),
         body_marks=wanted.body_marks,
         previous_body_marks=previous.body_marks,
+        card=card,
     )
 
 

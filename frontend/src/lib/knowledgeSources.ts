@@ -8,6 +8,7 @@ import { PROVIDER_LABELS } from "./connections";
 import { NotAppliedError, notApplied } from "./notApplied";
 import { listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
 import { parseChTime } from "./chTime";
+import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
@@ -22,6 +23,9 @@ export interface HeldDocument {
   passed?: number | null;
   failed?: number | null;
   unavailable?: number | null;
+  /** The revision's cases whose pinned evidence changed or is gone, left out of the counts;
+   *  absent from a server a release behind. */
+  drifted?: number | null;
   /** The hash results are recorded under. */
   content_sha256: string;
 }
@@ -32,7 +36,7 @@ export interface KnowledgeSourceSync {
   requested_at: string;
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
-  /** ok · failed · rate_limited · credential_invalid · provider_removed ·
+  /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
    *  upstream_budget_unavailable; "" = never run. A source assigned to a worker subject also
    *  answers importing · needs_reconnect · blocked · revoked. */
   status: string;
@@ -81,6 +85,9 @@ export interface KnowledgeSourceSync {
   /** On a source whose last turn ended rate_limited, when its upstream budget lets the next
    *  request out; "" otherwise, and absent from an older server. */
   paused_until?: string;
+  /** Only on an assigned source: what its reader counted in the last turn that reported it,
+   *  by name. Absent from an older server. */
+  reader_stats?: Record<string, number>;
   /** Slack only: every change Slack's history shows made before this time is reflected in
    *  Loom; moves about once a day. "" until every channel was read again once; absent from
    *  an older server. */
@@ -90,6 +97,12 @@ export interface KnowledgeSourceSync {
   slack_reply_edits_reflected_at?: string;
   /** Slack only: the same for threads quiet for more than 7 days. */
   slack_old_reply_edits_reflected_at?: string;
+  /** Slack only: since when every turn found the token revoked; "" while it is not.
+   *  Absent from an older server. */
+  revoked_since?: string;
+  /** With `revoked_since`: when the source's copies are deleted for good unless the token
+   *  is rotated first; "" otherwise. Absent from an older server. */
+  revoked_purge_at?: string;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -260,6 +273,10 @@ export interface EffectiveRetention {
   clock: "item_time" | "ingest_time";
 }
 
+/** A reader option's value: a word, a number, a switch, or one level of those by name. */
+type ReaderOptionLeaf = string | number | boolean;
+export type ReaderOptions = Record<string, ReaderOptionLeaf | Record<string, ReaderOptionLeaf> | null>;
+
 export interface KnowledgeSource {
   /** Whether an active legal hold names the source, the holds that do, the source's
    *  documents any hold preserves, and per cause the deletions of its documents that wait
@@ -348,6 +365,9 @@ export interface KnowledgeSource {
    *  Absent or "" on any other. */
   worker_subject?: string;
   reader?: string;
+  /** Only on an assigned source: the reader profile's options as its worker last reported
+   *  them; null before the first turn that reports them, absent from an older server. */
+  reader_options?: ReaderOptions | null;
   managed_by?: string;
   /** Only on an assigned source: the most documents it imports. */
   max_documents?: number;
@@ -360,6 +380,12 @@ export interface KnowledgeSource {
   /** Whether decisions are mined from the source's documents; false on a mirrored or
    *  assigned source, which is never mined. Absent from an older server. */
   mine_decisions?: boolean;
+  /** A shared source of a native kind's options, to a caller shown its items; null for a
+   *  source that takes none, absent from an older server. */
+  kind_options?: KnowledgeSourceKindOptions | null;
+  /** The document item types the stored author-tag choice covers; null when
+   *  `kind_options` is. */
+  author_tag_types?: string[] | null;
   /** How the source is read: indexed, a rolling window, a cache or live; a server without
    *  the field sends none. */
   mode?: string;
@@ -403,6 +429,53 @@ export const MINE_DECISIONS_LABEL = "Mine decisions from these documents";
 /** What the switch does, under it. */
 export const MINE_DECISIONS_HELP =
   "Off: the documents are still copied and searched, and no decision is saved from them. Decisions already saved stay.";
+
+/** A shared source of a native kind's options; each null takes the kind's default. */
+export interface KnowledgeSourceKindOptions {
+  /** Whether the source's documents are to be tagged `author:<name>`: the stored choice. */
+  author_tags?: boolean | null;
+  /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
+  include_comments?: boolean | null;
+}
+
+/** The author-tag choice on the add form and the item editor: `default` sends nothing and
+ *  the kind's default applies. */
+export type AuthorTagsChoice = "default" | "on" | "off";
+export const AUTHOR_TAGS_LABEL = "Author tags";
+export const AUTHOR_TAGS_HELP =
+  "On: each document is to be tagged author:<name>, the person who created it. Loom stores the choice; no sync writes the tag. Kind default: no author tag.";
+const AUTHOR_TAGS_CHOICES: readonly { value: AuthorTagsChoice; label: string }[] = [
+  { value: "default", label: "Kind default" },
+  { value: "on", label: "On" },
+  { value: "off", label: "Off" },
+];
+
+/** The choices offered: a stored value cannot be set back to the kind's default (an
+ *  update keeps what it does not send), so only a source with none offers it. */
+export function authorTagsChoices(stored: AuthorTagsChoice = "default") {
+  return AUTHOR_TAGS_CHOICES.filter((c) => c.value !== "default" || stored === "default");
+}
+
+export function authorTagsChoice(options: KnowledgeSourceKindOptions | null | undefined): AuthorTagsChoice {
+  const stored = options?.author_tags;
+  return stored === true ? "on" : stored === false ? "off" : "default";
+}
+
+/** The `kind_options` a choice sends: none for the kind's default. */
+export function authorTagsBody(choice: AuthorTagsChoice): { kind_options?: { author_tags: boolean } } {
+  return choice === "default" ? {} : { kind_options: { author_tags: choice === "on" } };
+}
+
+export const COMMENTS_LABEL = "Comments";
+export const COMMENTS_HELP =
+  "Each file's copy ends with its comments and their replies, at most 500. A file takes the change at its next write.";
+
+/** A shared Drive source's comments choice as stored; null: no checkbox, for another kind,
+ *  a source that takes no options, or a server that does not answer the choice. */
+export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">): boolean | null {
+  const stored = s.kind === "gdrive" ? s.kind_options?.include_comments : undefined;
+  return typeof stored === "boolean" ? stored : null;
+}
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
  *  that states the value. A mirrored or assigned source is never mined. */
@@ -589,6 +662,55 @@ export interface SourceCopies {
   copies_delete_at?: string;
 }
 
+/** Why documents leave a source and who asked: an email address or a principal
+ *  (`user:<id>`); "" for the signed-in person, whom the server records. */
+export interface RemovalAsk {
+  reason: RemovalReason;
+  requester: string;
+}
+
+/** The reasons a removal records, as the server takes them (`removals.REASONS`). */
+export const REMOVAL_REASONS = ["privacy", "legal", "quality", "other"] as const;
+export type RemovalReason = (typeof REMOVAL_REASONS)[number];
+
+/** The words of a removal's reason and requester, and of the refusal of a requester. */
+export const REMOVAL_WORDS = {
+  reason: "Reason",
+  reasons: { privacy: "Privacy", legal: "Legal", quality: "Quality", other: "Other" },
+  requester: "Requester",
+  requesterHelp: (me: string) =>
+    `Who asked: an email address or a user id (user:<id>). Leave it empty for ${me || "yourself"}.`,
+  requesterInvalid: "The requester must be an email address or a user id (user:<id>).",
+  forGood: "Remove its documents for good (cannot be restored)",
+  forGoodBody: "Every copy of its documents is deleted, at once or over the next sync passes, and cannot be restored.",
+} as const satisfies { reasons: Record<RemovalReason, string> } & Record<string, unknown>;
+
+/** Whether a call was refused for its requester, which is neither an email address nor a
+ *  principal. */
+export function isRequesterInvalid(e: unknown): boolean {
+  return e instanceof ApiError && e.detail.reason === "requester_invalid";
+}
+
+/** A retirement that removed the source's documents for good, by what the server answered:
+ *  a mirrored source's count is withheld; what the request's bound left, the worker removes. */
+export function removedForGoodMessage(name: string, out: KnowledgeSourceRemoveResult): string {
+  if (out.documents_withheld) return `Retired ${name}; its copies are being removed for good`;
+  const left = out.documents_pending;
+  if (left === 0) return `Retired ${name}; its documents are removed for good`;
+  return `Retired ${name}; ${left === 1 ? "1 document is" : `${left} documents are`} still being removed for good`;
+}
+
+/** A removal for good a server a release behind answered: it names `reason` and `requester`
+ *  in `ignored_args` and retires the documents restorably, which a removal for good of the
+ *  retired source takes once every server runs this release. */
+export function notRemovedForGoodMessage(name: string): string {
+  return (
+    `Retired ${name}, but the server that answered is a release behind: its documents are retired restorably, ` +
+    `not removed for good. Once the upgrade completes, remove them for good with ` +
+    `loom knowledge source remove --name ${name} --confirm ${name} --delete-documents.`
+  );
+}
+
 export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"> {
   name: string;
   /** Live documents the recorded delete request covers; 0 when they are kept. */
@@ -596,6 +718,13 @@ export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"
   /** Of the source's live documents, those a legal hold preserves: they stay until the
    *  hold is released. 0 without the delete request; absent from an older server. */
   documents_on_hold?: number;
+  /** A removal for good of a mirrored source's documents: no count is answered. */
+  documents_withheld?: boolean;
+  /** A removal for good: the change that records it. */
+  change_id?: string;
+  /** The request fields the server did not read: a server a release behind names `reason`
+   *  and `requester` and retires the documents restorably. */
+  ignored_args?: string[];
 }
 
 export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies"> {
@@ -932,26 +1061,26 @@ const CUT_LINE: Record<string, string> = {
   time: "Stopped at the per-pass time limit",
   rate_limited: "Stopped by the source's rate limit",
   reader_bound: "Stopped at the reader's own limit before the end of the listing",
+  absence_check: "Ran out of time before it checked which documents the listing no longer names",
 };
 
 /** What stopped the last turn short and when it goes on; "" when nothing did. A later
- *  server may send a word this dashboard does not know, which is shown as it is. Only a
- *  rate limit has a time to wait for, the end of its back-off: the upstream budget's
- *  pause (`paused_until`), or an assigned source's next turn (`next_due_at`). A source cut
- *  any other way is due at once, and the server then answers the time of the list call as
- *  its `next_due_at`. So an assigned source goes on at its worker's next turn, and every
- *  other source at the next sync pass. */
+ *  server may send a word this dashboard does not know, which is shown as it is. A rate
+ *  limit waits the end of its back-off: the upstream budget's pause (`paused_until`), or
+ *  an assigned source's next turn (`next_due_at`). A cut absence check waits the source's
+ *  interval (`next_due_at`), and that turn lists the source again from its start. A
+ *  source cut any other way is due at once, and the server then answers the time of the
+ *  list call as its `next_due_at`. So an assigned source goes on at its worker's next
+ *  turn, and every other source at the next sync pass. */
 export function cutLine(sync: KnowledgeSourceSync, credentialMode?: string): string {
   const word = sync.cut_reason;
   if (!word) return "";
   const what = CUT_LINE[word] ?? `Stopped early (${word})`;
+  const nextRun = credentialMode === "worker" ? "its worker's next turn" : "the next sync pass";
+  if (word === "absence_check")
+    return `${what}; lists the source again at ${listTimeTitle(sync.next_due_at) || nextRun}.`;
   const next = word === "rate_limited" ? listTimeTitle(sync.paused_until || sync.next_due_at) : "";
-  const then = next
-    ? `continues at ${next}`
-    : credentialMode === "worker"
-      ? "continues at its worker's next turn"
-      : "continues at the next sync pass";
-  return `${what}; ${then}.`;
+  return `${what}; continues at ${next || nextRun}.`;
 }
 
 /** Why a source is `blocked`: for an assigned source the reason its worker subject
@@ -1405,7 +1534,6 @@ export const PRIVACY_WORDS = {
   adminOnly: "Only a namespace admin can change these.",
   retentionAdminOnly: "Only a namespace admin can change retention.",
   linksAdminOnly: "Only a namespace admin can change recording links.",
-  fleet: "Not every Loom server runs this version yet. Try again in a minute.",
   applied: "This change has already been applied.",
   typeName: "Type the source's name to confirm.",
   holds: "Loom couldn't read this namespace's legal holds. Try again in a minute.",
@@ -1716,6 +1844,19 @@ export function syncBadge(
         tone: "warn",
         tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
       };
+    case "credential_revoked": {
+      // Both times come with the status: the deletion date is derived from the first.
+      const since = listTimeTitle(sync.revoked_since);
+      const purge = listTimeTitle(sync.revoked_purge_at);
+      const due = parseChTime(sync.revoked_purge_at);
+      // Once the time has passed a rotation no longer saves the copies: it lets Loom read again.
+      const tip = !(since && purge)
+        ? "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies."
+        : due && due.getTime() <= now
+          ? `Slack revoked this source's token on ${since}. Loom has been deleting the source's copies since ${purge}; rotate it to read the source again.`
+          : `Slack revoked this source's token on ${since}. Rotate it before ${purge}, or Loom deletes the source's copies then.`;
+      return { text: "Credential revoked", tone: "danger", tip };
+    }
     case "credential_invalid":
       return {
         text: "Credential refused",
@@ -1841,10 +1982,17 @@ export const INCLUDE_OPTIONS = [
   { value: "pdf", label: "PDF files" },
   { value: "pptx", label: ".pptx decks" },
   { value: "docx", label: ".docx documents" },
+  { value: "sheets", label: "Spreadsheets" },
+  { value: "xlsx", label: ".xlsx workbooks" },
+  { value: "md", label: "Markdown files" },
+  { value: "txt", label: "Text files" },
+  { value: "csv", label: "CSV files" },
+  { value: "html", label: "HTML files" },
 ] as const;
 
 /** The kinds a folder takes unless its form says otherwise: the server's default
- *  `include` (GDRIVE_DEFAULT_INCLUDE), which leaves .docx out. */
+ *  `include` (GDRIVE_DEFAULT_INCLUDE), which leaves .docx, the spreadsheets and the text
+ *  files out. */
 export const DEFAULT_INCLUDE = ["docs", "slides", "pdf", "pptx"] as const;
 
 /** Each kind's id fields live side by side, so switching the kind keeps them; only the
@@ -1881,6 +2029,10 @@ export interface SourceForm {
   mineDecisions: boolean;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
   repo: string;
+  /** Shared credential only: whether its documents are to be tagged `author:<name>`. */
+  authorTags: AuthorTagsChoice;
+  /** Shared gdrive only: whether each file's copy ends with its comments. Off for a new source. */
+  comments: boolean;
   /** recording: whether citations carry each meeting's Zoom share link; on for a new source. */
   recordingLinks: boolean;
   /** Shared credential on a kind that takes retention (`RETENTION_KINDS`): Delete
@@ -1920,6 +2072,8 @@ export function emptySourceForm(): SourceForm {
     credential: "",
     mineDecisions: true,
     repo: "",
+    authorTags: "default",
+    comments: false,
     recordingLinks: true,
     retentionOn: false,
     retentionDays: "30",
@@ -2216,6 +2370,16 @@ export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
 }
 
+/** A shared add's `kind_options`: the author tags chosen and, on gdrive, the comments ticked;
+ *  none when both take the kind's default. */
+function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOptions } {
+  const options: KnowledgeSourceKindOptions = {
+    ...authorTagsBody(f.authorTags).kind_options,
+    ...(f.kind === "gdrive" && f.comments ? { include_comments: true } : {}),
+  };
+  return Object.keys(options).length ? { kind_options: options } : {};
+}
+
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
   const retention = addRetention(f);
   // A slack source: its channels as items, the bare token, the window and the person's
@@ -2232,6 +2396,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       members_notified: f.membersNotified,
       ...(f.mineDecisions ? {} : { mine_decisions: false }),
       ...(f.repo ? { repo: f.repo } : {}),
+      ...authorTagsBody(f.authorTags),
       dry_run: dryRun,
     };
   return {
@@ -2249,6 +2414,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           credential: f.credential.trim(),
           ...(f.mineDecisions ? {} : { mine_decisions: false }),
           ...(f.repo ? { repo: f.repo } : {}),
+          ...addKindOptions(f),
           ...(retention ? { retention } : {}),
         }),
     ...(f.kind === "recording" ? { recording_links: f.recordingLinks } : {}),
@@ -2259,11 +2425,12 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
 /** A fingerprint of everything the check read: Add stays off until the form it would
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
-  // Neither the statement nor the links switch is what was checked: changing them keeps
-  // the check.
+  // Neither the statement, the links switch nor the source's options are what was checked:
+  // changing them keeps the check.
   const {
     members_notified: _,
     recording_links: __,
+    kind_options: ___,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
   return JSON.stringify(checked);
@@ -2495,6 +2662,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   mine_decisions: MINE_DECISIONS_LABEL,
   backfill_days: "the days of earlier threads to read",
   include: "the file kinds to pull",
+  kind_options: "the source's options",
 };
 
 /** An add's words: it sends the mining switch only to turn mining off. */
@@ -2510,6 +2678,7 @@ export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
 export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
+  kind_options: "Set the source's options in Edit items after the upgrade.",
 };
 
 /** The keys every add carries, which any server reads: where the source goes, its name and
@@ -2589,10 +2758,10 @@ export const TICK_ONCE_POSTED = "Tick this box once the notice is posted in each
 export const ATTESTATION_HELP =
   "Check first: Loom confirms each channel is public and has the app. Then post the notice in each channel and tick this box. Loom records your name and the time.";
 
-/** Mirrored counts are withheld; only namespace access can report a document count. */
+/** A retirement that keeps a namespace source's documents (`removedForGoodMessage` words
+ *  one that removes them). Mirrored counts are withheld. */
 export function retiredMessage(
   name: string,
-  deleteDocuments: boolean,
   pending: number,
   enabled: boolean,
   access: KnowledgeSource["access"],
@@ -2610,12 +2779,7 @@ export function retiredMessage(
       : `Retired ${name}; its mirrored copies are queued for retirement once sync is on for this deployment`;
   if (access !== "namespace")
     return `Retired ${name}; its stored access mode decides whether imported copies are retired`;
-  if (!deleteDocuments) return `Retired ${name}; its documents stay`;
-  if (pending === 0) return `Retired ${name}; it has no documents left to retire`;
-  const docs = pending === 1 ? "1 document is" : `${pending} documents are`;
-  return enabled
-    ? `Retired ${name}; its ${docs} retired over the next sync passes`
-    : `Retired ${name}; its ${docs} retired once sync is on for this deployment`;
+  return `Retired ${name}; its documents stay`;
 }
 
 /** "40 documents" / "1000+ documents". */
@@ -2641,6 +2805,45 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
  *  its details, and answers its kind as `mcp` whichever marker the row carries. */
 export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
   return s.kind === "mcp";
+}
+
+/** The reader options a sentence of `readerOptionLines` words; it lists any other as sent. */
+const WORDED_READER_OPTIONS = new Set(["markdown_alternate", "follow_redirects", "drop_leading_blockquote_prefix"]);
+
+/** A reported option's value as `readerOptionLines` lists it: one level of values as its
+ *  first value with the rest in parentheses, as the CLI prints it. */
+function readerOptionValue(value: ReaderOptionLeaf | Record<string, ReaderOptionLeaf>): string {
+  if (typeof value !== "object") return String(value);
+  const [head = "", ...rest] = Object.values(value).map(String);
+  return rest.length ? `${head} (${rest.join(", ")})` : head;
+}
+
+/** An assigned source's reader options as sentences: the sitemap's Markdown sources,
+ *  redirects and leading note when its worker's profile sets them, then every other
+ *  option the reader reported as `name: value`, as any reader may report its own. A
+ *  worker whose reader reports them sends them with each sync, so a source no sync has
+ *  reported them for says when they appear, and for which readers. */
+export function readerOptionLines(options: ReaderOptions | null | undefined): string[] {
+  if (!options) return ["Reader options: shown after the first sync, for a reader that reports them."];
+  const lines: string[] = [];
+  const alternate = options.markdown_alternate;
+  if (alternate && typeof alternate === "object") {
+    const suffix = `Markdown sources: by suffix (${String(alternate.suffix ?? "")})`;
+    lines.push(
+      alternate.mode === "llms_txt"
+        ? `${suffix}, with the index ${String(alternate.index_path ?? "")} read.`
+        : `${suffix}.`,
+    );
+  }
+  if (options.follow_redirects === "same_origin") lines.push("Redirects: one hop on the same site.");
+  if (options.drop_leading_blockquote_prefix === true) lines.push("Leading note removed.");
+  const others = Object.entries(options).flatMap(([name, value]) =>
+    WORDED_READER_OPTIONS.has(name) || value === null || value === false
+      ? []
+      : [`${name}: ${readerOptionValue(value)}`],
+  );
+  if (others.length) lines.push(`Other options: ${others.join(", ")}.`);
+  return lines.length ? lines : ["Reader options: none set."];
 }
 
 /** A worker row an administrator assigned to a worker subject: the server names who syncs
@@ -2901,6 +3104,9 @@ export interface KnowledgeSourceExcludeResult {
   excluded: number;
   /** The addresses of the copies this call retired. */
   retired: string[];
+  /** The request fields the server did not read: one a release behind names `reason` and
+   *  `requester`. */
+  ignored_args?: string[];
 }
 
 /** Whether a source keeps an exclusion list: one whose copies live in the namespace
@@ -3022,9 +3228,13 @@ export function letInLabel(title: string): string {
   return `${LET_BACK_IN}: ${title}`;
 }
 
-/** The toast after the server excluded a document. */
-export function excludedToast(title: string): string {
-  return `Excluded ${title}. It left search.`;
+/** The toast after the server excluded a document; `unrecorded`: by a server a release
+ *  behind, which records neither why nor who asked. */
+export function excludedToast(title: string, unrecorded = false): string {
+  const said = `Excluded ${title}. It left search.`;
+  return unrecorded
+    ? `${said} The server that answered is a release behind and did not record the reason or requester.`
+    : said;
 }
 
 /** The toast after the server let a document back in. */
@@ -3292,7 +3502,8 @@ export const ASSIGN_WORDS = {
   workerSubject: "Worker subject",
   workerSubjectNote: "The subject of the agent that reads the source. It cannot be your own.",
   reader: "Reader",
-  readerNote: "The reader the host uses for this connection, as the host names it.",
+  readerNote:
+    "The reader the host uses for this connection, as the host names it. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
   host: "From the host",
   hostNote: "Copy these three values from the host that runs the worker. Loom refuses a turn whose values differ.",
   ref: "Connection reference",

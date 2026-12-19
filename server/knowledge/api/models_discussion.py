@@ -20,6 +20,11 @@ class Turn(BaseModel):
         description="The speaker's label as the transcript or chat shows it; '' when the store "
         "gives none.",
     )
+    author_kind: Literal["", "person", "bot", "agent"] = Field(
+        default="",
+        description="Who wrote the turn: person, bot (an integration, app or webhook account) or "
+        "agent; '' when unknown, as for a meeting.",
+    )
     offset_start_ms: int | None = Field(
         default=None,
         description="Milliseconds from the start of the recording file the turn is in "
@@ -83,7 +88,8 @@ class DiscussionParticipant(BaseModel):
 
 class _DiscussionFields(BaseModel):
     kind: Literal["meeting", "chat"] = Field(
-        description="meeting for a transcript, chat for a Slack thread or channel-day."
+        description="meeting for a transcript; chat for a Slack thread or channel-day, or an "
+        "issue with its comments."
     )
     title: str = Field(default="", description="The document's title.")
     topic: str = Field(

@@ -22,7 +22,9 @@ from typing import Any
 
 import pytest
 
+from server.core.vectors.index import state as index_state
 from server.memory import store as mr
+from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import redaction
 from server.memory.store.rows import MEMORY_PERSISTED_COLS
 from tests.unit.clickhouse_local import CLICKHOUSE, run
@@ -38,7 +40,7 @@ class _StubCH:
         self.statements: list[tuple[str, dict[str, Any]]] = []
         self.live = live or {}
 
-    async def execute(self, sql: str, params: Any = None) -> None:
+    async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> None:
         self.statements.append((sql, dict(params or {})))
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
@@ -266,8 +268,12 @@ async def test_derived_rows_are_purged_except_the_live_heads(head_live: bool) ->
         "loom.memory_code_links": 1,
     }
     emb_sql, emb_params = ch.statements[0]
-    chunk_sql, chunk_params = ch.statements[1]
-    links_sql, _ = ch.statements[2]
+    purge_sql, purge_params = ch.statements[1]
+    chunk_sql, chunk_params = ch.statements[2]
+    links_sql, _ = ch.statements[3]
+    # The embeddings delete asks the memory vector index to drop the deleted rows' copies.
+    assert purge_sql == index_state.sql(MEMORY_INDEX).write_purge
+    assert (purge_params["org"], purge_params["ns"]) == ("acme", "shop")
     # the suggestions deleted links kept; the live head's links are its own
     assert links_sql.startswith("ALTER TABLE loom.memory_code_links UPDATE suggestion = ''")
     # every row not made from the live head's value: superseded, deleted, not relinked yet

@@ -10,7 +10,7 @@ members were told (`members_notified`) after posting the notice `notice_for` bui
 without that, a call checks the channels and answers the notice, writing nothing.
 
 Every write of a slack source waits until each live process knows the kind
-(`require_fleet`): an older build's sync would run its folder turn on the row. The
+(`source_gates`): an older build's sync would run its folder turn on the row. The
 notice names the source's retention and opt-out reaction from its controls; when those
 cannot be read it is '', never a notice that leaves either out.
 """
@@ -24,9 +24,7 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.auth import machines
 from server.clients import slack
-from server.core import ch
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
@@ -46,8 +44,9 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
-from server.knowledge.app import source_controls, source_probes
+from server.knowledge.app import source_controls, source_gates, source_probes
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import kinds
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_controls import (
@@ -61,7 +60,6 @@ from server.knowledge.domain.sources import (
     DEFAULT_BACKFILL_DAYS,
     MAX_BACKFILL_DAYS,
     MAX_SLACK_CHANNELS,
-    SLACK_SOURCE_MIGRATION,
     KnowledgeSource,
 )
 from server.knowledge.store import sources as store
@@ -134,17 +132,6 @@ async def require_attested(
         retention_days=retention_days,
     )
     raise BadConfigError(MEMBERS_NOT_NOTIFIED, reason="members_not_notified", notice=notice)
-
-
-async def require_fleet(*, at: int = SLACK_SOURCE_MIGRATION) -> None:
-    """503 until every live process knows the slack kind, and with `at` the later
-    migration a change needs (docs/architecture/rolling-upgrades.md). An unread fleet
-    refuses too."""
-    if not await machines.fleet_at(ch.get_client(), at):
-        raise OverloadedError(
-            "not every Loom process reads a Slack source yet; retry once the rollout is done",
-            retry_after_s=30,
-        )
 
 
 async def require_rule_scopes(credential: str, rules: Sequence[Rule]) -> None:
@@ -503,14 +490,21 @@ class _Change(NamedTuple):
     config: dict[str, Any]
     found: source_probes.Probe | None
     probe: KnowledgeSourceProbe
+    # The kind options the update sets, parsed; the write lays them over the stored ones.
+    options: dict[str, Any]
 
 
-async def _change(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> _Change:
-    """What `input` changes of `src`, refused before any probe when it cannot be made,
-    and every added channel probed and found readable."""
+async def _change(
+    src: KnowledgeSource,
+    input: KnowledgeSourceUpdateInput,
+    added: list[dict[str, Any]],
+    options: dict[str, Any],
+) -> _Change:
+    """What `input` changes of `src`, `added` its channels to add and `options` its kind
+    options, parsed: refused before any probe when it cannot be made, and every added
+    channel probed and found readable."""
     if input.include is not None:
         raise BadConfigError("include: not an option of a slack source")
-    added = source_ops._items_of("slack", input.add_items, input.add_links, "add_")
     removed = source_ops._items_of("slack", input.remove_items, input.remove_links, "remove_")
     held = {i["id"]: i for i in src.items}
     gone = {i["id"] for i in removed}
@@ -527,10 +521,11 @@ async def _change(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> _C
         raise BadConfigError(f"read_again: {both[0]} is also removed by this call")
     # A held channel sent again changes nothing.
     new = [i for i in added if i["id"] not in held]
-    switches = (input.mine_decisions, input.repo, input.optout_reaction)
+    switches = (input.mine_decisions, input.repo, input.optout_reaction, input.kind_options)
     if not (new or removed or again) and all(v is None for v in switches):
         raise BadConfigError(
-            "name a channel to add, remove or read again, optout_reaction, mine_decisions or repo"
+            "name a channel to add, remove or read again, optout_reaction, mine_decisions, "
+            "repo or a kind option"
         )
     await source_ops._require_source_namespace(src.org, src.namespace)
     await source_ops._require_no_erasure(src.org, src.namespace)
@@ -545,14 +540,14 @@ async def _change(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> _C
     dropped = [held[i["id"]] for i in removed]
     if not new and not again:
         empty = KnowledgeSourceProbe()
-        return _Change(new, again, bool(added), dropped, kept, repo, config, None, empty)
+        return _Change(new, again, bool(added), dropped, kept, repo, config, None, empty, options)
     probed = new + [{"type": "channel", "id": i} for i in again]
     credential = source_ops._stored_credential(src)
     with source_ops._store_refusals():
         found = await source_probes.probe("slack", config, credential, items=probed)
     require_channels_readable(found, [i["id"] for i in probed])
     probe = source_ops._probe_answer(found, len(probed), len(probed))
-    return _Change(new, again, True, dropped, kept, repo, config, found, probe)
+    return _Change(new, again, True, dropped, kept, repo, config, found, probe, options)
 
 
 async def _require_attested_update(
@@ -682,7 +677,11 @@ async def _write(
             updated = dataclasses.replace(updated, mine_decisions=input.mine_decisions)
         if change.repo is not None:
             updated = dataclasses.replace(updated, repo=change.repo)
-        columns = ("items", "config", "mine_decisions", "repo")
+        if change.options:
+            # Set on the options as they are now, as a switch is.
+            options = {**fresh.kind_options, **change.options}
+            updated = dataclasses.replace(updated, kind_options=options)
+        columns = ("items", "config", "mine_decisions", "repo", "kind_options")
         if any(getattr(updated, c) != getattr(fresh, c) for c in columns):
             # A slack source's credential never moves column: every other one is carried.
             await store.insert_source(updated)
@@ -717,12 +716,15 @@ async def update(
     readable before the attestation is asked: without `members_notified` true, an update
     naming channels to add or read again answers the notice and writes nothing."""
     name = optout_asked(input)
-    await require_fleet(
-        at=SLACK_SOURCE_MIGRATION
-        if name is None
-        else max(SLACK_SOURCE_MIGRATION, SOURCE_CONTROLS_MIGRATION)
-    )
-    change = await _change(src, input)
+    sent = source_ops.sent_options(input.kind_options)
+    # Refused before the gate; only the sent keys, which the write lays over the stored ones.
+    options = kinds.parse_kind_options("slack", sent, prior={})
+    # The shapes the call writes: the channels it adds and the options it sends.
+    added = source_ops._items_of("slack", input.add_items, input.add_links, "add_")
+    gate = source_gates.gate_of("slack", [*src.items, *added], sent, src.config)
+    controls = SOURCE_CONTROLS_MIGRATION if name is not None else 0
+    await source_gates.require_fleet(max(gate, controls))
+    change = await _change(src, input, added, options)
     await _require_attested_update(src, input, change)
     optout = name if name is not None and await _optout_change(src, input, name) else None
     title = await _attested_title(src.org, src.namespace, input.members_notified is True)
@@ -748,6 +750,7 @@ async def update(
         removed=change.removed,
         probe=change.probe,
         repo=updated.repo,
+        **source_ops.options_shown(updated),
         channels=channels_answer(updated, detail),
         notice=notice,
         optout_reaction=optout,
@@ -770,7 +773,6 @@ __all__ = [
     "require_add_fields",
     "require_attested",
     "require_channels_readable",
-    "require_fleet",
     "require_rule_scopes",
     "stamp",
     "update",

@@ -1248,8 +1248,8 @@ const INCIDENT_ROWS = [
     top_function: "src/Storages/MergeTree/MergeTreeData.cpp",
   },
 ];
-// The `duplicates` template's rows for 119601: 116490 and 116481 are `related_to`
-// (direction "out": the seed relates to them), not `duplicate_of` — the picture must say
+// The `duplicates` template's rows for 119601: 116490 and 116481 are `references`
+// (direction "out": the seed references them), not `duplicate_of` — the picture must say
 // so.
 const DUPLICATE_ROWS: Record<number, Record<string, unknown>[]> = {
   119601: [
@@ -1264,7 +1264,7 @@ const DUPLICATE_ROWS: Record<number, Record<string, unknown>[]> = {
       closed_at: null,
       open: true,
       has_test: null,
-      rel_type: "related_to",
+      rel_type: "references",
       direction: "out",
       state_reason: "",
     },
@@ -1279,7 +1279,7 @@ const DUPLICATE_ROWS: Record<number, Record<string, unknown>[]> = {
       closed_at: null,
       open: true,
       has_test: null,
-      rel_type: "related_to",
+      rel_type: "references",
       direction: "out",
       state_reason: "",
     },

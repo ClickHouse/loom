@@ -1186,7 +1186,7 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `restored` | `bool` | True when the document and its chunks were made live again. |
 | `reason` | `Literal['', 'not_found', 'live', 'revision_mismatch', 'not_restorable', 'expired', 'purged', 'moved']` | Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md). |
 | `moved_to` | `str` | With reason `moved`: the namespace the document went to, where it is restored (from that namespace's Recently deleted, when it was deleted there) or moved back from, when the caller may read it; "" otherwise. |
-| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout or erasure; "" otherwise. |
+| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure', 'credential_revoked', 'source_removed']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout, erasure, credential_revoked or source_removed; "" otherwise. |
 | `purged_at` | `datetime \| None` | With reason `purged`: when it was purged, or when it was removed while its purge is still to run (UTC); null otherwise. |
 | `doc_id` | `str` | The id of the document the answer is about: the restored one, the live one, or the deleted one left retired. |
 | `revision` | `int \| None` | That document's revision; None when no document was found. |
@@ -1349,18 +1349,24 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `kind` | `str` | required | The source kind: `gdrive` (a shared-folder store), `linear` (a project tracker's project documents), `notion` (a page store's pages and databases), `recording` (Zoom recording transcripts) or `slack` (public Slack channels, read with an… |
 | `items` | `list[dict[str, Any]] \| None` | `None` | The things the source reads, each an object with a `type`: 1-300 for gdrive, 1-20 for linear, 1-20 for notion and 1-50 for slack; gdrive: {type: folder, id, recursive (default false; subfolders to a depth of 8, at most 500 subfolders per… |
 | `links` | `list[str] \| None` | `None` | Links to folders, files, documents, slides, pages, databases, projects or Slack channels, read as items (`knowledge.source.parse_links`); an unreadable link refuses the call (BAD_LINK). |
-| `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx] (default all but docx)}; linear: {project_ids: [1-20 project ids… |
-| `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx (default all but docx). |
+| `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}… |
+| `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html (default docs, slides, pdf, pptx). |
 | `credential_mode` | `Literal['shared', 'connected', 'crawl']` | `'shared'` | Use shared credentials, your connected account, or approved Workspace delegation. |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: delegation identity and explicit people or groups; default none. |
 | `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an account that sees the projects; notion: an integration token with read content… |
 | `mine_decisions` | `bool` | `True` | Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. |
 | `repo` | `str` | `''` | Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it, so the names it writes as code become anchors there. |
+| `kind_options` | `KnowledgeSourceKindOptions \| None` | `None` | Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value its option refuses); default each kind's. |
 | `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recorded in the audit log with the caller and time. |
 | `backfill_days` | `int \| None` | `None` | slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added later. |
 | `retention` | `SourceRetentionInput \| None` | `None` | Shared credential only: retention in force before the source's first sync pass; default none. |
 | `rules` | `list[RuleInput] \| None` | `None` | Shared credential only: exclusion rules in force before the source's first sync pass, at most 20; a document rule is refused (a new source holds no document yet); default none. |
 | `recording_links` | `bool` | `False` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; default false. |
+| `description` | `str \| None` | `None` | What the source holds, what its dates mean and where it stops, at most 500 characters; '' clears it and null keeps it. |
+| `tags` | `list[str] \| None` | `None` | The admin's tags of the source, at most 8, each <prefix>:<value>; [] clears them and null keeps them. |
+| `item_descriptions` | `dict[str, str] \| None` | `None` | Item descriptions by item key such as channel:<id>, each at most 300 characters; '' removes one and null keeps all. |
+| `item_tags` | `dict[str, list[str]] \| None` | `None` | An item's tags by item key such as channel:<id>, at most 8 each; [] removes an item's and null keeps all. |
+| `authority` | `Literal['primary', 'authoritative', 'corroborating', 'unrated'] \| None` | `None` | How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 
 | Output field | Type | Meaning |
@@ -1376,10 +1382,13 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `dry_run` | `bool` | True when the call only probed. |
 | `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
+| `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
+| `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel with its name and status; a real add also says when reading started. [] for other kinds. |
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel is added its threads are also read; None for other kinds. |
 | `notice` | `str` | slack only: the notice to post in each channel before members_notified is sent: what Loom reads, who can see it, how long it is kept and how to exclude a thread. '' for other kinds, and when it could not be built. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
+| `card` | `SourceCardSummary \| None` | The card the add stores, with this call's lint advice; a dry run answers the card it would store. |
 
 ## `knowledge.source.check`
 
@@ -1421,12 +1430,39 @@ Keep documents of one source out of it, or let them back in.
 | `name` | `str` | required | The source name. |
 | `add` | `list[str]` | *(computed)* | Addresses (`source_uri`) of the source's copies to exclude; default none. |
 | `remove` | `list[str]` | *(computed)* | Addresses of excluded documents to let back in; default none. |
+| `mode` | `Literal['restorable', 'privacy']` | `'restorable'` | restorable (default). privacy is refused here: a removal for good is a document rule (knowledge.source.set_rules) with its dry run and confirm. |
+| `reason` | `Literal['privacy', 'legal', 'quality', 'other'] \| None` | `None` | Why: privacy, legal, quality or other; default other. |
+| `requester` | `str` | `''` | Who asked: an email address or a Loom principal (user:<id>); default the caller. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source the list belongs to. |
-| `excluded` | `int` | How many documents the list holds now. |
+| `excluded` | `int` | How many documents the list holds now; 0 for a mirrored source, whose list is withheld as knowledge.source.list and inspect withhold it. |
 | `retired` | `list[str]` | The addresses of the copies this call retired. |
+
+## `knowledge.source.import_archive`
+
+Preview or cancel a chat source's import of its platform's workspace export: one mode per request, `dry_run` with `upload_ids` or `cancel_job`.
+
+`POST /v1/knowledge.source.import_archive` · not served over MCP · role `admin` · write · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the source's documents live in. |
+| `name` | `str` | required | The source name. |
+| `upload_ids` | `list[UUID]` | *(computed)* | The export's parts in order, each from POST /v1/knowledge.upload by the caller in this namespace; needed with dry_run. |
+| `channels` | `list[str]` | *(computed)* | Channel ids to import; default every channel the source reads live. |
+| `since` | `AwareDatetime \| None` | `None` | Import messages (of a thread, its root) at or after this time; default the export's start. |
+| `until` | `AwareDatetime \| None` | `None` | Import messages (of a thread, its root) before this time; default the source's read floor. |
+| `dry_run` | `bool` | `False` | Record a previewing job for the export; its counts, preview_sha256 and expiry appear once a sync turn has read the export. |
+| `cancel_job` | `str` | `''` | The id of the source's job to stop; what it wrote stays. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The source name. |
+| `job` | `KnowledgeSourceArchiveImport` | The job the call recorded or stopped. |
+| `starts_after` | `str` | When the source's next turn may start, ISO UTC; '' when none was requested. |
 
 ## `knowledge.source.inspect`
 
@@ -1461,14 +1497,17 @@ One document source: its items, sync state, documents and who reads its copies.
 | `permission_evidence` | `str` | Whether the read check holds a current listing of the provider's permissions (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no person owns, the namespace's administrators; '' to anyone else. |
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
+| `reader_options` | `dict[str, Any] \| None` | The reader profile's options as the worker last reported them, on a source assigned to a worker subject; None for every other source, and before the first sync pass that reports them. |
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
 | `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
 | `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
 | `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source and one assigned to a worker subject, which are never mined. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
+| `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
+| `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 | `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
-| `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read. |
+| `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read, and for a mirrored source, whose list is withheld. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only, to a caller shown the items: each channel with its name, status and when reading started; [] otherwise. |
 | `backfill_days` | `int \| None` | Slack only, to a caller shown the items: how many days before each channel was added its threads are also read; None otherwise. |
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
@@ -1495,6 +1534,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `rules` | `list[RuleOut] \| None` | The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. |
 | `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
+| `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
+| `archive_imports` | `list[KnowledgeSourceArchiveImport]` | A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. |
 
 ## `knowledge.source.list`
 
@@ -1553,7 +1594,7 @@ Read pasted links as a source's items, with no request to any store and nothing 
 
 Enable provider sync hints for an existing source, or disable its setup.
 
-`POST /v1/knowledge.source.push_configure` · MCP `loom_knowledge_source_push_configure` · role `admin` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.push_configure` · MCP `loom_knowledge_source_push_configure` · role `admin` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1583,7 +1624,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 
 Activate the exact pending setup.
 
-`POST /v1/knowledge.source.push_confirm` · not served over MCP · role `admin` · write · audited · experimental
+`POST /v1/knowledge.source.push_confirm` · not served over MCP · role `admin` · write, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1612,7 +1653,7 @@ Activate the exact pending setup.
 
 Read push setup as a namespace admin.
 
-`POST /v1/knowledge.source.push_status` · MCP `loom_knowledge_source_push_status` · role `admin` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.push_status` · MCP `loom_knowledge_source_push_status` · role `admin` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1647,14 +1688,18 @@ Retire a registered document source: its registry row goes inactive and its cred
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
 | `confirm` | `str` | required | Type the source name to confirm. |
-| `delete_documents` | `bool` | `False` | Retire a namespace source's documents (default keep); implied for a mirrored source and for one assigned to a worker subject. |
+| `delete_documents` | `bool` | `False` | Remove every copy of the source's documents for good (default false); MCP refuses it. |
+| `reason` | `Literal['privacy', 'legal', 'quality', 'other'] \| None` | `None` | Why: privacy, legal, quality or other; default privacy, with delete_documents only. |
+| `requester` | `str` | `''` | Who asked: an email address or a Loom principal (user:<id>); default the caller. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `documents_pending` | `int` | Live documents still to be retired: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies the call did not retire itself; always zero for a mirrored source because its counts are withheld. |
+| `documents_pending` | `int` | Live documents still to go that the call did not remove or retire itself: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies; always zero for a mirrored source because its counts are withheld. |
 | `documents_on_hold` | `int` | With `delete_documents`: the source's live documents a legal hold preserves. |
 | `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
+| `documents_withheld` | `bool` | True when a removal for good of a mirrored source's documents answers no count: a mirror's counts are withheld, and the change row keeps it. |
+| `change_id` | `str` | With `delete_documents`: the source's change that records the removal, with its reason, requester and the copies it found. '' without it. |
 
 ## `knowledge.source.rotate`
 
@@ -1778,15 +1823,21 @@ Add items to a registered document source or remove them, change a gdrive source
 | `remove_items` | `list[dict[str, Any]]` | *(computed)* | Items to remove, matched by type and id (a filter by its fields); a folder entry also removes a shared drive of the same id the source holds. |
 | `remove_links` | `list[str]` | *(computed)* | Links to remove, read as items; a folder link also removes a shared drive of the same id the source holds. |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: replace the explicit delegation selectors; default unchanged. |
-| `include` | `list[str] \| None` | `None` | gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; default unchanged. |
+| `include` | `list[str] \| None` | `None` | gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. |
 | `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
 | `paused` | `bool \| None` | `None` | Worker source only: true pauses it and false resumes it; default unchanged. |
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
+| `kind_options` | `KnowledgeSourceKindOptions \| None` | `None` | Shared source of a native kind only: the options to set, each null or absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value its option refuses); default unchanged. |
 | `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added or read again; required with add_items, add_links or read_again on a slack source (without it the call checks the channels and answers the notice, writing nothing)… |
 | `read_again` | `list[str]` | *(computed)* | slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, deleted, archived or the app was removed. |
 | `optout_reaction` | `str \| None` | `None` | slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that carries it is left out of its day. |
 | `recording_links` | `bool \| None` | `None` | Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. |
 | `confirm` | `str` | `''` | The source's name, to confirm a change that exposes or lets content back in (turning recording links on), or to set a Slack source's `optout_reaction`. |
+| `description` | `str \| None` | `None` | What the source holds, what its dates mean and where it stops, at most 500 characters; '' clears it and null keeps it. |
+| `tags` | `list[str] \| None` | `None` | The admin's tags of the source, at most 8, each <prefix>:<value>; [] clears them and null keeps them. |
+| `item_descriptions` | `dict[str, str] \| None` | `None` | Item descriptions by item key such as channel:<id>, each at most 300 characters; '' removes one and null keeps all. |
+| `item_tags` | `dict[str, list[str]] \| None` | `None` | An item's tags by item key such as channel:<id>, at most 8 each; [] removes an item's and null keeps all. |
+| `authority` | `Literal['primary', 'authoritative', 'corroborating', 'unrated'] \| None` | `None` | How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1798,6 +1849,8 @@ Add items to a registered document source or remove them, change a gdrive source
 | `added` | `list[dict[str, Any]]` | The items this call added. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
+| `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
+| `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
 | `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
 | `copies_withheld_at` | `str` | With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. |
@@ -1806,12 +1859,13 @@ Add items to a registered document source or remove them, change a gdrive source
 | `notice` | `str` | Slack only: the notice to post in each channel as it reads after the update, so a client can tell when it changed; '' for other kinds, and when it could not be built. |
 | `optout_reaction` | `str \| None` | Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other kinds. |
+| `card` | `SourceCardSummary \| None` | The source's card as stored after the call, with this call's lint advice; null when the call set no card field. |
 
 ## `knowledge.source.worker.claim`
 
 Ask for one turn of one document source assigned to the calling worker subject.
 
-`POST /v1/knowledge.source.worker.claim` · MCP `loom_knowledge_source_worker_claim` · role `writer` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker.claim` · MCP `loom_knowledge_source_worker_claim` · role `writer` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1847,6 +1901,9 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `listing` | `Literal['complete', 'partial']` | `'partial'` | With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. |
 | `error` | `str` | `''` | With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protocol, internal, access_revoked; '' when it did not. |
 | `observations` | `list[KnowledgeSourceWorkerObservation]` | *(computed)* | Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one the source holds no copy of is ignored. |
+| `absence_cut` | `bool` | `False` | With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held; any other commit is refused. |
+| `reader_options` | `dict[str, bool \| int \| str \| dict[str, bool \| int \| str] \| None] \| None` | `None` | With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of nesting and 4,096 bytes as JSON; None keeps what the last turn sent. |
+| `reader_stats` | `dict[str, int] \| None` | `None` | With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1860,7 +1917,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 
 Upload one document of a claimed source: its text becomes the source's copy of `document_id`, an imported document every reader of the namespace can search.
 
-`POST /v1/knowledge.source.worker.put` · MCP `loom_knowledge_source_worker_put` · role `writer` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker.put` · MCP `loom_knowledge_source_worker_put` · role `writer` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1964,7 +2021,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `selection` | `str` | required | `selected`: the items are the documents; `listed`: the one item is a container the worker lists on each pass. |
 | `changed_since` | `bool` | `False` | Ask the container only for what changed since the last pass. |
 | `items` | `list[KnowledgeSourceAssignedItem]` | required | 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. |
-| `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS. |
+| `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above 200,000. |
 | `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
 
 | Output field | Type | Meaning |
@@ -1978,7 +2035,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 
 Preview an assignment of a document source to a worker subject and write nothing.
 
-`POST /v1/knowledge.source.worker_assign_preview` · MCP `loom_knowledge_source_worker_assign_preview` · role `admin` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_assign_preview` · MCP `loom_knowledge_source_worker_assign_preview` · role `admin` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1993,7 +2050,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `selection` | `str` | required | `selected`: the items are the documents; `listed`: the one item is a container the worker lists on each pass. |
 | `changed_since` | `bool` | `False` | Ask the container only for what changed since the last pass. |
 | `items` | `list[KnowledgeSourceAssignedItem]` | required | 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. |
-| `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS. |
+| `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above 200,000. |
 | `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
 
 | Output field | Type | Meaning |
@@ -2057,7 +2114,7 @@ Disconnect the caller's own worker accounts on one profile of a collection.
 
 Link the caller's own operator-provisioned worker account to an approved profile.
 
-`POST /v1/knowledge.source.worker_enroll` · MCP `loom_knowledge_source_worker_enroll` · role `viewer` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_enroll` · MCP `loom_knowledge_source_worker_enroll` · role `viewer` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2078,7 +2135,7 @@ Link the caller's own operator-provisioned worker account to an approved profile
 
 Link the caller's own enrolled worker account to a collection's team worker source.
 
-`POST /v1/knowledge.source.worker_link` · MCP `loom_knowledge_source_worker_link` · role `viewer` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_link` · MCP `loom_knowledge_source_worker_link` · role `viewer` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2096,7 +2153,7 @@ Link the caller's own enrolled worker account to a collection's team worker sour
 
 Preview a worker source on the caller's linked account; nothing is written.
 
-`POST /v1/knowledge.source.worker_preview` · MCP `loom_knowledge_source_worker_preview` · role `writer` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_preview` · MCP `loom_knowledge_source_worker_preview` · role `writer` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2151,7 +2208,7 @@ List provisioned source worker profiles and their current collection approval.
 
 Register the worker source a preview showed, with its fingerprint and evidence.
 
-`POST /v1/knowledge.source.worker_register` · MCP `loom_knowledge_source_worker_register` · role `writer` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_register` · MCP `loom_knowledge_source_worker_register` · role `writer` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2253,7 +2310,7 @@ Dismiss pending drafts of one suite.
 
 ## `knowledge.suites.get`
 
-One revision of a suite with its cases; the current one by default, and with it the suite's pending drafts.
+One revision of a suite with its cases; the current one by default, and with it the suite's pending drafts, and the ids of its cases whose pinned evidence drifted.
 
 `POST /v1/knowledge.suites.get` · not served over MCP · role `admin` · idempotent · experimental
 
@@ -2277,6 +2334,7 @@ One revision of a suite with its cases; the current one by default, and with it 
 | `written_at` | `datetime \| None` | When the revision was published (UTC); None when it does not exist. |
 | `drafts` | `list[SuiteDraft]` | The suite's pending drafts, oldest first: filed by `add_draft`, not dismissed and in no revision. |
 | `required` | `bool` | Whether accepting a proposal on a key the suite covers needs satisfied checks, as of the revision read. |
+| `drifted` | `list[str]` | The ids of the revision's cases whose pinned evidence changed or is gone, sorted. |
 
 ## `knowledge.suites.list`
 
@@ -2340,9 +2398,10 @@ The state of one content of a memory key or of a document under the suite that c
 | `revision` | `int` |  |
 | `required` | `bool` | Whether accepting a proposal on this key needs the state `satisfied` for the proposal's content. |
 | `state` | `Literal['satisfied', 'failed', 'missing', 'outdated', '']` | `satisfied`, `failed` and `missing` describe the newest result set for this content at the current revision; `missing` is also the state when the key or the document has no result set, and `outdated` when its only sets are for other… |
-| `passed` | `int` | Cases of the deciding set by their outcome with the candidate; zeros without one. |
+| `passed` | `int` | Cases of the deciding set by their outcome with the candidate, a drifted case left out; zeros without one. |
 | `failed` | `int` |  |
 | `unavailable` | `int` |  |
+| `drifted` | `int` | The current revision's cases whose pinned evidence changed or is gone. |
 | `runner` | `str` | The actor that recorded the deciding set, what it said produced the outcomes, and when the server stored it (UTC); empty and None without one. |
 | `config` | `dict[str, str]` |  |
 | `recorded_at` | `datetime \| None` |  |
@@ -2371,10 +2430,11 @@ Record how every case of a suite's current revision went for one exact content o
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `state` | `Literal['satisfied', 'failed', 'missing']` | What the recorded set says: `failed` when a case failed, `missing` when none failed and one could not run, `satisfied` when every case passed. |
-| `passed` | `int` | Cases of the set by their outcome with the candidate. |
+| `state` | `Literal['satisfied', 'failed', 'missing']` | What the recorded set says, as `knowledge.suites.results` reads it for this content: `failed` when a case failed, `missing` when none failed and one could not run or drifted, `satisfied` when every case passed. |
+| `passed` | `int` | Cases of the set by their outcome with the candidate, a drifted case left out. |
 | `failed` | `int` |  |
 | `unavailable` | `int` |  |
+| `drifted` | `int` | The revision's cases whose pinned evidence changed or is gone: no evidence until a revision pins the current evidence. |
 
 ## `knowledge.synthesize`
 

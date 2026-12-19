@@ -66,7 +66,7 @@ Store one part of an uploaded bundle's tar; the last queues its check (platform 
 
 Queue an export of whole orgs into a bundle the server stores (platform admin).
 
-`POST /v1/instance.export` · not served over MCP · role `platform_admin` · write · audited · experimental
+`POST /v1/instance.export` · not served over MCP · role `platform_admin` · write, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -99,7 +99,7 @@ Queue an export of whole orgs into a bundle the server stores (platform admin).
 
 Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin).
 
-`POST /v1/instance.import` · not served over MCP · role `platform_admin` · write · audited · experimental
+`POST /v1/instance.import` · not served over MCP · role `platform_admin` · write, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

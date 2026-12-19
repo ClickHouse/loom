@@ -2235,6 +2235,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.exclude", body, **options),
         )
 
+    async def source_import_archive(
+        self, body: _ops.KnowledgeSourceImportArchiveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceImportArchiveOutput:
+        """`knowledge.source.import_archive`."""
+        return cast(
+            "_ops.KnowledgeSourceImportArchiveOutput",
+            await self._agent.call("knowledge.source.import_archive", body, **options),
+        )
+
     async def source_inspect(
         self, body: _ops.KnowledgeSourceInspectBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceInspectOutput:
@@ -2647,6 +2656,49 @@ class LearningsOps:
         return cast(
             "_ops.LearningsReviewOutput",
             await self._agent.call("learnings.review", body, **options),
+        )
+
+
+class LiveOps:
+    """The `live.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def source_add(
+        self, body: _ops.LiveSourceAddBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.add`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.add", body, **options)
+        )
+
+    async def source_list(
+        self, body: _ops.LiveSourceListBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceListOutput:
+        """`live.source.list`."""
+        return cast(
+            "_ops.LiveSourceListOutput", await self._agent.call("live.source.list", body, **options)
+        )
+
+    async def source_remove(
+        self, body: _ops.LiveSourceRemoveBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRemoveOutput:
+        """`live.source.remove`."""
+        return cast(
+            "_ops.LiveSourceRemoveOutput",
+            await self._agent.call("live.source.remove", body, **options),
+        )
+
+    async def source_rotate(
+        self, body: _ops.LiveSourceRotateBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.rotate`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.rotate", body, **options)
         )
 
 
@@ -4938,6 +4990,15 @@ class TrackerOps:
             await self._agent.call("tracker.source.rotate", body, **options),
         )
 
+    async def source_set_audience(
+        self, body: _ops.TrackerSourceSetAudienceBody | None = None, /, **options: Any
+    ) -> _ops.TrackerSourceSetAudienceOutput:
+        """`tracker.source.set_audience`."""
+        return cast(
+            "_ops.TrackerSourceSetAudienceOutput",
+            await self._agent.call("tracker.source.set_audience", body, **options),
+        )
+
     async def source_set_mapping(
         self, body: _ops.TrackerSourceSetMappingBody | None = None, /, **options: Any
     ) -> _ops.TrackerSourceSetMappingOutput:
@@ -5127,6 +5188,7 @@ _GROUPS: dict[str, Any] = {
     "instance": InstanceOps,
     "knowledge": KnowledgeOps,
     "learnings": LearningsOps,
+    "live": LiveOps,
     "memory": MemoryOps,
     "memory_schema": MemorySchemaOps,
     "mentor": MentorOps,
@@ -5186,6 +5248,7 @@ class OpsClient:
     instance: InstanceOps
     knowledge: KnowledgeOps
     learnings: LearningsOps
+    live: LiveOps
     memory: MemoryOps
     memory_schema: MemorySchemaOps
     mentor: MentorOps

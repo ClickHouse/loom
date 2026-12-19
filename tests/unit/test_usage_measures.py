@@ -18,15 +18,19 @@ from typing import Any
 
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
+from clickhouse_connect.driver.external import ExternalData
 
+from server.core import pg, pg_groups
 from server.core.ch_params import FIELD_BYTES
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.domain import IndexState
+from server.insights.api.models_cost import CostSummaryInput
+from server.insights.app import cost as cost_app
 from server.insights.domain.usage_measures import GIB, Prices, estimated_cost, merge_measures
 from server.insights.store import cost as cost_store
-from server.insights.store import usage_measures
+from server.insights.store import usage, usage_measures
 from server.observability.cost_accumulator import _Accumulator
 from server.settings import settings
 from tests.fixtures.ledger_rows import event_row, insert_sql
@@ -350,7 +354,9 @@ def _two_models() -> _Accumulator:
     return acc
 
 
-def _compute_client() -> LocalCH:
+def _compute_client(path: Path | None = None) -> LocalCH | KeptCH:
+    """The ledger, the groups and the query log; kept under `path` when given, for a read
+    that sends an external table."""
     acc = _two_models()
     rows = _events(
         {
@@ -379,18 +385,19 @@ def _compute_client() -> LocalCH:
         {"org": "acme", "group_id": "eng", "members": [ALICE, BOB], "version": 1},
         {"org": "acme", "group_id": "ops", "members": [ALICE], "version": 1},
     ]
-    return LocalCH(
+    setup = [
         ddl("agent_events"),
         ddl("agent_events_private"),
         ddl("principal_groups"),
         *(insert_sql("loom.agent_events", [r]) for r in rows),
         *(insert_sql("loom.principal_groups", [g]) for g in groups),
         *_log_setup(),
-    )
+    ]
+    return KeptCH(path, *setup) if path else LocalCH(*setup)
 
 
 def _compute(
-    dims: list[str], keys: list[tuple[Any, ...]] | None = None
+    dims: list[str], keys: list[tuple[Any, ...]] | None = None, path: Path | None = None
 ) -> tuple[dict[tuple[Any, ...], float], float]:
     """Each row's CPU seconds, of the tuples `keys` (default: every tuple of the ledger's
     own columns), and the total, each call counted once."""
@@ -398,7 +405,7 @@ def _compute(
     where, params = cost_store.summary_where(
         "acme", TODAY, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
-    client = _compute_client()
+    client = _compute_client(path)
     if keys is None:
         held = asyncio.run(
             client.query_all(
@@ -410,10 +417,15 @@ def _compute(
         )
         keys = [tuple(r[d] for d in dims) for r in held]
 
-    async def on_every_replica(ch: Any, sql: str, table: str, bound: dict[str, Any]) -> Any:
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
+    ) -> Any:
         assert all(_field_bytes(v) <= FIELD_BYTES for v in bound.values())
-        return await client.query_all(sql.replace("{source}", "loom.query_log_copy"), bound)
+        return await client.query_all(
+            sql.replace("{source}", "loom.query_log_copy"), bound, external_data=external_data
+        )
 
+    groups = asyncio.run(cost_store.scan_table("acme", dims))
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(usage_measures, "on_every_replica", on_every_replica)
         rows, total = asyncio.run(
@@ -423,6 +435,7 @@ def _compute(
                 dims=dims,
                 of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
                 include_marked=False,
+                groups=groups,
                 ch=client,  # type: ignore[arg-type]
             )
         )
@@ -501,7 +514,9 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
 ) -> None:
     seen: list[tuple[str, dict[str, Any]]] = []
 
-    async def on_every_replica(ch: Any, sql: str, table: str, params: dict[str, Any]) -> list[Any]:
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, params: dict[str, Any], external_data: Any = None
+    ) -> list[Any]:
         seen.append((sql, params))
         return []
 
@@ -513,6 +528,7 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
             dims=dims,
             of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
             include_marked=False,
+            groups=None,
             ch=None,  # type: ignore[arg-type]
         )
     )
@@ -525,12 +541,117 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
     assert all(f"{{{name}:Array(Array(String))}}" in sql for name in bound)
 
 
+@sql_test
+def test_compute_by_group_under_postgres_joins_the_heads_memberships(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The head holds the groups and the ClickHouse rows stopped at its copy: Bob left eng
+    and Carol joined sre after it, in the head alone, and the compute rows follow the head."""
+
+    async def memberships(org: str, *, at_most: int | None) -> str:
+        assert org == "acme"
+        # As Postgres writes the text.
+        return (
+            f'{{"member" : "{ALICE}", "group_id" : "eng"}}\n'
+            f'{{"member" : "{CAROL}", "group_id" : "sre"}}'
+        )
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_groups, "memberships", memberships)
+    keys = [("group:eng",), ("group:sre",), ("",)]
+    # req-a in eng, req-c in sre, and req-b and the turn in no group.
+    assert _compute(["idp_group"], keys, tmp_path) == (
+        {("group:eng",): 2.0, ("group:sre",): 1.0, ("",): 4.5},
+        ONCE,
+    )
+
+
+@sql_test
+def test_a_summary_by_group_with_compute_reads_the_heads_memberships_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Under Postgres the summary's scan and its compute read join the same memberships,
+    read from the head once for the request."""
+    read: list[str] = []
+
+    async def memberships(org: str, *, at_most: int | None) -> str:
+        read.append(org)
+        return (
+            f'{{"member" : "{ALICE}", "group_id" : "eng"}}\n'
+            f'{{"member" : "{CAROL}", "group_id" : "sre"}}'
+        )
+
+    client = _compute_client(tmp_path)
+
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
+    ) -> Any:
+        return await client.query_all(
+            sql.replace("{source}", "loom.query_log_copy"), bound, external_data=external_data
+        )
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_groups, "memberships", memberships)
+    monkeypatch.setattr(cost_app, "get_client", lambda: client)
+    monkeypatch.setattr(usage_measures, "on_every_replica", on_every_replica)
+    inp = CostSummaryInput(
+        org="acme",
+        namespace="team-a",
+        from_date=TODAY,
+        to_date=TODAY,
+        group_by=["idp_group"],
+        measures=["compute"],
+    )
+    out = asyncio.run(cost_app.handle_cost_summary(inp))
+    assert read == ["acme"]
+    assert {r.idp_group: (r.ops, r.compute_cpu_s) for r in out.rows} == {
+        "group:eng": (1, 2.0),
+        "group:sre": (2, 1.0),
+        "": (4, 4.5),
+    }
+    assert out.total_compute_cpu_s == ONCE
+
+
+@pytest.mark.parametrize("cluster_known", [True, False])
+def test_an_every_replica_read_sends_its_external_table(
+    monkeypatch: pytest.MonkeyPatch, cluster_known: bool
+) -> None:
+    """The table goes with the read over the cluster, and with the read of the connected
+    server alone when the server does not know the cluster."""
+    table = ExternalData(file_name="t", data=b"", fmt="JSONEachRow", structure="member String")
+    sent: list[tuple[str, Any]] = []
+
+    class _Client:
+        async def query_all(
+            self, sql: str, params: dict[str, Any], *, external_data: Any = None
+        ) -> list[Any]:
+            sent.append((sql, external_data))
+            if "clusterAllReplicas" in sql and not cluster_known:
+                raise RuntimeError("Code: 701. DB::Exception: Requested cluster 'c' not found")
+            return []
+
+    monkeypatch.setattr(settings, "ch_cluster", "c")
+    asyncio.run(
+        usage.on_every_replica(
+            _Client(),  # type: ignore[arg-type]
+            "SELECT 1 FROM {source}",
+            "system.query_log",
+            {},
+            external_data=table,
+        )
+    )
+    assert [data for _, data in sent] == ([table] if cluster_known else [table, table])
+    assert "clusterAllReplicas" in sent[0][0]
+
+
 def test_compute_reads_every_replica_with_the_orgs_quota_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[tuple[str, dict[str, Any]]] = []
 
-    async def on_every_replica(ch: Any, sql: str, table: str, params: dict[str, Any]) -> list[Any]:
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, params: dict[str, Any], external_data: Any = None
+    ) -> list[Any]:
         seen.append((table, params))
         return [{"whole": 1, "compute_cpu_s": 1.5}]
 
@@ -542,6 +663,7 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
             dims=[],
             of_rows=[],
             include_marked=False,
+            groups=None,
             ch=None,  # type: ignore[arg-type]
         )
     )

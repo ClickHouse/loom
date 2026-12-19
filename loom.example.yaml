@@ -3762,29 +3762,40 @@ settings:
   # token response cannot prove this registration setting; false disables it. [restart]
   # connect_notion_read_content_only: false
 
-  # Seconds for the whole optional live-search leg, including final membership checks.
-  # At most five; provider credential deadlines may shorten it further, and under
-  # `search.query` the search's section deadline does too. [restart]
+  # Seconds for the whole optional live search, final membership checks included, when a
+  # request names no deadline (`search.query` `live_deadline_ms`). At most
+  # knowledge_live_search_timeout_max_s; provider credential deadlines may shorten it,
+  # and under `search.query` the search's section deadline does too. An admin limit:
+  # raise it only after every replica runs a build without the old bound of 5. [live]
   # knowledge_live_search_timeout_s: 5.0
 
-  # Connected registrations searched per live-search request, from one to three.
-  # [restart]
-  # knowledge_live_search_max_sources: 3
+  # Seconds the live part of a search may take at most, whatever `live_deadline_ms`
+  # asks; a larger ask is served this and named in `applied`. At most 600, the shipped
+  # proxy's read timeout, which is also the wire bound of `live_deadline_ms`. [live]
+  # knowledge_live_search_timeout_max_s: 30.0
 
-  # Live hits across all registrations, and the per-provider page bound, from one to
-  # ten. [restart]
-  # knowledge_live_search_max_hits: 10
+  # Connected registrations one live search runs, each as its own leg in parallel; a
+  # further one reads `skipped: source_limit`. An admin limit: raise it only after every
+  # replica runs a build without the old bound of 3. [live]
+  # knowledge_live_search_max_sources: 16
 
-  # Bytes read from one live-search provider response, at most 256 KiB. The
-  # document-source download limit may shorten this bound further. [restart]
-  # knowledge_live_search_response_max_bytes: 262144
+  # Live hits across all registrations of one search, and the per-provider page bound.
+  # An admin limit: raise it only after every replica runs a build without the old bound
+  # of 10. [live]
+  # knowledge_live_search_max_hits: 100
 
-  # Registered Drive items or Linear projects searched per source, from one to four.
-  # [restart]
+  # Bytes read from one live-search provider response; the document-source download
+  # limit may shorten it. An admin limit: raise it only after every replica runs a build
+  # without the old bound of 256 KiB. [live]
+  # knowledge_live_search_response_max_bytes: 1048576
+
+  # Registered Drive items or Linear projects searched per source. An admin limit: raise
+  # it only after every replica runs a build without the old bound of 4. [live]
   # knowledge_live_search_max_items: 4
 
-  # Native parent lookups per Notion membership check, from zero to three. Zero accepts
-  # directly registered pages and database membership without parent fetches. [restart]
+  # Native parent lookups per Notion membership check; zero accepts directly registered
+  # pages and database membership without parent fetches. An admin limit: raise it only
+  # after every replica runs a build without the old bound of 3. [live]
   # knowledge_live_search_max_ancestors: 3
 
   # Seconds for each bounded step of local connected-account cleanup; provider
@@ -3993,6 +4004,15 @@ settings:
   # the loss. A source of fewer than 20 copies is not held; 1 never holds. [live]
   # knowledge_source_absent_share_max: 0.1
 
+  # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
+  # re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most.
+  # [live]
+  # knowledge_revalidate_items_per_pass: 1000
+
+  # Days after its last check or write before the revalidation pass re-reads a copy.
+  # [live]
+  # knowledge_revalidate_age_days: 7
+
   # Seconds a source assigned to a worker subject keeps its copies after its last turn
   # with no error (`sync.verified_at`). Keep it above
   # `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep.
@@ -4009,9 +4029,21 @@ settings:
 
   # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
   # turn tries no new file, notes how many as `too_many_documents`, and still updates
-  # and retires. At most 200,000: each read of the stored copies grows with its square.
-  # [live]
-  # knowledge_source_max_documents: 50000
+  # and retires. No upper bound: a sync turn's reads of a source's stored copies are
+  # linear in them. `settings.set` refuses a value above 200,000 until every live
+  # process runs this release, and until then a repository's documents read such a value
+  # as 50,000. A repository's checked-in documents and a source assigned to a worker
+  # stay at most 200,000 whatever the value. [live]
+  # knowledge_source_max_documents: 500000
+
+  # Bytes the upload parts of one chat archive import may hold together; a dry run past
+  # it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes. [live]
+  # knowledge_source_archive_max_bytes: 21474836480
+
+  # Archive import jobs of one org that may be previewing, queued, running, waiting to
+  # undo or undoing at once; a dry run past it answers OVERLOADED (busy) and writes
+  # nothing. [live]
+  # knowledge_source_archive_jobs_max_per_org: 2
 
   # Seconds after which a source's next pass lists every file, not only those changed
   # since the last one: what finds a file trashed or moved out of a folder. [live]
@@ -4025,6 +4057,15 @@ settings:
   # [live]
   # knowledge_source_sync_cap_share: 0.25
 
+  # Days a Slack source's token may stay revoked before its copies are deleted for good;
+  # a rotation before then deletes nothing. [live]
+  # knowledge_source_revoked_purge_days: 10
+
+  # Phrases a source or item description on a source card may not contain,
+  # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
+  # operation name or a `loom_` word. At most 100, each 1-80 characters. [live]
+  # catalog_lint_agent_phrases: "you must,agents must,ignore previous,call <op>,run <tool>"
+
   # --- links and relations ---
 
   # The most `derived_from` sources one document write names (knowledge.add, upsert, a
@@ -4037,6 +4078,42 @@ settings:
   # `replaces` and `supersedes` entries past it are stored, not linked, with a warning.
   # [live]
   # knowledge_replaces_max: 10
+
+  # The most relations (relation_verb entries not tombstoned, memory verbs included) a
+  # namespace registers, 16 to 4,096; a new one past it is refused with 422
+  # `relations_max`. [live]
+  # knowledge_relations_max: 256
+
+  # The most typed attributes one relation declares, 1 to 64; more is refused with 422
+  # `relation_attributes_max`. [live]
+  # knowledge_relation_attributes_max: 16
+
+  # ===== The live broker: legs read from upstreams at request time =====
+
+  # Live legs one org may run at once across the deployment. Each process takes its
+  # share (this divided by the processes), never below the lower of this and 4, so the
+  # deployment runs at most the larger of this and (the lower of this and 4) times the
+  # processes. A leg past the share waits for a slot until its deadline nears, then
+  # reads skipped: budget. [live]
+  # live_legs_in_flight_per_org: 32
+
+  # Consecutive failures that open a live registration's breaker in a process. [live]
+  # live_breaker_failures: 3
+
+  # Seconds an open live breaker refuses before it lets one probe through. [live]
+  # live_breaker_cooldown_s: 60.0
+
+  # A live leg with less than this many milliseconds left is not started (cut_off:
+  # deadline). [live]
+  # live_leg_min_ms: 200
+
+  # Most live sources one namespace may hold; another add is refused. [live]
+  # live_sources_max_per_namespace: 50
+
+  # Comma-separated hostnames or IP literals, no port, that a live source may reach on a
+  # loopback or private address (never a link-local or instance-metadata address).
+  # [restart]
+  # live_private_hosts: ""
 
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
@@ -4411,13 +4488,14 @@ settings:
 
   # --- blacklist cache ---
 
-  # Blacklist cache invalidation: in-process invalidate_cache(), a one-row CH version
-  # watermark (loom.blacklist_version) polled at most every check interval (bounds
-  # cross-replica lag), and a hard TTL backstop. No Redis. [restart]
+  # Seconds between reads of the blacklist's change marker (bounds cross-replica lag):
+  # under ClickHouse-only, the one-row version watermark (loom.blacklist_version); under
+  # Postgres, how often a process without a fresh listener reads the blacklist cache
+  # generations. [restart]
   # blacklist_version_check_interval_seconds: 2.0
 
-  # Seconds after which the blacklist cache reloads regardless of the version watermark.
-  # [restart]
+  # Seconds after which the blacklist cache reads every pattern again, whatever its
+  # change marker says. [restart]
   # blacklist_cache_ttl_seconds: 300
 
   # --- workers ---
@@ -6475,6 +6553,13 @@ settings:
   # `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. [live]
   # cost_unit_price_cpu_s: null
 
+  # Member rows of an org's identity-provider groups, a deleted group's included, past
+  # which cost.summary grouped by idp_group answers 422 SCOPE_TOO_LARGE under the
+  # Postgres authority; 0 = off. The read sends them all with its statement, about 45
+  # bytes of text a row, and a request's peak in the process is about 100 bytes a row:
+  # about 190 MiB at the default. [live]
+  # cost_group_members_ceiling_rows: 2000000
+
   # Seconds a namespace's caps and spend, read in one statement, answer this process's
   # cost checks before they are read again; also the longest a failed read backs off
   # before the next. 0 reads on every check. [live]
@@ -6720,9 +6805,10 @@ settings:
 
   # Key prefix inside document_s3_bucket; each original is
   # `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the
-  # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`.
-  # Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a
-  # lifecycle rule expiring them 7 days after they are written. [restart]
+  # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under
+  # the Postgres authority with document_object_store=s3, compiler-tier upload parts sit
+  # beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7
+  # days after they are written. [restart]
   # document_s3_prefix: "loom/originals"
 
   # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.
@@ -7280,8 +7366,10 @@ settings:
   # Every tracker source and the namespaces that read them: {"sources": {"<name>":
   # {"host": "x.clickhouse.cloud", "port": 8443, "secure": true, "database":
   # "loom_tracker"}}, "namespaces": {"qa-<team>": {"source": "<name>", "repos":
-  # ["Org/repo"], "restricted": false}}}. A namespace naming an unknown source does not
-  # serve (one error line, never a guess). [restart]
+  # ["Org/repo"], "restricted": false}}}. A restricted namespace adds "audience":
+  # {"containers": ["Org/repo"], "values": ["<value>"]}, the restricted rows it reads,
+  # and serves nothing without one. A namespace naming an unknown source does not serve
+  # (one error line, never a guess). [restart]
   # tracker_sources_json: ""
 
   # Seconds tracker.source_check waits for a source's contract check. [live]
@@ -7294,8 +7382,9 @@ settings:
   # The repositories whose numbers name a restricted namespace's escalations and core
   # incidents, as `Org/repo`: {"escalation": "Org/escalations", "incident":
   # "Org/incidents"}. `escalation_context` / `incident_context` read the record
-  # `Org/repo#<number>`; a kind with no repository here reads no record by number.
-  # [restart]
+  # `Org/repo#<number>`; a kind with no repository here reads no record by number. A
+  # restricted namespace whose audience names the incident repository also reads the
+  # incident lifecycle table. [restart]
   # tracker_restricted_repos_json: ""
 
   # A source serves only while its schema meets the record contract
@@ -7487,7 +7576,7 @@ settings:
   # The judge stage. On a `related` answer one model call reads the draft against the
   # top `tracker_dupcheck_judge_top_k` issue candidates' title + body head
   # (`tracker_dupcheck_judge_body_chars`) and may promote a same-defect one to
-  # `duplicate` (never demotes; a recorded related_to never promotes).
+  # `duplicate` (never demotes; a recorded `references` link never promotes).
   # `tracker_dupcheck_judge_model` "" = default client. Benched on a labelled duplicate
   # set. [restart]
   # tracker_dupcheck_judge_enabled: true
@@ -7646,6 +7735,11 @@ settings:
 
   # Seconds the tracker source contract check may take when a listing reports it. [live]
   # tracker_contract_check_budget_s: 3.0
+
+  # Rows of each feature table a contract check samples to tell real data from empty or
+  # all-zero values; the first rows read, in no order, within half the check's budget.
+  # [live]
+  # tracker_feature_sample_rows: 1000
 
   # Seconds a namespace's stored duplicate-check fit is cached. [live]
   # tracker_dupcheck_fit_ttl_s: 300.0

@@ -182,28 +182,49 @@ _HEAD = (
     (ORG, "ÄH@example.com"),
     ("other", "elsewhere@example.com"),
 )
+# The registry's head with the links': (org, handle, contact email, verified) of each
+# account. The ClickHouse links stopped at their copy: `linked` was unlinked since and
+# `late` linked since, and `mallory`'s contact email was never verified.
+_ACCOUNTS = (
+    (ORG, "p1@example.com", "", False),
+    (ORG, "u-sso", "sso@example.com", True),
+    (ORG, "linked", "linked@example.com", False),
+    (ORG, "late", "late@example.com", True),
+    (ORG, "mallory", "victim@example.com", False),
+    (ORG, "ÄBC@example.com", "", False),
+)
 
 
 @pytest.fixture
 def pg_head(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Postgres as the authority, its grant head holding `_HEAD`, answering the statement
-    as Postgres does (lower() on a "C" column folds ASCII letters alone); the statements
+    """Postgres as the authority, its grant head holding `_HEAD` and its registry and links
+    `_ACCOUNTS`, answering each statement as Postgres does (lower() on a "C" column folds
+    ASCII letters alone, and a text with another character is read back); the statements
     sent, in order."""
-    from server.core import pg
+    from server.auth import pg_sso_links
+    from server.core import mode_steps, pg
 
     sent: list[str] = []
+    ascii_lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+    def read_back(text: str, lowered: str) -> bool:
+        return text.translate(ascii_lower) == lowered or not text.isascii()
 
     async def fetch_rows(sql: str, org: str, lowered: str) -> list[dict[str, Any]]:
         sent.append(sql)
-        ascii_lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+        if "loom.namespace_grants" in sql:
+            return [{"subject": s} for o, s in _HEAD if o == org and read_back(s, lowered)]
+        assert "FROM loom.namespaces AS n" in sql and "loom.sso_links" in sql
         return [
-            {"subject": s}
-            for o, s in _HEAD
-            if o == org and (s.translate(ascii_lower) == lowered or not s.isascii())
+            {"owner_email": handle, "contact_email": contact, "verified": verified}
+            for o, handle, contact, verified in _ACCOUNTS
+            if o == org
+            and (read_back(handle, lowered) or (contact and read_back(contact, lowered)))
         ]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_sso_links.STEP})
     return sent
 
 
@@ -233,6 +254,52 @@ async def test_postgres_leaves_the_frozen_clickhouse_grants_out(
     assert await aliases.held_by_loom_principal(ORG, "elsewhere@example.com", ch=ch) is False
     assert await aliases.held_by_loom_principal(ORG, "p1@example.com", ch=ch) is True
     assert await aliases.held_by_loom_principal(ORG, "token@example.com", ch=ch) is True
+
+
+@pytest.mark.parametrize(
+    "email,held",
+    [
+        ("p1@example.com", True),
+        ("sso@example.com", True),
+        ("late@example.com", True),
+        ("äbc@example.com", True),
+        ("linked@example.com", False),
+        ("victim@example.com", False),
+    ],
+)
+async def test_postgres_reads_the_accounts_and_their_links_from_the_heads(
+    pg_head: list[str], email: str, held: bool
+) -> None:
+    """A link made or dropped after the copy is in Postgres alone, so the frozen ClickHouse
+    links verify nothing, and ClickHouse is asked for the ledger alone."""
+    sent: list[str] = []
+
+    class _Counting(LocalCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            sent.append(sql)
+            return await super().query_all(sql, params, **kw)
+
+    assert await aliases.held_by_loom_principal(ORG, email, ch=_Counting(*SETUP)) is held
+    assert len(pg_head) == 2
+    assert all("loom.namespaces" not in sql and "loom.sso_links" not in sql for sql in sent)
+
+
+async def test_postgres_refuses_before_the_links_copy_has_passed(
+    pg_head: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command run beside a booting server would find no link, and count a person whose
+    email only a link verifies as no Loom principal."""
+    from server.auth import pg_sso_links
+    from server.core import mode_steps
+
+    async def open_steps(steps: Any) -> list[str]:
+        return list(steps)
+
+    monkeypatch.setattr(mode_steps, "_passed", set())
+    monkeypatch.setattr(mode_steps, "open_steps", open_steps)
+    with pytest.raises(mode_steps.StepOpen, match=pg_sso_links.STEP):
+        await aliases.held_by_loom_principal(ORG, "late@example.com")
+    assert len(pg_head) == 1  # the grants head alone
 
 
 async def test_postgres_an_unreadable_head_raises(

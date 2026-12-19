@@ -160,23 +160,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
-    # The ties of the grant map a search over the caller's namespaces takes their grants
-    # from, sent by the request that finds the map cold: the account rows that tie the
-    # person's spellings. The map's ranks come from the grants' head.
-    *_allowed(
-        ("knowledge.search",),
-        _seq("core.grant_cache._ties", "namespaces", "sso_links"),
-        _SETTINGS,
-        sent_by="some_request",
-    ),
-    # What a user erasure reads of the user's identity and documents.
-    *_allowed(
-        (_USER_ERASURE,),
-        [
-            *_seq("auth.aliases.spellings", "namespaces"),
-        ],
-        _SETTINGS,
-    ),
+    # What a user erasure reads of the user's documents.
     *_allowed(
         (_USER_ERASURE,),
         [
@@ -197,7 +181,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ANY,
         [
             *_seq("identity.app.retention_stamp._read", "org_retention"),
-            # The namespace registry's mirror reads, behind its barrier.
+            # The namespace registry's mirror read, behind its barrier.
             *_seq("observability.capture_consent._read", "namespaces"),
         ],
         _SETTINGS,
@@ -625,6 +609,10 @@ P_KEPT: tuple[Kept, ...] = (
                 "document_rules",
                 "knowledge_source_archive_imports",
             ),
+            *_seq(
+                "erasure.store.steps_archive_imports.blank_by_user",
+                "knowledge_source_archive_imports",
+            ),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
             # the legal holds the steps work beside
             *_seq("erasure.store.steps_held._read", "legal_holds"),
@@ -713,9 +701,11 @@ _SPELLING_SETTINGS = (
 
 # Scans a process caches, named by statement: whichever request first finds the cache
 # cold sends them, whatever its op, and another FINAL read of their tables is flagged.
-# They read ClickHouse's own rows, or the copy of the memory rows that search and advice
-# read in both modes: an agent's mentor profile and the spellings of a search's words
-# (for a minute).
+# They read ClickHouse's own rows, the copy of the memory rows that search and advice read
+# in both modes, or both: the org's memory vector index state (ClickHouse's, for
+# `STATE_CACHE_SECONDS`), an agent's mentor profile (its runs and the memory copy, for
+# `mentor_ttl_seconds`) and the spellings of a search's words (the memory copy, for a
+# minute).
 CACHED_SCANS: frozenset[str] = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
@@ -750,6 +740,8 @@ CACHED_SCANS: frozenset[str] = frozenset(
         " AS episodic_blobs FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
         " AND (agent = 'a') AND (tombstoned_at IS NULL)",
         f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * 4)}){_SPELLING_SETTINGS}",
+        "SELECT namespace, slot, value, detail, written_at FROM loom.memory_vector_state FINAL"
+        " WHERE org = 'o'",
     )
 )
 

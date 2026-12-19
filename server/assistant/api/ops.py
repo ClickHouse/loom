@@ -17,6 +17,8 @@ assistant_ask = Operation(
     idempotent=False,
     required_role=Role.VIEWER,
     audit=False,
+    # An answer read under the caller's access now: the idempotency cache never keeps it.
+    replays=False,
     # Every refusal names its reason, the client's outcome and a next step, on both
     # transports, the transport's own refusals (rate, validation, the role gate) included.
     error_detail=with_outcome,

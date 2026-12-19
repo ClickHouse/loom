@@ -23,6 +23,7 @@ from server.core.grant_sql import (
     grant_rank_sql,
     has_aliases_sql,
 )
+from server.core.pg_registry import folded_or_wide
 from server.core.principals import AGENT, EVERYONE, GROUP, SERVICE_ACCOUNT, has_aliases
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.grants import GrantPerson, GrantState, PendingGrant
@@ -371,7 +372,7 @@ async def people_page(
     ch = ch or _default_client()
     at, sub = after if after is not None else (datetime(1970, 1, 1), "")
     if pg.enabled():
-        subjects, persons = await _persons(org, [namespace], ch)
+        subjects, persons = await _persons(org, [namespace])
         rows = await pg.fetch_rows(
             _pg_people("WHERE $5 OR (granted_at, subject) < ($6, $7)")
             + " ORDER BY granted_at DESC, subject DESC LIMIT $8",
@@ -402,27 +403,20 @@ async def people_page(
     return [GrantPerson.from_row(r) for r in rows]
 
 
-# The ClickHouse half of `_PEOPLE_PAGE` under Postgres: each spelling's person, by the
-# registry beside `loom.sso_links`, for the spellings ever granted (bound, a chunk a
-# statement).
-_PERSON_MAP = """
-SELECT spelling, min(handle) AS person
-FROM (
-    SELECT lowerUTF8(owner_email) AS handle,
-           arrayJoin([handle, lowerUTF8(contact_email)]) AS spelling
-    FROM loom.namespaces FINAL
-    WHERE org = {org:String} AND ifNull(active, true) = true AND contact_email != ''
-      AND {verified}
-)
-WHERE spelling IN {spellings:Array(String)}
-GROUP BY spelling
-""".replace("{verified}", VERIFIED_EMAIL_SQL)
+# `_PEOPLE_PAGE`'s map of spellings to persons, on the registry's and the links' heads: the
+# active verified accounts of `$1` with an email whose handle or email may be one of the
+# spellings `$2`.
+_PG_PERSON_ROWS = f"""
+SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n
+WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
+  AND ({folded_or_wide("n.owner_email", "ANY($2::text[])")}
+       OR {folded_or_wide("n.contact_email", "ANY($2::text[])")})
+"""
 
 
-async def _persons(org: str, namespaces: list[str], ch: _CHClient) -> tuple[list[str], list[str]]:
-    """Every subject ever granted on `namespaces` (Postgres) and the person each folds
-    into, as `_PEOPLE_PAGE`'s map folds it (ClickHouse): its account's handle, or the
-    subject lowered."""
+async def _persons(org: str, namespaces: list[str]) -> tuple[list[str], list[str]]:
+    """Every subject ever granted on `namespaces` and the person each folds into, as
+    `_PEOPLE_PAGE`'s map folds it: its account's handle, or the subject lowered."""
     found = await pg.fetch_rows(
         "SELECT DISTINCT subject FROM loom.namespace_grants"
         " WHERE org = $1 AND namespace = ANY($2::text[])",
@@ -430,15 +424,15 @@ async def _persons(org: str, namespaces: list[str], ch: _CHClient) -> tuple[list
         namespaces,
     )
     subjects = [str(r["subject"]) for r in found]
+    spellings = {s.lower() for s in subjects if has_aliases(s)}
     person_of: dict[str, str] = {}
-    # Every subject a namespace ever granted, revoked ones too: more than one parameter
-    # carries on a namespace thousands were granted.
-    spellings = sorted({s.lower() for s in subjects if has_aliases(s)})
     if spellings:
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            for chunk in ch_params.chunks(spellings):
-                mapped = await ch.query_all(_PERSON_MAP, params={"org": org, "spellings": chunk})
-                person_of.update((str(r["spelling"]), str(r["person"])) for r in mapped)
+        # The person keys are lowered as ClickHouse's lowerUTF8 lowers them, so each row is
+        # lowered here: the SQL fold matches ASCII letters alone (`folded_or_wide`).
+        for r in await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(spellings)):
+            handle = str(r["owner_email"]).lower()
+            for spelling in {handle, str(r["contact_email"]).lower()} & spellings:
+                person_of[spelling] = min(handle, person_of.get(spelling, handle))
     persons = [
         (person_of.get(s.lower()) or s.lower()) if has_aliases(s) else s.lower() for s in subjects
     ]
@@ -526,7 +520,7 @@ async def member_count(
     agent, whose members are not listed. A pending request alone is not counted."""
     ch = ch or _default_client()
     if pg.enabled():
-        subjects, persons = await _persons(org, lineage, ch)
+        subjects, persons = await _persons(org, lineage)
         found = await pg.fetch_rows(
             f"SELECT count(*) FILTER (WHERE status = 'active' AND NOT ({_PG_NOT_A_PERSON}))"
             f" AS people, count(*) FILTER (WHERE status = 'active' AND ({_PG_SHARED_WIDER}))"

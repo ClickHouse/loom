@@ -39,6 +39,9 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
     base |= {"meeting_id": [], "recording_links": False}
     base |= {"retention_days": None, "retention_scope": None, "follow_store": False}
+    base |= {"description": None, "tag": None, "add_tag": [], "remove_tag": []}
+    base |= {"clear_tags": False, "item_description": [], "item_tag": [], "authority": None}
+    base |= {"item": [], "remove_item": [], "kind_option": []}
     return SimpleNamespace(**(base | kw))
 
 
@@ -128,6 +131,15 @@ def test_a_bad_remove_item_names_its_own_flag(
     assert "--remove-item-json: not a JSON object" in capsys.readouterr().err
 
 
+def test_an_update_prints_only_its_first_refusal(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["update", "--namespace", "docs", "--name", "decks", "--item-json", "[1]"]
+    argv += ["--remove-item", '{"type": "file"}', "--kind-option", "nope=1"]
+    assert _run(argv) == 2 and calls == []
+    assert capsys.readouterr().err == "--item-json: not a JSON object: [1]\n"
+
+
 @pytest.mark.parametrize(
     ("status", "answer", "line"),
     [
@@ -208,7 +220,7 @@ def test_add_with_nothing_to_read_is_refused_before_reading_the_credential(
 ) -> None:
     # No key file at all: the refusal comes first.
     assert cli._cmd_add(_args(credential_file="/nonexistent/key.json")) == 2 and calls == []
-    assert "give --link or --item-json" in capsys.readouterr().err
+    assert "give --link, --item or --item-json" in capsys.readouterr().err
 
 
 def test_a_bad_item_is_refused_before_the_credential_is_read(
@@ -437,7 +449,8 @@ def test_list_names_each_held_retirement_on_stderr(
 ) -> None:
     """Fails when a source whose sync pass held a retirement is not named with its two
     counts and the command that accepts it, when a source that holds none or an answer
-    without the fields is named, or when stdout is no longer the op's answer."""
+    without the fields is named, when stdout is no longer the op's answer, or when the
+    line does not say that the last turn's time cut its absence check."""
     held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
     fine = {"name": "decks", "sync": {"status": "ok", "absent_held": 0, "copies": 0}}
     answer = {"sources": [held, fine, {"name": "older", "sync": {"status": "ok"}}]}
@@ -459,6 +472,16 @@ def test_list_names_each_held_retirement_on_stderr(
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer | {"mirrored": True}
     assert printed.err.splitlines() == [line]
+    # A turn whose time cut its absence check used any acceptance it started with.
+    held["sync"] |= {"cut_reason": "absence_check"}
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    cut = line.replace(
+        "retired. ",
+        "retired. The last turn ran out of time before it checked them, so an acceptance it "
+        "started with retired nothing. ",
+    )
+    assert capsys.readouterr().err.splitlines() == [cut]
 
 
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
@@ -1261,6 +1284,37 @@ def test_list_says_how_far_a_slack_source_follows_slack(
     assert _list_lines(monkeypatch, capsys, _slack_source(sync, []), other) == [""]
 
 
+def test_list_prints_the_reader_options_an_assigned_sources_worker_reported(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `list` leaves out the options a sitemap worker reported, prints one
+    that is not set, prints a nested option other than as its mode and values, or
+    prints a line for a source whose worker reported none."""
+    options = {
+        "sitemap_path": "/sitemap.xml",
+        "max_pages": 1000,
+        "path_tag_segments": 0,
+        "follow_redirects": "same_origin",
+        "markdown_alternate": {"mode": "suffix", "suffix": ".md", "root_document": "index.md"},
+        "drop_leading_blockquote_prefix": False,
+    }
+    docs = {"name": "docs", "kind": "mcp", "sync": {}, "reader_options": options}
+    assert _list_lines(monkeypatch, capsys, docs) == [
+        "docs: reader options: sitemap_path=/sitemap.xml, max_pages=1000, "
+        "path_tag_segments=0, follow_redirects=same_origin, "
+        "markdown_alternate=suffix (.md, index.md)"
+    ]
+    noted = {**options, "markdown_alternate": None, "drop_leading_blockquote_prefix": True}
+    lines = _list_lines(monkeypatch, capsys, {**docs, "reader_options": noted})
+    assert lines[0].endswith("follow_redirects=same_origin, drop_leading_blockquote_prefix=true")
+    # Before its first sync, and from an older server, no line; nor for another source.
+    for unreported in (
+        {**docs, "reader_options": None},
+        {"name": "docs", "kind": "mcp", "sync": {}},
+    ):
+        assert _list_lines(monkeypatch, capsys, unreported) == [""]
+
+
 def test_list_says_until_when_a_source_is_rate_limited(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1277,6 +1331,40 @@ def test_list_says_until_when_a_source_is_rate_limited(
     # An older server's answer names a Slack source's next request time in next_due_at.
     older = {"status": "rate_limited", "next_due_at": due.isoformat()}
     assert _list_lines(monkeypatch, capsys, _slack_source(older, [])) == [""]
+
+
+def test_list_says_when_a_revoked_token_s_copies_are_deleted_and_how_to_stop_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    since, purge_at = (now - timedelta(days=2)).isoformat(), (now + timedelta(days=8)).isoformat()
+    sync = {"status": "credential_revoked", "revoked_since": since, "revoked_purge_at": purge_at}
+    [line] = _list_lines(monkeypatch, capsys, _slack_source(sync, []))
+    assert line.startswith(
+        f"eng: token refused since {since}; its copies are deleted for good on {purge_at}"
+        " unless you run: loom knowledge source rotate --namespace eng --name eng"
+    )
+    assert line.endswith("--credential-file FILE")
+    # A refused token not yet revoked for a day, or an older server's answer, names nothing.
+    for shown in (
+        {"status": "credential_invalid", "revoked_since": since},
+        sync | {"revoked_purge_at": ""},
+    ):
+        assert _list_lines(monkeypatch, capsys, _slack_source(shown, [])) == [""]
+
+
+def test_list_says_a_revoked_token_s_copies_are_being_deleted_once_the_time_passed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    since, purge_at = (now - timedelta(days=11)).isoformat(), (now - timedelta(days=1)).isoformat()
+    sync = {"status": "credential_revoked", "revoked_since": since, "revoked_purge_at": purge_at}
+    [line] = _list_lines(monkeypatch, capsys, _slack_source(sync, []))
+    assert line.startswith(
+        f"eng: token refused since {since}; Loom has been deleting its copies since {purge_at};"
+        " to read the source again, run: loom knowledge source rotate --namespace eng --name eng"
+    )
+    assert "unless" not in line and line.endswith("--credential-file FILE")
 
 
 def test_list_names_each_stopped_channel_with_its_command(
@@ -1392,6 +1480,18 @@ def test_the_kind_help_names_every_kind() -> None:
     add = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
     text = add._subparsers._group_actions[0].choices["add"].format_help()  # type: ignore[union-attr]
     assert "gdrive, linear, notion, recording or slack" in " ".join(text.split())
+
+
+@pytest.mark.parametrize(
+    ("command", "then"),
+    [("add", "default docs, slides, pdf, pptx"), ("update", "replacing the stored file kinds")],
+)
+def test_the_include_help_names_every_drive_file_kind(command: str, then: str) -> None:
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    source = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
+    text = " ".join(source._subparsers._group_actions[0].choices[command].format_help().split())  # type: ignore[union-attr]
+    assert f"(docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), {then};" in text
 
 
 def _pending(confirmed_by: str | None = "human:ana@acme.com", **over: Any) -> dict[str, Any]:
@@ -1754,3 +1854,324 @@ def test_inspect_prints_the_switch_and_the_store_check_block(
     _answers(monkeypatch, 200, {"name": "decks", "kind": "gdrive", "follow_store": False})
     assert _run(["inspect", "--namespace", "docs", "--org", "acme", "--name", "decks"]) == 0
     assert not any("follow_store" in x for x in capsys.readouterr().out.splitlines())
+
+
+def _card_answers(
+    monkeypatch: pytest.MonkeyPatch,
+    stored: dict[str, Any],
+    card: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """`knowledge.source.inspect` answers the `stored` card and `knowledge.source.update`
+    the `card` it wrote; what each call sent is returned."""
+    sent: list[dict[str, Any]] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append({"op": op, **body})
+        if op == "knowledge.source.inspect":
+            return 200, {"name": body["name"], "card": stored}
+        return 200, {"name": body["name"], "card": card if card is not None else stored}
+
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    return sent
+
+
+def _updates(sent: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    keep = {"op", "org", "namespace", "name"}
+    return [
+        {k: v for k, v in s.items() if k not in keep}
+        for s in sent
+        if s["op"] == "knowledge.source.update"
+    ]
+
+
+def test_add_tag_and_remove_tag_change_the_stored_tags(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an added or removed tag replaces the stored list instead of changing it,
+    or when the answer's tags are not printed after the write."""
+    sent = _card_answers(
+        monkeypatch, {"tags": ["team:a", "team:b"]}, {"tags": ["team:a", "team:b", "team:c"]}
+    )
+    assert _run([*UPDATE, "--add-tag", "team:c"]) == 0
+    assert _run([*UPDATE, "--remove-tag", "team:a"]) == 0
+    assert _updates(sent) == [{"tags": ["team:a", "team:b", "team:c"]}, {"tags": ["team:b"]}]
+    assert [s["op"] for s in sent] == ["knowledge.source.inspect", "knowledge.source.update"] * 2
+    assert capsys.readouterr().err.splitlines()[-1] == "tags now: team:a, team:b, team:c"
+
+
+@pytest.mark.parametrize(
+    ("inspected", "why"),
+    [
+        (
+            {"card": None, "degraded": ["knowledge.source.inspect: cards_unread (down)"]},
+            "The source's card could not be read; try again.",
+        ),
+        ({}, "The server that answered keeps no source card."),
+    ],
+)
+def test_add_tag_over_a_card_that_was_not_read_names_why_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    inspected: dict[str, Any],
+    why: str,
+) -> None:
+    """Fails when a card the server could not read is reported as a server that keeps
+    none, or when the tags are sent without the stored list."""
+    sent: list[str] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append(op)
+        return 200, {"name": body["name"], **inspected}
+
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    assert _run([*UPDATE, "--add-tag", "team:c"]) == 1
+    assert sent == ["knowledge.source.inspect"]
+    assert capsys.readouterr().err.splitlines()[-1] == why
+
+
+@pytest.mark.parametrize(
+    ("flags", "why"),
+    [
+        (["--tag", "team:x", "--add-tag", "team:y"], "--tag replaces the list"),
+        (["--clear-tags", "--remove-tag", "team:y"], "--clear-tags goes without"),
+        (["--description", "Holds the handbook", "--pause"], "card options go alone"),
+        (["--description", "Holds the handbook", "--link", LINK], "card options go alone"),
+        (["--description", "Holds the handbook", "--item", "file:f1"], "card options go alone"),
+        (["--authority", "primary", "--kind-option", "author_tags=true"], "card options go alone"),
+        (["--item-description", "nokey"], "--item-description takes KEY=VALUE"),
+    ],
+)
+def test_card_options_given_wrong_are_an_argument_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    why: str,
+) -> None:
+    """Fails when a mixed or malformed card option reaches the server."""
+    sent = _card_answers(monkeypatch, {"tags": []})
+    assert _run([*UPDATE, *flags]) == 2
+    assert sent == []
+    assert why in capsys.readouterr().err
+
+
+def test_the_card_fields_are_sent_alone_and_as_given(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a text, a grade, a cleared description or an emptied item is dropped
+    or sent in another shape; `--tag` replaces the list without reading it."""
+    sent = _card_answers(monkeypatch, {"tags": []})
+    assert _run([*UPDATE, "--description", "", "--authority", "primary"]) == 0
+    assert _run([*UPDATE, "--tag", "team:a", "--tag", "team:a", "--tag", "lang:en"]) == 0
+    assert _run([*UPDATE, "--clear-tags"]) == 0
+    assert _run([*UPDATE, "--item-description", "channel:C1="]) == 0
+    assert _updates(sent) == [
+        {"description": "", "authority": "primary"},
+        {"tags": ["team:a", "lang:en"]},
+        {"tags": []},
+        {"item_descriptions": {"channel:C1": ""}},
+    ]
+    assert all(s["op"] == "knowledge.source.update" for s in sent)
+
+
+def test_item_tags_replace_an_items_tags_and_print_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when two tags of one item are sent apart, or when the tags stored after the
+    write are not printed for each item named."""
+    stored = {"tags": [], "item_tags": {"channel:C1": ["team:x"]}}
+    wrote = {"tags": [], "item_tags": {"channel:C1": ["team:a", "team:b"]}}
+    sent = _card_answers(monkeypatch, stored, wrote)
+    flags = ["--item-tag", "channel:C1=team:a", "--item-tag", "channel:C1=team:b"]
+    assert _run([*UPDATE, *flags]) == 0
+    assert _updates(sent) == [{"item_tags": {"channel:C1": ["team:a", "team:b"]}}]
+    assert capsys.readouterr().err.splitlines()[-1] == "item tags now: channel:C1=team:a,team:b"
+    sent = _card_answers(monkeypatch, stored, {"tags": [], "item_tags": {}})
+    assert _run([*UPDATE, "--item-tag", "channel:C1="]) == 0
+    assert _updates(sent) == [{"item_tags": {"channel:C1": []}}]
+    assert capsys.readouterr().err.splitlines()[-1] == "item tags now: channel:C1=none"
+
+
+def test_card_advice_hidden_texts_and_a_refusals_findings_are_printed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an advisory finding of a saved card, a stored text the saved card hides,
+    or a refusing finding of a refused one, is not named to the person who wrote it."""
+    hidden = {
+        "rule": "loom_word",
+        "action": "refuse",
+        "field": "item_descriptions.channel:C2",
+        "detail": "loom_query",
+    }
+    advised = {
+        "tags": [],
+        "card_lint": [
+            {"rule": "imperative", "action": "advise", "field": "description", "detail": "do not"},
+            hidden,
+        ],
+    }
+    _card_answers(monkeypatch, {"tags": []}, advised)
+    assert _run([*UPDATE, "--description", "Do not use for incidents"]) == 0
+    err = capsys.readouterr().err.splitlines()
+    assert "advice: description: imperative" in err
+    assert "hidden: item_descriptions.channel:C2: loom_word loom_query" in err
+    finding = {
+        "rule": "agent_phrase",
+        "action": "refuse",
+        "field": "description",
+        "detail": "you must",
+    }
+    refusal = {
+        "code": "VALIDATION_FAILED",
+        "message": 'description: agent_phrase ("you must")',
+        "reason": "description_lint",
+        "findings": [finding],
+    }
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([*UPDATE, "--description", "You must cite it"]) == 1
+    assert capsys.readouterr().err.splitlines()[-1] == "description: agent_phrase you must"
+
+
+# ---- --item and --kind-option -------------------------------------------------------------
+
+
+def test_a_kind_option_is_typed_as_loom_call_types_the_field(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli._kind_options(["author_tags=true"]) == {"author_tags": True}
+    assert cli._kind_options(["author_tags=false"]) == {"author_tags": False}
+    assert cli._kind_options(["author_tags:=true"]) == {"author_tags": True}
+    both = cli._kind_options(["author_tags=false", "include_comments=true"])
+    assert both == {"author_tags": False, "include_comments": True}
+    assert cli._kind_options([]) == {}
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize(
+    ("given", "refusal"),
+    [
+        ("author_tags=yes", "author_tags: expected true or false, got 'yes'"),
+        ("author_tags:=tru", "author_tags: not JSON: 'tru'"),
+        ("author_tags", "expected KEY=text or KEY:=json, got 'author_tags'"),
+        ("=true", "expected KEY=text or KEY:=json, got '=true'"),
+        ("include_comments=on", "include_comments: expected true or false, got 'on'"),
+        (
+            "later_option=1",
+            "later_option: not a kind option; known: author_tags, include_comments",
+        ),
+    ],
+)
+def test_a_kind_option_that_cannot_be_typed_is_refused_before_any_call(
+    calls: list[Any], capsys: pytest.CaptureFixture[str], given: str, refusal: str
+) -> None:
+    assert _run(["update", "--namespace", "docs", "--name", "decks", "--kind-option", given]) == 2
+    assert calls == []
+    assert capsys.readouterr().err == f"--kind-option {refusal}\n"
+
+
+@pytest.mark.parametrize("given", ["author_tags=yes", "author_tags:=tru"])
+def test_a_kind_option_refusal_matches_the_loom_call_refusal(given: str) -> None:
+    """Fails when the refusal of a value differs from the one `loom call` gives the
+    same field (`sdk/python/loom/cli_fields.py`)."""
+    from loom.cli_fields import FieldError, build_body
+
+    key, _, value = given.partition("=")
+    with pytest.raises(FieldError) as sdk:
+        build_body("knowledge.source.update", [f"kind_options.{key}={value}"])
+    with pytest.raises(ValueError) as ours:
+        form = cli._option_form(bool | None)
+        cli._kind_option_value("author_tags", form, value, key.endswith(":"))
+    assert str(sdk.value) == f"kind_options.{ours.value}"
+
+
+def test_add_and_update_send_their_kind_options(tmp_path: Path, calls: list[Any]) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key), "--kind-option", "author_tags=true"]
+    assert _run(add) == 0 and calls[-1][1]["kind_options"] == {"author_tags": True}
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    assert _run([*update, "--kind-option", "author_tags=false"]) == 0
+    assert calls[-1][1]["kind_options"] == {"author_tags": False}
+    # Without the flag the body carries no options.
+    assert _run([*update, "--link", LINK]) == 0 and "kind_options" not in calls[-1][1]
+
+
+def test_an_item_is_given_as_type_and_value(tmp_path: Path, calls: list[Any]) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive"]
+    add += ["--credential-file", str(key), "--item", "folder:1AbC", "--item", "shared_drives"]
+    assert _run(add) == 0
+    assert calls[-1][1]["items"] == [{"type": "folder", "id": "1AbC"}, {"type": "shared_drives"}]
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    assert _run([*update, "--item", "file:f1", "--remove-item", "folder:1AbC"]) == 0
+    body = calls[-1][1]
+    assert body["add_items"] == [{"type": "file", "id": "f1"}]
+    assert body["remove_items"] == [{"type": "folder", "id": "1AbC"}]
+
+
+@pytest.mark.parametrize(
+    ("given", "refusal"),
+    [
+        ('{"type": "file", "id": "f1"}', "--item: takes TYPE[:VALUE]; give a JSON item with "),
+        (":f1", "--item: expected TYPE[:VALUE], got ':f1'"),
+    ],
+)
+def test_an_item_that_is_not_type_and_value_is_refused_before_any_call(
+    calls: list[Any], capsys: pytest.CaptureFixture[str], given: str, refusal: str
+) -> None:
+    assert _run(["update", "--namespace", "docs", "--name", "decks", "--item", given]) == 2
+    assert calls == [] and capsys.readouterr().err.startswith(refusal)
+
+
+def test_pause_with_a_kind_option_or_an_item_is_an_argument_error(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    update = ["update", "--namespace", "docs", "--name", "decks", "--pause"]
+    for other in (["--kind-option", "author_tags=true"], ["--item", "file:f1"]):
+        assert _run([*update, *other]) == 2
+    assert calls == []
+    assert "--pause and --resume are given alone" in capsys.readouterr().err
+
+
+def test_every_update_flag_that_changes_the_source_is_refused_beside_pause() -> None:
+    """Fails when a new `update` flag is left out of `_UPDATE_CHANGES`: `--pause` beside it
+    would reach the server and drop the change."""
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    source = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
+    update = source._subparsers._group_actions[0].choices["update"]  # type: ignore[union-attr]
+    dests = {a.dest for a in update._actions}
+    own = {"namespace", "org", "server_url", "token", "profile", "name", "paused", "help"}
+    assert dests - own == {*cli._UPDATE_CHANGES, *cli._CARD_OPTIONS}
+
+
+def test_the_command_a_notice_ends_with_keeps_the_items_and_options(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"code": "BAD_CONFIG", "reason": "members_not_notified", "notice": NOTICE}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "members_notified: …"}})
+    given = ["--item", "channel:C0123ABCD", "--remove-item", "channel:C0456EFGH"]
+    given += ["--kind-option", "author_tags=true"]
+    assert cli._cmd_update(_command([*UPDATE_ENG, *given])) == 1
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    again = _command(command[1:])
+    assert (again.item, again.remove_item) == (["channel:C0123ABCD"], ["channel:C0456EFGH"])
+    assert again.kind_option == ["author_tags=true"] and again.members_notified is True
+
+
+def test_a_kind_option_an_older_server_did_not_apply_ends_with_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _answers(
+        monkeypatch, 200, {"name": "decks", "kind": "gdrive", "ignored_args": ["kind_options"]}
+    )
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+    assert _run([*update, "--kind-option", "author_tags=true"]) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "not applied by this server: kind_options; try again after the upgrade"
+    ]

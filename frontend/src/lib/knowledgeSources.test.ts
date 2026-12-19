@@ -13,6 +13,8 @@ import {
   outsideBound,
   withheldSourcesWords,
   copiesExpired,
+  commentsChoice,
+  DEFAULT_INCLUDE,
   detailsHidden,
   credentialLabel,
   cutLine,
@@ -25,6 +27,7 @@ import {
   folderIds,
   formFollowStore,
   hasExclusionList,
+  INCLUDE_OPTIONS,
   kindLabel,
   databaseIds,
   meetingIds,
@@ -35,6 +38,7 @@ import {
   RECORDING_LINKS_HELP,
   probeCount,
   projectIds,
+  removedForGoodMessage,
   retiredMessage,
   sourceAddBody,
   sourceFormFingerprint,
@@ -106,6 +110,29 @@ describe("syncBadge", () => {
     expect(tip).toContain("knowledge.source.rotate");
   });
 
+  it("names a revoked token with when its copies are deleted", () => {
+    const revoked = sync({
+      status: "credential_revoked",
+      revoked_since: "2026-12-13T10:00:00+00:00",
+      revoked_purge_at: "2026-12-23T10:00:00+00:00",
+    });
+    const before = Date.parse("2026-12-20T00:00:00Z");
+    expect(syncBadge(revoked, undefined, 0, "", before)).toEqual({
+      text: "Credential revoked",
+      tone: "danger",
+      tip: "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Rotate it before Dec 23, 2026, 10:00 UTC, or Loom deletes the source's copies then.",
+    });
+    // Past the deletion time a rotation no longer saves the copies.
+    const after = Date.parse("2026-12-23T10:00:00Z");
+    expect(syncBadge(revoked, undefined, 0, "", after).tip).toBe(
+      "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Loom has been deleting the source's copies since Dec 23, 2026, 10:00 UTC; rotate it to read the source again.",
+    );
+    // An older server answers the status without the times.
+    expect(syncBadge(sync({ status: "credential_revoked" })).tip).toBe(
+      "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies.",
+    );
+  });
+
   it("directs retired Meet sources to Google Drive without suggesting credential rotation", () => {
     expect(syncBadge(sync({ status: "provider_removed" }))).toEqual({
       text: "Meet sync retired",
@@ -137,6 +164,14 @@ describe("syncBadge", () => {
     expect(line("rate_limited")).toBe("Stopped by the source's rate limit; continues at the next sync pass.");
     expect(line("reader_bound")).toBe(
       "Stopped at the reader's own limit before the end of the listing; continues at the next sync pass.",
+    );
+    // A cut absence check waits the source's interval, and the next turn lists it again.
+    const unchecked = sync({ status: "ok", cut_reason: "absence_check" });
+    expect(cutLine({ ...unchecked, next_due_at: "2026-03-01T12:30:00+00:00" }, "worker")).toBe(
+      "Ran out of time before it checked which documents the listing no longer names; lists the source again at Mar 1, 2026, 12:30 UTC.",
+    );
+    expect(cutLine(unchecked, "worker")).toBe(
+      "Ran out of time before it checked which documents the listing no longer names; lists the source again at its worker's next turn.",
     );
     // A word a later server sends is shown as it is.
     expect(line("quota")).toBe("Stopped early (quota); continues at the next sync pass.");
@@ -734,18 +769,80 @@ describe("toggleInclude", () => {
     expect(toggleInclude(without, "docs")).toEqual(defaults);
     expect(toggleInclude(["pptx"], "pdf")).toEqual(["pdf", "pptx"]);
     expect(toggleInclude(["docx"], "pdf")).toEqual(["pdf", "docx"]);
+    expect(toggleInclude(["html", "docs"], "sheets")).toEqual(["docs", "sheets", "html"]);
+  });
+
+  // A kind the form cannot offer is one a folder can never be set to read; one the
+  // defaults gain would start pulling files an older form's sources leave out.
+  it("offers every file kind the server reads, and the defaults stay the server's", () => {
+    expect(INCLUDE_OPTIONS.map((o) => [o.value, o.label])).toEqual([
+      ["docs", "Documents"],
+      ["slides", "Presentations"],
+      ["pdf", "PDF files"],
+      ["pptx", ".pptx decks"],
+      ["docx", ".docx documents"],
+      ["sheets", "Spreadsheets"],
+      ["xlsx", ".xlsx workbooks"],
+      ["md", "Markdown files"],
+      ["txt", "Text files"],
+      ["csv", "CSV files"],
+      ["html", "HTML files"],
+    ]);
+    expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
+  });
+});
+
+describe("the comments choice", () => {
+  const drive = { ...emptySourceForm(), name: "decks", folders: FOLDER, credential: "{}" };
+
+  it("is sent on a shared Drive add only when ticked, beside the author tags", () => {
+    expect(sourceAddBody("o", "n", drive, false)).not.toHaveProperty("kind_options");
+    expect(sourceAddBody("o", "n", { ...drive, comments: true }, false)).toMatchObject({
+      kind_options: { include_comments: true },
+    });
+    expect(sourceAddBody("o", "n", { ...drive, comments: true, authorTags: "off" }, false)).toMatchObject({
+      kind_options: { author_tags: false, include_comments: true },
+    });
+    const connected = sourceAddBody("o", "n", { ...drive, comments: true, credentialMode: "connected" }, false);
+    expect(connected).not.toHaveProperty("kind_options");
+    const notion = sourceAddBody("o", "n", { ...drive, comments: true, kind: "notion", pages: PAGE }, false);
+    expect(notion).not.toHaveProperty("kind_options");
+    // The check does not read it: ticking keeps the check.
+    expect(sourceFormFingerprint({ ...drive, comments: true })).toBe(sourceFormFingerprint(drive));
+  });
+
+  it("is answered only for a Drive source whose server states it", () => {
+    expect(commentsChoice({ kind: "gdrive", kind_options: { author_tags: null, include_comments: true } })).toBe(true);
+    expect(commentsChoice({ kind: "gdrive", kind_options: { include_comments: false } })).toBe(false);
+    expect(commentsChoice({ kind: "gdrive", kind_options: { author_tags: null } })).toBeNull();
+    expect(commentsChoice({ kind: "gdrive", kind_options: null })).toBeNull();
+    expect(commentsChoice({ kind: "slack", kind_options: { include_comments: null } })).toBeNull();
   });
 });
 
 describe("retiredMessage", () => {
-  it("says whether the documents stay, how many go, and that they wait while sync is off", () => {
-    expect(retiredMessage("d", false, 5, true, "namespace")).toBe("Retired d; its documents stay");
-    expect(retiredMessage("d", true, 0, true, "namespace")).toBe("Retired d; it has no documents left to retire");
-    expect(retiredMessage("d", true, 1, true, "namespace")).toBe(
-      "Retired d; its 1 document is retired over the next sync passes",
+  it("says the documents stay, and that mirrored copies wait while sync is off", () => {
+    expect(retiredMessage("d", 5, true, "namespace")).toBe("Retired d; its documents stay");
+    expect(retiredMessage("d", 0, false, "mirrored")).toBe(
+      "Retired d; its mirrored copies are queued for retirement once sync is on for this deployment",
     );
-    expect(retiredMessage("d", true, 3, false, "namespace")).toBe(
-      "Retired d; its 3 documents are retired once sync is on for this deployment",
+  });
+});
+
+describe("removedForGoodMessage", () => {
+  // Fails when a mirrored source's withheld count is shown, or what the worker still
+  // removes reads as done.
+  it("says what is removed and withholds a mirror's count", () => {
+    const out = { name: "d", documents_pending: 0 };
+    expect(removedForGoodMessage("d", out)).toBe("Retired d; its documents are removed for good");
+    expect(removedForGoodMessage("d", { ...out, documents_pending: 1 })).toBe(
+      "Retired d; 1 document is still being removed for good",
+    );
+    expect(removedForGoodMessage("d", { ...out, documents_pending: 4 })).toBe(
+      "Retired d; 4 documents are still being removed for good",
+    );
+    expect(removedForGoodMessage("d", { ...out, documents_withheld: true })).toBe(
+      "Retired d; its copies are being removed for good",
     );
   });
 });

@@ -1135,8 +1135,10 @@ class DocumentOwnerRow(TypedDict):
     # Who protected the document; '' for no one.
     protected_by: str
     # A source's copy listed at the address it is served at: the address it is stored at,
-    # which its marks are kept under. Never on a namespace's own row; never served.
+    # which its marks are kept under, and its source's id. Never on a namespace's own row;
+    # never served.
     stored_at: NotRequired[tuple[str, str]]
+    source_id: NotRequired[str]
 
 
 class DocumentListRow(DocumentOwnerRow):
@@ -1428,17 +1430,7 @@ async def list_with_chunk_counts(
     )
     extra_where += prefixes_sql(params, uri_prefixes or ())
     extra_where += hidden_sql(params, hidden)
-    if cursor is not None:
-        cur_ts, cur_ns, cur_uri = cursor
-        if cur_ts.tzinfo is not None:
-            cur_ts = cur_ts.astimezone(UTC).replace(tzinfo=None)
-        extra_where += (
-            f" AND ({', '.join(sort_keys)}) < "
-            "(toDateTime({cur_ts:String}, 'UTC'), {cur_ns:String}, {cur_uri:String})"
-        )
-        params["cur_ts"] = cur_ts.strftime("%Y-%m-%d %H:%M:%S")
-        params["cur_ns"] = cur_ns
-        params["cur_uri"] = cur_uri
+    extra_where += _past_sql(params, sort_keys, cursor)
     extra_where += property_equals_sql(params, org, namespaces, property_equals)
     extra_where += not_replaced_sql(params, org, namespaces, exclude_replaced)
     extra_where += excluded_sql(params, exclude)
@@ -1454,6 +1446,50 @@ async def list_with_chunk_counts(
         params=params,
     )
     return await _with_chunk_counts(org, page, ch)
+
+
+def _past_sql(params: dict[str, Any], sort_keys: Sequence[str], cursor: Position | None) -> str:
+    """' AND …' keeping the rows a list sorted by `sort_keys`, each descending, holds past
+    `cursor`, its values set in `params`; '' for None."""
+    if cursor is None:
+        return ""
+    cur_ts, cur_ns, cur_uri = cursor
+    if cur_ts.tzinfo is not None:
+        cur_ts = cur_ts.astimezone(UTC).replace(tzinfo=None)
+    params.update(cur_ts=cur_ts.strftime("%Y-%m-%d %H:%M:%S"), cur_ns=cur_ns, cur_uri=cur_uri)
+    return (
+        f" AND ({', '.join(sort_keys)}) < "
+        "(toDateTime({cur_ts:String}, 'UTC'), {cur_ns:String}, {cur_uri:String})"
+    )
+
+
+async def live_addresses(
+    org: str,
+    namespace: str,
+    *,
+    limit: int,
+    tag_filter: TagFilter | None = None,
+    uri_prefixes: Sequence[str] = (),
+    cursor: Position | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """One page of the namespace's live documents in a list's `ingested` order, newest
+    first, each its `source_uri` and `ingested_at` alone: no text, no other column and no
+    chunk count, for a pass that reads the rows it handles apart. Pass the last one's
+    `list_order.position` as `cursor` to continue past it."""
+    sort_keys = list_order.keys("ingested")
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    where = list_filters_sql(
+        params, include_superseded=False, tag_filter=tag_filter, tags_none=(), dated=None
+    )
+    where += prefixes_sql(params, uri_prefixes)
+    where += _past_sql(params, sort_keys, cursor)
+    return await (ch or _default_client()).query_all(
+        "SELECT source_uri, ingested_at FROM loom.documents FINAL"
+        f" WHERE org = {{org:String}} AND namespace = {{ns:String}}{where}"
+        f" ORDER BY {' DESC, '.join(sort_keys)} DESC LIMIT {{lim:UInt32}}",
+        params=params,
+    )
 
 
 async def list_deleted(

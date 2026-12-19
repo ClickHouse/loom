@@ -2922,13 +2922,14 @@ Every statement carries a `log_comment` setting naming its origin, so `system.qu
 groups by operation and joins Loom's ledger. It is a setting, not query text, so plans and
 query hashes are unaffected.
 
-| Origin                          | `log_comment`                                                            |
-| ------------------------------- | ------------------------------------------------------------------------ |
-| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                    |
-| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs |
-| Worker pass                     | `worker.<name>`                                                          |
-| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                        |
-| Anything else                   | `untagged:<module>.<function>` of the caller                             |
+| Origin                          | `log_comment`                                                                                                                                                                                                                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                  |
+| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                               |
+| Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                        |
+| Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
+| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                      |
+| Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                           |
 
 Request statements also send
 `query_id = "<request_id>:<n>:<nonce>"`. `n` counts the request's statements and the
@@ -2952,6 +2953,14 @@ WHERE event_time > now() - INTERVAL 1 HOUR
 GROUP BY op
 ORDER BY read_bytes DESC;
 ```
+
+A document source's turn runs under its own id (`st_<id>`), the `request_id` of the
+turn's ledger row, whose `args['source_id']` names the source: `cost.summary` reads the
+turn's work per source by that join. The statements of a source's worker outside a turn's
+ledger row, such as the turn's start, name the source itself (a turn the request worker
+starts names only the worker, since its marker carries no source id); the query gives
+them a row per source, and grouping by `splitByChar(':', op)[1]` instead gives a row per
+worker and per worker's turns, and one row for all untagged callers.
 
 On ClickHouse Cloud, use `clusterAllReplicas('default', system.query_log)`.
 
@@ -3266,8 +3275,10 @@ funnels that do are the erasure residue census, the speaker erasure's census, th
 deletion's residue count, the residue count of a released hold's documents and the whole
 speaker release runner, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
-permission check, the source retirement listing and the idempotency replay read
-(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
+permission check, the source retirement listing, a document source's reads of its
+stored copies, the idempotency replay read and the keyed revision lookup of a memory
+update resend (`tests/unit/test_ch_decision_settings.py`, where a new decision statement
+adds its own).
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. No statement under `server/` turns the query cache or the condition cache on,
