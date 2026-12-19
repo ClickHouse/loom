@@ -1427,7 +1427,9 @@ async def test_a_waiting_section_reads_its_cut_again_as_the_other_sections_infer
     """The section deadline counts Loom time, and the inference a section waits for may be
     the other section's, a provider wait, which moves that deadline out as it runs: the
     waiting section reads its cut again as it waits, and still reranks after an inference
-    that outlasts both the deadline and the wait's end as they stood when it began."""
+    that outlasts both the deadline and the wait's end as they stood when it began. The
+    rate says that inference ends after the wait's end too, and the section, of the
+    holder's org, is judged on arrival by its rerank deadline alone, not by its cut."""
     from server.observability import budgets
     from server.operations import registry  # loaded before the request's time starts
 
@@ -1445,6 +1447,11 @@ async def test_a_waiting_section_reads_its_cut_again_as_the_other_sections_infer
     first_left_s = local_rerank.CUT_RESERVE_S + 0.3
     budgets.get_overrides().set(
         "search.query", round((first_left_s + sections.SEARCH_RESERVE_S) * 1000)
+    )
+    # the first section's two pairs should end 0.2 s after the wait's end at arrival
+    pair = len("q") + len("a 1") + local_rerank.PAIR_CHARS
+    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = (first_left_s + 0.2) / (
+        2 * pair
     )
     try:
         with request_work.bind(request_work.RequestWork()):

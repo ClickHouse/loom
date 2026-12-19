@@ -1019,7 +1019,9 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   the running inference faster can still keep its order; waiting on that chance, it would
   keep other searches from the wait. A search of another org than the running inference's
   keeps its order before its wait too when that inference should end later than 500 ms
-  before its `search.query` section deadline, which it does not move. The wait goes to
+  before its `search.query` section deadline, which only the search's own waits on
+  providers or live sources move: waiting on that chance, it would keep out the next
+  search of the inference's org, which cannot take the wait from it. The wait goes to
   another org than the running inference's when one asks: a search of another org takes
   it from a waiting search of the inference's org (a `search.query` section waiting for
   its other section's inference included), and the search it displaced keeps its fused
