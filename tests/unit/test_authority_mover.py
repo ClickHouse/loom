@@ -2231,6 +2231,15 @@ async def test_a_copy_locks_then_checks_mutations_before_it_touches_the_scope(
         mover.PENDING,
         ["f1:3:3:9", ""],
     )
+    # Every delete of the copy: the scope's rows of the tables it replaces, which the
+    # `authority.move` rule names, and its own mover rows.
+    assert [e[1].split()[2] for e in events if e[0] == "pg" and e[1].startswith("DELETE")] == [
+        "loom.memory_current",
+        "loom.memory_revisions",
+        "loom.knowledge_heads",
+        "loom.knowledge_datasets",
+        "loom.authority_mover_scopes",
+    ]
     # Only the partitions this pass read again: a skipped partition keeps the scope's
     # verified row, so the next pass skips it too.
     deleted = next(q for q in conns[-1].sql if q.startswith("DELETE FROM loom.authority_mover"))
