@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from server.auth import aliases, authz, revocation, scim_people
+from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
@@ -28,11 +29,12 @@ from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import census
 from server.erasure.store.org_deletions import Deletion
+from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.knowledge.app import source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
-from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.store import (
     archive_imports,
     source_controls,
@@ -141,6 +143,30 @@ async def _mirror_check(client: _SettingsRecorder) -> None:
     assert not plan.failed
 
 
+async def _mirror_admission(client: _SettingsRecorder) -> None:
+    """The plan's admission of a mirrored source's access sets, which decides the counts a
+    catalogue reader sees: the source's scope read again and the reader's groups read
+    fresh."""
+    real_scope = ReadPlan._refresh_scope
+
+    async def refresh_scope(self: ReadPlan) -> None:
+        bound, reader = self.sources, self.reader
+        await real_scope(self)  # no row comes back: the binding is kept as it was
+        self.sources, self.reader = bound, reader
+
+    plan = ReadPlan(
+        "acme",
+        sources={("acl-mirror", "s1"): "docs"},
+        reader=ReaderIdentity("ada", frozenset({"ada@example.com"}), frozenset()),
+    )
+    team = to_json(AccessList(groups=("eng@example.com",)))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ReadPlan, "_refresh_scope", refresh_scope)
+        assert await plan.admits([("acl-mirror", "s1", team)]) == frozenset()
+    assert not plan.failed
+    assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+
+
 async def _fresh_access_check(client: _SettingsRecorder) -> None:
     """A fresh read's check of a mirrored item's current list: the reader's verified
     identity, the list's canonical owner and the source's group evidence."""
@@ -174,10 +200,15 @@ async def _fresh_access_check(client: _SettingsRecorder) -> None:
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded."""
+
+    async def recorded(kind: str, namespace: str | None, **_: Any) -> AsyncIterator[list[Item]]:
+        if kind == "decision":
+            yield [decision_item(("docs", "notes", "-", "-", "decision-1"))]
+
     run = SimpleNamespace(
         org="acme",
         scope=SimpleNamespace(namespaces=()),
-        items=SimpleNamespace(decisions={("docs", "notes", "-", "-", "decision-1"): None}),
+        recorded=recorded,
         person=HashedPerson("acme", frozenset(), frozenset(), frozenset()),
         principals={},
     )
@@ -285,6 +316,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
     "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
     "mirror permission check": _mirror_check,
+    "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]

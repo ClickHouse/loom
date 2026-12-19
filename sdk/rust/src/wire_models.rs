@@ -841,6 +841,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("knowledge.catalog", true, true, &["namespace", "org"], &[]),
     (
         "knowledge.source.import_archive",
         false,
@@ -34331,6 +34332,7 @@ pub struct SpeakerPreviewNamespace {
 #[non_exhaustive]
 pub struct ErasureSpeakerPreviewOutput {
     pub namespaces: Vec<SpeakerPreviewNamespace>,
+    pub preview_id: String,
     pub preview_sha256: String,
     pub leads_with_unchecked: bool,
     pub as_of: String,
@@ -39048,6 +39050,470 @@ impl KnowledgeBulkDeleteInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<KnowledgeBulkDeleteOutput>, crate::CallFailure> {
         client.call("knowledge.bulk_delete", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Applied {
+    pub field: String,
+    pub requested: Value,
+    pub served: Value,
+    #[serde(default = "default_applied_setting")]
+    pub setting: Option<String>,
+    #[serde(default = "default_applied_reason")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CutReason {
+    #[serde(rename = "deadline")]
+    Deadline,
+    #[serde(rename = "cap")]
+    Cap,
+    #[serde(rename = "limit")]
+    Limit,
+    #[serde(rename = "hub")]
+    Hub,
+    #[serde(rename = "nodes")]
+    Nodes,
+    #[serde(rename = "reply_budget")]
+    ReplyBudget,
+    #[serde(rename = "transport_ceiling")]
+    TransportCeiling,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NextCall {
+    pub op: String,
+    #[serde(default = "default_next_call_arguments")]
+    pub arguments: std::collections::HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Cut {
+    pub reason: CutReason,
+    #[serde(default = "default_cut_dropped")]
+    pub dropped: Option<Integer>,
+    #[serde(default = "default_cut_clipped")]
+    pub clipped: Option<Integer>,
+    #[serde(default = "default_cut_remaining")]
+    pub remaining: Option<Integer>,
+    #[serde(default = "default_cut_next")]
+    pub next: Option<NextCall>,
+    #[serde(default = "default_cut_next_live")]
+    pub next_live: Option<NextCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogCardType {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "repository_set")]
+    RepositorySet,
+    #[serde(rename = "registration")]
+    Registration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogCardEngine {
+    #[serde(rename = "native")]
+    Native,
+    #[serde(rename = "worker")]
+    Worker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogCardAuthority {
+    #[serde(rename = "primary")]
+    Primary,
+    #[serde(rename = "authoritative")]
+    Authoritative,
+    #[serde(rename = "corroborating")]
+    Corroborating,
+    #[serde(rename = "unrated")]
+    Unrated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogCardOwner {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "worker")]
+    Worker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogCardState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "behind")]
+    Behind,
+    #[serde(rename = "not_syncing")]
+    NotSyncing,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RungViewName {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "cache")]
+    Cache,
+    #[serde(rename = "rolling")]
+    Rolling,
+    #[serde(rename = "index")]
+    Index,
+    #[serde(rename = "delegated")]
+    Delegated,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RungView {
+    pub name: RungViewName,
+    #[serde(default = "default_rung_view_days")]
+    pub days: Option<Integer>,
+    #[serde(default = "default_rung_view_ttl_s")]
+    pub ttl_s: Option<Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ModeView {
+    pub computed: RungView,
+    pub capability_ceiling: RungView,
+    pub terms_ceiling: RungView,
+    #[serde(default = "default_mode_view_admin_choice")]
+    pub admin_choice: Option<RungView>,
+    #[serde(default = "default_mode_view_missing")]
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogCardQualityTier {
+    #[serde(rename = "indexed_mirrored")]
+    IndexedMirrored,
+    #[serde(rename = "indexed_namespace")]
+    IndexedNamespace,
+    #[serde(rename = "rolling")]
+    Rolling,
+    #[serde(rename = "cached")]
+    Cached,
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "fetch_only")]
+    FetchOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WordView {
+    pub declared: bool,
+    pub proven: bool,
+    #[serde(default = "default_word_view_proven_at")]
+    pub proven_at: Option<String>,
+    #[serde(default = "default_word_view_reason")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ClockViewState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "behind")]
+    Behind,
+    #[serde(rename = "withheld")]
+    Withheld,
+    #[serde(rename = "not_applicable")]
+    NotApplicable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ClockView {
+    #[serde(default = "default_clock_view_at")]
+    pub at: Option<String>,
+    pub bound_s: Integer,
+    pub state: ClockViewState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ClocksView {
+    #[serde(default = "default_clocks_view_content")]
+    pub content: Option<ClockView>,
+    #[serde(default = "default_clocks_view_permissions")]
+    pub permissions: Option<ClockView>,
+    #[serde(default = "default_clocks_view_discoverability")]
+    pub discoverability: Option<ClockView>,
+    #[serde(default = "default_clocks_view_deletion")]
+    pub deletion: Option<ClockView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DataSetView {
+    pub name: String,
+    pub mode: ModeView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogItemVisibility {
+    #[serde(rename = "full")]
+    Full,
+    #[serde(rename = "name_only")]
+    NameOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CatalogItem {
+    pub key: String,
+    pub name: String,
+    pub visibility: CatalogItemVisibility,
+    #[serde(default = "default_catalog_item_follow_state")]
+    pub follow_state: String,
+    #[serde(default = "default_catalog_item_confirmation")]
+    pub confirmation: String,
+    #[serde(default = "default_catalog_item_listing_state")]
+    pub listing_state: String,
+    #[serde(default = "default_catalog_item_description")]
+    pub description: Option<String>,
+    #[serde(default = "default_catalog_item_tags")]
+    pub tags: Vec<String>,
+    #[serde(default = "default_catalog_item_documents")]
+    pub documents: Option<Integer>,
+    #[serde(default = "default_catalog_item_oldest_at")]
+    pub oldest_at: Option<String>,
+    #[serde(default = "default_catalog_item_newest_at")]
+    pub newest_at: Option<String>,
+    #[serde(default = "default_catalog_item_content_state")]
+    pub content_state: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CatalogCard {
+    #[serde(rename = "type", default = "default_catalog_card_type")]
+    pub r#type: CatalogCardType,
+    pub name: String,
+    pub namespace: String,
+    pub kind: String,
+    pub engine: CatalogCardEngine,
+    #[serde(default = "default_catalog_card_authority")]
+    pub authority: CatalogCardAuthority,
+    pub owner: CatalogCardOwner,
+    pub state: CatalogCardState,
+    #[serde(default = "default_catalog_card_description")]
+    pub description: Option<String>,
+    #[serde(default = "default_catalog_card_tags")]
+    pub tags: Vec<String>,
+    #[serde(default = "default_catalog_card_date_kind")]
+    pub date_kind: String,
+    #[serde(default = "default_catalog_card_documents")]
+    pub documents: Option<Integer>,
+    #[serde(default = "default_catalog_card_facet_prefixes")]
+    pub facet_prefixes: Vec<String>,
+    #[serde(default = "default_catalog_card_mode")]
+    pub mode: Option<ModeView>,
+    #[serde(default = "default_catalog_card_quality_tier")]
+    pub quality_tier: Option<CatalogCardQualityTier>,
+    #[serde(default = "default_catalog_card_capabilities")]
+    pub capabilities: std::collections::HashMap<String, WordView>,
+    #[serde(default = "default_catalog_card_clocks")]
+    pub clocks: Option<ClocksView>,
+    #[serde(default = "default_catalog_card_data_sets")]
+    pub data_sets: Vec<DataSetView>,
+    #[serde(default = "default_catalog_card_items")]
+    pub items: Vec<CatalogItem>,
+    #[serde(default = "default_catalog_card_tags_pending")]
+    pub tags_pending: Option<bool>,
+    #[serde(default = "default_catalog_card_card_lint")]
+    pub card_lint: Option<Vec<CardLintFinding>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCatalogOutput {
+    #[serde(default = "default_knowledge_catalog_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_knowledge_catalog_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_knowledge_catalog_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_knowledge_catalog_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_knowledge_catalog_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_catalog_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_knowledge_catalog_output_set_changed")]
+    pub set_changed: Option<bool>,
+    #[serde(default = "default_knowledge_catalog_output_sources")]
+    pub sources: Vec<CatalogCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeCatalogInputFieldsItem {
+    #[serde(rename = "items")]
+    Items,
+    #[serde(rename = "mode")]
+    Mode,
+    #[serde(rename = "capabilities")]
+    Capabilities,
+    #[serde(rename = "clocks")]
+    Clocks,
+    #[serde(rename = "data_sets")]
+    DataSets,
+    #[serde(rename = "card_lint")]
+    CardLint,
+    #[serde(rename = "lifecycle")]
+    Lifecycle,
+    #[serde(rename = "pending_notice")]
+    PendingNotice,
+    #[serde(rename = "rate")]
+    Rate,
+    #[serde(rename = "cost_30d")]
+    Cost30d,
+    #[serde(rename = "contract")]
+    Contract,
+    #[serde(rename = "progress")]
+    Progress,
+    #[serde(rename = "probe")]
+    Probe,
+    #[serde(rename = "mode_advice")]
+    ModeAdvice,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCatalogInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub sources: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kinds: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub fields: Option<Vec<KnowledgeCatalogInputFieldsItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_items: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub lint: Option<bool>,
+}
+impl Default for KnowledgeCatalogInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeCatalogInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            namespaces: None,
+            sources: None,
+            kinds: None,
+            fields: None,
+            include_items: None,
+            lint: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn sources(mut self, sources: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.sources = Some(sources.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn fields(mut self, fields: Vec<KnowledgeCatalogInputFieldsItem>) -> Self {
+        self.fields = Some(fields);
+        self
+    }
+    pub fn include_items(mut self, include_items: bool) -> Self {
+        self.include_items = Some(include_items);
+        self
+    }
+    pub fn lint(mut self, lint: bool) -> Self {
+        self.lint = Some(lint);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeCatalogOutput>, crate::CallFailure> {
+        client.call("knowledge.catalog", &self, options).await
     }
 }
 
@@ -85851,6 +86317,10 @@ pub enum OpsIncidentKind {
     Requests,
     #[serde(rename = "quota")]
     Quota,
+    #[serde(rename = "source_contract")]
+    SourceContract,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95019,18 +95489,6 @@ pub struct LiveSearchResults {
     pub live: LiveSearchResultsLive,
     #[serde(default = "default_live_search_results_results")]
     pub results: Vec<LiveSearchHit>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct Applied {
-    pub field: String,
-    pub requested: Value,
-    pub served: Value,
-    #[serde(default = "default_applied_setting")]
-    pub setting: Option<String>,
-    #[serde(default = "default_applied_reason")]
-    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111684,6 +112142,159 @@ fn default_knowledge_bulk_add_output_sources_linked() -> Option<Integer> {
 fn default_knowledge_bulk_add_output_replaces_linked() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_catalog_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_applied_setting() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_applied_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_catalog_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_catalog_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_cut_dropped() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cut_clipped() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cut_remaining() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_next_call_arguments() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_cut_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cut_next_live() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_catalog_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_catalog_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_catalog_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_catalog_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_type() -> CatalogCardType {
+    serde_json::from_str("\"source\"").expect("schema default")
+}
+fn default_catalog_card_authority() -> CatalogCardAuthority {
+    serde_json::from_str("\"unrated\"").expect("schema default")
+}
+fn default_catalog_card_description() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_catalog_card_date_kind() -> String {
+    serde_json::from_str("\"updated\"").expect("schema default")
+}
+fn default_catalog_card_documents() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_facet_prefixes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_rung_view_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_rung_view_ttl_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_mode_view_admin_choice() -> Option<RungView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_mode_view_missing() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_catalog_card_mode() -> Option<ModeView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_quality_tier() -> Option<CatalogCardQualityTier> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_word_view_proven_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_word_view_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_catalog_card_capabilities() -> std::collections::HashMap<String, WordView> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_clock_view_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_clocks_view_content() -> Option<ClockView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_clocks_view_permissions() -> Option<ClockView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_clocks_view_discoverability() -> Option<ClockView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_clocks_view_deletion() -> Option<ClockView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_clocks() -> Option<ClocksView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_data_sets() -> Vec<DataSetView> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_catalog_item_follow_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_catalog_item_confirmation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_catalog_item_listing_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_catalog_item_description() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_item_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_catalog_item_documents() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_item_oldest_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_item_newest_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_item_content_state() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_items() -> Vec<CatalogItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_catalog_card_tags_pending() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_card_lint() -> Option<Vec<CardLintFinding>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_catalog_output_sources() -> Vec<CatalogCard> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_citation_answer_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -120585,12 +121196,6 @@ fn default_live_search_results_results() -> Vec<LiveSearchHit> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_search_output_live() -> Option<LiveSearchResults> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_applied_setting() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_applied_reason() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_search_output_applied() -> Vec<Applied> {

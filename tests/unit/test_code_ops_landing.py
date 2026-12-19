@@ -1,7 +1,7 @@
-"""A code op is one `pg_registry.landing` block: the repository registry's waits leave
-their deliveries to it beside the namespace registry's, and the op waits for them all once,
-after its last step. `landing_keeps` returns an answer that reports work left undone when
-that wait runs out, and an op that raises answers its own error."""
+"""A code op is one `pg_registry.landing` block, which answers `PublicationPending` when a
+delivery it waits for is still owed. `landing_keeps` returns an answer that reports work
+left undone instead, an op that raises answers its own error, and under ClickHouse-only a
+code op sends no Postgres statement."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg, pg_code_repos, pg_lease, pg_mirrors, pg_registry
+from server.core import pg, pg_lease, pg_mirrors, pg_registry
 
 
 @pytest.fixture
@@ -29,24 +29,6 @@ def owed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-async def test_a_restricted_entry_waits_at_the_end_of_the_op(owed: dict[str, Any]) -> None:
-    steps: list[str] = []
-
-    @pg_registry.landing()
-    async def op() -> str:
-        await pg_code_repos._answer("acme", 2, narrowing=True)  # the repository row
-        steps.append("after the write")
-        await pg_registry.land({"acme": [1], "beta": [7]})  # the directory rows
-        await pg_code_repos._answer("acme", 3, narrowing=False)  # a removal only owes
-        steps.append("last step")
-        assert owed["polls"] == []  # nothing waited inside the op
-        return "answer"
-
-    assert await op() == "answer"
-    assert steps == ["after the write", "last step"]
-    assert owed["polls"] == [("acme", [1, 2]), ("beta", [7])]
-
-
 async def test_an_owed_row_answers_publication_pending_after_every_step(
     owed: dict[str, Any],
 ) -> None:
@@ -55,7 +37,7 @@ async def test_an_owed_row_answers_publication_pending_after_every_step(
 
     @pg_registry.landing()
     async def op() -> None:
-        await pg_code_repos._answer("acme", 2, narrowing=True)
+        await pg_registry.land({"acme": [2]})
         steps.append("ran")
 
     with pytest.raises(pg_lease.PublicationPending):
@@ -124,7 +106,6 @@ async def test_a_clickhouse_only_code_op_writes_clickhouse_and_sends_no_postgres
 
     ch = _CH()
     repos = CodeReposMixin(ch)  # type: ignore[arg-type]
-    # A restricted row, which under Postgres owes a wait for its mirror delivery.
     row = {"org": "acme", "namespace": "code-a", "classification": "restricted", "active": True}
 
     @pg_registry.landing_keeps(lambda answer: False)

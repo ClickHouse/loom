@@ -1033,6 +1033,20 @@ async def delete_source_listings_by_namespace(
     )
 
 
+async def delete_source_stats_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The catalogue's item names, counts and clocks of each source; a mirrored source's
+    are under the mirror, which a scope holding it erases."""
+    return await delete_scoped(
+        "loom.knowledge_source_stats",
+        org=org,
+        scope_where=NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
+
+
 async def delete_query_history_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
