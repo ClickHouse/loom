@@ -190,9 +190,9 @@ FAMILIES = (EMBEDDERS, RERANKERS)
 
 _DOWNLOAD_TIMEOUT_S = 120  # not a setting: bounds one read of a stalled download
 # not a setting: the requests for one file a busy host may answer 429 or 503 (image builds
-# share addresses), and the longest pause before the next
+# share addresses)
 _FETCH_ATTEMPTS = 3
-_RETRY_PAUSE_MAX_S = 10.0
+_RETRY_PAUSE_MAX_S = 10.0  # not a setting: the longest pause between those requests
 
 
 class _EgressChecked(urllib.request.BaseHandler):
