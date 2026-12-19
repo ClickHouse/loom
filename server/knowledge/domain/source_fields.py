@@ -30,6 +30,9 @@ ITEM_TYPE_KEY = "source_item_type"
 STATUS_KEY = "source_status"  # `current` or `archived`
 TERMS_KEY = "source_terms"  # the terms a copy was kept under
 IMPORTED_FROM_KEY = "source_imported_from"  # the archive an imported copy came from
+# The card's admin and item tags a write stamped on a copy and its writer did not give it
+# itself (`card_tags.stamp`), never a facet tag: a tag that leaves the card is found by it.
+CATALOG_TAGS_KEY = "source_catalog_tags"
 MAX_AUTHOR_CHARS = 256  # not a setting: wire contract of a stored author name
 _EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")

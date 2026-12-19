@@ -191,7 +191,6 @@ def world(monkeypatch: pytest.MonkeyPatch, no_directory_ties: None) -> Iterator[
     monkeypatch.setattr(settings, "mentor_ttl_seconds", 3600, raising=False)
     monkeypatch.setattr(settings, "mentor_max_hints_per_session", 6, raising=False)
     monkeypatch.setattr(settings, "restricted_serve", True)
-    monkeypatch.setattr(settings, "tracker_org", "", raising=False)
     monkeypatch.setattr("server.core.ch.get_client", lambda: held.ch)
     monkeypatch.setattr(handler, "get_client", lambda: held.ch)
 

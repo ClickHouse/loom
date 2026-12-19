@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 275 tables + 6 views + 26 materialized views.
+-- Counts: 278 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (275)
+-- Tables (278)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -614,7 +614,7 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     `source_class` LowCardinality(String) DEFAULT '',
     `keys` Array(String) DEFAULT [],
     `embed_input_sha256` String DEFAULT '',
-    `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') < toDateTime64('1970-01-01 00:00:00', 0, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 0, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 0, 'UTC'))),
+    `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 3, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 3, 'UTC') < toDateTime64('1970-01-01 00:00:00', 3, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 3, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 3, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 3, 'UTC'))),
     `doc_len` UInt32 MATERIALIZED length(splitByNonAlpha(context_lc)) + length(splitByNonAlpha(content_lc)),
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
@@ -2016,6 +2016,34 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, dataset_id, doc_version)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 1024;
 
+-- loom.decision_proposals
+CREATE TABLE IF NOT EXISTS loom.decision_proposals
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `memory_key` String,
+    `proposal_id` String,
+    `base_record_id` String DEFAULT '',
+    `record_json` String DEFAULT '{}',
+    `said_at` DateTime64(3, 'UTC'),
+    `doc_namespace` String,
+    `source_uri` String,
+    `doc_user_id` String DEFAULT '',
+    `quotes` String DEFAULT '[]',
+    `state` LowCardinality(String),
+    `decided_by` String DEFAULT '',
+    `decided_at` Nullable(DateTime64(3, 'UTC')),
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX source_uri_bloom source_uri TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, agent, user_id, session_id, memory_key, proposal_id)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.decision_reviews
 CREATE TABLE IF NOT EXISTS loom.decision_reviews
 (
@@ -2073,6 +2101,12 @@ CREATE TABLE IF NOT EXISTS loom.decision_sources
     `judged_version` UInt64 DEFAULT 0,
     `changed_at` DateTime64(3, 'UTC') DEFAULT now64(3),
     `version` UInt64,
+    `said_at` Nullable(DateTime64(3, 'UTC')),
+    `speaker` String DEFAULT '',
+    `speaker_keys` Array(String) DEFAULT [],
+    `record_ids` Array(String) DEFAULT [],
+    `scope` String DEFAULT '',
+    `stance` LowCardinality(String) DEFAULT '',
     INDEX source_uri_bloom source_uri TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_id_bloom memory_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
@@ -2566,6 +2600,10 @@ CREATE TABLE IF NOT EXISTS loom.document_removals
     `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
     `changed_at` DateTime64(3, 'UTC') DEFAULT now64(3),
     `version` UInt64,
+    `mechanism` LowCardinality(String) DEFAULT '',
+    `listing_count` UInt64 DEFAULT 0,
+    `listing_digest` String DEFAULT '',
+    `profile_digest` String DEFAULT '',
     INDEX state_set state TYPE set(8) GRANULARITY 4,
     INDEX changed_minmax changed_at TYPE minmax GRANULARITY 4
 )
@@ -2639,7 +2677,7 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `access_json` String DEFAULT '',
     `access_keys` Array(String) MATERIALIZED arrayDistinct(arrayConcat(arrayMap(x -> concat('e:', lowerUTF8(trimBoth(x, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32)))), JSONExtract(access_json, 'emails', 'Array(String)')), arrayMap(x -> concat('d:', lowerUTF8(trimBoth(x, char(9, 10, 11, 12, 13, 28, 29, 30, 31, 32)))), JSONExtract(access_json, 'domains', 'Array(String)')), if(JSONExtractString(access_json, 'owner') != '', ['owner'], []), if(notEmpty(JSONExtract(access_json, 'groups', 'Array(String)')), ['group'], []), if(JSONExtractBool(access_json, 'anyone'), ['anyone'], []), if(arrayExists(x -> (NOT isASCII(x)), JSONExtract(access_json, 'emails', 'Array(String)')), ['email_unicode'], []), if(arrayExists(x -> (NOT isASCII(x)), JSONExtract(access_json, 'domains', 'Array(String)')), ['domain_unicode'], []))),
     `source_link` String MATERIALIZED JSONExtractString(metadata, 'source_link'),
-    `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') < toDateTime64('1970-01-01 00:00:00', 0, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 0, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 0, 'UTC'))),
+    `dated_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 3, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 3, 'UTC') < toDateTime64('1970-01-01 00:00:00', 3, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 3, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 3, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_modified_at'), 3, 'UTC'))),
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
@@ -3905,6 +3943,87 @@ CREATE TABLE IF NOT EXISTS loom.legal_holds
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, hold_no)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.live_sources
+CREATE TABLE IF NOT EXISTS loom.live_sources
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_name` String,
+    `version` UInt64,
+    `deleted` UInt8 DEFAULT 0,
+    `source_id` String,
+    `engine` LowCardinality(String),
+    `credential_mode` LowCardinality(String),
+    `host` String DEFAULT '',
+    `port` UInt16 DEFAULT 0,
+    `secure` UInt8 DEFAULT 1,
+    `database` String DEFAULT '',
+    `login` String DEFAULT '',
+    `credential_enc` String DEFAULT '',
+    `generation` UInt32 DEFAULT 0,
+    `replica_hosts` Array(String) DEFAULT [],
+    `objects` Array(String) DEFAULT [],
+    `objects_json` String DEFAULT '[]',
+    `attested_objects` Array(String) DEFAULT [],
+    `value_columns` Array(String) DEFAULT [],
+    `ad_hoc_sql` UInt8 DEFAULT 0,
+    `ad_hoc_sql_by` String DEFAULT '',
+    `cluster_reads` UInt8 DEFAULT 0,
+    `required_filters_json` String DEFAULT '{}',
+    `limits_json` String DEFAULT '{}',
+    `engine_json` String DEFAULT '{}',
+    `active_spec` String DEFAULT '',
+    `pending_spec` String DEFAULT '',
+    `check_state` LowCardinality(String) DEFAULT 'pending',
+    `checked_at` DateTime64(3) DEFAULT toDateTime64(0, 3),
+    `check_ok_at` DateTime64(3) DEFAULT toDateTime64(0, 3),
+    `check_items` String DEFAULT '[]',
+    `server_version` String DEFAULT '',
+    `agent` String DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT 'asserted',
+    `created_at` DateTime64(3) DEFAULT now64(3),
+    `updated_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_name)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.live_specs
+CREATE TABLE IF NOT EXISTS loom.live_specs
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_name` String,
+    `spec_digest` String,
+    `operation` String,
+    `version` UInt64,
+    `deleted` UInt8 DEFAULT 0,
+    `state` LowCardinality(String),
+    `definition` String,
+    `title` String DEFAULT '',
+    `description` String DEFAULT '',
+    `tags` Array(String) DEFAULT [],
+    `probe_state` LowCardinality(String) DEFAULT 'unknown',
+    `probed_at` DateTime64(3) DEFAULT toDateTime64(0, 3),
+    `probe_reason` LowCardinality(String) DEFAULT '',
+    `consecutive_failures` UInt16 DEFAULT 0,
+    `set_by` String DEFAULT '',
+    `approved_by` String DEFAULT '',
+    `approved_at` DateTime64(3) DEFAULT toDateTime64(0, 3),
+    `agent` String DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT 'asserted',
+    `updated_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_name, spec_digest, operation)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.llm_response_cache
 CREATE TABLE IF NOT EXISTS loom.llm_response_cache
@@ -6585,7 +6704,12 @@ CREATE TABLE IF NOT EXISTS loom.speaker_suppressions
     `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
     `removed_by` String DEFAULT '',
     `removed_at` Nullable(DateTime64(3, 'UTC')),
-    `version` UInt64
+    `version` UInt64,
+    `uid_sha256` Array(String) DEFAULT [],
+    `added_sha256` Array(String) DEFAULT [],
+    `form_sha256` Array(String) DEFAULT [],
+    `unit_sha256` Array(String) DEFAULT [],
+    `limited` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, entry_id)

@@ -288,7 +288,7 @@ describe("Sidebar admin drawer", () => {
     expect(await screen.findByRole("tooltip")).toHaveTextContent("1 item you can decide");
   });
 
-  // Fails if the badge counts the pending suggestions: the worklist does not count them,
+  // Fails if the badge counts the pending suggestions: its worklist read leaves them out,
   // and reading them on every page would be one more request for every page load.
   it("leaves the pending suggestions out of the badge", async () => {
     sessionStorage.clear();

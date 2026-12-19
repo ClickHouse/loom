@@ -2464,12 +2464,13 @@ Search the namespace's memories.
 | `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
 | `since` | `AwareDatetime \| None` | `None` | Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's date is its valid_at (when the fact or decision happened; a meeting decision's said time), or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only rows dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
+| `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary`, within 1,000 characters, or `full`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `results` | `list[_MemorySearchHit]` | The served hits in rank order, with the rows of `kinds_first` ahead on the first page; empty when nothing passed the noise floor. |
 | `taken_up_results` | `list[_MemorySearchHit]` | `namespace_scope: taken_up` only: up to three hits of the namespaces the caller took up, highest similarity first, each with its `namespace` and `author`. |
-| `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
+| `coverage` | `Coverage \| None` | What the answer covers and may leave out: the memory leg, partly searched with the readable namespaces a limit left unread, and one sentence. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: <step>] (type) excerpt")… |
 | `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`; empty otherwise. |
@@ -2517,7 +2518,7 @@ Search the namespace's memories.
 
 ## `memory.search_trace`
 
-Same shape as memory.search; returns the vector leg's per-candidate scoring breakdown (no fusion, assembly or reranker).
+Same shape as memory.search, less `coverage`; returns the vector leg's per-candidate scoring breakdown (no fusion, assembly or reranker).
 
 `POST /v1/memory.search_trace` · not served over MCP · role `viewer` · read · stable
 
@@ -2721,7 +2722,7 @@ Set aside a requirement, hypothesis, experiment or decision the team no longer p
 | `memory_key` | `str` | The key sent. |
 | `rows` | `list[SetAsideRow]` | Every row at the key this call wrote or found already as asked: the team's rows and the caller's own. |
 | `kind_state` | `KindState` | The state of the caller's own row at the key as this call left it, else the first team row's. |
-| `notes_settled` | `list[SettledNote]` | Upstream notes on these rows that setting them aside cleared; a restore clears none, and the notes the set-aside cleared show again. |
+| `notes_settled` | `list[SettledNote]` | Upstream notes on these rows that setting them aside cleared; a restore clears only their reinstated notes, and the notes the set-aside cleared show again. |
 
 ## `memory.set_from_messages`
 
@@ -2890,7 +2891,7 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | `suggestions` | `list[Suggestion]` | The page, newest first. |
 | `total` | `int` | The pending suggestions the filters match, whether or not the caller can read their rows, so `since` or `workstream` tells a token narrowed to one user whether other users' captures made such suggestions. |
 | `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
-| `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one whose text changed since the suggestion was made; they are never named. |
+| `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one that changed or was deleted since the suggestion was made; they are never named. |
 | `paused_reason` | `str \| None` | Why no new suggestions are being made: `off` (switched off, or no model call can be made) or `cost_cap` (the pass's share of the day's cost cap, the rest of the cap, or an uncapped namespace's allowance is spent); None when they are. |
 
 ## `memory.sweep_expired`

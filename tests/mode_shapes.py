@@ -143,15 +143,6 @@ _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in bot
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(
-        (*_SET, _PROPOSED, *_UPDATE, "memory.promote", _DECISION),
-        ["final:namespace_types"],
-        _SETTINGS,
-    ),
-    # bulk_set's type settings read.
-    *_allowed(
-        ("memory.bulk_set",), _seq("memory.app.bulk_set._bulk_phases", "namespace_types"), _SETTINGS
-    ),
     # A record write's read of the key's active record, and a decision's of its own.
     *_allowed(("memory.record.write", _DECISION), ["final:memory_records"], _RECORD_HEADS),
     *_allowed(
@@ -170,17 +161,10 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ],
         _HEADS,
     ),
-    # A thread read's conversation retention window.
-    *_allowed(
-        ("conversation.get",),
-        _seq("knowledge.app.conversations.handle_conversation_get", "org_retention"),
-        _SETTINGS,
-    ),
-    # Reads a process caches: retention stamps and capture consent.
+    # A read a process caches: capture consent.
     *_allowed(
         ANY,
         [
-            *_seq("identity.app.retention_stamp._read", "org_retention"),
             # The namespace registry's mirror read, behind its barrier.
             *_seq("observability.capture_consent._read", "namespaces"),
         ],
@@ -601,6 +585,11 @@ P_KEPT: tuple[Kept, ...] = (
             ),
             *_seq(
                 "erasure.store.steps_ledgers.scrub_schema_checks_by_user", "knowledge_schema_checks"
+            ),
+            *_seq(
+                "erasure.store.steps_ledgers.blank_source_requester_by_user",
+                "knowledge_source_changes",
+                "knowledge_source_rules",
             ),
             *_seq("erasure.store.steps_ledgers.usage_label_namespaces", "memory_usage_events"),
             *_seq(

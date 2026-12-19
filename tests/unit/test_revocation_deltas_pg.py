@@ -231,10 +231,10 @@ async def test_spellings_stay_revoked_while_one_outright_key_folds_to_them(store
     await revocation.refresh()
     store.write("Bob", int(time.time()))  # narrowed to a cutoff
     await revocation.refresh()
-    assert revocation.revoked_outright_any_case("BOB")
+    assert revocation.revoked_outright_any_case("BOB", "")
     store.write("bob", int(time.time()))
     await revocation.refresh()
-    assert not revocation.revoked_outright_any_case("BOB")
+    assert not revocation.revoked_outright_any_case("BOB", "")
 
 
 async def test_a_burst_is_read_in_pages(store: _Store) -> None:

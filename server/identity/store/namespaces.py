@@ -16,7 +16,7 @@ from typing import Any, Literal
 from server.core import pg, pg_grants, pg_registry
 from server.core.ch import own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
-from server.core.pg_registry import folded
+from server.core.pg_registry import equals, equals_any, exactly, folded
 from server.core.repo_base import _CHClient, _default_client
 
 # The namespace switches a capture reads: nullable Bool columns, NULL when never set.
@@ -48,7 +48,9 @@ async def holds_account(org: str, subject: str, *, ch: _CHClient | None = None) 
     """Whether `subject` owns an active namespace of `org`: an account a sign-in signs in
     as (`login._identity_from_rows`)."""
     if pg.enabled():
-        return await pg_registry.matches("org = $1 AND owner_email = $2 AND active", org, subject)
+        return await pg_registry.matches(
+            f"org = $1 AND {exactly('owner_email', '$2')} AND active", org, subject
+        )
     ch = ch or _default_client()
     row = await ch.query_one(
         """
@@ -158,7 +160,7 @@ async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None)
     if pg.enabled():
         rows = await pg_registry.select(
             ("owner_email",),
-            f"org = $1 AND active AND {folded('owner_email')} = {folded('$2::text')}",
+            f"org = $1 AND active AND {equals(folded('owner_email'), folded('$2::text'))}",
             org,
             subject,
             order=("owner_email",),
@@ -184,7 +186,7 @@ async def holds_login_email(org: str, email: str, *, ch: _CHClient | None = None
     if pg.enabled():
         return await pg_registry.matches(
             "org = $1 AND active AND password_hash <> '' "
-            f"AND {folded('contact_email')} = {folded('$2::text')}",
+            f"AND {equals(folded('contact_email'), folded('$2::text'))}",
             org,
             email,
         )
@@ -230,8 +232,8 @@ async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = 
 _PG_LOGIN_EMAILS = f"""
 SELECT min(n.contact_email) AS email FROM loom.namespaces AS n
 WHERE n.org = $1 AND n.active AND n.contact_email <> ''
-  AND ({folded("n.owner_email")} = ANY($2::text[])
-       OR ({folded("n.contact_email")} = ANY($2::text[]) AND {pg_grants.VERIFIED_EMAIL}))
+  AND ({equals_any(folded("n.owner_email"), "$2::text[]")}
+       OR ({equals_any(folded("n.contact_email"), "$2::text[]")} AND {pg_grants.VERIFIED_EMAIL}))
 GROUP BY {folded("n.contact_email")}
 ORDER BY {folded("n.contact_email")}
 """

@@ -143,6 +143,7 @@ class World:
                 include_cache=False,
                 include_marked=True,
                 unpriced_marked=True,
+                groups=None,
                 ch=self,  # type: ignore[arg-type]
             )
         )

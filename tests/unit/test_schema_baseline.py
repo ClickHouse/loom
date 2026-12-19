@@ -349,6 +349,16 @@ def test_the_journal_files() -> None:
         "287_native_kind_options_gate.sql",
         "288_suite_case_pins_gate.sql",
         "289_removal_requester.sql",
+        "290_live_sources.sql",
+        "291_gdrive_formats_gate.sql",
+        "292_document_removal_mechanism.sql",
+        "293_dated_at_before_1970.sql",
+        "294_slack_backfill_bound_gate.sql",
+        "295_source_rule_kinds_gate.sql",
+        "296_keep_out_upstream_ids.sql",
+        "297_authority_copy_gate.sql",
+        "298_decision_lineage.sql",
+        "299_slack_follow_gate.sql",
     ]
 
 

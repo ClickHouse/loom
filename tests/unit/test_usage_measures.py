@@ -26,6 +26,8 @@ from server.core.vectors.index import budget
 from server.core.vectors.index import build as index_build
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.domain import IndexState
+from server.insights.api.models_cost import CostSummaryInput
+from server.insights.app import cost as cost_app
 from server.insights.domain.usage_measures import GIB, Prices, estimated_cost, merge_measures
 from server.insights.store import cost as cost_store
 from server.insights.store import usage, usage_measures
@@ -423,6 +425,7 @@ def _compute(
             sql.replace("{source}", "loom.query_log_copy"), bound, external_data=external_data
         )
 
+    groups = asyncio.run(cost_store.scan_table("acme", dims))
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(usage_measures, "on_every_replica", on_every_replica)
         rows, total = asyncio.run(
@@ -432,6 +435,7 @@ def _compute(
                 dims=dims,
                 of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
                 include_marked=False,
+                groups=groups,
                 ch=client,  # type: ignore[arg-type]
             )
         )
@@ -524,6 +528,7 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
             dims=dims,
             of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
             include_marked=False,
+            groups=None,
             ch=None,  # type: ignore[arg-type]
         )
     )
@@ -543,7 +548,7 @@ def test_compute_by_group_under_postgres_joins_the_heads_memberships(
     """The head holds the groups and the ClickHouse rows stopped at its copy: Bob left eng
     and Carol joined sre after it, in the head alone, and the compute rows follow the head."""
 
-    async def memberships(org: str) -> str:
+    async def memberships(org: str, *, at_most: int | None) -> str:
         assert org == "acme"
         # As Postgres writes the text.
         return (
@@ -559,6 +564,52 @@ def test_compute_by_group_under_postgres_joins_the_heads_memberships(
         {("group:eng",): 2.0, ("group:sre",): 1.0, ("",): 4.5},
         ONCE,
     )
+
+
+@sql_test
+def test_a_summary_by_group_with_compute_reads_the_heads_memberships_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Under Postgres the summary's scan and its compute read join the same memberships,
+    read from the head once for the request."""
+    read: list[str] = []
+
+    async def memberships(org: str, *, at_most: int | None) -> str:
+        read.append(org)
+        return (
+            f'{{"member" : "{ALICE}", "group_id" : "eng"}}\n'
+            f'{{"member" : "{CAROL}", "group_id" : "sre"}}'
+        )
+
+    client = _compute_client(tmp_path)
+
+    async def on_every_replica(
+        ch: Any, sql: str, table: str, bound: dict[str, Any], external_data: Any = None
+    ) -> Any:
+        return await client.query_all(
+            sql.replace("{source}", "loom.query_log_copy"), bound, external_data=external_data
+        )
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_groups, "memberships", memberships)
+    monkeypatch.setattr(cost_app, "get_client", lambda: client)
+    monkeypatch.setattr(usage_measures, "on_every_replica", on_every_replica)
+    inp = CostSummaryInput(
+        org="acme",
+        namespace="team-a",
+        from_date=TODAY,
+        to_date=TODAY,
+        group_by=["idp_group"],
+        measures=["compute"],
+    )
+    out = asyncio.run(cost_app.handle_cost_summary(inp))
+    assert read == ["acme"]
+    assert {r.idp_group: (r.ops, r.compute_cpu_s) for r in out.rows} == {
+        "group:eng": (1, 2.0),
+        "group:sre": (2, 1.0),
+        "": (4, 4.5),
+    }
+    assert out.total_compute_cpu_s == ONCE
 
 
 @pytest.mark.parametrize("cluster_known", [True, False])
@@ -612,6 +663,7 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
             dims=[],
             of_rows=[],
             include_marked=False,
+            groups=None,
             ch=None,  # type: ignore[arg-type]
         )
     )

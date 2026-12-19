@@ -15,8 +15,8 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 
 - `authz_target`: the (org, namespace) a call is authorized against, which
   is also what its handler reads. An empty or "-" field is absent. The org is
-  the request's, else the op's plane default (code.* / tracker.*), else the
-  verified token's own org. A namespace is never authorized without an org:
+  the request's, else the code plane's for code.*, else the verified token's own
+  org. A namespace is never authorized without an org:
   that is a refusal (IDENTITY_INCOMPLETE), not a flat-role pass.
 - `with_branch_name`: a code op's `namespace` spelled `<repository>@<branch>` becomes
   the namespace of that branch, before validation, so the gate below authorizes the
@@ -217,8 +217,8 @@ def _plane_default(op: Operation, org: str | None) -> str:
 
 
 def org_for_op(op_name: str, org: Any, auth: AuthInfo | None) -> str | None:
-    """The org a call to the op named `op_name` acts in: the request's, else the op's
-    plane default (code.* / tracker.*), else the verified token's own single org."""
+    """The org a call to the op named `op_name` acts in: the request's, else the code
+    plane's for code.*, else the verified token's own single org."""
     return present(org) or present(plane_org_for(op_name)) or _token_org(auth)
 
 
@@ -351,7 +351,7 @@ async def with_single_user_identity(
 ) -> dict[str, Any]:
     """The body every later phase of an HTTP call reads, with the install's identity
     where the call left it out: only for a call with no token on a single-user server.
-    The org (`caller_org`) on every op but code and tracker ones; the namespace
+    The org (`caller_org`) on every op but code ones; the namespace
     (`default_namespace`, as MCP asks it) and the agent on a SINGLE_USER_FILLED_OPS
     op. A field is filled when missing, null, or a string the gates read as absent
     (`_absent`: an agent of "-" is kept)."""
@@ -362,9 +362,10 @@ async def with_single_user_identity(
 
     if auth is not None or settings.effective_identity_provider() != "single-user":
         return args
-    # Plane ops keep the plane's identity even when no plane org is configured:
-    # their org and namespace name the index, never the install's memory.
-    if op.name.startswith(("code.", "tracker.")):
+    # Code ops keep the code plane's identity even when no code org is configured: their
+    # org and namespace name the index, never the install's memory. A tracker op takes the
+    # install's org (a tracker namespace belongs to one org) and never its namespace.
+    if op.name.startswith("code."):
         return args
     org = caller_org(None) or ""
     fill = {"org": org}

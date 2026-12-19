@@ -44,6 +44,7 @@ from server.cli.instance_bundle import (
 from server.cli.instance_export import (
     PG_PAGE,
     REFUSAL_COLUMNS,
+    org_revoked,
     revocations,
     revoked_among,
 )
@@ -61,7 +62,7 @@ from server.cli.instance_plan import (
     revoked_subject,
     takes_approval,
 )
-from server.core import pg, pg_grants, pg_registry
+from server.core import governance_journal, pg, pg_grants, pg_namespace_types, pg_registry
 from server.core.ch_stream import stream_rows
 from server.core.datetimes import (
     as_aware_utc,
@@ -182,7 +183,9 @@ async def load_target(
         "WHERE org IN {orgs:Array(String)} AND event_type IN {events:Array(String)}",
         params=p,
     )
-    lowered = sorted({str(r["name"]).lower() for r in landings if r["event_type"] == LANDED})
+    landed = {
+        (str(r["org"]), str(r["name"]).lower()) for r in landings if r["event_type"] == LANDED
+    }
     # By org, each live account handle, grant subject and owner.
     named: dict[str, set[str]] = {org: set() for org in orgs}
     for r in rows:
@@ -194,10 +197,10 @@ async def load_target(
         named[g["org"]].add(str(g["subject"]))
     # Who signs no one in on the target, as its sign-in reads it (`revocations`): a subject
     # revoked outright, in any case, and an address SCIM deactivated or whose account is
-    # revoked. A map names none of them, as it names no deleted account.
-    keys = sorted({n.lower() for ns in named.values() for n in ns} | set(lowered))
-    barred = {str(r["subject"]) for r in await revocations(ch, keys)}
-    gone = frozenset(barred & set(lowered))
+    # revoked, in every org or by the org's own SCIM token. A map names none of them, as it
+    # names no deleted account.
+    asked = {(org, n.lower()) for org, ns in named.items() for n in ns} | landed
+    barred = {(str(r["org"]), str(r["subject"])) for r in await revocations(ch, asked)}
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
@@ -223,7 +226,9 @@ async def load_target(
         out[org] = TargetOrg(
             namespaces=names,
             subjects=frozenset(
-                s for s in named[org] if gate_fold(s) not in deleted and s.lower() not in barred
+                s
+                for s in named[org]
+                if gate_fold(s) not in deleted and not revoked_subject(barred, org, s)
             ),
             landed={
                 (str(r["name"]), str(r["source"])): str(r["created_at"])
@@ -232,7 +237,7 @@ async def load_target(
             },
             merged=pairs(MERGED),
             done=pairs(DONE),
-            revoked=gone,
+            revoked=frozenset(n for o, n in landed if o == org and revoked_subject(barred, org, n)),
         )
     signs_in: dict[str, list[tuple[str, str]]] = {}
     if pg.enabled():
@@ -299,8 +304,9 @@ def build_plan(
     )
 
 
-def _revoked(bundle: Bundle) -> set[str]:
-    return {str(r["subject"]).lower() for r in bundle.records("revoked")}
+def _revoked(bundle: Bundle) -> set[tuple[str, str]]:
+    """The bundle's refusals (`instance_plan.Refusals`)."""
+    return {(str(r["org"]), str(r["subject"]).lower()) for r in bundle.records("revoked")}
 
 
 async def _name_problems(
@@ -308,7 +314,8 @@ async def _name_problems(
 ) -> None:
     """`check`'s created names the target holds no row of: one in use there, as the apply
     tests it (`directory().in_use`), or an account handle that holds access there or that
-    the target revoked outright, is a problem with another name proposed (`legacy_name`)."""
+    the target revoked outright, in every org or by the target org's own SCIM token, is a
+    problem with another name proposed (`legacy_name`)."""
     from fastapi import HTTPException
 
     from server.auth.directory import directory
@@ -322,12 +329,12 @@ async def _name_problems(
         and d.target not in targets[d.target_org].namespaces
         and (d.target, source_key(bundle, d.source_org, d.source)) not in targets[d.target_org].done
     ]
-    # One the source revoked lands with no way to sign in, whatever the target revoked.
+    # One the source refused lands with no way to sign in, whatever the target revoked.
     revoked = _revoked(bundle)
-    lowered = sorted(
-        {d.target.lower() for d in fresh if d.account and d.source.lower() not in revoked}
-    )
-    gone = {str(r["subject"]) for r in await revoked_among(ch, lowered)}
+    live = {d for d in fresh if d.account and not revoked_subject(revoked, d.source_org, d.source)}
+    asked = {(d.target_org, d.target.lower()) for d in live}
+    gone = {str(r["subject"]) for r in await revoked_among(ch, sorted({n for _, n in asked}))}
+    gone_in_org = await org_revoked(asked)
     for d in fresh:
         if await directory().in_use(d.target_org, d.target, ch=ch):
             why = (
@@ -336,8 +343,13 @@ async def _name_problems(
             )
         elif not d.account:
             continue
-        elif d.source.lower() not in revoked and d.target.lower() in gone:
+        elif d in live and d.target.lower() in gone:
             why = "is revoked on the target, in every org: no token for it would sign in"
+        elif d in live and (d.target_org, d.target.lower()) in gone_in_org:
+            why = (
+                "is revoked in the target org by its own SCIM token: no token for it would "
+                "sign in there"
+            )
         else:
             try:
                 await refuse_empowered(ch, d.target_org, d.target.lower())
@@ -837,7 +849,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> int:
         new["tags"] = [t for t in new.get("tags") or [] if t != JIT_TAG]
         if takes_approval(d, None):
             new["join_policy"] = "approval"
-        if not d.account or d.source.lower() in run.revoked:
+        if not d.account or revoked_subject(run.revoked, d.source_org, d.source):
             # Only an account the source did not revoke keeps a hash and an email: another
             # row's email would name its owner, and a revoked one's would sign someone in.
             new.update(password_hash="", contact_email="")
@@ -938,7 +950,11 @@ async def _carry(run: _Run, d: NsDecision) -> None:
     in any state, is left as it is, and a namespace that holds any guide revision takes
     none: a run writes them all in one insert, so one held is that insert's or its owners'
     guide. A resumed run never writes back what they changed."""
-    for table, c in _CARRIED.items():
+    carried = dict(_CARRIED)
+    if pg.enabled():
+        del carried["namespace_types"]
+        await _carry_types(run, d)
+    for table, c in carried.items():
         have = await run.ch.query_all(
             f"SELECT DISTINCT toString({c.key}) AS k FROM loom.{table} "
             "WHERE org = {org:String} AND namespace = {ns:String}",
@@ -963,6 +979,19 @@ async def _carry(run: _Run, d: NsDecision) -> None:
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
             run.count(d, table, len(rows))
+
+
+async def _carry_types(run: _Run, d: NsDecision) -> None:
+    """`_carry` of the types under Postgres, where they are a Postgres table
+    (`server.core.pg_namespace_types`): its insert leaves each type the target holds as it
+    is, so nothing is read first."""
+    rows = [
+        {**t, "org": d.target_org, "namespace": d.target}
+        for t in run.bundle.records("namespace_types")
+        if (t["org"], t["namespace"]) == (d.source_org, d.source)
+    ]
+    if added := await pg_namespace_types.add(rows):
+        run.count(d, "namespace_types", added)
 
 
 async def _blacklist(run: _Run, d: NsDecision, patterns: list[dict[str, Any]]) -> None:
@@ -1124,7 +1153,7 @@ async def _links(run: _Run) -> None:
         if (
             d is None
             or not d.account
-            or d.source.lower() in run.revoked
+            or revoked_subject(run.revoked, link["org"], d.source)
             # One the target holds in any state, unlinked included, is the target's.
             or (link["email"], d.target_org, d.target) in linked
         ):
@@ -1970,7 +1999,23 @@ async def apply(
 ) -> dict[str, Any]:
     """Write the plan; return the receipt. `owns_store`: this process is the only one on
     the store, as the CLI on chDB is, so no server runs the reconcile pass
-    (`_await_clauses`)."""
+    (`_await_clauses`). Its governance rows and deleted versions land unjournalled: they
+    are another instance's rows, and the receipt is their record."""
+    with (
+        governance_journal.ungoverned("an instance import"),
+        governance_journal.not_journalled("instance.import"),
+    ):
+        return await _apply(ch, bundle, p, targets, owns_store=owns_store)
+
+
+async def _apply(
+    ch: Any,
+    bundle: Bundle,
+    p: Plan,
+    targets: Mapping[str, TargetOrg],
+    *,
+    owns_store: bool,
+) -> dict[str, Any]:
     run = _Run(ch, bundle, p, targets)
     rows = {(str(r["org"]), str(r["namespace"])): r async for r in bundle.arecords("namespaces")}
     patterns = list(bundle.records("blacklist"))

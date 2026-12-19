@@ -1050,6 +1050,22 @@ async def delete_query_history_by_namespace(
         return count
 
 
+async def delete_live_sources_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Remove live source registrations, their sealed credentials and their specs, so an
+    erased namespace cannot be read again."""
+    async with lease_writes.fenced(f"live_sources.writer/{org}", ch=ch) as uncertain:
+        uncertain(True)
+        count = 0
+        for table in ("loom.live_sources", "loom.live_specs"):
+            count += await delete_scoped(
+                table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+            )
+        uncertain(False)
+        return count
+
+
 _COPY_RULE_TABLES = ("loom.memory_copy_rule_runs", "loom.memory_copy_rules")
 
 

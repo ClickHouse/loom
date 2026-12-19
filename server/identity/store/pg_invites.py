@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import mode_steps, pg
+from server.core import governance_journal, mode_steps, pg
 from server.core.errors import ValidationError
 from server.identity.domain.invites import Invite
 
@@ -159,8 +159,10 @@ EXPIRE_SQL = (
 
 async def expire(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
     """Delete up to `limit` invitations a week past their expiry, the earliest first from
-    `after`: how many, and the latest expiry deleted."""
-    row = await pg.fetchrow(EXPIRE_SQL, int(limit), after)
+    `after`: how many, and the latest expiry deleted. Unjournalled: an expired invitation
+    admits no one."""
+    with governance_journal.ungoverned("invitations a week past their expiry"):
+        row = await pg.fetchrow(EXPIRE_SQL, int(limit), after)
     return int(row[0]), row[1]
 
 

@@ -1097,8 +1097,10 @@ class DocumentOwnerRow(TypedDict):
     # Who protected the document; '' for no one.
     protected_by: str
     # A source's copy listed at the address it is served at: the address it is stored at,
-    # which its marks are kept under. Never on a namespace's own row; never served.
+    # which its marks are kept under, and its source's id. Never on a namespace's own row;
+    # never served.
     stored_at: NotRequired[tuple[str, str]]
+    source_id: NotRequired[str]
 
 
 class DocumentListRow(DocumentOwnerRow):
@@ -2280,37 +2282,6 @@ async def reconcile_page(
         },
     )
     return [cast(ReconcileRow, r) for r in rows]
-
-
-async def retag_candidates(
-    org: str,
-    namespace: str,
-    *,
-    tag: str,
-    actor: str,
-    repo_tags: Sequence[str],
-    limit: int,
-    ch: _CHClient | None = None,
-) -> list[str]:
-    """Up to `limit` addresses of the namespace's live documents tagged `tag` and written
-    by `actor` whose `repo:` tags are not `repo_tags`: candidates a caller re-reads under
-    each document's claim."""
-    rows = await (ch or _default_client()).query_all(
-        "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String}"
-        " AND namespace = {ns:String} AND superseded_at IS NULL AND has(tags, {tag:String})"
-        " AND actor = {actor:String}"
-        " AND arraySort(arrayFilter(t -> startsWith(t, 'repo:'), tags)) != {want:Array(String)}"
-        " ORDER BY source_uri LIMIT {n:UInt32}",
-        {
-            "org": org,
-            "ns": namespace,
-            "tag": tag,
-            "actor": actor,
-            "want": sorted(repo_tags),
-            "n": int(limit),
-        },
-    )
-    return [str(r["source_uri"]) for r in rows]
 
 
 async def reconcile_rows(

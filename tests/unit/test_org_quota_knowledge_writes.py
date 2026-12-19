@@ -240,7 +240,7 @@ def test_clickhouse_only_a_sync_holds_no_new_file_back(monkeypatch: pytest.Monke
 def test_a_write_the_org_limit_refuses_after_the_fetch_is_held_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fetch(*args: Any) -> Any:
+    async def fetch(*args: Any, **_kw: Any) -> Any:
         return sync._Fetched("text", "markdown")
 
     async def write(*args: Any, **kw: Any) -> Any:
@@ -274,7 +274,7 @@ def test_a_write_whose_org_counts_cannot_be_read_waits_and_the_state_names_why(
     """The commit is the check: with the usage counters unreadable it stores nothing, and
     the source's state names the error's kind, never a quota the turn did not meet."""
 
-    async def fetch(*args: Any) -> Any:
+    async def fetch(*args: Any, **_kw: Any) -> Any:
         return sync._Fetched("text", "markdown")
 
     async def write(*args: Any, **kw: Any) -> Any:
