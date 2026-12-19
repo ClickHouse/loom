@@ -1930,6 +1930,8 @@ def test_each_restore_replays_its_own_half_of_a_users_access_erasure(
         assert postgres in PG_ONLY_STEPS
         assert postgres in on_postgres and clickhouse not in on_postgres
         assert clickhouse in on_clickhouse and postgres not in on_clickhouse
+    # The maker's grants are revoked before the invitations are rewritten.
+    assert names.index("pg_grants.revoke") + 1 == names.index("pg_invites.forget_maker")
 
     written: list[dict[str, Any]] = []
 
@@ -2023,7 +2025,7 @@ def test_the_failover_check_counts_the_access_heads_left_to_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On a promoted node an access step the ledger row does not mark would change the grant,
-    group, registry and tree rows naming the user, those committed after the erasure among
+    invitation, group, registry and tree rows naming the user, those committed after the erasure among
     them: the later-writes count asks for them."""
     from server.erasure.store import pg_ledger, steps_pg
 
