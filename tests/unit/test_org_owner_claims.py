@@ -790,7 +790,7 @@ class _Accounts:
     async def naming(self, org: str, ident: str) -> list[dict[str, Any]]:
         return [dict(r) for r in self.rows if r["org"] == org and r["contact_email"] == ident]
 
-    async def subjects_revoked(self, subjects: list[str], *, issued_at: int) -> bool:
+    async def subjects_revoked(self, subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return bool(self.revoked & set(subjects))
 
     async def refuses_subject(self, subject: str, **_k: Any) -> bool:

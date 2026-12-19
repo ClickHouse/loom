@@ -11,6 +11,7 @@ import { listTimeTitle } from "../lib/format";
 import {
   copyCountsLine,
   NO_CONTROLS_REASON,
+  REMOVAL_WORDS,
   silentLine,
   type KnowledgeSource,
   type KnowledgeSourceList,
@@ -2452,7 +2453,8 @@ describe("SourcesList", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Actions for own-pages" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Retire" }));
     expect(await screen.findByText(/Mirrored copies are always queued for retirement/)).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    // Retired restorably unless they are removed for good.
+    expect(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood })).not.toBeChecked();
   });
 
   it("preserves an admin's shared-source credential rotation without offering another person's account", async () => {
@@ -2998,9 +3000,12 @@ describe("a source's excluded documents", () => {
     sources.excludeFromSource.mockResolvedValueOnce({ name: "design-docs", excluded: 1, retired: ["drive/a.md"] });
     await exclude("Runbook");
     await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
-    expect(sources.excludeFromSource).toHaveBeenLastCalledWith({ org: "acme", namespace: "docs" }, "design-docs", {
-      add: ["drive/a.md"],
-    });
+    expect(sources.excludeFromSource).toHaveBeenLastCalledWith(
+      { org: "acme", namespace: "docs" },
+      "design-docs",
+      { add: ["drive/a.md"] },
+      null,
+    );
     expect(onExclusionsChanged).toHaveBeenCalledTimes(1);
     // The details stay open on the list they hold.
     expect(screen.getByRole("dialog", { name: "design-docs" })).toBeInTheDocument();

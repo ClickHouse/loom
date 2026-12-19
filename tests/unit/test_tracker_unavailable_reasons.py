@@ -120,8 +120,8 @@ async def test_a_source_check_that_cannot_reach_names_the_kind(monkeypatch) -> N
         raise RuntimeError(_DRIVER_TEXT)
 
     monkeypatch.setattr(tsources, "_require_same_org", lambda org: None)
-    monkeypatch.setattr(tsources, "_serves_trackers", lambda org: True)
     monkeypatch.setattr(registry_sources, "refresh_db_sources", _refresh)
+    monkeypatch.setattr(dsources, "key_for", lambda org, name: name)
     monkeypatch.setattr(dsources, "endpoint", lambda name: NS(database="qa"))
     monkeypatch.setattr(dsources, "credential_configured", lambda name: True)
     monkeypatch.setattr(tsources.contract, "check", _check)

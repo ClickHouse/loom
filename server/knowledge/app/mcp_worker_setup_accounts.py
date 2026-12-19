@@ -6,11 +6,11 @@ provision still allows, each with the caller's own account on it. A profile the
 collection does not approve, and every other subject's account, stays out. The cursor is
 the last key shown; a next page exists exactly when another such profile follows it."""
 
-from urllib.parse import quote
 from uuid import UUID
 
 from server.auth.context import current_auth
 from server.core.diagnostics import private_work
+from server.identity.app.mail import sources_panel_url
 from server.knowledge.api.models_worker_setup import (
     WorkerAccountChoice,
     WorkerAccountsInput,
@@ -23,7 +23,6 @@ from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.domain.mcp_worker_setup import MAX_WORKER_PROFILE_PAGE
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
-from server.settings import settings
 
 type _Found = dict[ProfileKey, tuple[WorkerProfile, bool, approvals.MemberApproval]]
 
@@ -107,11 +106,7 @@ def _choice(
     public address set."""
     modes = _modes(profile, approval)
     account = approval.account
-    # every build serves /library; the page moves it to /documents
-    connect_url = (
-        f"{settings.public_base_url.rstrip('/')}/library"
-        f"?namespace={quote(namespace, safe='')}&sources=open"
-    )
+    connect_url = sources_panel_url(namespace)
     return WorkerAccountChoice(
         worker_id=key[0],
         profile_digest=key[1],

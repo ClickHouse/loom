@@ -170,11 +170,6 @@ module ClickHouse
       CODE = "BAD_NAMESPACE"
     end
 
-    # `BAD_ORG`: Server code
-    class BadOrg < Error
-      CODE = "BAD_ORG"
-    end
-
     # `BAD_PATTERN`: Server code
     class BadPattern < Error
       CODE = "BAD_PATTERN"
@@ -885,7 +880,7 @@ module ClickHouse
       CODE = "ORG_REGISTRY_REQUIRED"
     end
 
-    # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its `remove_org_admin`.
+    # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), an org's own cell for its `remove_org_admin`, and…
     class OrgRegistryUnavailable < Error
       CODE = "ORG_REGISTRY_UNAVAILABLE"
     end
@@ -1030,7 +1025,7 @@ module ClickHouse
       CODE = "QUOTA_EXCEEDED"
     end
 
-    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans or knowledge.grep calls), or the assistant's share of the namespace's daily model cost cap is…
+    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the Postgres authority…
     class RateLimited < Error
       CODE = "RATE_LIMITED"
     end
@@ -1160,7 +1155,7 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
-    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report or a source's retention preview would read past its bound.
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview or a cost summary by group would read past its bound.
     class ScopeTooLarge < Error
       CODE = "SCOPE_TOO_LARGE"
     end
@@ -1450,7 +1445,6 @@ module ClickHouse
       "BAD_MAPPING" => BadMapping,
       "BAD_NAME" => BadName,
       "BAD_NAMESPACE" => BadNamespace,
-      "BAD_ORG" => BadOrg,
       "BAD_PATTERN" => BadPattern,
       "BAD_REPO" => BadRepo,
       "BAD_REQUEST" => BadRequest,

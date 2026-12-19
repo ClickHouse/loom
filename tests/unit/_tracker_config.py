@@ -1,5 +1,6 @@
 """Build the tracker source configuration the way a deploy sets it: one
-`LOOM_TRACKER_SOURCES_JSON` and one `LOOM_TRACKER_CREDENTIALS_JSON`."""
+`LOOM_TRACKER_SOURCES_JSON` and one `LOOM_TRACKER_CREDENTIALS_JSON`. Every namespace
+entry names the org it belongs to."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from typing import Any
 def tracker_sources_json(
     repo_map: str | dict[str, str] | None = None,
     *,
+    org: str,
     restricted: str | Iterable[str] = "",
     audience: dict[str, list[str]] | None = None,
     source: str = "qa",
@@ -24,7 +26,8 @@ def tracker_sources_json(
     """`repo_map` is `{repo: namespace}` (a dict or its JSON text); `restricted` a namespace
     name, a comma-separated list or an iterable, and `audience` the audience each of them
     declares (`{"containers": [...], "values": [...]}`); without one a restricted namespace
-    serves nothing. Returns the JSON text."""
+    serves nothing. Every entry belongs to `org`; an `extra_namespaces` entry may name
+    another. Returns the JSON text."""
     if isinstance(repo_map, str):
         repo_map = json.loads(repo_map) if repo_map.strip() else {}
     repo_map = repo_map or {}
@@ -35,12 +38,13 @@ def tracker_sources_json(
     namespaces: dict[str, Any] = {}
     for repo, ns in repo_map.items():
         entry = namespaces.setdefault(
-            ns, {"source": source, "repos": [], "restricted": ns in flagged}
+            ns, {"org": org, "source": source, "repos": [], "restricted": ns in flagged}
         )
         entry["repos"].append(repo)
         if ns in flagged and audience is not None:
             entry["audience"] = audience
-    namespaces.update(extra_namespaces or {})
+    for ns, extra in (extra_namespaces or {}).items():
+        namespaces[ns] = {"org": org, **extra}
     sources: dict[str, Any] = {
         source: {"host": host, "port": port, "secure": secure, "database": database}
     }

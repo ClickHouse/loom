@@ -1081,11 +1081,12 @@ async def test_an_accepted_proposal_with_citations_goes_stale_the_same_way(
 async def test_writing_the_same_text_again_or_reindexing_does_not_list_the_fact(
     org: _Org,  # noqa: F811 — the fixture
     ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the same title and content written again, a rechunk, a reindex or a
-    metadata update that leaves the title lists the fact, or changes the hash the
-    document's row stores."""
-    from server.cli.ops import rechunk_namespace
+    """Fails when the same title and content written again, a rechunk into smaller
+    windows, a reindex or a metadata update that leaves the title lists the fact, or
+    changes the hash the document's row stores."""
+    from server.cli.ops import rechunk_documents
 
     team = await org.namespace("off")
     await _write_document(org, team, ANSWERS, title="Refunds")
@@ -1096,7 +1097,10 @@ async def test_writing_the_same_text_again_or_reindexing_does_not_list_the_fact(
         await _write_document(org, team, ANSWERS, title="Refunds")
 
     async def rechunk() -> None:
-        await rechunk_namespace(org.org, team, source_uri=DOC)
+        with monkeypatch.context() as patch:
+            patch.setattr(settings, "knowledge_window_tokens_prose", 32)
+            done = await rechunk_documents(org.org, team, source_uri=DOC, dry_run=False)
+        assert (done.rewritten, done.failed) == (1, []), done
 
     async def reindex() -> None:
         await org.call(

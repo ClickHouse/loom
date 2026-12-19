@@ -52,13 +52,13 @@ async def _scim(ch: RecordingCH, c: dict[str, Any]) -> None:
     await scim.page(1, 10)
     await scim.page(1, 10, email="alice@x.io")  # the emails filters
     await scim.page(1, 10, email="alice@x.io", work=True)
-    await scim.deactivated("alice@x.io")  # every SSO sign-in reads it, SCIM on or off
+    await scim.deactivated("alice@x.io", org="")  # every SSO sign-in reads it, SCIM on or off
     await scim._row(scim.user_id("alice@x.io"))
     await scim._subjects("alice@x.io")
     await scim._orgs_beyond("alice", {ORG})
     await scim._orgs_beyond("alice", set())  # a subject the email no longer reaches: NOT IN []
     await scim._held_by_another_inactive("id", "alice")
-    await scim.deleted_subjects(["alice"])  # a restore's read of who was deleted
+    await scim.deleted_subjects(["alice"], org="")  # a restore's read of who was deleted
     await revocation.refresh()
     await revocation.revoked_outright("alice")
     await revocation.stored("alice")
@@ -83,8 +83,6 @@ async def _postgres_mode(ch: RecordingCH, c: dict[str, Any]) -> None:
     await revocation._copy_page(ch, "00", 5000)
     await oauth_store._copy_page(ch, ["client", "loom-a"], 5000)
     await scim._copy_page(ch, "", 5000)
-    # The addresses that reach an account, whose inactive SCIM users Postgres then reads.
-    await ch.query_all(scim._reaching("loom.namespaces FINAL"), params={"s": "alice@x.io"})
     # The registered pairs, and those of a chunk of SCIM-revoked owners read from Postgres.
     await ch.query_all(adoption._REGISTERED_PAIRS + adoption._PAIRS_SETTINGS)
     await ch.query_all(

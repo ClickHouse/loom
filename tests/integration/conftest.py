@@ -70,6 +70,7 @@ from tests.integration._resources import (
     purge,
     purge_pg,
     remove_worker_sources,
+    unique_org,
 )
 from tests.integration._tracker_contract_db import tracker_contract_db  # noqa: F401 — a fixture
 
@@ -470,6 +471,44 @@ def _purge_minted_orgs() -> Iterator[None]:
     finally:
         client.close()
     assert not left, f"rows of test orgs survived the purge: {left}"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def governance_bypass_none(_purge_minted_orgs: None) -> Iterator[None]:
+    """No write the server made in the run reached a governance table outside
+    `governance_journal.governed_write`, nor wrote a field its inventory does not classify:
+    `ops.health`'s `governance_journal_bypass` check, which only a platform admin reads.
+    It runs before the purge, which then takes what the check's request left."""
+    yield
+    if not _server_used:
+        return
+    from server.auth.jwt import mint_token
+
+    org = unique_org("governance-check")
+    token = mint_token(
+        subject="test-suite", org=org, namespaces=["*"], roles=["platform_admin"], ttl_seconds=60
+    )
+    with httpx.Client(base_url=_server_used[0], timeout=60.0) as c:
+        response = c.post(
+            "/v1/ops.health", json={"org": org}, headers={"Authorization": f"Bearer {token}"}
+        )
+    check = next(
+        (
+            c
+            for c in (response.json().get("checks") or [] if response.status_code == 200 else [])
+            if c["name"] == "governance_journal_bypass"
+        ),
+        None,
+    )
+    # A server that refuses the suite's platform admin token, or answers without the check,
+    # has not shown its bypasses: that fails the run as a bypass would.
+    assert check is not None, (
+        f"the server's governance bypasses were not read: ops.health {response.status_code}"
+    )
+    assert check["status"] == "ok", "governance writes outside the journal:\n" + "\n".join(
+        f"{s['kind']} {s['table']} {s['field']} from {s['site']} ({s['count']}x)"
+        for s in check["data"]["sites"]
+    )
 
 
 @pytest.fixture(scope="session", autouse=True)

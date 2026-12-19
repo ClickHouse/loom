@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.cli import knowledge_source as cli
+from server.core.hashing import sha256_text
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES, UNAPPLIED
 from tests.unit.login_session import empty_home, jwt, sign_in
@@ -37,6 +38,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
     base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
+    base |= {"backfill_days": None, "confirm_channel": [], "notice_sha256": None}
     base |= {"meeting_id": [], "recording_links": False}
     base |= {"retention_days": None, "retention_scope": None, "follow_store": False}
     base |= {"description": None, "tag": None, "add_tag": [], "remove_tag": []}
@@ -449,7 +451,8 @@ def test_list_names_each_held_retirement_on_stderr(
 ) -> None:
     """Fails when a source whose sync pass held a retirement is not named with its two
     counts and the command that accepts it, when a source that holds none or an answer
-    without the fields is named, or when stdout is no longer the op's answer."""
+    without the fields is named, when stdout is no longer the op's answer, or when the
+    line does not say that the last turn's time cut its absence check."""
     held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
     fine = {"name": "decks", "sync": {"status": "ok", "absent_held": 0, "copies": 0}}
     answer = {"sources": [held, fine, {"name": "older", "sync": {"status": "ok"}}]}
@@ -471,6 +474,16 @@ def test_list_names_each_held_retirement_on_stderr(
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer | {"mirrored": True}
     assert printed.err.splitlines() == [line]
+    # A turn whose time cut its absence check used any acceptance it started with.
+    held["sync"] |= {"cut_reason": "absence_check"}
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    cut = line.replace(
+        "retired. ",
+        "retired. The last turn ran out of time before it checked them, so an acceptance it "
+        "started with retired nothing. ",
+    )
+    assert capsys.readouterr().err.splitlines() == [cut]
 
 
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
@@ -1109,6 +1122,159 @@ def test_the_add_command_printed_again_escapes_the_window_the_server_answered(
     assert "--no-mining" in command
 
 
+FOLLOW_JSON = '{"type": "follow", "include": ["eng-*"]}'
+
+
+def _follow_args(tmp_path: Path, *extra: str) -> argparse.Namespace:
+    """A Slack add of a follow item alone."""
+    key = tmp_path / "app.txt"
+    key.write_text("xoxb-1111111111-2222222222-abc\n", encoding="utf-8")
+    argv = ["knowledge", "source", "add", "--namespace", "eng docs", "--org", "acme"]
+    argv += ["--name", "eng", "--kind", "slack", "--item-json", FOLLOW_JSON]
+    return _command([*argv, "--credential-file", str(key), *extra])
+
+
+def test_a_slack_add_of_a_follow_item_alone_asks_no_attestation_and_names_inspect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng", "backfill_days": 30})
+    assert cli._cmd_add(_follow_args(tmp_path, "--members-notified")) == 0
+    [body] = sent
+    assert body["dry_run"] is False and "members_notified" not in body
+    assert body["items"] == [{"type": "follow", "include": ["eng-*"]}]
+    err = capsys.readouterr().err.strip().split("\n")[-1]
+    said, _, command = err.partition("Waiting channels appear after the first sync: ")
+    assert said == "Nothing is read until each channel's notice is confirmed. "
+    again = _command(shlex.split(command)[1:])
+    assert (again.name, again.namespace) == ("eng", "eng docs")
+    assert shlex.split(command)[:4] == ["loom", "knowledge", "source", "inspect"]
+
+
+def test_a_dry_run_of_a_follow_item_alone_prints_the_add_without_the_attestation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {"name": "eng", "backfill_days": 30, "dry_run": True, "notice": NOTICE}
+    sent = _slack_server(monkeypatch, 200, answer)
+    assert cli._cmd_add(_follow_args(tmp_path, "--dry-run")) == 0
+    assert [b["dry_run"] for b in sent] == [True] and "members_notified" not in sent[0]
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["dry_run"] is True
+    lines = printed.err.strip().split("\n")
+    assert lines[0] == "Then add the source:" and NOTICE not in printed.err
+    again = _command(shlex.split(lines[1])[1:])
+    assert (again.members_notified, again.dry_run, again.backfill_days) == (None, False, 30)
+    assert again.item_json == [FOLLOW_JSON]
+    assert lines[2].startswith("After the add, nothing is read until each channel's notice")
+
+
+def test_a_follow_item_with_a_channel_takes_the_notice_path_and_keeps_the_follow_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an add that names a channel beside the follow item is sent without the
+    attestation, or when its rerun command drops the follow item."""
+    sent = _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    channel = '{"type": "channel", "id": "C0123ABCD"}'
+    assert cli._cmd_add(_follow_args(tmp_path, "--item-json", channel)) == 2
+    assert [b["dry_run"] for b in sent] == [True] and "members_notified" not in sent[0]
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0].startswith("Tell each channel's members") and NOTICE in lines
+    again = _command(shlex.split(lines[-1])[1:])
+    assert again.item_json == [FOLLOW_JSON, channel] and again.members_notified is True
+    # Its dry run prints the notice to post and the add command with the attestation.
+    assert cli._cmd_add(_follow_args(tmp_path, "--link", SLACK_LINK, "--dry-run")) == 0
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0] == "Post this notice in each channel:" and NOTICE in lines
+    command = shlex.split(lines[-1])
+    assert command[-1] == "--members-notified" and "--dry-run" not in command
+    assert _command(command[1:]).item_json == [FOLLOW_JSON]
+
+
+def test_the_attestation_help_names_what_it_covers() -> None:
+    """Fails when the help says a call without --members-notified always prints the
+    notice: a follow item alone needs none, and a confirmation does."""
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    source = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
+    for command in ("add", "update"):
+        help_text = source._subparsers._group_actions[0].choices[command].format_help()  # type: ignore[union-attr]
+        text = " ".join(help_text.split())
+        assert "each channel the call adds, reads again or confirms, or whose window it" in text
+        assert "a dry run of such a call prints it either way" in text
+        assert "a call without it" not in text
+
+
+def test_an_update_sends_the_confirmed_channels_and_the_notice_s_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng", "confirmed": ["C0000ENG1"]})
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    argv += ["--confirm-channel", "C0000ENG1", "--confirm-channel", "C0000ENG2"]
+    argv += ["--notice-sha256", "ab" * 32, "--members-notified"]
+    assert cli._cmd_update(_command(argv)) == 0
+    [body] = sent
+    assert body["confirm_channels"] == ["C0000ENG1", "C0000ENG2"]
+    assert (body["expected_notice_sha256"], body["members_notified"]) == ("ab" * 32, True)
+
+
+def test_an_update_refuses_an_abbreviated_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when `--confirm` is read as `--confirm-channel`, which starts reading a
+    channel: every flag of `update` is spelled out."""
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--name", "eng"]
+    with pytest.raises(SystemExit) as e:
+        _command([*argv, "--confirm", "C0000ENG1"])
+    assert e.value.code == 2
+    assert "unrecognized arguments: --confirm C0000ENG1" in capsys.readouterr().err
+
+
+def test_an_update_confirming_over_100_channels_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng"})
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    for n in range(101):
+        argv += ["--confirm-channel", f"C{n:08d}"]
+    assert cli._cmd_update(_command([*argv, "--members-notified"])) == 2 and sent == []
+    assert "--confirm-channel: at most 100 a run" in capsys.readouterr().err
+
+
+def test_a_confirmation_refused_for_channels_no_longer_waiting_prints_the_others(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gone = [{"id": "C0000ENG2", "name": "eng-web", "follow": "stopped"}]
+    refusal = {"code": "BAD_CONFIG", "reason": "not_pending", "channels": gone}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "confirm_channels: …"}})
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    argv += ["--confirm-channel", "C0000ENG1", "--confirm-channel", "c0000eng2"]
+    argv += ["--notice-sha256", "ab" * 32, "--members-notified"]
+    assert cli._cmd_update(_command(argv)) == 1
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[-2] == "Confirm the others with:"
+    again = _command(shlex.split(lines[-1])[1:])
+    assert again.confirm_channel == ["C0000ENG1"] and again.notice_sha256 == "ab" * 32
+    assert again.members_notified is True
+
+
+def test_a_confirmation_without_the_attestation_prints_the_notice_and_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command printed for the rerun leaves the printed notice unpinned: a
+    notice changed before the rerun would be confirmed though its members never saw it."""
+    refusal = {"code": "BAD_CONFIG", "reason": "members_not_notified", "notice": NOTICE}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "members_notified: …"}})
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    argv += ["--confirm-channel", "C0000ENG1"]
+    assert cli._cmd_update(_command(argv)) == 1
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert NOTICE in lines
+    again = _command(shlex.split(lines[-1])[1:])
+    assert again.confirm_channel == ["C0000ENG1"] and again.members_notified is True
+    assert again.notice_sha256 == sha256_text(NOTICE)
+    # A hash the run pinned is kept.
+    assert cli._cmd_update(_command([*argv, "--notice-sha256", "ab" * 32])) == 1
+    again = _command(shlex.split(capsys.readouterr().err.strip().split("\n")[-1])[1:])
+    assert again.notice_sha256 == "ab" * 32
+
+
 def _resolving(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     """`connect` setting `args.server_url` to `url`, as one resolved from the environment,
     and keeping the server the run was given, as the real one does."""
@@ -1243,6 +1409,57 @@ def test_a_read_again_an_older_server_did_not_apply_ends_with_1(
     )
 
 
+def test_a_backfill_window_past_the_bound_is_an_argument_error(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    for argv in (
+        ["add", "--namespace", "eng", "--name", "eng", "--kind", "slack", "--link", SLACK_LINK],
+        ["update", "--namespace", "eng", "--name", "eng"],
+    ):
+        for days in ("3651", "-1", "ten"):
+            with pytest.raises(SystemExit) as refused:
+                _run([*argv, "--backfill-days", days])
+            assert refused.value.code == 2
+            assert "backfill days are 0 to 3,650" in capsys.readouterr().err
+    assert calls == []
+    args = _slack_args(tmp_path, extra=["--members-notified", "--backfill-days", "3650"])
+    assert cli._cmd_add(args) == 0
+    assert calls[0][1]["backfill_days"] == 3650
+
+
+def test_an_update_sends_the_backfill_window(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng", "backfill_days": 3650})
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "3650"])) == 0
+    assert sent[0]["backfill_days"] == 3650 and "members_notified" not in sent[0]
+    # A new window is a change of its own: --pause refuses it before any call.
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "60", "--pause"])) == 2
+    assert len(sent) == 1
+
+
+def test_a_wider_window_without_the_attestation_prints_the_notice_and_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"code": "BAD_CONFIG", "reason": "members_not_notified", "notice": NOTICE}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "members_notified: …"}})
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "400"])) == 1
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0].startswith("Tell each channel's members") and NOTICE in lines
+    again = _command(shlex.split(lines[-1])[1:])
+    assert (again.backfill_days, again.members_notified) == (400, True)
+
+
+def test_a_backfill_window_an_older_server_did_not_apply_ends_with_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"name": "eng", "ignored_args": ["backfill_days"]})
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "10"])) == 1
+    assert capsys.readouterr().err.strip() == (
+        "not applied by this server: backfill_days; try again after the upgrade"
+    )
+
+
 def _slack_source(sync: dict[str, Any], channels: list[dict[str, Any]]) -> dict[str, Any]:
     return {"name": "eng", "kind": "slack", "sync": sync, "channels": channels}
 
@@ -1271,6 +1488,68 @@ def test_list_says_how_far_a_slack_source_follows_slack(
     sync["slack_changes_reflected_at"] = ""
     other = {"name": "decks", "kind": "gdrive", "sync": {"status": "rate_limited"}}
     assert _list_lines(monkeypatch, capsys, _slack_source(sync, []), other) == [""]
+
+
+def test_list_says_how_many_followed_channels_wait_for_their_notice(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    since = "2026-12-14T09:00:00+00:00"
+    source = _slack_source({}, [{"id": "C0000ENG1", "follow": "pending_notice"}])
+    source["follow"] = {"pending": 3, "oldest_pending_since": since}
+    [line] = _list_lines(monkeypatch, capsys, source)
+    said, _, command = line.partition("; see: ")
+    assert said == f"eng: 3 channels wait for their notice, the oldest since {since}"
+    assert _command(shlex.split(command)[1:]).name == "eng"
+    source["follow"]["pending"] = 1
+    [line] = _list_lines(monkeypatch, capsys, source)
+    assert line.startswith(f"eng: 1 channel waits for its notice since {since}; see: ")
+    # None waits, or an older server's answer: no line.
+    for follow in ({"pending": 0}, None):
+        source["follow"] = follow
+        assert _list_lines(monkeypatch, capsys, source) == [""]
+
+
+def test_list_prints_the_reader_options_an_assigned_sources_worker_reported(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `list` leaves out the options a sitemap worker reported, prints one
+    that is not set, prints a nested option other than as its mode and values, or
+    prints a line for a source whose worker reported none."""
+    options = {
+        "sitemap_path": "/sitemap.xml",
+        "max_pages": 1000,
+        "path_tag_segments": 0,
+        "follow_redirects": "same_origin",
+        "markdown_alternate": {"mode": "suffix", "suffix": ".md", "root_document": "index.md"},
+        "drop_leading_blockquote_prefix": False,
+    }
+    docs = {"name": "docs", "kind": "mcp", "sync": {}, "reader_options": options}
+    assert _list_lines(monkeypatch, capsys, docs) == [
+        "docs: reader options: sitemap_path=/sitemap.xml, max_pages=1000, "
+        "path_tag_segments=0, follow_redirects=same_origin, "
+        "markdown_alternate=suffix (.md, index.md)"
+    ]
+    noted = {**options, "markdown_alternate": None, "drop_leading_blockquote_prefix": True}
+    lines = _list_lines(monkeypatch, capsys, {**docs, "reader_options": noted})
+    assert lines[0].endswith("follow_redirects=same_origin, drop_leading_blockquote_prefix=true")
+    # Before its first sync, and from an older server, no line; nor for another source.
+    for unreported in (
+        {**docs, "reader_options": None},
+        {"name": "docs", "kind": "mcp", "sync": {}},
+    ):
+        assert _list_lines(monkeypatch, capsys, unreported) == [""]
+
+
+def test_list_says_whose_copies_are_being_given_their_cards_tags(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pending = {"name": "decks", "kind": "gdrive", "sync": {}, "card": {"tags_pending": True}}
+    lines = _list_lines(monkeypatch, capsys, pending)
+    assert lines == ["decks: tags pending; its copies are being given the card's tags."]
+    # Brought to them, not known (a mirrored source) or an older server's answer: none.
+    for card in ({"tags_pending": False}, {"tags_pending": None}, {}):
+        quiet = {"name": "decks", "kind": "gdrive", "sync": {}, "card": card}
+        assert _list_lines(monkeypatch, capsys, quiet) == [""]
 
 
 def test_list_says_until_when_a_source_is_rate_limited(
@@ -1438,6 +1717,18 @@ def test_the_kind_help_names_every_kind() -> None:
     add = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
     text = add._subparsers._group_actions[0].choices["add"].format_help()  # type: ignore[union-attr]
     assert "gdrive, linear, notion, recording or slack" in " ".join(text.split())
+
+
+@pytest.mark.parametrize(
+    ("command", "then"),
+    [("add", "default docs, slides, pdf, pptx"), ("update", "replacing the stored file kinds")],
+)
+def test_the_include_help_names_every_drive_file_kind(command: str, then: str) -> None:
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    source = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
+    text = " ".join(source._subparsers._group_actions[0].choices[command].format_help().split())  # type: ignore[union-attr]
+    assert f"(docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), {then};" in text
 
 
 def _pending(confirmed_by: str | None = "human:ana@acme.com", **over: Any) -> dict[str, Any]:
@@ -1990,6 +2281,8 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
     assert cli._kind_options(["author_tags=true"]) == {"author_tags": True}
     assert cli._kind_options(["author_tags=false"]) == {"author_tags": False}
     assert cli._kind_options(["author_tags:=true"]) == {"author_tags": True}
+    both = cli._kind_options(["author_tags=false", "include_comments=true"])
+    assert both == {"author_tags": False, "include_comments": True}
     assert cli._kind_options([]) == {}
     capsys.readouterr()
 
@@ -2001,7 +2294,11 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         ("author_tags:=tru", "author_tags: not JSON: 'tru'"),
         ("author_tags", "expected KEY=text or KEY:=json, got 'author_tags'"),
         ("=true", "expected KEY=text or KEY:=json, got '=true'"),
-        ("later_option=1", "later_option: not a kind option; known: author_tags"),
+        ("include_comments=on", "include_comments: expected true or false, got 'on'"),
+        (
+            "later_option=1",
+            "later_option: not a kind option; known: author_tags, include_comments",
+        ),
     ],
 )
 def test_a_kind_option_that_cannot_be_typed_is_refused_before_any_call(

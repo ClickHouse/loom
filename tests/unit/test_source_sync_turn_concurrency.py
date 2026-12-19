@@ -319,7 +319,12 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
     started = time.monotonic()
     names = [f"w{i}" for i in range(5)]
     await source_sync._sync_mirrored(
-        [SimpleNamespace(**vars(_src(n, f"ns-{n}")), credential_mode="") for n in names],
+        [
+            SimpleNamespace(
+                **vars(_src(n, f"ns-{n}")), credential_mode="", access="", worker_history=None
+            )
+            for n in names
+        ],
         {},
         PassBudget(started, started + 60),
         source_sync.PassResult(),

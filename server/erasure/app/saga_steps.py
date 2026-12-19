@@ -383,6 +383,15 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_blank_requester_by_user(org: str, user_id: str) -> int:
+    """The user as a source removal's requester and as the admin who wrote, confirmed or
+    removed a source's rules and changes, under every spelling the directory ties to them.
+    The rows stay, the requester blank and the admin `<erased>`."""
+    return await ledger_steps.blank_source_requester_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
     """Under the Postgres authority, the reminder tasks whose brief names the user and the
     questions addressed to them or posted by their token, under every spelling the
@@ -645,6 +654,14 @@ async def _step_delete_pg_document_catalog_by_user(org: str, user_id: str) -> in
 
 async def _step_scrub_decision_sources_by_user(org: str, user_id: str) -> int:
     return await lineage_steps.scrub_user_edges(org, user_id)
+
+
+async def _step_delete_decision_proposals_by_user(org: str, user_id: str) -> int:
+    return await lineage_steps.delete_proposals_by_user(org, user_id)
+
+
+async def _step_delete_decision_proposals_by_ns(org: str, namespace: _NS) -> int:
+    return await lineage_steps.delete_proposals_by_namespace(org, namespace)
 
 
 async def _step_delete_decision_sources_by_ns(org: str, namespace: _NS) -> int:
@@ -995,7 +1012,7 @@ NamespaceStep = tuple[str, Callable[[str, _NS], Awaitable[int]]]
 SessionStep = tuple[str, Callable[[str, str, str], Awaitable[int]]]
 
 
-async def _step_forget_copy_by_ns(org: str, namespace: _NS) -> int:
+async def forget_copy_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's rows out of a `loom authority migrate` pre-copy, if one exists."""
     from server.core import authority_copy
 
@@ -1006,14 +1023,22 @@ async def _step_forget_copy_by_ns(org: str, namespace: _NS) -> int:
     )
 
 
-async def _step_forget_copy_by_user(org: str, user_id: str) -> int:
-    """The user's namespaces out of a `loom authority migrate` pre-copy, if one exists;
-    counts the user's own rows."""
+async def forget_copy_by_user(org: str, user_id: str) -> int:
+    """The user's namespaces out of a `loom authority migrate` pre-copy, if one exists:
+    those holding a row of the user or a document head of any writer that names the user,
+    whose name `documents.tombstone` blanks in ClickHouse; counts those rows."""
     from server.core import authority_copy
 
     if (copy := await authority_copy.marker()) is None:
         return 0
-    return await authority_copy.forget_user(copy, org, user_id)
+    return await authority_copy.forget_user(
+        copy,
+        org,
+        user_id,
+        spellings=await folded_spellings(org, user_id),
+        named=pg_steps.pg_document_person("$3"),
+        encoded=pg_steps.pg_document_encoded_person(),
+    )
 
 
 # The steps that run after the memory steps; each deletes its own tables.
@@ -1229,6 +1254,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # after the chunks (nothing new is mined from them) and before the documents step,
     # while the documents still name an edge written before its `doc_user_id` was known.
     ("decision_sources.scrub", _step_scrub_decision_sources_by_user),
+    # The proposals quoting the user's documents, found as the edges are.
+    ("decision_proposals.delete_by_user", _step_delete_decision_proposals_by_user),
     ("documents.tombstone", _step_delete_documents_by_user),
     # The upload records Postgres holds, once `documents.tombstone` has read them to erase
     # the user's originals.
@@ -1255,6 +1282,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # A review written after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("decision_reviews.scrub", _step_scrub_decision_reviews_by_user),
+    # A rule or change written after the step can name the user again: the step counts
+    # again itself, and a resumed saga runs it again.
+    ("source_rules.blank_requester", _step_blank_requester_by_user),
     # A definition written after the step can name the user again: the census counts
     # that row, and a resumed saga runs the step again. Then the definitions Postgres
     # holds, as for a namespace.
@@ -1281,7 +1311,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     *_LATE_STEPS_USER,
     # After every step that removes memory content: the pre-copy's next pass copies the
     # user's namespaces again from what they left.
-    ("authority_copy.forget", _step_forget_copy_by_user),
+    ("authority_copy.forget", forget_copy_by_user),
 )
 
 # The loom-side steps of a namespace erasure over (org, namespace or list), in
@@ -1314,6 +1344,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("pg_working_memory.delete", pg_steps.delete_pg_working_memory_by_namespace),
     ("pg_curation.delete", pg_steps.delete_pg_curation_by_namespace),
     ("query_history_sources.delete", ledger_steps.delete_query_history_by_namespace),
+    ("live_sources.delete", ledger_steps.delete_live_sources_by_namespace),
     ("memory.tombstone", memory_steps.delete_memory_by_namespace),
     ("memory_embeddings.tombstone", memory_steps.delete_embeddings_by_namespace),
     ("shared.tombstone", memory_steps.delete_shared_by_namespace),
@@ -1341,6 +1372,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # The lineage edges of the namespace's decisions, and the text other namespaces'
     # edges quote of its documents.
     ("decision_sources.delete", _step_delete_decision_sources_by_ns),
+    # The proposals of the namespace's decisions, and those quoting its documents.
+    ("decision_proposals.delete", _step_delete_decision_proposals_by_ns),
     ("entity_communities.delete", graph_steps.delete_entity_communities_by_namespace),
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_namespace),
     ("llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_namespace),
@@ -1375,7 +1408,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("pg_suites.delete", pg_steps.delete_pg_suites_by_namespace),
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.
-    ("authority_copy.forget", _step_forget_copy_by_ns),
+    ("authority_copy.forget", forget_copy_by_ns),
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),

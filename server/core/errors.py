@@ -77,7 +77,19 @@ class ValidationError(LoomServerError):
     character, these with `findings` naming every refusing finding, `item_not_taggable`
     for item tags on an item whose copies carry no item key, and `too_many_items`;
     nothing was written. A card field sent beside another change answers `BAD_CONFIG`
-    with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`."""
+    with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`.
+    `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
+    `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
+    for one without the field its kind names its item by or with one its kind does not
+    use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
+    for one that names no item of the namespace, and `pin_not_current` for one that asks
+    for a revision that is not its item's current one.
+    `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
+    `checks` (each check's number, verdict, sentence and the statement that fixes it) for
+    a check the target failed, `check_timeout` for a checklist past its bound, and
+    `engine_unavailable` for an engine this build does not serve; `live.source.add` with
+    `credential_required` for a call that must send the credential. Nothing was stored, and
+    a rotate keeps the stored credential."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -103,15 +115,18 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeTooLargeError(ValidationError):
-    """422 — the scope is too large: a search, a coding-agent report or a source's
-    retention preview would read past its bound. A memory.search or memory.search_trace of
-    a namespace past `search_scope_ceiling_rows` vector rows: narrow it with read_scope
-    (own_user with user_id, own_session with session_id), user_id, session_id or
-    session_ids, or an agent under scope private. A `code.agent_use` or
+    """422 — the scope is too large: a search, a coding-agent report, a source's retention
+    preview or a cost summary by group would read past its bound. A memory.search or
+    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows: narrow
+    it with read_scope (own_user with user_id, own_session with session_id), user_id,
+    session_id or session_ids, or an agent under scope private. A `code.agent_use` or
     `code.agent_sessions` read past its budget: fewer days (since_days), one branch or one
     client. A `knowledge.source.set_retention` whose preview would read more than 200,000
     of the source's documents or chat threads in scope past the cut-off: set a longer
-    retention first and shorten it in steps."""
+    retention first and shorten it in steps. A `cost.summary` grouped by `idp_group` under
+    the Postgres authority, for an org whose groups hold more than
+    `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
+    group by other dimensions."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -569,12 +584,14 @@ class PreconditionFailedError(LoomServerError):
     `erasure.request` with a `speaker` scope answers it with `reason: "preview_stale"` and
     `documents` (each `{namespace, source_uri}`) when the person's words in a selected
     document changed since the preview: show the person's documents again and preview
-    again; and with `reason: "suppressions_full"` when a namespace already keeps 10,000
-    erased people out of later syncs: remove entries no longer needed, then erase again.
+    again; and with `reason: "suppressions_full"`, `namespace` and `setting` when a
+    namespace already keeps `erasure_keep_out_max_entries` erased people out of later
+    syncs: remove entries no longer needed, or have a platform admin raise the setting,
+    then erase again.
     `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
     for a value that waits for every live process to run the release that applies it
-    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000): set it
-    once the rollout ends.
+    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
+    `erasure_keep_out_max_entries` above 10,000): set it once the rollout ends.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -636,10 +653,15 @@ class ChecksRequiredError(LoomServerError):
     exact text at its current revision. Nothing was written. `held` lists up to 50 held
     keys in batch order, each
     with `memory_key`, `suite`, `revision`, `state`, the deciding set's `passed`, `failed`
-    and `unavailable` cases, and `content_sha256`, the hash results are recorded under;
+    and `unavailable` cases, its `drifted` cases (left out of the counts because their
+    pinned evidence changed, which only a publish that pins the current evidence
+    clears), and `content_sha256`, the hash results are recorded under;
     `held_total` counts every held key. An administrator of the namespace records passing
     results for each hash with `knowledge.suites.submit_results`; the same write then
-    succeeds. A token narrowed below the namespace reads `state` as '' and no counts.
+    succeeds. Results cannot clear drifted cases: for an entry with `drifted` above 0 the
+    message names first the publish that pins the current evidence, which writes a new
+    revision, then results for the hash at that revision. A token narrowed below the
+    namespace reads `state` as '' and no counts.
     `content_sha256` is '' for a row graded `high` whose value the request did not carry:
     read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
     key's newest version with `memory.history`, or, when a namespace rollback is refused,
@@ -704,24 +726,64 @@ class ChecksRequiredError(LoomServerError):
         self.args = (self.message,)
 
 
+def _cases_drifted(drifted: int) -> str:
+    cases = f"{drifted} case" if drifted == 1 else f"{drifted} cases"
+    return f"{cases} drifted: the pinned evidence changed or is gone"
+
+
+def _repin_commands(suite: str) -> str:
+    """The CLI's re-pin of `suite`, whole. The suite's namespace stays a placeholder: the
+    caller acts in the namespace it called."""
+    return (
+        f"`loom suites show {suite} --namespace <namespace> --out suite.json`, then "
+        "`loom suites publish suite.json --namespace <namespace> --repin --apply`"
+    )
+
+
+def suite_repin_remedy(suite: str, drifted: int) -> str:
+    """What clears the drifted cases of a required suite, as a reviewer reads it: only a
+    publish that pins the current evidence, and a pin of evidence that is gone is
+    removed first, since a re-pin of it answers `pin_not_found`."""
+    return (
+        f"{_cases_drifted(drifted)}. Pin the current evidence on the Regression suites "
+        f"page (Pin current evidence), or run {_repin_commands(suite)}; for evidence that "
+        "is gone, remove its pin or its case from suite.json first"
+    )
+
+
 def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
     """The one sentence of the refusal, worded from its first entry: a memory key's, or
-    a document's when the entry names a `source_uri`."""
+    a document's when the entry names a `source_uri`. An entry with drifted cases names
+    the re-pin first: the publish writes a revision, and results count only at it."""
     first = wire[0]
     document = "source_uri" in first
     state = f", {first['state']}" if first["state"] else ""
+    # A narrowed token is served no counts, so its entry names no drift.
+    drifted = first.get("drifted") or 0
+    # The re-pin is the administrator's step, as the results are: the writer reading the
+    # refusal may not be the one who acts.
+    repin = (
+        "pins the current evidence (Pin current evidence on the Regression suites page, or "
+        f"{_repin_commands(first['suite'])}, with any pin whose evidence is gone, or its "
+        "case, removed from suite.json first), then "
+        if drifted
+        else ""
+    )
+    at = " at the new revision" if drifted else ""
     if first["content_sha256"]:
         act = (
-            "an administrator of the namespace records passing results for content hash "
-            f"{first['content_sha256']} with knowledge.suites.submit_results"
+            f"an administrator of the namespace {repin}records passing results{at} for "
+            f"content hash {first['content_sha256']} with knowledge.suites.submit_results"
             f"{' (source_uri)' if document else ''}, then send the same write again"
         )
     else:
         act = (
             f"read {hash_read} for its content hash; an administrator of the namespace "
-            "records passing results for it with knowledge.suites.submit_results, then "
-            "send the same write again"
+            f"{repin}records passing results{at} for it with "
+            "knowledge.suites.submit_results, then send the same write again"
         )
+    if drifted:
+        act = f"{_cases_drifted(drifted)}; {act}"
     more = len(wire) - 1
     one, many = ("document is", "documents are") if document else ("key is", "keys are")
     rest = f"; {more} more {one if more == 1 else many} held" if more else ""
@@ -1016,9 +1078,10 @@ class DirectoryReconcilingError(LoomServerError):
 
 class OrgRegistryUnavailableError(LoomServerError):
     """503 — the org ops need the router's org directory, which the first cell of a router
-    serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its
-    `remove_org_admin`. Here an org is the claim its tokens carry. Not retried: only the
-    deployment's configuration changes it."""
+    serves (`LOOM_CELL` set, under the Postgres authority), an org's own cell for its
+    `remove_org_admin`, and `org.scim.*` the Postgres authority, which holds an org's SCIM
+    tokens. Here an org is the claim its tokens carry. Not retried: only the deployment's
+    configuration changes it."""
 
     code = "ORG_REGISTRY_UNAVAILABLE"
     status_code = 503
@@ -1108,7 +1171,8 @@ class ErasureRunningError(LoomServerError):
     namespace's sources. Retry once the erasure finishes (`erasure.status`). A knowledge
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
-    request began."""
+    request began, and a live source's add, rotate or remove while an erasure of its
+    namespace is."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -1243,14 +1307,24 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
     ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
     naming required claim conditions while a live replica runs a build that does not enforce
-    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a write
+    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
+    `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
+    that drops or does not check what the publish carries (a document selection, the
+    requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
+    30; nothing was written); a write
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
     source rule or control, a source card, a legal hold on a mirrored source or a
     repository's documents, a `namespace.register_ontology` that sends a relation field,
-    and an archive import (`knowledge.source.import_archive`); an archive import while the
+    an archive import (`knowledge.source.import_archive`), and a live source's add, rotate
+    or remove while a live replica lacks the live source tables; a live source's add,
+    rotate or remove while another change of the namespace's live sources holds their
+    claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
-    `retry_after_s` 60; nothing was written).
+    `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
+    the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
+    such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
+    `retry_after_s` 1).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1268,7 +1342,8 @@ class OverrideBusyError(OverloadedError):
 
 class RateLimitedError(LoomServerError):
     """429 — the caller is over one of its admission limits (the org's in-flight requests,
-    memory vector scans or knowledge.grep calls), or the assistant's share of the
+    memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the
+    Postgres authority, `reason: "group_reads_org_busy"`), or the assistant's share of the
     namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
     3600); `retry_after_s` is the hint the SDK's retry layer honours."""
 
@@ -1593,6 +1668,12 @@ def caller_text(e: BaseException) -> str:
     if isinstance(e, LoomServerError):
         return f"{e.code}: {e.message}" if e.message else e.code
     return type(e).__name__
+
+
+def error_code(e: BaseException) -> str:
+    """An error's code as a coverage leg names it: a Loom error's own, else
+    `INTERNAL_ERROR`, whose text stays in the server log."""
+    return e.code if isinstance(e, LoomServerError) else "INTERNAL_ERROR"
 
 
 def error_kind(e: BaseException) -> str:

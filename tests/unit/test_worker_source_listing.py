@@ -45,6 +45,16 @@ DIGEST = "ab" * 32
 GENERATION = 2**60 + 1
 
 
+@pytest.fixture(autouse=True)
+def _no_card_or_retirements_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The card read asks the admin grant, and the retirements read asks it or, for a
+    # mirrored source, the platform admin role, tested in test_catalog_admin.py,
+    # test_connected_source_operations.py and test_knowledge_sources.py, so the grants
+    # these tests count are the worker entry's.
+    monkeypatch.setattr(source_ops.catalog_admin, "cards_of", AsyncMock(return_value={}))
+    monkeypatch.setattr(source_ops, "_fill_retirements", AsyncMock())
+
+
 def _registration(name: str = "wiki", serial: int = 1, **changes: Any) -> KnowledgeSource:
     fields: dict[str, Any] = {
         "version": 1,
@@ -369,7 +379,7 @@ def test_a_live_owner_only_registration_has_no_interval(monkeypatch: pytest.Monk
     )
 
 
-def test_any_other_source_has_no_worker_entry_and_reads_no_standing(
+def test_any_other_source_has_no_worker_entry_and_asks_no_standing_for_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     native = KnowledgeSource(

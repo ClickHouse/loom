@@ -348,6 +348,23 @@ async def test_a_chosen_retirement_retires_only_the_rows_shown(world: _World) ->
     assert _skipped(result) == {_E: ("not_permitted", ds._UNCHOSEN)}
 
 
+async def test_a_chosen_decision_under_a_plain_key_never_retires(world: _World) -> None:
+    # A memory adopted as a decision through a kind suggestion keeps its own key. A person
+    # who chose it is answered as `decision.record` naming it is: nothing retires and no
+    # record closes, which is why the suggestion pass never suggests it replaced.
+    world.rows = [_row("adopted", "export/nightly-dump")]
+    result = await ds.supersede_keys(
+        _asked("export/nightly-dump"),
+        new_key=_NEW,
+        new_row=_NEW_ROW,
+        follows=[],
+        chosen={"adopted"},
+    )
+    unknown = ("unknown", "no live decision you can read at this key in n")
+    assert _skipped(result) == {"export/nightly-dump": unknown}
+    assert result.superseded_keys == [] and world.retired == [] and world.closed == []
+
+
 async def test_shared_keys_name_the_keys_a_chosen_retirement_leaves_whole(
     world: _World,
 ) -> None:

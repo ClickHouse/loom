@@ -711,7 +711,8 @@ export type PurgeCause =
   | "channel_change"
   | "optout"
   | "erasure"
-  | "credential_revoked";
+  | "credential_revoked"
+  | "source_removed";
 
 export type KnowledgeRestoreResult = {
   doc_id: string;

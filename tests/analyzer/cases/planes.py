@@ -851,6 +851,16 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
     # A repository's list of attached documents: the documents made from its files left out.
     await D.list_with_chunk_counts(ORG, [NS], tags_none=["source-kind:repo_file"], ch=ch)
+    # `loom rechunk`'s pages: one source's documents by its tag or its address prefix.
+    await D.live_addresses(
+        ORG,
+        NS,
+        limit=50,
+        tag_filter=TagFilter(("source:s",), "exact_any") if f else None,
+        uri_prefixes=["doc://"] if f else (),
+        cursor=(_DT, NS, "doc://a") if f else None,
+        ch=ch,
+    )
 
 
 async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1173,7 +1183,17 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await B.find_active_pattern(_UUID, org=ORG if f else None, ch=ch)
     await B.list_for_scope(ORG, NS, scope="namespace" if f else None, ch=ch)
-    await B.tombstone_pattern(_UUID, _DT, ch=ch)
+    # A found row as find_active_pattern returns it; the recording client answers that read
+    # with none.
+    found = {
+        "pattern_id": _UUID,
+        "org": ORG,
+        "namespace": NS,
+        "scope": "namespace",
+        "pattern": "secret",
+        "pattern_type": "substring",
+    }
+    await B.tombstone_pattern(found, _DT, ch=ch)
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)
     await W.last_writes(ORG, [NS, "n2"], planes=("memory", "record"), ch=ch)
@@ -1490,13 +1510,13 @@ async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
     )
 
 
-async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    from server.tasks.store import budget_notifications
+async def _inbox_notice_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    from server.tasks.store import inbox_notices
 
-    await budget_notifications.event_seqs(ORG, "warnings", _UUID, ch=ch)
-    row = {"org": ORG, "inbox": "warnings", "task_id": _UUID, "seq": 1}
-    await budget_notifications.insert_event(row, ch=ch)
-    await budget_notifications.remove_event(row, ch=ch)
+    await inbox_notices.event_seqs(ORG, "warnings", _UUID, "budget.warning", ch=ch)
+    row = {"org": ORG, "inbox": "warnings", "task_id": _UUID, "seq": 1, "event": "budget.warning"}
+    await inbox_notices.insert_event(row, ch=ch)
+    await inbox_notices.remove_event(row, ch=ch)
 
 
 async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -3545,9 +3565,9 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
-            "budget_warnings.events",
-            "server.tasks.store.budget_notifications",
-            _budget_warning_events,
+            "inbox_notices.events",
+            "server.tasks.store.inbox_notices",
+            _inbox_notice_events,
             {},
         )
     )

@@ -15,6 +15,8 @@ from tests.unit.test_tracker_contract_aliases import minimum
 from tests.unit.test_tracker_source import ORG, PUB, REPO, _cfg, _Upstream  # noqa: F401
 from tests.unit.test_tracker_sources import _full_schema
 
+_HEALTH = {"latest_per": "release_version", "window_days": 365}
+
 
 async def _release_sql(monkeypatch, report: rc.ContractReport) -> str:
     """The statement a release read sends on a source whose cached report is `report`."""
@@ -24,8 +26,14 @@ async def _release_sql(monkeypatch, report: rc.ContractReport) -> str:
     src.reset_cache_for_tests()
     rel = await src.TrackerSource(ORG, PUB).release_items(ORG, PUB, "26.3")
     sql, params, _ = up.calls[-1]
-    assert rel == [] and "release_items FINAL" in sql
-    assert params == {"v": "26.3", "repos": [REPO]}
+    assert "release_items FINAL" in sql
+    # the health row's current-state window is bound only when the row is read, and a
+    # release without a current snapshot then has a health row of what was counted
+    read = "_k AS release_version" in sql
+    assert params == {"v": "26.3", "repos": [REPO], **({"cur_window": 365} if read else {})}
+    assert rel == (
+        [{"item_kind": "health", "item_ref": "health", "counted": _HEALTH}] if read else []
+    )
     return sql
 
 
@@ -49,6 +57,8 @@ async def test_a_health_table_without_its_counts_drops_the_health_row(monkeypatc
 async def test_present_or_mapped_health_table_is_still_read(monkeypatch) -> None:
     sql = await _release_sql(monkeypatch, rc.diff("qa", "qa_intelligence", _full_schema()))
     assert "FROM qa_intelligence.release_health_snapshot" in sql
+    # the release's latest snapshot in the window
+    assert "FROM (SELECT _k AS release_version, _t AS snapshot_at" in sql
     mapped = rc.ContractReport(
         source="qa",
         database="qa_intelligence",

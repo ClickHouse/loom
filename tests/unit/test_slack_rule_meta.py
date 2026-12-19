@@ -120,6 +120,81 @@ def test_a_parent_with_no_text_is_judged_by_its_attachment_and_names_its_members
     assert slack.listed_ids({**_parent(blocks=blocks), "text": ""}) == {ANA, BEN, CAROL}
 
 
+def test_a_listed_thread_names_who_started_it_and_whether_a_bot_did() -> None:
+    person = _listing(_parent())
+    assert (person.author_id, person.author_non_human) == (ANA, False)
+    bot = _parent(bot_id="B0000BOT1", subtype="bot_message", bot_profile={"name": "Deploys"})
+    del bot["user"]
+    meta = _listing(bot)
+    assert (meta.author_id, meta.author_non_human) == ("B0000BOT1", True)
+    excluded = RuleSet((_rule("author", {"non_human": "true"}),), kind="slack").excludes(meta)
+    assert excluded == "r_1"
+    unknown = _listing(_parent(user="U0000NEW1"), people={})
+    assert (unknown.author_id, unknown.author_non_human) == ("U0000NEW1", False)
+
+
+def test_an_app_s_message_names_its_member_whether_or_not_a_name_was_looked_up() -> None:
+    """Fails when an app's message (a member id and a bot id) is written by its bot id on
+    a listing or a day's message read with no name lookup, and by its member id once the
+    name is known, as the render and the stored copy name it: an author rule would keep
+    an unchanged listing out and leave its stored copy, or miss it."""
+    app, bot = "U0123ABCG", "B0000BOT1"
+    ts = slack.ts_of(AT)
+    parent = _parent(user=app, bot_id=bot, bot_profile={"name": "Deploys"})
+    reply = _msg(AT + timedelta(hours=1), "yes", BEN, thread_ts=ts)
+    named = {**PEOPLE, app: Person(app, "Deploys", non_human=True)}
+    metas = [
+        meta
+        for people in ({}, named)
+        for meta in (
+            _listing(parent, people=people),
+            slack.message_meta(
+                parent,
+                channel_id=CID,
+                channel_name="design",
+                team_id=TEAM,
+                people=people,
+                item_time=AT,
+            ),
+        )
+    ]
+
+    def render(kept: list[dict[str, Any]], people: dict[str, Person]) -> slack.Rendered:
+        found = slack.render(
+            kept,
+            item_type="slack_thread",
+            channel_id=CID,
+            channel_name="design",
+            team_url=URL,
+            thread_ts=ts,
+            people=people,
+            starter=parent,
+        )
+        assert found is not None
+        return found
+
+    cut = render([reply], PEOPLE)  # the parent cut: its writer's name never looked up
+    whole = render([parent, reply], named)
+    assert cut.author_id == whole.author_id == app
+    stored = slack.stored_item_meta(
+        uri=slack.thread_address(TEAM, CID, ts),
+        title="t",
+        metadata={
+            "source_item_type": "slack_thread",
+            "source_channel_id": CID,
+            "source_thread_ts": ts,
+        },
+        content=whole.text,
+        turn_map=whole.turn_map,
+    )
+    by_member, by_bot = (
+        RuleSet((_rule("author", {"author_id": who}),), kind="slack") for who in (app, bot)
+    )
+    for meta in (*metas, stored):
+        assert (meta.author_id, meta.author_non_human) == (app, True), meta.item_id
+        assert (by_member.excludes(meta), by_bot.excludes(meta)) == ("r_1", None)
+
+
 def test_a_title_rule_reads_the_first_200_characters_of_the_first_message() -> None:
     parent = _parent(reply_users_count=1)
     head = "plan " + "x" * 195
@@ -163,16 +238,20 @@ def test_one_message_of_a_day_is_a_thread_of_its_own_with_the_day_s_time() -> No
     assert meta.reactions == ("no_entry_sign",) and meta.first_line == "lunch?"
 
 
-def _thread_rendered() -> slack.Rendered:
+def _thread_rendered(messages: list[dict[str, Any]] | None = None) -> slack.Rendered:
+    """A thread as the turn renders it, its parent the starter; `messages` the ones
+    retention's cut kept, else all of them."""
     ts = slack.ts_of(AT)
+    thread = [_msg(AT, "ship it?\nsoon", thread_ts=ts), _msg(AT + timedelta(hours=1), "yes", BEN)]
     found = slack.render(
-        [_msg(AT, "ship it?\nsoon", thread_ts=ts), _msg(AT + timedelta(hours=1), "yes", BEN)],
+        thread if messages is None else messages,
         item_type="slack_thread",
         channel_id=CID,
         channel_name="design",
         team_url=URL,
         thread_ts=ts,
         people=PEOPLE,
+        starter=thread[0],
     )
     assert found is not None
     return found
@@ -213,11 +292,50 @@ def test_a_stored_thread_is_judged_as_the_turn_judged_its_write() -> None:
         "starts_at",
         "channel_id",
         "thread_ts",
+        "author_id",
+        "author_non_human",
     ):
         assert getattr(stored, field) == getattr(written, field), field
     assert stored.first_line == "ship it?"
+    assert (stored.author_id, stored.author_non_human) == (ANA, False)
+    assert (_listing(_parent()).author_id, _listing(_parent()).author_non_human) == (ANA, False)
     blind = slack.stored_item_meta(**hook, turn_map=None)
     assert not blind.participants_known and blind.first_line == ""
+
+
+def test_a_thread_whose_parent_the_cut_left_out_is_judged_by_its_starter_alone() -> None:
+    """Fails when an author rule reads a reply's writer as the thread's starter: the
+    written item names the parent's writer, whom the cut left out of the text, and the
+    stored copy, whose first turn is a reply, names no starter (`no_author`)."""
+    ts = slack.ts_of(AT)
+    reply = _msg(AT + timedelta(hours=1), "deployed", "", thread_ts=ts, bot_id="B0000BOT1") | {
+        "bot_profile": {"name": "Deploys"}
+    }
+    rendered = _thread_rendered([reply])
+    uri = slack.thread_address(TEAM, CID, ts)
+    written = slack.rendered_meta(
+        rendered,
+        item_id=f"{CID}/{ts}",
+        address=uri,
+        title="t",
+        channel_id=CID,
+        channel_name="design",
+        thread_ts=ts,
+    )
+    assert (written.author_id, written.author_non_human) == (ANA, False)
+    metadata = {
+        "source_item_type": "slack_thread",
+        "source_channel_id": CID,
+        "source_thread_ts": ts,
+    }
+    hook = {"uri": uri, "title": "t", "metadata": metadata, "content": rendered.text}
+    stored = slack.stored_item_meta(**hook, turn_map=rendered.turn_map)
+    assert (stored.author_id, stored.author_non_human) == (None, None)
+    bots = RuleSet((_rule("author", {"non_human": "true"}),), kind="slack")
+    assert bots.excludes(written) is None and bots.excludes(stored) is None
+    assert bots.why_unchecked(bots.rules[0], stored) == "no_author"
+    ana = RuleSet((_rule("author", {"author_id": ANA}),), kind="slack")
+    assert ana.excludes(written) == "r_1"
 
 
 def _day() -> tuple[slack.Rendered, list[dict[str, Any]]]:
@@ -271,6 +389,8 @@ def test_a_stored_day_is_judged_per_message_as_the_turn_drops_them() -> None:
             "participant_slack_ids",
             "participant_names",
             "participant_emails",
+            "author_id",
+            "author_non_human",
         ):
             assert getattr(part, field) == getattr(turn, field), field
     cut = slack.stored_part_metas(

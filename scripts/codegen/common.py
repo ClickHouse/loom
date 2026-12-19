@@ -57,6 +57,10 @@ class OpFacts:
     every_agent: bool
     # `Operation.contract`: the op's contract number, 0 while its schema is not pinned.
     contract: int
+    # `Operation.replays`: false where the server keeps no answer of a keyed call and a
+    # resend under the same key runs the op again. A read-only op keeps none whatever it
+    # declares.
+    replays: bool
 
     @classmethod
     def of(cls, op: Operation) -> OpFacts:
@@ -78,6 +82,7 @@ class OpFacts:
             and agent is not None
             and agent.default == "*",
             contract=op.contract,
+            replays=bool(op.replays),
         )
 
 

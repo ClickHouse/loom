@@ -429,9 +429,10 @@ WHERE m.org = {org:String}
   -- a row judged alone (a definition, requirement, hypothesis or experiment) under
   -- another key is another row, never a revision to merge
   AND m.memory_type NOT IN {unmerged:Array(String)}
-  -- nor is a decision with kind state, a status or set-aside tag or an active record: a
-  -- merge would carry its tags to the summary and leave its record and edges on a deleted
-  -- row. A captured decision without either is a fact like any other.
+  -- nor is a decision with kind state, a reserved tag (kind status, set-aside or people)
+  -- or an active record: a merge would carry its tags to the summary and leave its record
+  -- and edges on a deleted row. A captured decision without either is a fact like any
+  -- other.
   AND NOT (m.memory_type = 'decision' AND ("""
     + reserved_sql("m")
     + """ OR m.memory_key IN (

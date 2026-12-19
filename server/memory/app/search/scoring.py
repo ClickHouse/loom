@@ -175,6 +175,8 @@ def _score_explanation(input: MemorySearchInput) -> str:
         bits.append("rerank=requested")
     if input.tags:
         bits.append("tags=filtered")
+    if input.exclude_tags:
+        bits.append("exclude_tags=filtered")
     return ", ".join(bits)
 
 

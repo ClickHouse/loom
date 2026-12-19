@@ -22,7 +22,7 @@ from server.memory.domain.redaction_lineage import REDACTED_VALUE, Version
 from server.memory.store import redaction
 from server.memory.store.history import HistoryTarget
 from server.memory.store.redaction import SharedCopy
-from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, SHARED, VECTOR, KeptCH
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, SHARED, VECTOR, KeptCH, ddl
 
 SECRET = {"note": "the vault code is 4417"}
 SOURCE = promotion_source("acme", "shop", "a", "-", "-", "k")
@@ -105,6 +105,10 @@ async def test_no_copy_rewrites_nothing(
     assert calls["scrubbed"] == [] and calls["bumps"] == []
 
 
+# The tables a scrub writes, and the memory index state its purge request writes.
+TABLES = (*SHARED, *EMBEDDINGS, ddl("memory_vector_state"))
+
+
 def _shared(key: str, version: int, value: str, source: str = SOURCE, demoted: bool = False) -> str:
     gone = "now()" if demoted else "NULL"
     return (
@@ -154,8 +158,7 @@ async def test_another_sources_copy_of_the_key_keeps_its_row(
     other = promotion_source("acme", "shop", "b", "-", "-", "k")
     ch = KeptCH(
         tmp_path,
-        *SHARED,
-        *EMBEDDINGS,
+        *TABLES,
         _shared("k", 1, secret),
         _vector("k", 1, stub=True),  # a failed inline embed
         _vector("k", 2),  # ... the worker's vector above it
@@ -195,8 +198,7 @@ async def test_an_older_shared_row_of_the_key_does_not_resurface(
     other = promotion_source("acme", "shop", "b", "-", "-", "k")
     ch = KeptCH(
         tmp_path,
-        *SHARED,
-        *EMBEDDINGS,
+        *TABLES,
         _shared("k", 1, json.dumps({"note": "older text"}), source=other),
         _vector("k", 1),
         _shared("k", 5, json.dumps(SECRET)),
@@ -216,8 +218,7 @@ async def test_a_copy_followed_by_its_own_demote_loses_every_row(
     secret = json.dumps(SECRET)
     ch = KeptCH(
         tmp_path,
-        *SHARED,
-        *EMBEDDINGS,
+        *TABLES,
         _shared("k", 1, secret),
         _vector("k", 1, stub=True),
         _vector("k", 2),
@@ -238,8 +239,7 @@ async def test_a_copy_merged_away_under_a_later_promotion_is_scrubbed_in_the_his
     other = promotion_source("acme", "shop", "b", "-", "-", "k")
     ch = KeptCH(
         tmp_path,
-        *SHARED,
-        *EMBEDDINGS,
+        *TABLES,
         _shared("k", 1, json.dumps(SECRET)),
         _shared("k", 5, json.dumps({"note": "later text"}), source=other),
         "OPTIMIZE TABLE loom.shared FINAL",
