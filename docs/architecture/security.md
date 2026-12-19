@@ -3328,7 +3328,8 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   pass, each row of the ranked pool it selects from. A knowledge synthesis names the
   namespace storing each chunk it reads, and a code answer each unit's namespace and the
   bound memory namespace its excerpts come from. The retrieval judge names the namespace
-  storing each excerpt it grades. An assistant answer's turns name the code namespace
+  storing each excerpt it grades, and knowledge search's span narrowing the namespace
+  storing each hit. An assistant answer's turns name the code namespace
   once a code read's result is among their messages, and an answer whose token reads
   mirrored sources (a namespace with them, asked under session protection) counts as
   carrying a mirror's text from its first turn: its tools serve those documents under the
@@ -3355,10 +3356,12 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   `configuration`, never retried) naming the endpoint's setting and the allowance, and
   the host only to a platform admin; a background job leaves the scope's rows for five
   minutes with no attempt spent, as for any held model call; a reranker keeps its input
-  order and a classifier the caller's type. A namespace's own classifier off the gateway
-  sends no key, so a restricted namespace's text reaches it only at a loopback or allowed
-  host. A hold is logged once a minute per host and scope, with the host, org and
-  namespace, never the URL's path or the text.
+  order and a classifier the caller's type, and a knowledge search serves its hits
+  unnarrowed, naming `spans_unnarrowed` in `degraded`. A namespace's own classifier off
+  the gateway sends no key, so a restricted namespace's text reaches it only at a loopback
+  or allowed host. Outside [private work](live-broker.md#private-work), a hold is logged
+  once a minute per host and scope, with the host, org and namespace, never the URL's
+  path or the text; under it nothing is logged.
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
   that is plain HTTP and each host this process called plain or keyless in the last

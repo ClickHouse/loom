@@ -555,7 +555,7 @@ def test_a_document_read_names_the_reader_the_request_named(
     from server.observability import genai
 
     named = {"agent": "planner", "user_id": "carol", "session_id": "s1"}
-    monkeypatch.setattr(genai, "request_identity", lambda: named)
+    monkeypatch.setattr(genai, "receipt_identity", lambda: named)
     input = SimpleNamespace(org="o", namespace="n")  # a document op's input names no reader
     _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)), input)
     [[row]] = written
@@ -576,7 +576,7 @@ def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
     token = SimpleNamespace(subject="svc-reader", token_id="tok-1")
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     traced = {"agent": "planner", "user_id": "svc-reader"}
-    monkeypatch.setattr(genai, "request_identity", lambda: traced)
+    monkeypatch.setattr(genai, "receipt_identity", lambda: traced)
     input = SimpleNamespace(org="o", namespace="n")
     _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)), input)
     [[row]] = written
@@ -597,7 +597,7 @@ def _scope_raises(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     monkeypatch.setattr(auth_context, "current_auth", lambda: token)
     monkeypatch.setattr(scope_mod, "request_scope", refused)
     traced = {"agent": "planner", "user_id": "u-17", "session_id": "s-4"}
-    monkeypatch.setattr(genai, "request_identity", lambda: traced)
+    monkeypatch.setattr(genai, "receipt_identity", lambda: traced)
 
 
 def _unresolved_scopes() -> list[Any]:
@@ -810,7 +810,7 @@ def test_a_reader_string_utf8_cannot_hold_costs_no_answer_its_receipt(
     monkeypatch.setattr(rr.RECEIPTS, "insert", _encoding)
     monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0.5)
     to_transport: dict[str, str] = {}
-    monkeypatch.setattr(genai, "request_identity", lambda: to_transport)
+    monkeypatch.setattr(genai, "receipt_identity", lambda: to_transport)
     lone = "\ud800"
     in_body = SimpleNamespace(
         org="o",

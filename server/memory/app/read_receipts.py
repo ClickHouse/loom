@@ -438,11 +438,11 @@ def _request_reader(input: Any) -> store.Reader:
     from server.auth import unmapped_person
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
-    from server.observability.genai import current_operation, request_identity
+    from server.observability.genai import current_operation, receipt_identity
     from server.observability.run_context import ledger_run_for
 
     auth = current_auth()
-    named_to_transport = request_identity()
+    named_to_transport = receipt_identity()
     subject = _caller_subject()
     user_id, session_id = _read_as(input, subject, named_to_transport)
     # A token's claim can hold a lone surrogate (a request that names its run, agent,

@@ -32,7 +32,7 @@ from server.embedding import local_rerank
 from server.llm import customer
 from server.llm import endpoint_posture as ep
 from server.memory.app import rerank as R
-from server.observability import genai
+from server.observability import degradations, genai
 from server.settings import catalog, settings
 from tests.unit.switch_state import switch_off
 from tests.unit.test_endpoint_posture import MIRROR, ORG, _Directory
@@ -305,9 +305,9 @@ async def test_a_search_query_section_beside_a_mirrored_source_is_refused_when_s
 
 
 @pytest.fixture
-def plain_http_reranker(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[httpx.Request]]:
+def plain_http_wire(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[httpx.Request]]:
     """A keyless operator reranker at a plain-HTTP host, on the model client: what
-    reached its wire, which `_WireEmbedder`'s calls reach too."""
+    reached the client's wire."""
     kept = directory_mod._directory
     directory_mod.use_directory(_Directory())  # type: ignore[arg-type]
     seen: list[httpx.Request] = []
@@ -329,7 +329,7 @@ def plain_http_reranker(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[httpx.
 
 @pytest.mark.parametrize("private", [False, True])
 async def test_a_rerank_carrying_a_mirrors_text_is_held_from_an_insecure_endpoint(
-    plain_http_reranker: list[httpx.Request], private: bool
+    plain_http_wire: list[httpx.Request], private: bool
 ) -> None:
     """search.query's knowledge rerank runs under private work once it reads a mirror."""
     from server.knowledge.app.knowledge_search import _rerank
@@ -338,7 +338,7 @@ async def test_a_rerank_carrying_a_mirrors_text_is_held_from_an_insecure_endpoin
     mirrored = [_hit("team"), _hit("team", stored_in=MIRROR)]
     with _scope(private):
         assert await _rerank("lab", "q", mirrored, 2) == (mirrored, False)
-    assert plain_http_reranker == []
+    assert plain_http_wire == []
 
 
 class _WireEmbedder:
@@ -354,7 +354,7 @@ class _WireEmbedder:
 
 @pytest.mark.parametrize("private", [False, True])
 async def test_span_narrowing_of_a_mirrors_hit_is_held_from_an_insecure_embedder(
-    plain_http_reranker: list[httpx.Request], private: bool
+    plain_http_wire: list[httpx.Request], private: bool
 ) -> None:
     """knowledge.search with `narrow_spans` embeds the sentence windows of its hits."""
     from server.knowledge.app.knowledge_search import _narrow_spans
@@ -363,11 +363,12 @@ async def test_span_narrowing_of_a_mirrors_hit_is_held_from_an_insecure_embedder
     mirrored, ordinary = _hit("team", stored_in=MIRROR), _hit("team")
     for hit in (mirrored, ordinary):
         hit.content = "One fact here. Two facts here. Three facts here."
-    with _scope(private):
+    with _scope(private), degradations.scoped() as notes:
         await _narrow_spans(_WireEmbedder(), [1.0, 0.0], [mirrored])
-        assert plain_http_reranker == [] and not mirrored.span  # held: the chunk is kept
+        assert plain_http_wire == [] and not mirrored.span  # held: the chunk is kept
+        assert [n.split(" (")[0] for n in notes] == ["knowledge: spans_unnarrowed"]
         await _narrow_spans(_WireEmbedder(), [1.0, 0.0], [ordinary])
-    assert len(plain_http_reranker) == 1 and ordinary.span
+    assert len(plain_http_wire) == 1 and ordinary.span
 
 
 @pytest.fixture
@@ -387,7 +388,7 @@ def spans(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemorySpanExporter]:
 
 
 async def test_private_work_logs_and_spans_still_name_no_org(
-    plain_http_reranker: list[httpx.Request],
+    plain_http_wire: list[httpx.Request],
     spans: InMemorySpanExporter,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -396,7 +397,7 @@ async def test_private_work_logs_and_spans_still_name_no_org(
     _admitted(ORG)
     with caplog.at_level(logging.WARNING, logger=ep.__name__):
         with private_work():
-            assert (genai.cache_org(), genai.request_identity()) == ("", {})
+            assert (genai.cache_org(), genai.receipt_identity()) == ("", {})
             await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)  # held
         assert spans.get_finished_spans() == ()
         assert ORG not in caplog.text and MIRROR not in caplog.text
@@ -405,4 +406,4 @@ async def test_private_work_logs_and_spans_still_name_no_org(
         await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)
     assert f"a call for {ORG}/team carrying text of {ORG}/{MIRROR} " in caplog.text
     assert [s.name for s in spans.get_finished_spans()] == ["rerank.http"]
-    assert plain_http_reranker == []
+    assert plain_http_wire == []

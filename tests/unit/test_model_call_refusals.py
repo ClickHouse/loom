@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Iterator
 from typing import Any
 
@@ -21,6 +22,7 @@ from pydantic import ValidationError
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.clients import _http, _retry
+from server.core.diagnostics import private_work
 from server.core.errors import ModelCallDeferred, ModelCallRefused, ProviderUnavailableError
 from server.llm import client as llm_client
 from server.llm import customer, gateway, identity
@@ -220,6 +222,24 @@ def test_a_budget_refusal_is_the_requests_error_and_touches_nothing_else(wire) -
     with pytest.raises(ModelCallRefused):
         _complete()  # a request always asks the gateway: no hold on the request path
     assert wire.agents == ["agent-a", "agent-b", "agent-a"]
+
+
+def test_a_refusal_under_private_work_leaves_the_minutes_log_line_to_a_public_one(
+    wire, caplog
+) -> None:
+    caplog.set_level(logging.WARNING, logger=gateway.log.name)
+
+    def logged() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.name == gateway.log.name]
+
+    _as("agent-a")
+    with private_work(), pytest.raises(ModelCallRefused):
+        _complete()
+    assert logged() == []  # private work logs nothing
+    with pytest.raises(ModelCallRefused):
+        _complete()  # the same answer within the minute, outside private work
+    assert len(logged()) == 1
+    assert "refused a model call for its identity (429 budget_exceeded)" in logged()[0]
 
 
 @pytest.mark.parametrize(
