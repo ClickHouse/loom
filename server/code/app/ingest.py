@@ -34,6 +34,7 @@ from server.code.domain.index.scip_jobs import BATCH_STATUS
 from server.code.store.index import CodeRepo, pg_scip_jobs, scip_objects
 from server.core import errors, leases, pg, pg_lease, rmt_carry
 from server.core.background import TaskSet
+from server.core.ch import own_write_reads
 from server.core.datetimes import to_naive_utc
 from server.core.errors import (
     LoomServerError,
@@ -381,12 +382,16 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
     payload_hash = hashlib.sha256(input.payload.encode("utf-8")).hexdigest()
     if pg.enabled():
         return await _ingest_job(repo, org, ns, input, payload_hash, payload_bytes)
-    existing = await repo.get_scip_batch(org, ns, input.batch_id)
-    held = input.producer if existing is None else str(existing.get("producer") or "")
-    if watermark_key_for(held) != watermark_key_for(input.producer):
-        raise _other_tier(input, held)
+    with own_write_reads():  # a record another replica wrote a moment ago counts
+        existing = await repo.get_scip_batch(org, ns, input.batch_id)
+    if existing is not None:
+        held = str(existing.get("producer") or "")
+        if watermark_key_for(held) != watermark_key_for(input.producer):
+            raise _other_tier(input, held)
     await repo.insert_scip_part(org, ns, input.batch_id, input.seq, input.payload, payload_hash)
-    # Upsert the batch bookkeeping row (idempotent re-uploads refresh it).
+    # Upsert the batch bookkeeping row (idempotent re-uploads refresh it), read again after
+    # the part: one the apply recorded applied meanwhile stays so.
+    existing = await repo.get_scip_batch(org, ns, input.batch_id)
     if existing is None or str(existing.get("status")) == "pending":
         await repo.upsert_scip_batch(
             org,

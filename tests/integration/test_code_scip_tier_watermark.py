@@ -2623,23 +2623,25 @@ async def test_a_batch_past_a_window_that_changed_a_config_marks_the_files_it_do
 
 
 @pytest.mark.asyncio
-async def test_a_batch_after_a_late_move_back_marks_only_the_files_a_config_reached_past_their_build(
+async def test_a_batch_after_a_late_move_back_marks_the_files_the_late_batch_built_past_a_config(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """`a` changes `web/x.ts`, `b` changes `web/tsconfig.json` and `web/z.ts`, `c` changes
-    `web/y.ts`. The batch of `b`, built from `a`, applies first and writes `web/z.ts`, then
-    the late batch of `a`, which writes `web/x.ts`, moves the watermark back to `a` and
-    keeps `b`. The batch of `c`, built from `b`, finds the config changed between the
-    watermark's commit and its base: `b`'s build read that change for `web/z.ts`, but
-    `web/x.ts` holds `a`'s rows, built before it, and is marked with that window."""
+    """`a` changes `web/tsconfig.json`, `b` puts it back and changes `web/z.ts`, `c` changes
+    `web/y.ts`. The batches of `b` and `a` are both built from `base`; `b`'s applies first,
+    its build seeing no config change, then `a`'s, late, which rebuilds `web/x.ts` under its
+    config, moves the watermark back to `a` and keeps `b`. The batch of `c`, built from `b`,
+    finds the config changed between the watermark's commit and its base: `web/x.ts` holds
+    the rows the late batch built before that change and is marked with that window, while
+    `web/z.ts`, `b`'s build's, and `web/y.ts`, built before `a`, are not."""
     x, y, z, config = "web/x.ts", "web/y.ts", "web/z.ts", "web/tsconfig.json"
     root = tmp_path / "mirror"
+    strict = '{"compilerOptions": {"strict": true}}\n'
     c = _commits(
         root,
         [
-            ("base", {x: "// base\n", y: "// base\n", z: "// base\n", config: "{}\n"}),
-            ("a", {x: "// a\n"}),
-            ("b", {z: "// b\n", config: '{"compilerOptions": {"strict": true}}\n'}),
+            ("base", {x: "// x\n", y: "// base\n", z: "// base\n", config: "{}\n"}),
+            ("a", {config: strict}),
+            ("b", {config: "{}\n", z: "// b\n"}),
             ("c", {y: "// c\n"}),
         ],
     )
@@ -2651,8 +2653,14 @@ async def test_a_batch_after_a_late_move_back_marks_only_the_files_a_config_reac
     _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["c"], blobs)
     seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, "base") for p in paths])
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
-    for name, base, path, ago in (("b", "a", z, 150), ("a", "base", x, 120), ("c", "b", y, 90)):
-        delta = ScipDelta(commit=c[name], base=c[base], files=[_symbol_file(path, name)])
+    for name, base, files, ago in (
+        ("b", "base", [z], 150),
+        ("a", "base", [x], 120),
+        ("c", "b", [y], 90),
+    ):
+        delta = ScipDelta(
+            commit=c[name], base=c[base], files=[_symbol_file(p, name) for p in files]
+        )
         await _stage_and_apply(repo, org, ns, monkeypatch, delta, ago)
     assert await repo.get_state(org, ns, "scip_commit_ts") == c["c"]
     window = f"window:{c['a']}..{c['b']}"
@@ -2661,19 +2669,20 @@ async def test_a_batch_after_a_late_move_back_marks_only_the_files_a_config_reac
 
 
 @pytest.mark.asyncio
-async def test_a_batch_past_a_window_that_changed_a_package_json_marks_the_files_it_scopes(
+async def test_a_batch_past_a_window_that_changed_a_package_json_marks_its_importers_anywhere(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """`a` changes only `pkg/package.json`, which scopes the files below it; `b` changes
-    `web/b.ts`. The batch of `b`, built from `a`, applies first: it marks `pkg/a.ts`, which
-    it does not list, and not `web/app.ts`, which no `package.json` it changed scopes."""
+    """`a` changes only `pkg/package.json`, whose `exports` an importer in another
+    directory resolves through; `b` changes `web/b.ts`. The batch of `b`, built from `a`,
+    applies first: it marks `pkg/a.ts` and `web/app.ts`, which it does not list."""
     scoped, other, manifest = "pkg/a.ts", "web/b.ts", "pkg/package.json"
     root = tmp_path / "mirror"
+    exports = '{"name": "pkg", "exports": "./a.js"}\n'
     c = _commits(
         root,
         [
             ("base", {scoped: "// a\n", TS: "// app\n", other: "// base\n", manifest: "{}\n"}),
-            ("a", {manifest: '{"type": "module"}\n'}),
+            ("a", {manifest: exports}),
             ("b", {other: "// b\n"}),
         ],
     )
@@ -2687,7 +2696,7 @@ async def test_a_batch_past_a_window_that_changed_a_package_json_marks_the_files
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
     later = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(other, "b.b")])
     await _stage_and_apply(repo, org, ns, monkeypatch, later, 120)
-    assert await repo.scip_stale_paths(org, ns, paths) == {scoped}
+    assert await repo.scip_stale_paths(org, ns, paths) == {scoped, TS}
 
 
 @pytest.mark.asyncio
@@ -2804,6 +2813,47 @@ async def test_a_late_batch_leaves_a_file_an_in_order_batch_dropped_with_no_rows
     built = ScipDelta(commit=c["h"], base=c["a"], files=[_symbol_file(other, "h.h")])
     await _stage_and_apply(repo, org, ns, monkeypatch, built, 150)
     dropped = ScipDelta(commit=c["b"], base=c["h"], deleted_files=[extra])
+    await _stage_and_apply(repo, org, ns, monkeypatch, dropped, 120)
+    taken = ScipDelta(commit=c["a"], base=c["base"], files=[_symbol_file(extra, "extra.x")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, taken, 60)
+    assert await _names(repo, org, ns, extra) == set()
+    assert extra in await repo.scip_stale_marks(org, ns, "typescript", value=c["a"])
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_leaves_a_file_an_earlier_late_batch_dropped_with_no_rows(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`web/extra.ts` keeps its bytes: `base` leaves it out, `a`'s config takes it in, `b`'s
+    leaves it out again, and `c` changes another project. The batch of `c`, built from `b`,
+    applies first; then `b`'s, late, deletes the file with no rows to retire, and records
+    the deletion, as no later build did; then `a`'s, late too, leaves the file, with no
+    rows, marked at `a`."""
+    extra, other, config = "web/extra.ts", "pkg/c.ts", "web/tsconfig.json"
+    root = tmp_path / "mirror"
+    out, into = '{"files": ["app.ts"]}\n', '{"files": ["app.ts", "extra.ts"]}\n'
+    c = _commits(
+        root,
+        [
+            ("base", {TS: "f()\n", extra: "x()\n", other: "// base\n", config: out}),
+            ("a", {config: into}),
+            ("b", {config: out}),
+            ("c", {other: "// c\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-config-out-l"), "code-ts-config-out-l"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [TS, extra, other]
+    blobs = {p: _git(root, "rev-parse", f"{c['c']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["c"], blobs)
+    seeded = ScipDelta(
+        commit=c["base"], files=[_symbol_file(TS, "app.f"), _symbol_file(other, "c")]
+    )
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    first = ScipDelta(commit=c["c"], base=c["b"], files=[_symbol_file(other, "c.c")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, first, 150)
+    dropped = ScipDelta(commit=c["b"], base=c["a"], deleted_files=[extra])
     await _stage_and_apply(repo, org, ns, monkeypatch, dropped, 120)
     taken = ScipDelta(commit=c["a"], base=c["base"], files=[_symbol_file(extra, "extra.x")])
     await _stage_and_apply(repo, org, ns, monkeypatch, taken, 60)

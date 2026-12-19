@@ -10990,24 +10990,23 @@ in ClickHouse as before.
      the late batch can replace its answers. An N batch whose base is not the commit its
      tier's watermark holds marks stale at its commit the files of its tier whose bytes
      differ between the two and that it does not list, and for TypeScript each file of a
-     name one of them has beside it; where that window changes a file the tier's build
-     reads beside its sources (`build_input`), it marks each file of its tier it does not
-     list that the change can reach with `window:` and the window, and the batch of that
-     window ends each such mark of a file it does not name; where N-1 marks none and ends
-     none. Each N delta but a late one records each file it deletes with no compiler row
-     (`scip_dropped:`), which an N late batch reads as that build's and leaves, where N-1
-     records none and writes the file; N-1's whole-namespace state reads, which leave out
-     only `scip_stale:` rows, return those rows too, so `code.index_status` on an N-1 pod
-     lists them in its state. N refuses a batch's parts that are a delta of another commit
-     than its record names, where N-1 applies them as that record's, and leaves a batch
-     whose order it cannot read pending, where N-1 applies it as not late. An N apply
+     name an added or deleted one of them has beside it; where that window changes a file
+     the tier's build reads beside its sources (`build_input`), it marks each file of its
+     tier it does not list that the change can reach with `window:` and the window, and the
+     batch of exactly that window ends each such mark of a file it does not name (a window
+     two batches built leaves its marks to a delta of each file or a full run); where N-1
+     marks none and ends none. Each N delta records each file it deletes with no compiler
+     row (`scip_dropped:`), a late one only where no build recorded the file yet, which an N
+     late batch reads as that build's and leaves, where N-1 records none and writes the
+     file; N-1's whole-namespace state reads, which leave out only `scip_stale:` rows,
+     return those rows too, so `code.index_status` on an N-1 pod lists them in its state. N
+     refuses a batch's parts that are a delta of another commit than its record names,
+     where N-1 applies them as that record's, and leaves a batch whose order it cannot read
+     pending, where N-1 applies it as not late. An N apply under the ClickHouse authority
      leaves pending a batch whose record, read after its parts, names another commit or
      another tier's producer, and an N `code.scip_ingest` refuses a part of another tier
-     than its batch's, where N-1 takes it. While N-1 ingest pods serve, such a part is
-     applied as the polled tier where its record has not landed when an N apply under the
-     ClickHouse authority reads it again, and under the Postgres authority wherever N-1
-     records it while the job runs: N-1 records the part's hash on a running job and
-     leaves its payload's producer, and the run reads the hashes it recorded.
+     than its batch's, where N-1 takes it: while N-1 ingest pods serve, such a part whose
+     record has not landed when the N apply reads it again is applied as the polled tier.
      N's apply of a compiler delta writes, retires and
      marks only the files of the tier that owns them (`path_tier`), where N-1's takes every
      path the delta names, so an N-1 upload whose producer names no tier, applied for the
@@ -11032,7 +11031,9 @@ in ClickHouse as before.
      which read current under the batch's watermark until an apply of the file. Once no N-1
      process applies batches or runs native passes, no pass and batch of one tier overlap. A
      rollback leaves the marks, which read stale as above until an apply of the file, the
-     lease keys, which expire, and the `_applying` rows, which N-1 ignores.
+     lease keys, which expire, the `_applying` rows, which N-1 ignores, and the
+     `scip_dropped:` rows, which N-1's whole-namespace state reads return and which an
+     operator deletes per tier as the marks (`code-index-operations.md`).
      `tests/integration/test_code_scip_tier_watermark.py` checks N's marks, the fence, the
      version an N batch takes past a pass's write and the stamp a restamp leaves on a row
      ahead of ClickHouse's clock, `tests/unit/test_code_file_rows_fence.py` the rows it

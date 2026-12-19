@@ -1010,15 +1010,18 @@ async def diff_name_only(
     *,
     limit: int = 2000,
     timeout_s: float | None = None,
+    added_or_deleted: bool = False,
 ) -> list[str]:
-    """Paths the range changes (added, modified, deleted; renames as D+A). `timeout_s`
-    defaults to `code_git_timeout_s`."""
+    """Paths the range changes (added, modified, deleted; renames as D+A), or with
+    `added_or_deleted` only those it adds or deletes. `timeout_s` defaults to
+    `code_git_timeout_s`."""
     out = await _git(
         git_dir,
         "diff",
         "--name-only",
         "-z",
         "--no-renames",
+        *(["--diff-filter=AD"] if added_or_deleted else []),
         "--end-of-options",
         _rev(base_sha),
         _rev(head_sha),
