@@ -17,7 +17,7 @@ from server.knowledge.app import live_provider_search as live
 from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.clock_fake import ManualClock
 
-# Each search runs in the draw scope `live_search` opens around it.
+# Each search runs in the draw scope the live broker opens around its leg.
 pytestmark = pytest.mark.usefixtures("draw_scope")
 
 _PAGE = "12345678-1234-1234-1234-123456789abc"

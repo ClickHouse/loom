@@ -16,7 +16,7 @@ import pytest
 
 from server.knowledge.app import document_removals, legal_holds, source_retirements, source_sync
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
-from server.knowledge.domain.removals import deferral_id
+from server.knowledge.domain.removals import Decided, deferral_id
 from server.knowledge.store import source_retirements as queue
 from tests.unit.hold_deferral_fakes import NS, ORG, Deletes, Records, held_on, retirement, run
 from tests.unit.hold_deferral_fakes import records as records  # the fixture
@@ -25,6 +25,7 @@ from tests.unit.hold_deferral_fakes import sync as sync  # the fixture
 from tests.unit.purge_worker_fakes import FakeClock, FakeHolds, FakePurge, FakeRemovals, install
 
 HELD, FREE = "kb://eng/held.md", "kb://eng/free.md"
+LOOKUP = Decided("lookup")
 
 
 def _listing(monkeypatch: pytest.MonkeyPatch, deletes: Deletes) -> None:
@@ -200,44 +201,55 @@ def copies(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("reason", "cause", "change_id"),
+    ("reason", "cause", "change_id", "mechanism"),
     [
-        (queue.REMOVED, "source_retired", "retirement_queue"),
-        (queue.EXPIRED, "copy_expired", "retirement_queue"),
-        (queue.REVOKED, "copy_expired", "retirement_queue"),
-        (queue.REPORTED, "store_retired", ""),
+        (queue.REMOVED, "source_retired", "retirement_queue", "source_removed"),
+        (queue.EXPIRED, "copy_expired", "retirement_queue", "revocation"),
+        (queue.REVOKED, "copy_expired", "retirement_queue", "revocation"),
+        (queue.REPORTED, "store_retired", "", "feed"),
     ],
 )
 def test_a_held_copy_is_deferred_by_its_reason(
-    copies: dict[str, Any], records: Records, reason: str, cause: str, change_id: str
+    copies: dict[str, Any],
+    records: Records,
+    reason: str,
+    cause: str,
+    change_id: str,
+    mechanism: str,
 ) -> None:
     item = retirement(reason)
-    memo = source_retirements.Deferrals.of(item)
+    decided = source_retirements.decided_of(item, None)
+    memo = source_retirements.Deferrals.of(item, decided)
     uris = ["kb://eng/a.md", "kb://eng/b.md"]
-    asyncio.run(source_retirements.retire_listed(item, uris, records=memo))
+    asyncio.run(source_retirements.retire_listed(item, uris, decided=decided, records=memo))
     assert copies["sent"] == [["kb://eng/a.md"]]
     (call,) = records.deferrals
-    assert (call["cause"], call["change_id"], call["docs"]) == (
+    assert (call["cause"], call["change_id"], call["docs"], call["decided"]) == (
         cause,
         change_id,
         {"kb://eng/b.md": (7,)},
+        Decided(mechanism),  # type: ignore[arg-type]
     )
 
 
 def test_an_excluded_copy_writes_no_record() -> None:
-    from server.knowledge.app.source_exclusions import EXCLUDED
+    from server.knowledge.store.source_retirements import EXCLUDED
 
-    assert source_retirements.Deferrals.of(retirement(EXCLUDED)) is None
+    item = retirement(EXCLUDED)
+    decided = source_retirements.decided_of(item, None)
+    assert decided == Decided("privacy_exclusion")
+    assert source_retirements.Deferrals.of(item, decided) is None
 
 
 def test_two_passes_over_one_held_copy_write_one_record(
     copies: dict[str, Any], records: Records
 ) -> None:
     item = retirement(queue.REMOVED)
+    decided = source_retirements.decided_of(item, None)
     for _ in range(2):
-        memo = source_retirements.Deferrals.of(item)
+        memo = source_retirements.Deferrals.of(item, decided)
         for page in (["kb://eng/a.md", "kb://eng/b.md"], ["kb://eng/c.md"]):
-            asyncio.run(source_retirements.retire_listed(item, page, records=memo))
+            asyncio.run(source_retirements.retire_listed(item, page, decided=decided, records=memo))
     assert len(records.deferrals) == 1
     assert len(records.where_reads) == 2  # one read per item per pass, whatever its pages
 
@@ -246,7 +258,14 @@ def test_one_record_per_address_and_cause(records: Records) -> None:
     async def go() -> None:
         for cause in ("store_retired", "store_retired", "source_retired"):
             await document_removals.defer_restorable(
-                ORG, NS, {HELD: (7,)}, cause=cause, source_name="weekly", pass_id="p", actor="a"
+                ORG,
+                NS,
+                {HELD: (7,)},
+                cause=cause,
+                source_name="weekly",
+                pass_id="p",
+                actor="a",
+                decided=LOOKUP,
             )
         await document_removals.defer_restorable(
             ORG,
@@ -256,6 +275,7 @@ def test_one_record_per_address_and_cause(records: Records) -> None:
             source_name="weekly",
             pass_id="p",
             actor="a",
+            decided=LOOKUP,
         )
 
     asyncio.run(go())

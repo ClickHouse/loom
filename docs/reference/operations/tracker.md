@@ -27,7 +27,7 @@ Answer a tracker question in prose — or from an artefact's anchors — by runn
 | --- | --- | --- |
 | `intent` | `str` | What the planner read the question as (e.g. `release_readiness`); "" when unclear. |
 | `anchors` | `dict[str, Any]` | The anchors the plan used: the prose's merged with the ones passed in. |
-| `sections` | `list[dict[str, Any]]` | [{template, title, access, params, why, status served\|empty\|restricted_required\|not_provided\|tracker_unavailable\|planned, cites, rows (served), lacking (not_provided: the tables, columns or setting the read needs)}] |
+| `sections` | `list[dict[str, Any]]` | [{template, title, access, params, why, status served\|empty\|restricted_required\|not_provided\|tracker_unavailable\|planned, cites, rows (served), lacking (not_provided: the inputs it needs), counted (empty: what a snapshot read counted)}] |
 | `searched` | `list[str]` | one string per section: template(params) — what was searched |
 | `lines` | `list[str]` | Prose lines of the served sections with inline citations; empty with `explain_only`. |
 | `restricted` | `bool` | True when the answering tracker namespace is restricted. |
@@ -69,7 +69,7 @@ One component's risk snapshot and its open issues, most severe first.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `component` | `str` | Echo of the requested component. |
-| `risk` | `dict[str, Any]` | The component's latest risk snapshot row (columns as the source holds them); `{}` when none. |
+| `risk` | `dict[str, Any]` | The component's current risk snapshot row (the source's columns, its `computed_at` as `snapshot_at`, with `snapshot_date` and `counted`, what the read counted); `counted` alone when none is in the window, `{}` when the source has none. |
 | `open_issues` | `list[dict[str, Any]]` | Open issues in the component, most severe first: number, title, severity, labels, versions, bisect outcome, flaky/crash flags, url. |
 | `known` | `bool` | True when the tracker has a risk row or an open issue for the component. |
 | `tracker_unavailable` | `bool` | True when the source could not be read; the fields above are then empty, not a claim. |
@@ -92,6 +92,8 @@ The record contract as the register page shows it before anyone connects: every 
 | `tables` | `list[dict[str, Any]]` | [{table, required, note, columns: [{name, family, type, must_map, note}]}] |
 | `templates` | `dict[str, str]` | Table name -> a `CREATE OR REPLACE VIEW` template with every column at its typed default. |
 | `readiness` | `list[TemplateReadiness]` | Each tracker.answer template's inputs; with `source`, its readiness on that source. |
+| `current` | `list[CurrentRuleView]` | The current-state rule of each snapshot table. |
+| `version_rule` | `str` | How a version a question names matches the versions a source stores. |
 
 ## `tracker.duplicate_check`
 
@@ -228,7 +230,7 @@ Release readiness for one version (`26.3`): the blocker rows with their status a
 | `version` | `str` | Echo of the requested version. |
 | `blockers` | `list[dict[str, Any]]` | The release's rows: `ref`, `status`, `issue_state`, `fix_version` and `active` (an open `Blockers` row); active ones first. |
 | `active_blockers` | `int` | How many of `blockers` are active (status `Blockers` and the issue still open). |
-| `health` | `dict[str, Any]` | Latest health snapshot: `open_blockers`, `critical_untested`, `total_items`, `snapshot_date`; `{}` when none. |
+| `health` | `dict[str, Any]` | The current health snapshot (its latest in the window): `open_blockers`, `critical_untested`, `total_items`, `snapshot_date` and `counted`, what the read counted; `counted` alone when none is in the window, `{}` when the source has none. |
 | `tracker_unavailable` | `bool` | True when the source could not be read; the lists above are then empty, not a claim. |
 
 ## `tracker.similar`
@@ -311,6 +313,9 @@ Run the record-contract check on a configured tracker source now: the same read 
 | `view_templates` | `dict[str, str]` | The view drafts for each required table the schema fails on |
 | `audiences` | `list[AudienceCheck]` | One audience check per restricted namespace that reads the source. |
 | `readiness` | `list[TemplateReadiness]` | Each tracker.answer template's readiness on the source; `unchecked` when unreachable. |
+| `id_basis` | `Literal['upstream_id', 'source_id', '']` | What item ids follow: upstream_id when the source holds the upstream's own id, else source_id; "" when unreachable. |
+| `id_note` | `str` | What the basis means for moved items; "" for upstream_id. |
+| `dangling_edges` | `DanglingEdges \| None` | Dangling edges in a sample, for an admin of one of the source's namespaces (any caller with auth off); null for anyone else and when unreachable. |
 
 ## `tracker.source.inspect`
 

@@ -13,7 +13,7 @@ from server.cli._apply import add_apply_flags
 from server.cli._ch import dry_run_orgs, run_connected
 
 if TYPE_CHECKING:
-    from server.tracker.api.models import TemplateReadiness
+    from server.tracker.api.models import DanglingEdges, TemplateReadiness
 
 # ----------------------------------------------------------------------
 # loom tracker-probe — first contact with the tracker source
@@ -238,6 +238,7 @@ def _render_contract_report(rep: Any) -> list[str]:
     if d["undescribed"]:
         lines.append("  optional not described (unknown): " + ", ".join(d["undescribed"]))
     lines.extend(_render_readiness(template_readiness(rep)))
+    lines.extend(f"  current: {table} {text}" for table, text in d["current"].items())
     lines.append(_feature_line(d))
     return lines
 
@@ -259,11 +260,27 @@ def _render_audiences(checks: list[Any]) -> list[str]:
     return lines
 
 
+def _render_ids(basis: str, note: str, dangling: DanglingEdges) -> list[str]:
+    """What item ids follow, then the dangling edges of the sample, or why they are
+    unchecked."""
+    lines = [f"  {note or f'ids follow {basis}'}"]
+    if dangling.note:
+        lines.append(f"  dangling edges: {dangling.note}")
+        return lines
+    reasons = ", ".join(f"{r} {n}" for r, n in sorted(dangling.by_reason.items()))
+    lines.append(
+        f"  dangling edges: {dangling.dangling} of {dangling.sampled} sampled"
+        + (f" ({reasons})" if reasons else "")
+    )
+    return lines
+
+
 def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
     """Read each configured tracker source's schema through its own credential
     and compare it with the record contract: required tables and columns,
     optional tables, feature columns and what a sample of their rows holds,
-    which templates the source provides, and whether each restricted namespace
+    which templates the source provides, what item ids follow, the edges of a
+    sample whose end matches no item row, and whether each restricted namespace
     declares an audience. Exit 0 when every checked source meets it and every
     restricted namespace has one, whatever templates it does not provide.
     Read-only."""
@@ -273,7 +290,12 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
     async def _run() -> int:
         from server.settings import settings
         from server.tracker.app import contract
-        from server.tracker.app.sources import audience_checks, template_readiness
+        from server.tracker.app.sources import (
+            audience_checks,
+            dangling_edges,
+            id_basis,
+            template_readiness,
+        )
         from server.tracker.domain import sources
         from server.tracker.store.source import qa_intel
 
@@ -315,20 +337,38 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
                     for e in sources.namespace_entries().values()
                     if not only or e.namespace == only
                 ]
-                # The operator reads every namespace's unmatched containers
-                checks = await audience_checks(
-                    name,
-                    ep.database,
-                    rep,
-                    entries,
-                    admin={e.namespace for e in entries},
-                    deadline=time.monotonic() + float(settings.tracker_source_check_timeout_s),
+                deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
+                # The operator reads every namespace's unmatched containers, and the
+                # dangling edges
+                checks, dangling = await asyncio.gather(
+                    audience_checks(
+                        name,
+                        ep.database,
+                        rep,
+                        entries,
+                        admin={e.namespace for e in entries},
+                        deadline=deadline,
+                    ),
+                    dangling_edges(name, ep.database, rep, deadline=deadline),
                 )
-                reports[name] = {**rep.to_dict(), "audiences": [c.model_dump() for c in checks]}
+                basis, note = id_basis(rep)
+                reports[name] = {
+                    **rep.to_dict(),
+                    "audiences": [c.model_dump() for c in checks],
+                    "id_basis": basis,
+                    "id_note": note,
+                    "dangling_edges": dangling.model_dump(),
+                }
                 if getattr(args, "json", False):
                     reports[name]["readiness"] = [r.model_dump() for r in template_readiness(rep)]
                 else:
-                    print("\n".join(_render_contract_report(rep) + _render_audiences(checks)))
+                    print(
+                        "\n".join(
+                            _render_contract_report(rep)
+                            + _render_ids(basis, note, dangling)
+                            + _render_audiences(checks)
+                        )
+                    )
                 rc = rc if rep.ok and all(c.ok for c in checks) else 1
         finally:
             await qa_intel.close()
@@ -345,8 +385,9 @@ def register_tracker_contract_check(sub: Any) -> None:
         "tracker-contract-check",
         help="Read-only: does each tracker source's schema meet the record contract "
         "(docs/features/tracker/record-contract.md)? Names missing tables / columns, "
-        "optional tables present, feature columns, templates not provided. Exit 0 when every "
-        "checked source meets it and every restricted namespace declares an audience.",
+        "optional tables present, feature columns, templates not provided, what item ids "
+        "follow and the dangling edges of a sample. Exit 0 when every checked source meets "
+        "it and every restricted namespace declares an audience.",
     )
     p.add_argument("--source", default="", help="check one source by name")
     p.add_argument("--namespace", default="", help="check the source of one tracker namespace")

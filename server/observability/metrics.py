@@ -109,6 +109,7 @@ _provider_retries: Any = None
 _tracker_sections: Any = None
 _tracker_section_ms: Any = None
 _tracker_not_provided: Any = None
+_tracker_edges_dropped: Any = None
 _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
@@ -129,6 +130,7 @@ _knowledge_windows: Any = None
 _live_legs: Any = None
 _live_leg_duration: Any = None
 _live_breaker_transitions: Any = None
+_live_cache: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
@@ -196,6 +198,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
+        _init_tracker_check_instruments(meter)
         _init_embed_input_instruments(meter)
         _init_embed_reuse_instruments(meter)
         _init_knowledge_window_instruments(meter)
@@ -451,13 +454,13 @@ def _init_governance_instruments(meter: Any) -> None:
     _governance_removed = meter.create_counter(
         name="loom.knowledge.governance.removed",
         description="Documents source governance deleted for good, and chat threads it "
-        "removed messages past retention from, by source kind and cause",
+        "removed messages past retention from, by source kind, cause and reason",
         unit="1",
     )
     _governance_deferred = meter.create_counter(
         name="loom.knowledge.governance.deferred",
         description="Documents source governance recorded as deferred by a legal hold, by "
-        "source kind and cause",
+        "source kind, cause and reason",
         unit="1",
     )
     _store_check_checked = meter.create_counter(
@@ -876,7 +879,7 @@ def _init_live_instruments(meter: Any) -> None:
     kind), `state` the leg's or breaker's state, `reason` the leg's from a closed set:
     never a registration, a source name or an org. A leg or transition under private
     work, such as a connected source's search, is not counted (`public_only`)."""
-    global _live_legs, _live_leg_duration, _live_breaker_transitions
+    global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -893,6 +896,17 @@ def _init_live_instruments(meter: Any) -> None:
     _live_breaker_transitions = meter.create_counter(
         name="loom.live.breaker_transitions",
         description="Live breaker transitions in a process, by kind and the state entered",
+        unit="1",
+    )
+    # A low share of hits beside misses says the operations' cache times, or the
+    # registrations' permission lag, are shorter than the reads' repeat interval; a high
+    # share of `left` beside `shared` says upstream calls outlast the legs that join them.
+    _live_cache = meter.create_counter(
+        name="loom.live.cache",
+        description=(
+            "Live legs looked up in a process's result cache, by outcome: hit, miss, shared"
+            " (served by an identical leg in flight), left (stopped waiting for it) or stored"
+        ),
         unit="1",
     )
 
@@ -1388,6 +1402,31 @@ def record_tracker_not_provided(*, template: str, part: str) -> None:
         pass
 
 
+def _init_tracker_check_instruments(meter: Any) -> None:
+    """The tracker source check's instruments."""
+    global _tracker_edges_dropped
+    # Edges of a check's sample whose end matches no item row, by the reason of the first
+    # unmatched end: issue, change, restricted or unknown_type. Only the admin check
+    # counts them; a read drops such an edge uncounted.
+    _tracker_edges_dropped = meter.create_counter(
+        name="loom.tracker.edges_dropped",
+        description="Dangling edges a tracker source check found in its sample, by reason",
+        unit="1",
+    )
+
+
+@public_only
+def record_tracker_edges_dropped(*, reason: str, n: int) -> None:
+    """`n` dangling edges of one check's sample under `reason`. The label is bounded: four
+    reasons, no namespace, no source name."""
+    if _tracker_edges_dropped is None or n <= 0:
+        return
+    try:
+        _tracker_edges_dropped.add(int(n), attributes={"loom.tracker.reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 UNLISTED_MODEL = "unlisted"
 
 
@@ -1556,6 +1595,18 @@ def record_live_breaker_transition(*, kind: str, state: str) -> None:
 
 
 @public_only
+def record_live_cache(*, outcome: str) -> None:
+    """One tick of `loom.live.cache`: `hit`, `miss`, `shared`, `left` or `stored`. Never
+    raises."""
+    if _live_cache is None:
+        return
+    try:
+        _live_cache.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
     """Count `n` dropped items at `stage` for `reason` (both bounded enums)."""
     if _memory_drops is None:
@@ -1660,9 +1711,9 @@ def record_governance_removals(
     """Add one privacy_remove answer of source governance, or its chat threads rewritten
     without their messages past retention. `kind`: the source kind (recording, gdrive,
     notion, linear, slack); `cause`: retention, rule, store_deleted, source_removed, or
-    retention_shortened for the rewrites; `reason`: why a person removed them (privacy,
-    legal, quality or other), '' for a removal no person asked. No org, namespace, source
-    name or address. Never raises."""
+    retention_shortened for the rewrites; `reason`: why a person asked the removal, a
+    `document` rule's or a source's removal for good (privacy, legal, quality or other),
+    '' otherwise. No org, namespace, source name or address. Never raises."""
     try:
         attributes = {"kind": kind, "cause": cause, "reason": reason}
         if _governance_removed is not None and removed > 0:

@@ -111,6 +111,7 @@ import base64
 import contextlib
 import dataclasses
 import functools
+import itertools
 import json
 import logging
 import time
@@ -124,6 +125,7 @@ from collections.abc import (
     Iterable,
     Iterator,
     Mapping,
+    Sequence,
 )
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -184,6 +186,7 @@ from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap
 from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
+from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.source_controls import RULES_UNREADABLE, Change, merge_blocked
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
@@ -1691,13 +1694,19 @@ async def retire_absent(
     item's id to its address. An item missing from the listing is looked up first
     with `gone(id)`: a listing paged while items changed can miss one, so only an
     item the store reports gone counts. `gone` answers False when the lookup fails
-    (nothing is retired) and None when the turn must stop (it records why). A document
-    under legal hold, by any source tag of its head or its address, gets a `deferred`
-    record instead (`store_retired`), which the release leg runs once the hold is
-    released; one already deferred is looked up for nothing. A deferred document the
-    listing names at its own address again has its record cancelled. Unread holds
-    retire nothing. The turn's read of every copy (`turn.copies`) predates its writes,
-    so an address the turn wrote, or retired as an item's old one, is left alone."""
+    (nothing is retired) and None when the turn must stop (it records why), which ends
+    the lookups. A document under legal hold, by any source tag of its head or its
+    address, gets a `deferred` record instead (`store_retired`), which the release leg
+    runs once the hold is released; one already deferred is looked up for nothing. A
+    deferred document the listing names at its own address again has its record
+    cancelled. Unread holds retire nothing. The turn's read of every copy (`turn.copies`)
+    predates its writes, so an address the turn wrote, or retired as an item's old one,
+    is left alone. Each retirement and deferral records how it was decided: an item the
+    listing lacks by the listing (its count and digest), one listed at another address by
+    that lookup. The confirmed ones are retired a page at a time once the lookups end,
+    even when the lookups spent the pass's time: each already counted in the pass's
+    document bound, which bounds them as it bounds the lookups. A stop asked for ends
+    them (`PassStopped`)."""
     docs = turn.copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
@@ -1727,6 +1736,9 @@ async def retire_absent(
     except HoldsUnreadable as e:
         log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
         return
+    listing: Decided | None = None  # computed once, for the first item the listing decides
+    moved = document_removals.decided_for(src, "lookup")
+    doomed: dict[Decided, list[str]] = {}
     for doc in absent:
         uri = doc["source_uri"]
         if uri in kept and uri in waiting:
@@ -1734,20 +1746,29 @@ async def retire_absent(
         address = listed.get(doc["file_id"])
         if bound := run.cut_by():
             turn.mark(TurnMark.PASS_BOUND, bound=bound)
-            return
+            break
         run.left -= 1
+        decided = moved
         if address is None:
             found_gone = await gone(doc["file_id"])
             if found_gone is None:
-                return
+                break
             if not found_gone:
                 continue
+            listing = listing or document_removals.decided_for(src, "listing", listed=listed.keys())
+            decided = listing
         if uri in kept:
-            await _defer_retired(src, {uri: kept[uri]}, run, turn)
+            await _defer_retired(src, {uri: kept[uri]}, decided, run, turn)
             continue
-        await require_current(src)
-        if await retire(src, uri):
-            turn.removed += 1
+        doomed.setdefault(decided, []).append(uri)
+    for decided, uris in doomed.items():
+        for page in itertools.batched(uris, document_removals.MAX_ADDRESSES):
+            pass_context.check_stop()
+            await require_current(src)
+            done = await retire_page(
+                src, page, cause="store_retired", decided=decided, pass_id=run.pass_id
+            )
+            turn.removed += len(done)
 
 
 async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:
@@ -1773,11 +1794,15 @@ async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -
 
 
 async def _defer_retired(
-    src: KnowledgeSource, docs: dict[str, tuple[int, ...]], run: Pass, turn: TurnResult
+    src: KnowledgeSource,
+    docs: dict[str, tuple[int, ...]],
+    decided: Decided,
+    run: Pass,
+    turn: TurnResult,
 ) -> None:
     """The documents of `docs` (address -> the holds covering it) the store reports gone,
     or moved away from, while a legal hold keeps them: a `store_retired` deferral each,
-    which the release leg retires once nothing holds them."""
+    naming how it was decided, which the release leg retires once nothing holds them."""
     turn.deferred += await document_removals.defer_restorable(
         src.org,
         home(src)[0],
@@ -1786,6 +1811,7 @@ async def _defer_retired(
         source_name=src.name,
         pass_id=run.pass_id,
         actor=SYNC_WORKER_ACTOR,
+        decided=decided,
     )
 
 
@@ -1796,16 +1822,19 @@ async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnRes
     release leg judges the record once they read)."""
     turn.addresses_touched.add(uri)
     namespace = home(src)[0]
+    decided = document_removals.decided_for(src, "lookup")
     held = await _turn_holds(src, turn)
     hit = await _held_now(src, namespace, uri, held) if held is not None else {uri: ()}
     if uri not in hit:
-        if await retire(src, uri):
+        if await retire_page(
+            src, [uri], cause="store_retired", decided=decided, pass_id=run.pass_id
+        ):
             turn.removed += 1
             return
         hit = await _held_now(src, namespace, uri, None)  # refused: a hold landed since?
         if uri not in hit:
             return  # no longer the source's
-    await _defer_retired(src, {uri: hit[uri]}, run, turn)
+    await _defer_retired(src, {uri: hit[uri]}, decided, run, turn)
 
 
 async def _held_now(
@@ -2718,10 +2747,73 @@ async def _turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
     return turn.holds
 
 
-async def retire(src: KnowledgeSource, uri: str) -> bool:
+async def retire_page(
+    src: KnowledgeSource,
+    uris: Sequence[str],
+    *,
+    cause: str,
+    decided: Decided,
+    pass_id: str,
+    guard: Callable[[], contextlib.AbstractAsyncContextManager[None]] | None = None,
+    out_of_time: Callable[[], bool] | None = None,
+) -> set[str]:
+    """Retire `uris`, one page (`document_removals.MAX_ADDRESSES` at most) of the
+    source's documents, with their removal records (`cause`, how it was decided): the
+    records in one insert before the deletes, then each document (`retire`), then the
+    records in one insert, `removed` for each retired and `cancelled` for one no longer
+    the source's or kept by a hold, or left by a stop or by `out_of_time`, asked before
+    each document, ending the page early. `guard` wraps each document's retirement
+    alone, never the record inserts: a lease it takes is held one document at a time.
+    The one way a retirement is made: `retire` alone writes no record. Answers the
+    addresses retired."""
+    rows = await document_removals.record_retiring(
+        src.org,
+        home(src)[0],
+        uris,
+        cause=cause,
+        source_name=src.name,
+        pass_id=pass_id,
+        actor=SYNC_WORKER_ACTOR,
+        decided=decided,
+    )
+    done: set[str] = set()
+    try:
+        for row in rows:
+            if out_of_time is not None and out_of_time():
+                break
+            async with guard() if guard is not None else contextlib.nullcontext():
+                if await retire(src, row["source_uri"], decided=decided):
+                    done.add(row["source_uri"])
+    finally:
+        await document_removals.settle_retiring(rows, done)
+    return done
+
+
+async def retire_within(
+    src: KnowledgeSource, uris: Sequence[str], *, cause: str, decided: Decided, run: Pass
+) -> tuple[int, str]:
+    """Retire `uris` a page at a time (`retire_page`) while the pass's bounds hold and
+    no stop is asked for, each address spending one of its documents. Answers how many
+    were retired and the bound that stopped it, '' when none did."""
+    retired = start = 0
+    while start < len(uris):
+        if bound := run.cut_by():
+            return retired, bound
+        pass_context.check_stop()
+        page = uris[start : start + min(document_removals.MAX_ADDRESSES, run.left)]
+        start += len(page)
+        run.left -= len(page)
+        retired += len(
+            await retire_page(src, page, cause=cause, decided=decided, pass_id=run.pass_id)
+        )
+    return retired, ""
+
+
+async def retire(src: KnowledgeSource, uri: str, *, decided: Decided) -> bool:
     """Retire one of the source's documents, with the audit row the transport would
-    have written for `knowledge.delete` (none in a mirror: the audit log outlives an
-    erasure); False when it is no longer the source's."""
+    have written for `knowledge.delete`, naming how it was decided (none in a mirror:
+    the audit log outlives an erasure); False when it is no longer the source's. It
+    writes no removal record: `retire_page` does."""
     namespace, _ = home(src)
     with sequential_reads():  # a replica behind a person's write would say still ours
         still_ours = await _free(src, uri)  # the list does not decide a retirement
@@ -2744,7 +2836,7 @@ async def retire(src: KnowledgeSource, uri: str) -> bool:
             org=src.org,
             namespace=namespace,
             actor=SYNC_WORKER_ACTOR,
-            subject={"source_uri": uri, "source_name": src.name},
+            subject={"source_uri": uri, "source_name": src.name, **decided.subject()},
         )
     return deleted
 
@@ -2981,18 +3073,22 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
     namespace = home(src)[0]
     docs = await store.source_documents(src.org, *home(src))
     kept: dict[str, tuple[int, ...]] = {}
+    retiring: list[str] = []
     for doc in docs:
         uri = str(doc["source_uri"])
         if not held.empty() and (nos := held.covers(source_names_of(doc["tags"]), uri)):
             kept[uri] = nos  # deferred below: the hold's release retires it
-            continue
-        if bound := run.cut_by():
-            result.cut_on(bound)
-            return
-        run.left -= 1
-        if await retire(src, uri):
-            result.retired += 1
-    if not await _defer_source_retired(src, namespace, kept, run, result):
+        else:
+            retiring.append(uri)
+    decided = document_removals.decided_for(src, "source_removed")
+    retired, bound = await retire_within(
+        src, retiring, cause="source_retired", decided=decided, run=run
+    )
+    result.retired += retired
+    if bound:
+        result.cut_on(bound)
+        return
+    if not await _defer_source_retired(src, namespace, kept, decided, run, result):
         return  # cut: the next pass defers the rest before the request is cleared
     with sequential_reads():
         if await store.count_documents(src.org, *home(src)) > len(kept):
@@ -3009,7 +3105,8 @@ async def _remove_all_for_good(
     deferred record."""
     from server.knowledge.app import source_retirements  # it imports this module
 
-    out = await source_retirements.remove_for_good(src, change, run=run)
+    decided = document_removals.decided_for(src, "source_removed")
+    out = await source_retirements.remove_for_good(src, change, decided=decided, run=run)
     result.retired += out.removed
     if not out.done:
         result.cut_on(run.cut_by())
@@ -3043,6 +3140,7 @@ async def _defer_source_retired(
     src: KnowledgeSource,
     namespace: str,
     kept: dict[str, tuple[int, ...]],
+    decided: Decided,
     run: Pass,
     result: PassResult,
 ) -> bool:
@@ -3070,6 +3168,7 @@ async def _defer_source_retired(
             source_name=src.name,
             pass_id=run.pass_id,
             actor=SYNC_WORKER_ACTOR,
+            decided=decided,
         )
     return True
 

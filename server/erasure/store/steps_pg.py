@@ -3279,6 +3279,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "whether an org's data may go to a model, its lock, who set them and the admin's "
         "note, no memory content; copied once from the ClickHouse table at the first boot."
     ),
+    "loom.namespace_types": (
+        "a namespace's memory types: each type's retention, dedup threshold, hot quota and "
+        "conflict policy, no memory content; copied once from the ClickHouse table at the "
+        "first boot."
+    ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
     ),

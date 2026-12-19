@@ -55,6 +55,7 @@ class _Src:
         return {
             "MergeTree": {
                 "component": "MergeTree",
+                "snapshot_date": "2026-09-15",
                 "total_bugs": 4,
                 "open_bugs": 1,
                 "gap_ratio": 0.2,

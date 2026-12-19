@@ -209,6 +209,8 @@ class _Keeps:
                     source_name=name,
                     pass_id=pass_id,
                     actor=ACTOR,
+                    # The commit's file listing decided it; its size is not recorded.
+                    decided=document_removals.decided_for(None, "listing"),
                     change_id=RETIREMENT_QUEUE,
                 )
 
@@ -541,7 +543,8 @@ async def _retire(cfg: Any, uri: str, keeps: _Keeps) -> bool:
     """Retire the document at `uri` when it is still the leg's, at the revision read
     here, with the audit row the transport would have written for `knowledge.delete`.
     A document at another revision is kept, as one a legal hold covers is, whose
-    retirement `keeps` counts and records."""
+    retirement `keeps` counts and records: the leg's one removal record, as a retirement
+    writes none."""
     doc = await address_copies.held(cfg.org, cfg.namespace, uri)
     if doc is None or doc.actor != ACTOR:
         return False

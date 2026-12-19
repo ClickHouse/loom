@@ -118,23 +118,36 @@ def _no_search_scope_state() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_live_broker_state() -> Iterator[None]:
-    """The live broker keeps a breaker per registration and each org's legs in flight per
-    process, and writes audit rows. Each test starts with none, and the rows go nowhere
-    unless the test captures `broker._emit` itself. Set by hand, not through
+    """The live broker keeps a breaker per registration, each org's and registration's
+    legs in flight, a result cache, whose weight bound follows the process's memory
+    share, and the upstream calls identical legs share per process, and writes audit
+    rows. Each test starts with none, and the rows go nowhere unless the test captures
+    `broker._emit` itself. A shared call runs on after the legs that waited for it end,
+    and the tests share one event loop: one left running is cancelled, so a later test
+    neither joins it nor finds its result in the cache. Set by hand, not through
     `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
 
+    def reset() -> None:
+        broker._BREAKERS.clear()
+        broker._CAPS = broker._Caps()
+        broker._CACHE.clear()
+        broker._CACHE.maxweight = 0
+        broker.memory_share.cache_clear()
+        for call in broker._FLIGHTS._running.values():
+            call.cancel()
+        broker._FLIGHTS._running.clear()
+        broker._FLIGHTS._began.clear()
+
     emit = broker._emit
-    broker._BREAKERS.clear()
-    broker._CAPS = broker._Caps()
+    reset()
     broker._emit = no_rows  # type: ignore[assignment]
     yield
     broker._emit = emit  # type: ignore[method-assign]
-    broker._BREAKERS.clear()
-    broker._CAPS = broker._Caps()
+    reset()
 
 
 @pytest.fixture(autouse=True)
@@ -469,6 +482,30 @@ def _no_removals_for_good() -> Iterator[None]:
     source_retirements.removal_change_of = _none  # type: ignore[assignment]
     yield
     source_retirements.removal_change_of = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_retirement_records(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A source's retirement records each page it retires before the deletes and settles
+    the records after (`document_removals.record_retiring`, `settle_retiring`). The unit
+    fakes keep no records: the page is every distinct address and nothing is written,
+    unless the test is marked `retirement_records` or replaces them. No `monkeypatch`,
+    as above."""
+    from server.knowledge.app import document_removals
+
+    before = (document_removals.record_retiring, document_removals.settle_retiring)
+    if not request.node.get_closest_marker("retirement_records"):
+
+        async def _page(_org: str, _ns: str, uris: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+            return [{"source_uri": uri} for uri in dict.fromkeys(uris)]
+
+        async def _settled(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        document_removals.record_retiring = _page  # type: ignore[assignment]
+        document_removals.settle_retiring = _settled  # type: ignore[assignment]
+    yield
+    document_removals.record_retiring, document_removals.settle_retiring = before
 
 
 @pytest.fixture(autouse=True)

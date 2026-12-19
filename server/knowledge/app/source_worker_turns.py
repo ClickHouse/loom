@@ -839,8 +839,9 @@ async def _retire_observed(
     if not held:
         return 0
     await _still_current(turn)
+    decided = source_retirements.decided_of(item, src)
     await source_retirements.retire_listed(
-        item, held, records=source_retirements.Deferrals.of(item)
+        item, held, decided=decided, records=source_retirements.Deferrals.of(item, decided)
     )
     return len(held)
 
@@ -870,7 +871,11 @@ async def _retire_revoked(turn: Turn, before: int) -> int:
     deadline = time.monotonic() + REVOKED_RETIRE_SECONDS
     try:
         try:
-            await source_retirements.retire_copies(item, lambda: time.monotonic() >= deadline)
+            await source_retirements.retire_copies(
+                item,
+                lambda: time.monotonic() >= deadline,
+                source_retirements.decided_of(item, src),
+            )
         finally:
             left = await source_retirements.copies_left(item)
     except Exception as e:  # noqa: BLE001 — the entry is queued; the worker retires the rest

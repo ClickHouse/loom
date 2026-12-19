@@ -128,6 +128,10 @@ the address given to `.base_url(...)`, else the profile alone, and
 `<server-url>` stands for an address the client does not accept or that holds
 an `@`. Match on the error variant, not on the text. On HTTP 401, the SDK asks
 the provider to replace the rejected token and resends once only if it changed.
+After an attempt that may have run, a token for another principal, or one whose
+principal the SDK cannot read, ends the call with that attempt's error, since the
+server replays a key only to its principal; an operation of kind
+`idempotent, no replay` is resent, since the server stores no answer of it.
 Fixed API keys are not refreshed. These rules apply to both clients and to routes
 outside the op registry. See the
 [authentication contract](https://github.com/ClickHouse/loom/blob/main/sdk/rust/README.md#authentication)

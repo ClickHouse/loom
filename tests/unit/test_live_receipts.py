@@ -163,7 +163,13 @@ def test_a_leg_the_hit_budget_trimmed_counts_only_the_hits_it_served() -> None:
         for name in names
     ]
     parts = {
-        leg.id: live_search.Contribution(SimpleNamespace(), hits[name], None, leg.id)  # type: ignore[arg-type]
+        leg.id: live_search.Contribution(
+            SimpleNamespace(),  # type: ignore[arg-type]
+            hits[name],
+            None,
+            leg.id,
+            principal="p-asker",
+        )
         for name, leg in zip(names, legs, strict=True)
     }
     _, served = live_search._fill(legs, parts, 10, named=False)
