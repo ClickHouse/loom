@@ -16,7 +16,7 @@ from server.core.schema.journal import migration_number, sorted_migrations, spli
 from server.insights.domain import sql_surface as surface
 from server.insights.domain import sql_surface_pg as surface_pg
 
-_MADE_IN = 299
+_MADE_IN = 300
 _SOURCE = re.compile(
     rf"\b(?:{'|'.join((surface_pg.SCOPE, surface_pg.RESTRICTED, *surface_pg.TABLES))})\b"
 )
