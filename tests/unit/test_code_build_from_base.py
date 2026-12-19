@@ -170,6 +170,9 @@ class _Repo:
     async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
         return []
 
+    async def seed_orphan_paths(self, org: str, ns: str) -> list[str]:
+        return []
+
     async def seed_retire_chunks(self, org: str, ns: str, paths: list[str], **kw: Any) -> int:
         return 0
 
