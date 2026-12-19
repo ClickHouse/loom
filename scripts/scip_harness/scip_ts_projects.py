@@ -535,6 +535,9 @@ def _extract_base_archive(checkout: Path, base_rev: str, temp: Path) -> tuple[bo
 
         with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
             archive.extractall(path=temp, filter=base_tar_filter)
+        # Git pads past the end marker the reader stops at; a closed pipe would kill it.
+        while proc.stdout.read(1 << 16):
+            pass
         if skipped:
             _log("the BASE archive skipped unsafe link(s): " + ", ".join(sorted(skipped)))
     except (tarfile.TarError, OSError, EOFError, ValueError) as err:

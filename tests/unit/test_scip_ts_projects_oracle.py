@@ -2334,6 +2334,37 @@ def test_a_nested_only_pnpm_workspace_file_does_not_break_the_base_archive(
     assert entry["fileNames"] == ["a/src/a.ts"]
 
 
+def test_the_base_archive_is_read_to_its_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git pads an archive past the end marker the tar reader stops at. Closing the pipe
+    there kills git with SIGPIPE when it has not written the padding yet, and the delta
+    would reindex every member. The stand-in writes more padding than a pipe holds."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.ts").write_text("export const a = 1;\n")
+    real = shutil.which("git")
+    assert real is not None
+    for args in (
+        ("init", "-q"),
+        ("add", "-A"),
+        ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"),
+    ):
+        subprocess.run([real, "-C", str(repo), *args], check=True)
+    shim = tmp_path / "bin" / "git"
+    shim.parent.mkdir()
+    shim.write_text(
+        f'#!/bin/sh\n"{real}" "$@" || exit\n'
+        'case " $* " in *" archive "*) exec head -c 1000000 /dev/zero ;; esac\n'
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")
+    out = tmp_path / "out"
+    out.mkdir()
+    assert _MOD._extract_base_archive(repo, "HEAD", out) == (True, "")
+    assert (out / "a.ts").is_file()
+
+
 def test_the_base_archive_skips_unsafe_links_and_keeps_other_files(
     tmp_path: Path, compiler: str, capsys: Any
 ) -> None:
