@@ -19,6 +19,7 @@
 -- Counts: 306 tables + 8 views + 29 materialized views.
 -- Counts: 305 tables + 8 views + 29 materialized views.
 -- Counts: 276 tables + 6 views + 26 materialized views.
+-- Counts: 277 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
@@ -27,6 +28,7 @@ CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 -- Tables (306)
 -- Tables (305)
 -- Tables (276)
+-- Tables (277)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2273,6 +2275,7 @@ CREATE TABLE IF NOT EXISTS loom.discussion_turns
     `turn_char_start` Array(UInt32),
     `turn_char_end` Array(UInt32),
     `turn_permalink` Array(String),
+    `turn_author_kind` Array(LowCardinality(String)) DEFAULT [],
     `turn_confidence` Array(Float32),
     `low_confidence` Array(Tuple(
         UInt32,
@@ -3723,15 +3726,14 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `examples` String DEFAULT '[]',
     `archived_on` Nullable(Date),
-    `preferred_sources` Array(String) DEFAULT [],
-    `mode_choices` String DEFAULT '{}',
-    `lag_bounds` String DEFAULT '{}',
-    `terms_override` String DEFAULT '',
-    `deletion_lag_action` LowCardinality(String) DEFAULT 'flag'
+    `preferred_sources` Array(String) DEFAULT []
+    `examples` String DEFAULT '[]'
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.knowledge_source_changes
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_changes
 (
