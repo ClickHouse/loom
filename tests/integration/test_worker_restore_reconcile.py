@@ -99,18 +99,17 @@ async def _restore_registry(org: str, backup: list[dict[str, Any]]) -> None:
 
 
 async def _queued(org: str) -> list[tuple[str, str, str, str, str]]:
-    """Each pending retirement entry of the org as the retirement worker reads it: its
-    home, namespace, name, source id and kind."""
-    from server.core.ch import get_client
+    """Each pending retirement entry of the org as the retirement worker reads it, page by
+    page from the store that holds the queue: its home, namespace, name, source id and
+    kind."""
     from server.knowledge.store import source_retirements as queue
 
-    rows = await get_client().query_all(
-        f"SELECT org, namespace, state_key, detail FROM {queue.TABLE} FINAL "
-        "WHERE org = {org:String} AND startsWith(state_key, {prefix:String}) "
-        "AND state_value = 'pending' ORDER BY state_key",
-        params={"org": org, "prefix": queue.PREFIX},
-    )
-    entries = [queue.from_row(dict(row)) for row in rows]
+    rows: list[dict[str, Any]] = []
+    after = ("", "")
+    while page := await queue.page(after):
+        rows += [row for row in page if row["org"] == org]
+        after = (page[-1]["state_key"], page[-1]["org_cursor"])
+    entries = [queue.from_row(row) for row in rows]
     return [(e.home, e.namespace, e.name, e.source_id, e.kind) for e in entries]
 
 
@@ -253,21 +252,24 @@ async def test_a_cleanup_with_one_store_runs_beside_an_assignment_and_leaves_it(
 ) -> None:
     """`loom restore-cleanup` has no second store to verify a registration against, and an
     assignment needs none: the worker step, the connected-account cleanup and the crawl
-    cleanup run, dry and applied, and the assignment's raw rows are as they were."""
+    cleanup run, dry and applied, and the assignment's row is as it was, read where the
+    server keeps it."""
     from server.cli import restore as cli_restore
     from server.core.ch import get_client
     from server.knowledge.domain.restore import RestoreRefused
     from server.knowledge.store import sources
+    from tests.integration._sources import retirement
+    from tests.integration.test_assigned_source_ch import HOME
     from tests.integration.test_assigned_source_ch import _row as assigned
 
     org = fleet.org
     try:
         await sources.insert_assigned_source(assigned(org))
-        stored = await _registry(org)
+        stored = retirement(ch_client, org, HOME, "*")
         assert len(stored) == 1
         for apply in (False, True):
             await cli_restore._restore_private_sources(get_client(), apply=apply, restored=None)
-            assert await _registry(org) == stored
+            assert retirement(ch_client, org, HOME, "*") == stored
 
         # A registration beside it refuses the cleanup, which names `loom reconcile`.
         await get_client().insert(
