@@ -135,21 +135,30 @@ class _Turns:
     (`Busy`) at once. So no org holds the slot and the seat while another org's search wants
     a turn, and that search's turn comes after the running inference. A seat held by another
     org than the holder's is kept, so with three orgs asking at once the third can still find
-    no turn. The org is the one the search addresses, which its caller passes.
+    no turn, and a search the last rate says could not run once the running inference ends
+    takes none (`admit`). The org is the one the search addresses, which its caller passes.
 
     `rate` holds each alias's seconds per character in its last inference here, each pair
-    counting PAIR_CHARS beside its text."""
+    counting PAIR_CHARS beside its text, and `ends` when the running inference should end at
+    its alias's rate, in loop time: None while there is no rate, or no inference."""
 
     def __init__(self) -> None:
         self.slot = asyncio.Semaphore(1)
         self.holder: str | None = None
         self.seat: _Seat | None = None
         self.rate: dict[str, float] = {}
+        self.ends: float | None = None
 
     def release(self) -> None:
         """Free the slot: its inference ended, or never started."""
-        self.holder = None
+        self.holder = self.ends = None
         self.slot.release()
+
+    def _hold(self, alias: str, chars: int, org: str) -> None:
+        """Mark the slot just taken as `org`'s inference of `alias` over `chars` characters."""
+        self.holder = org
+        rate = self.rate.get(alias)
+        self.ends = None if rate is None else asyncio.get_running_loop().time() + rate * chars
 
     async def admit(self, alias: str, deadline: float, chars: int, org: str) -> None:
         """Take the slot for `org`'s inference of `alias` over `chars` characters (as `rate`
@@ -160,9 +169,10 @@ class _Turns:
         when `deadline` or the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again
         every _RECHECK_S) passes during the wait; or when a search that finds the slot taken
         has less time left, before its wait or after it, than `alias`'s last finished
-        inference here took for as much text. Before the wait that is the inference before
-        the running one, whose rate is not known until it ends, so a search the running
-        inference's rate would have let start can still be refused."""
+        inference here took for as much text. Before the wait the time left counts from when
+        the running inference should end (`ends`), and the rate is that of the inference
+        before it, whose own is not known until it ends, so a search the running inference's
+        rate would have let start can still be refused."""
         loop = asyncio.get_running_loop()
 
         def wait_left() -> float:
@@ -177,14 +187,15 @@ class _Turns:
             if cut_deadline.left_s() <= 0:
                 raise Busy(alias)
             await self.slot.acquire()  # free: returns without suspending
-            self.holder = org
+            self._hold(alias, chars, org)
             return
         # The time left never rises (`BudgetDeadline`), so a search with none left to wait
         # gets none by waiting, and takes no seat from another search. Nor does one with less
-        # than `alias`'s last finished inference here took for as much text: the running
-        # inference may end at a lower rate that would let it start, but seated it would keep
-        # other searches out on that chance.
-        if wait_left() <= 0 or self._too_slow(alias, deadline, chars):
+        # left after the running inference should end than `alias`'s last finished inference
+        # here took for as much text: it would wait only to be refused, keeping other
+        # searches out meanwhile, a seated one of the holder's org included. The running
+        # inference may end sooner or at a lower rate, but not on that chance.
+        if wait_left() <= 0 or self._too_slow(alias, deadline, chars, self.ends):
             raise Busy(alias)
         if (seated := self.seat) is not None:
             # From a release until the waiter it woke runs, the slot is that waiter's.
@@ -206,7 +217,6 @@ class _Turns:
         finally:
             if self.seat is seat:
                 self.seat = None
-        self.holder = org
         if self._too_slow(alias, deadline, chars):
             # Started, it would end past its deadline and hold the slot from the next search,
             # leaving that one the same short time. One that found the slot free starts
@@ -214,12 +224,19 @@ class _Turns:
             # stays current.
             self.release()
             raise Busy(alias)
+        self._hold(alias, chars, org)
 
-    def _too_slow(self, alias: str, deadline: float, chars: int) -> bool:
+    def _too_slow(
+        self, alias: str, deadline: float, chars: int, starts: float | None = None
+    ) -> bool:
         """Whether `alias`'s last inference here, at its rate, says an inference over
-        `chars` characters started now ends past `deadline`, in loop time."""
+        `chars` characters started now, or at `starts` if later, ends past `deadline`, in
+        loop time."""
         rate = self.rate.get(alias)
-        return rate is not None and deadline - asyncio.get_running_loop().time() < rate * chars
+        if rate is None:
+            return False
+        now = asyncio.get_running_loop().time()
+        return deadline - (now if starts is None else max(now, starts)) < rate * chars
 
 
 _TURNS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Turns] = weakref.WeakKeyDictionary()

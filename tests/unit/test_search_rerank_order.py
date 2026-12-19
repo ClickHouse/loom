@@ -68,6 +68,25 @@ async def test_the_block_keeps_the_rerankers_order(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.asyncio
+async def test_the_reranker_gets_the_org_the_search_addresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org the request addresses reaches the reranker: builtin:local takes its turn at
+    the process's one inference under it."""
+    ctx = _ctx([_hit("user_name", 0.40), _hit("user_editor", 0.37)])
+    ctx.input.org = "acme"
+    orgs: list[str] = []
+
+    async def _rerank(*, candidates: list[Any], org: str, **_k: Any) -> list[Any]:
+        orgs.append(org)
+        return candidates
+
+    monkeypatch.setattr("server.memory.app.rerank.rerank", _rerank)
+    await ranking._run_external_rerank(ctx)
+    assert orgs == ["acme"]
+
+
+@pytest.mark.asyncio
 async def test_rows_of_one_key_from_two_sessions_both_survive(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

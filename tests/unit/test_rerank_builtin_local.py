@@ -1092,6 +1092,37 @@ async def test_a_search_its_estimate_rules_out_takes_no_seat(
 
 
 @pytest.mark.asyncio
+async def test_a_search_that_could_not_run_after_the_running_inference_takes_no_seat(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search counts its time from when the running inference should end at the last
+    rate: org a's inference should take 6 s, a's waiter needs 1 s of its 8, and org b's
+    search, needing 3 s of its 8, would be left 2 s once that inference ends. It keeps its
+    order as busy at once and takes no seat, and a's waiter keeps the seat and runs."""
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
+    turns.rate[alias] = 1.0 / pair  # a pair takes 1 s
+    stub_model.hold = threading.Event()
+    try:
+        held = asyncio.create_task(reranker.scores("q", [f"h {i}" for i in range(6)], 30, org="a"))
+        await _until(lambda: len(stub_model.calls) == 1)
+        waiting = asyncio.create_task(reranker.scores("q", ["s 1"], 8, org="a"))
+        await _until(lambda: turns.seat is not None)
+        seat = turns.seat
+        with pytest.raises(local_rerank.Busy):
+            await asyncio.wait_for(reranker.scores("q", ["o 1", "o 2", "o 3"], 8, org="b"), 0.1)
+        assert turns.seat is seat and seat is not None and not seat.displaced
+    finally:
+        stub_model.hold.set()
+    assert await held == [float(i) for i in range(6)]
+    assert await waiting == [1.0]
+
+
+@pytest.mark.asyncio
 async def test_a_search_is_judged_on_arrival_by_the_last_finished_inference_not_the_running_one(
     stub_model: type[_StubCrossEncoder],
 ) -> None:
@@ -1427,13 +1458,14 @@ async def test_a_waiter_left_less_time_than_the_last_inference_took_starts_none(
     stub_model.hold = threading.Event()
     stub_model.fail = RuntimeError("onnx failed")  # the holder's, raised once the gate opens
     cands = _cands("a 1", "b 2")
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
     turns = local_rerank._turns()
     holder = asyncio.create_task(_local(cands, timeout_s=5))  # its notes are its own
     await _until(lambda: len(stub_model.calls) == 1)
     degradations.begin()
     waiter = asyncio.create_task(_local(cands, timeout_s=5))
     await _until(lambda: turns.seat is not None)
-    turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = 1e6  # seconds per character: past any budget
+    turns.rate[alias] = 1e6  # seconds per character: past any budget
     stub_model.hold.set()
     assert await waiter is cands
     assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
@@ -1441,22 +1473,22 @@ async def test_a_waiter_left_less_time_than_the_last_inference_took_starts_none(
     assert failures == ["rerank:local"]  # the holder's failed inference, not the waiter
     assert len(stub_model.calls) == 1
     assert not turns.slot.locked()
-    # a failed inference records no rate
-    assert turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] == 1e6
+    assert turns.rate[alias] == 1e6  # a failed inference records no rate
 
 
 @pytest.mark.asyncio
 async def test_a_search_that_finds_the_slot_free_starts_whatever_the_estimate(
     stub_model: type[_StubCrossEncoder],
 ) -> None:
-    """Only a search that waited reads the estimate: one past every budget would otherwise
-    stop every inference, and with them the readings that would correct it."""
+    """Only a search that finds the slot taken reads the estimate: one past every budget
+    would otherwise stop every inference, and with them the readings that would correct
+    it."""
     await _loaded()
-    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = 1e6
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    local_rerank._turns().rate[alias] = 1e6
     out = await _local(_cands("a 1", "b 2"), timeout_s=5)
     assert [c.content_excerpt for c in out] == ["b 2", "a 1"]
-    # read again from this one
-    assert local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] < 1e6
+    assert local_rerank._turns().rate[alias] < 1e6  # read again from this one
 
 
 @pytest.mark.asyncio
