@@ -479,20 +479,17 @@ workers:
   pgPoolMaxSize: 8
   pgDedicatedMax: 2
   pgDedicatedLongMax: 2
-  # Further workers StatefulSets, each serving its own shard groups: the entries that name a
-  # group (`shard_group`; none: the default group) run on the pods that serve it, whatever
-  # list of entries a pod reads
-  # (docs/operations/code-index-operations.md#shard-groups). The workers StatefulSet above
-  # serves the default group. A group is a StatefulSet `<release>-workers-<name>` with its own
-  # claim per pod. Needs `enabled`; refused with `claim.existingClaim`. An entry of a group:
+  # Further workers StatefulSets, each serving the shard group of its name: the code
+  # namespaces a group lists in `repos` run on its pods, by the workers' hash among them (a
+  # group of one pod is a pin); a namespace no group lists runs on the workers StatefulSet
+  # below, the default group (docs/operations/code-index-operations.md#shard-groups). A group
+  # is a StatefulSet `<release>-workers-<name>` with its own claim per pod. Needs `enabled`;
+  # refused with `claim.existingClaim`. An entry of a group:
   #   name: heavy             # required; lower-case letters, digits and '-', at most 20
-  #   groups: [heavy]         # LOOM_CODE_SHARD_GROUPS, the shard groups it serves ([name])
   #   replicaCount: 1         # at least 1; with 1 the group forms no cell (shard forming 0)
   #   resources: {}           # `workers.resources` when empty
-  #   image: {}               # repository, tag or digest, each the release's when empty
   #   env: {}                 # more env for its pods; the chart's own names are refused
-  #   repos: []               # LOOM_CODE_REPOS_JSON for its pods, the release's when empty; an
-  #                           # entry with no shard_group takes the group's (one served group)
+  #   repos: []               # the code namespaces it runs, each in one group only
   #   claim: {}               # storageClassName and size, `workers.claim`'s when empty
   groups: []
 

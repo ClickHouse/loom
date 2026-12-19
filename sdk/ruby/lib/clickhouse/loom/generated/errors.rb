@@ -195,11 +195,6 @@ module ClickHouse
       CODE = "BAD_SHA"
     end
 
-    # `BAD_SHARD_GROUP`: Server code
-    class BadShardGroup < Error
-      CODE = "BAD_SHARD_GROUP"
-    end
-
     # `BAD_TIME`: Server code
     class BadTime < Error
       CODE = "BAD_TIME"
@@ -1215,11 +1210,6 @@ module ClickHouse
       CODE = "SESSION_PROTECTION_REQUIRED"
     end
 
-    # `SHARD_GROUP_SPLIT`: Server code
-    class ShardGroupSplit < Error
-      CODE = "SHARD_GROUP_SPLIT"
-    end
-
     # `SHARED_CONFLICT`: Server code
     class SharedConflict < Error
       CODE = "SHARED_CONFLICT"
@@ -1465,7 +1455,6 @@ module ClickHouse
       "BAD_REPO" => BadRepo,
       "BAD_REQUEST" => BadRequest,
       "BAD_SHA" => BadSha,
-      "BAD_SHARD_GROUP" => BadShardGroup,
       "BAD_TIME" => BadTime,
       "BLACKLISTED" => Blacklisted,
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,
@@ -1669,7 +1658,6 @@ module ClickHouse
       "SENSITIVE_DEFINITION_REFUSED" => SensitiveDefinitionRefused,
       "SERVER_BUSY" => ServerBusy,
       "SESSION_PROTECTION_REQUIRED" => SessionProtectionRequired,
-      "SHARD_GROUP_SPLIT" => ShardGroupSplit,
       "SHARED_CONFLICT" => SharedConflict,
       "SIGNUP_IN_PROGRESS" => SignupInProgress,
       "SIGNUP_ORG_FIXED" => SignupOrgFixed,

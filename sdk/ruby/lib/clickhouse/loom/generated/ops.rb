@@ -67,7 +67,7 @@ module ClickHouse
         "code.refresh" => OpSpec.new("code.refresh", "code", "refresh", false, false, "writer", "stable", %w[org namespace agent user_id consumer expected_head wait wait_timeout_seconds].freeze, [].freeze),
         "code.reindex" => OpSpec.new("code.reindex", "code", "reindex", false, false, "admin", "experimental", %w[org namespace agent user_id consumer git_head].freeze, %w[git_head].freeze),
         "code.rename_plan" => OpSpec.new("code.rename_plan", "code", "rename_plan", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer name symbol_id new_name changed_paths include_mentions offset format].freeze, %w[new_name].freeze),
-        "code.repo.add" => OpSpec.new("code.repo.add", "code", "repo_add", false, false, "writer", "stable", %w[org repo branch join_policy classification access_token git_proxy_identity path_prefixes exclude exclude_generated scip_producer shard_group branches].freeze, %w[org repo].freeze),
+        "code.repo.add" => OpSpec.new("code.repo.add", "code", "repo_add", false, false, "writer", "stable", %w[org repo branch join_policy classification access_token git_proxy_identity path_prefixes exclude exclude_generated scip_producer branches].freeze, %w[org repo].freeze),
         "code.repo.add_branch" => OpSpec.new("code.repo.add_branch", "code", "repo_add_branch", false, false, "admin", "stable", %w[org namespace branch].freeze, %w[org namespace branch].freeze),
         "code.repo.remote_branches" => OpSpec.new("code.repo.remote_branches", "code", "repo_remote_branches", true, true, "viewer", "stable", %w[org repo access_token git_proxy_identity query limit].freeze, %w[org repo].freeze),
         "code.repo.remove" => OpSpec.new("code.repo.remove", "code", "repo_remove", true, false, "admin", "stable", %w[org namespace confirm].freeze, %w[org namespace].freeze),
@@ -75,7 +75,6 @@ module ClickHouse
         "code.repo.set_access" => OpSpec.new("code.repo.set_access", "code", "repo_set_access", true, false, "admin", "experimental", %w[org namespace classification join_policy confirm].freeze, %w[org namespace classification join_policy].freeze),
         "code.repo.set_documents" => OpSpec.new("code.repo.set_documents", "code", "repo_set_documents", true, false, "admin", "experimental", %w[org namespace enabled paths link_template auto_anchors auto_anchor_exclude body_marks description tags item_descriptions].freeze, %w[org namespace enabled].freeze),
         "code.repo.set_pr_decisions" => OpSpec.new("code.repo.set_pr_decisions", "code", "repo_set_pr_decisions", true, false, "admin", "experimental", %w[org namespace offers read_back].freeze, %w[org namespace].freeze),
-        "code.repo.set_shard_group" => OpSpec.new("code.repo.set_shard_group", "code", "repo_set_shard_group", true, false, "admin", "experimental", %w[org namespace shard_group].freeze, %w[org namespace shard_group].freeze),
         "code.repo.set_source" => OpSpec.new("code.repo.set_source", "code", "repo_set_source", true, false, "admin", "experimental", %w[org namespace tracker_namespaces].freeze, %w[org namespace tracker_namespaces].freeze),
         "code.repo_group.delete" => OpSpec.new("code.repo_group.delete", "code", "repo_group_delete", true, false, "viewer", "experimental", %w[org repo_group].freeze, %w[repo_group].freeze),
         "code.repo_group.list" => OpSpec.new("code.repo_group.list", "code", "repo_group_list", true, true, "viewer", "experimental", %w[org member].freeze, [].freeze),
@@ -1091,13 +1090,6 @@ module ClickHouse
         # Required: org, namespace.
         def repo_set_pr_decisions(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_pr_decisions", body, fields, request_options)
-        end
-
-        # `code.repo.set_shard_group` (admin, Idempotency-Key, experimental).
-        # Set the shard group of a repository: the group of workers pods that indexes it. The
-        # Required: org, namespace, shard_group.
-        def repo_set_shard_group(body = nil, request_options: nil, **fields)
-          call_op("code.repo.set_shard_group", body, fields, request_options)
         end
 
         # `code.repo.set_source` (admin, Idempotency-Key, experimental).

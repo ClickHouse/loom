@@ -3054,7 +3054,6 @@ type CodeRepoAddInput struct {
 	Exclude          *[]string `json:"exclude,omitempty"`
 	ExcludeGenerated *bool     `json:"exclude_generated,omitempty"`
 	ScipProducer     *string   `json:"scip_producer,omitempty"`
-	ShardGroup       *string   `json:"shard_group,omitempty"`
 	Branches         *[]string `json:"branches,omitempty"`
 }
 
@@ -3075,7 +3074,6 @@ type CodeRepoAddOutput struct {
 	IndexStage     *string              `json:"index_stage,omitempty"`
 	MyRole         *string              `json:"my_role,omitempty"`
 	RemoteHead     *string              `json:"remote_head,omitempty"`
-	ShardGroup     *string              `json:"shard_group,omitempty"`
 	Also           *[]map[string]string `json:"also,omitempty"`
 	Skipped        *[]map[string]string `json:"skipped,omitempty"`
 }
@@ -3348,28 +3346,6 @@ type CodeRepoSetPrDecisionsOutput struct {
 	SetAt            *string                    `json:"set_at,omitempty"`
 }
 
-// CodeRepoSetShardGroupInput is the request to code.repo.set_shard_group.
-type CodeRepoSetShardGroupInput struct {
-	Org        string `json:"org"`
-	Namespace  string `json:"namespace"`
-	ShardGroup string `json:"shard_group"`
-}
-
-// CodeRepoSetShardGroupOutput is the response from code.repo.set_shard_group.
-type CodeRepoSetShardGroupOutput struct {
-	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored           *bool              `json:"mirrored,omitempty"`
-	Degraded           *[]string          `json:"degraded,omitempty"`
-	Org                string             `json:"org"`
-	Namespace          string             `json:"namespace"`
-	Namespaces         *[]string          `json:"namespaces,omitempty"`
-	ShardGroup         *string            `json:"shard_group,omitempty"`
-	PreviousShardGroup *string            `json:"previous_shard_group,omitempty"`
-	EffectiveWithinS   int64              `json:"effective_within_s"`
-	Warning            *string            `json:"warning,omitempty"`
-}
-
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
 type CodeRepoSetSourceInput struct {
 	Org               string   `json:"org"`
@@ -3419,8 +3395,6 @@ type CodeRepoSummary struct {
 	MyRole            *string                       `json:"my_role,omitempty"`
 	Groups            *[]string                     `json:"groups,omitempty"`
 	Source            *string                       `json:"source,omitempty"`
-	ShardGroup        *string                       `json:"shard_group,omitempty"`
-	ShardGroupEmpty   *bool                         `json:"shard_group_empty,omitempty"`
 	Stage             *string                       `json:"stage,omitempty"`
 	StageDetail       *string                       `json:"stage_detail,omitempty"`
 	Indexer           *string                       `json:"indexer,omitempty"`

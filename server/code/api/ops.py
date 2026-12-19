@@ -87,8 +87,6 @@ from server.code.api.models_repos import (
     CodeRepoSetDocumentsOutput,
     CodeRepoSetPrDecisionsInput,
     CodeRepoSetPrDecisionsOutput,
-    CodeRepoSetShardGroupInput,
-    CodeRepoSetShardGroupOutput,
     CodeRepoSetSourceInput,
     CodeRepoSetSourceOutput,
     CodeReposInput,
@@ -192,7 +190,6 @@ from server.code.app.repo_admin import (
     handle_code_repo_set_access,
     handle_code_repo_set_documents,
     handle_code_repo_set_pr_decisions,
-    handle_code_repo_set_shard_group,
     handle_code_repo_set_source,
     repo_add_audit_subject,
     repo_remove_all_audit_subject,
@@ -661,17 +658,6 @@ OPERATIONS: list[Operation] = [
         audit_subject=repo_remove_all_audit_subject,
         # One retirement per branch, then one erasure: past a 60 s client default.
         client_timeout_s=300,
-    ),
-    Operation(
-        name="code.repo.set_shard_group",
-        input_model=CodeRepoSetShardGroupInput,
-        output_model=CodeRepoSetShardGroupOutput,
-        handler=handle_code_repo_set_shard_group,
-        # One row write per entry of the repository: the same value again changes nothing
-        idempotent=True,
-        required_role=Role.ADMIN,
-        audit=True,
-        maturity="experimental",
     ),
     Operation(
         name="code.repo.set_access",

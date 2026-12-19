@@ -22,7 +22,7 @@ either:
         "github_token": "", "org_readable": true,
         "git_extra_branches": "release/*",
         "git_proxy_identity": "", "forge": "",
-        "classification": "standard", "indexer": "local", "shard_group": ""}]
+        "classification": "standard", "indexer": "local"}]
 
 Missing per-repo fields fall back to the scalar settings, so a second repo only declares
 what differs; an entry that names no `org` or `repo` while the scalar setting is empty
@@ -32,9 +32,7 @@ directory row restricted, and every read of the namespace needs a token that nam
 plus a live direct grant. `indexer: "external"` marks an entry another Loom instance
 indexes: this deployment starts no git for it (`externally_indexed`). Every worker
 iterates ``configured_repos()`` per pass; a failure on one repo never blocks the others
-(each is wrapped by the caller). `shard_group` names the group of workers pods that run
-the entry (`server.code.app.index.shards`); an entry that names none is in the default
-group on every pod, whatever `LOOM_CODE_SHARD_GROUPS` says.
+(each is wrapped by the caller).
 """
 
 from __future__ import annotations
@@ -48,7 +46,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
-from server.code.domain.index import shard_group
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import Settings, settings
 from server.settings.catalog import GIT_PROXY_IDENTITY
@@ -155,10 +152,6 @@ class RepoConfig:
     # index it) or "external" (another Loom instance ships the index, and this deployment
     # starts no git for the entry).
     indexer: str = "local"
-    # The shard group whose workers pods run this entry (`shards`): "" is the default group.
-    # An operator entry that names none is the default group's on every pod; a registry
-    # entry's comes from its row.
-    shard_group: str = ""
 
     @property
     def label(self) -> str:
@@ -688,8 +681,6 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         proxy_identity = _entry_git_proxy_identity(e, ns, errors)
         if (indexer := _entry_indexer(e, ns, errors)) is None or proxy_identity is None:
             continue
-        if (group := _entry_shard_group(e, ns, base, errors)) is None:
-            continue
         # An externally indexed entry holds no clone, but entries on one `git_dir` are
         # read as branches of one repository (`trunk_entry`, the blame siblings): its
         # directory is checked as any entry's.
@@ -741,7 +732,6 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 git_proxy_identity=proxy_identity,
                 forge=_entry_forge(e),
                 indexer=indexer,
-                shard_group=group,
             )
         )
         repos[-1] = _own_token_only(repos[-1], str(e.get("github_token") or ""))
@@ -887,24 +877,6 @@ def _entry_indexer(e: dict[str, Any], ns: str, errors: dict[str, str]) -> str | 
         return indexer
     errors[f"indexer:{ns}"] = f"code repo {ns} skipped: indexer {indexer!r} is not local|external"
     return None
-
-
-def _entry_shard_group(
-    e: dict[str, Any], ns: str, base: RepoConfig, errors: dict[str, str]
-) -> str | None:
-    """An entry's `shard_group`: the default group when it names none, on every pod
-    whatever groups the pod serves (the chart stamps a group's `repos` entries with that
-    group at render time), or None with the reason in `errors` for a name outside the
-    pattern: the entry is skipped, since running it in a group the operator did not mean
-    would index it on pods that do not carry its toolchain."""
-    if "shard_group" not in e:
-        return ""
-    try:
-        return shard_group.normalize(e["shard_group"])
-    except ValueError:
-        why = shard_group.refusal(e["shard_group"])
-        errors[f"shard_group:{ns}"] = f"code repo {ns} skipped: {why}"
-        return None
 
 
 def _globs(raw: Any) -> tuple[str, ...]:

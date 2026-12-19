@@ -1959,13 +1959,16 @@ settings:
   # code_shard_forming_s: 300
 
   # Postgres mode, with workers pods: the shard groups this workers pod serves, a comma
-  # list; empty = the default group alone, which `default` also names. An entry runs in
-  # the one group it names (`shard_group`, "" = the default group) and a pod runs the
-  # entries of the groups it serves that it wins among that group's pods, whatever list
-  # of entries it reads. An operator entry that names no group is the default group's.
-  # Each name is 1 to 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only.
-  # [restart]
+  # list; empty = the default group alone, which `default` also names. A pod runs the
+  # entries of the groups it serves that it wins among that group's pods. Each name is 1
+  # to 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only. [restart]
   # code_shard_groups: ""
+
+  # The same on every process: a JSON object of shard group -> the code namespaces it
+  # runs, e.g. {"heavy": ["code-loom"], "other": ["code-a", "code-b"]}. A namespace no
+  # group lists is in the default group; one listed twice, or a bad group name, is
+  # refused at startup. Restart-only. [restart]
+  # code_shard_group_namespaces: ""
 
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`
   # "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies

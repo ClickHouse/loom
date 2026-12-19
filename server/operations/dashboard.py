@@ -33,10 +33,6 @@ CLIENT_CALL = (
     "not by a person"
 )
 NEEDS_CHECKOUT = "needs a working tree and the repository's git history"
-PLACEMENT = (
-    "a platform admin's choice of which workers pods run an entry, made with the SDK or the "
-    "CLI; the Repositories page does not offer it"
-)
 AGENT_READ = (
     "an agent's read inside its task; a person asks the same question through Ask AI or "
     "the Library search"
@@ -61,8 +57,6 @@ def _named_once(*groups: dict[str, str]) -> dict[str, str]:
 
 
 NOT_IN_DASHBOARD: dict[str, str] = _named_once(
-    # ---- where an entry runs
-    {"code.repo.set_shard_group": PLACEMENT},
     # ---- code questions
     dict.fromkeys(
         (

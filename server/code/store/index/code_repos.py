@@ -47,7 +47,7 @@ class CodeReposMixin(CodeRepoBase):
                    if(active, scip_extra_producers, []) AS scip_extra_producers,
                    if(active, scip_ts_projects, []) AS scip_ts_projects,
                    include_contrib, if(active, include_contrib_paths, []) AS include_contrib_paths,
-                   ignore_file, shard_group, row_kind, active
+                   ignore_file, row_kind, active
             FROM loom.code_repos FINAL
             WHERE active OR row_kind = 'page'
             ORDER BY org, namespace
@@ -128,8 +128,7 @@ class CodeReposMixin(CodeRepoBase):
 
     async def deactivate_code_repo(self, org: str, ns: str) -> bool:
         """The active row → a new version with `active = false`, every column but the
-        fetch token mirrored (RMT) and its shard group cleared, so a repository added under the
-        key later inherits no placement; False when the namespace has no active row. The live
+        fetch token mirrored (RMT); False when the namespace has no active row. The live
         row is filtered in a subquery: a REPLACE alias is visible to the WHERE of its own
         SELECT, so `... REPLACE (false AS active) ... WHERE active` would test `false` and
         write nothing."""
@@ -137,7 +136,7 @@ class CodeReposMixin(CodeRepoBase):
             "loom.code_repos",
             [{"org": org, "namespace": ns}],
             lambda: self._deactivate(org, ns),
-            sets={"active": False, "github_token_enc": "", "shard_group": ""},
+            sets={"active": False, "github_token_enc": ""},
         )
 
     async def _deactivate(self, org: str, ns: str) -> bool:
@@ -157,8 +156,8 @@ class CodeReposMixin(CodeRepoBase):
         await self._ch.execute(
             """
             INSERT INTO loom.code_repos
-            SELECT * REPLACE (false AS active, '' AS github_token_enc, '' AS shard_group,
-                              now() AS updated_at, toUInt64({v:UInt64}) AS version)
+            SELECT * REPLACE (false AS active, '' AS github_token_enc, now() AS updated_at,
+                              toUInt64({v:UInt64}) AS version)
             FROM (
                 SELECT * FROM loom.code_repos FINAL
                 WHERE org = {org:String} AND namespace = {ns:String} AND active

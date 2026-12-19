@@ -2428,8 +2428,6 @@ export interface CodeRepoAddInput {
   exclude?: string[];
   exclude_generated?: boolean;
   scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm";
-  /** The shard group of workers pods that index this repository; only a platform admin may set it. Default '': the default group. */
-  shard_group?: string;
   branches?: string[];
 }
 
@@ -2445,7 +2443,6 @@ export interface CodeRepoAddOutput {
   index_stage?: string;
   my_role?: string;
   remote_head?: string;
-  shard_group?: string;
   also?: Array<Record<string, string>>;
   skipped?: Array<Record<string, string>>;
 }
@@ -2624,22 +2621,6 @@ export interface CodeRepoSetPrDecisionsOutput {
   set_at?: string;
 }
 
-export interface CodeRepoSetShardGroupInput {
-  org: string;
-  namespace: string;
-  shard_group: string;
-}
-
-export interface CodeRepoSetShardGroupOutput {
-  org: string;
-  namespace: string;
-  namespaces?: string[];
-  shard_group?: string;
-  previous_shard_group?: string;
-  effective_within_s: number;
-  warning?: string;
-}
-
 export interface CodeRepoSetSourceInput {
   org: string;
   namespace: string;
@@ -2741,8 +2722,6 @@ export interface CodeRepoSummary {
   my_role?: string;
   groups?: string[];
   source?: string;
-  shard_group?: string;
-  shard_group_empty?: boolean;
   stage?: string;
   stage_detail?: string;
   indexer?: string;
@@ -21400,7 +21379,6 @@ export type OpName =
   | "code.repo.set_access"
   | "code.repo.set_documents"
   | "code.repo.set_pr_decisions"
-  | "code.repo.set_shard_group"
   | "code.repo.set_source"
   | "code.repo_group.delete"
   | "code.repo_group.list"
@@ -21958,7 +21936,6 @@ export interface OpMap {
   "code.repo.set_access": { input: CodeRepoSetAccessInput; output: CodeRepoSetAccessOutput };
   "code.repo.set_documents": { input: CodeRepoSetDocumentsInput; output: CodeRepoSetDocumentsOutput };
   "code.repo.set_pr_decisions": { input: CodeRepoSetPrDecisionsInput; output: CodeRepoSetPrDecisionsOutput };
-  "code.repo.set_shard_group": { input: CodeRepoSetShardGroupInput; output: CodeRepoSetShardGroupOutput };
   "code.repo.set_source": { input: CodeRepoSetSourceInput; output: CodeRepoSetSourceOutput };
   "code.repo_group.delete": { input: CodeRepoGroupDeleteInput; output: CodeRepoGroupDeleteOutput };
   "code.repo_group.list": { input: CodeRepoGroupListInput; output: CodeRepoGroupListOutput };
@@ -22516,7 +22493,6 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.set_access", group: "code", method: "repoSetAccess", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": "", "description": "card", "item_descriptions": "card", "tags": "card"} },
   { name: "code.repo.set_pr_decisions", group: "code", method: "repoSetPrDecisions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"read_back": "read_back"} },
-  { name: "code.repo.set_shard_group", group: "code", method: "repoSetShardGroup", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "code.repo_group.delete", group: "code", method: "repoGroupDelete", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.repo_group.list", group: "code", method: "repoGroupList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },

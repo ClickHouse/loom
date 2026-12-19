@@ -204,9 +204,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "code.repo.remote_branches",
         "code.repo.add",
         "code.repo.add_branch",
-        # Nor does an MCP tool change who may read an index, or which pods run it.
+        # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
-        "code.repo.set_shard_group",
         # Nor retire a whole repository in one call: a person does that in the dashboard.
         "code.repo.remove_all",
         # Group edits are a maintainer's action with loom repo-group; code.repo_group.list

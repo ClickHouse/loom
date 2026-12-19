@@ -113,7 +113,6 @@ OpName = Literal[
     "code.repo.set_access",
     "code.repo.set_documents",
     "code.repo.set_pr_decisions",
-    "code.repo.set_shard_group",
     "code.repo.set_source",
     "code.repo_group.delete",
     "code.repo_group.list",
@@ -671,7 +670,6 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.set_access",
     "code.repo.set_documents",
     "code.repo.set_pr_decisions",
-    "code.repo.set_shard_group",
     "code.repo.set_source",
     "code.repo_group.delete",
     "code.repo_group.list",
@@ -1901,18 +1899,6 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         3000,
-        True,
-        False,
-    ),
-    "code.repo.set_shard_group": OpSpec(
-        "code.repo.set_shard_group",
-        "CodeRepoSetShardGroupInput",
-        "CodeRepoSetShardGroupBody",
-        "CodeRepoSetShardGroupOutput",
-        True,
-        "admin",
-        "experimental",
-        5000,
         True,
         False,
     ),
@@ -11317,7 +11303,6 @@ class CodeRepoAddInput(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
-    shard_group: NotRequired[str]
     branches: NotRequired[list[str]]
 
 
@@ -11335,7 +11320,6 @@ class CodeRepoAddBody(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
-    shard_group: NotRequired[str]
     branches: NotRequired[list[str]]
 
 
@@ -11351,7 +11335,6 @@ class CodeRepoAddOutput(TypedDict, total=False):
     index_stage: NotRequired[str]
     my_role: NotRequired[str]
     remote_head: NotRequired[str]
-    shard_group: NotRequired[str]
     also: NotRequired[list[dict[str, str]]]
     skipped: NotRequired[list[dict[str, str]]]
 
@@ -11611,32 +11594,6 @@ class CodeRepoPrDecisionsEffects(TypedDict, total=False):
     read_back: NotRequired[str]
 
 
-class CodeRepoSetShardGroupInput(TypedDict, total=False):
-    "Set the shard group of a repository: the group of workers pods that indexes it. The"
-
-    org: Required[str]
-    namespace: Required[str]
-    shard_group: Required[str]
-
-
-class CodeRepoSetShardGroupBody(TypedDict, total=False):
-    "Set the shard group of a repository: the group of workers pods that indexes it. The"
-
-    org: NotRequired[str]
-    namespace: NotRequired[str]
-    shard_group: Required[str]
-
-
-class CodeRepoSetShardGroupOutput(TypedDict, total=False):
-    org: Required[str]
-    namespace: Required[str]
-    namespaces: NotRequired[list[str]]
-    shard_group: NotRequired[str]
-    previous_shard_group: NotRequired[str]
-    effective_within_s: Required[int]
-    warning: NotRequired[str]
-
-
 class CodeRepoSetSourceInput(TypedDict, total=False):
     "A maintainer sets the trackers this repository reads (the registered records of its"
 
@@ -11798,8 +11755,6 @@ class CodeRepoSummary(TypedDict, total=False):
     my_role: NotRequired[str]
     groups: NotRequired[list[str]]
     source: NotRequired[str]
-    shard_group: NotRequired[str]
-    shard_group_empty: NotRequired[bool]
     stage: NotRequired[str]
     stage_detail: NotRequired[str]
     indexer: NotRequired[str]

@@ -29,13 +29,13 @@ A pod keeps the mirrors it would own if it were a member (`kept`): the warm-up c
 those, and the mirror sweep removes one it has not kept for the grace (`long_unkept`),
 counted from the end of the last run of its entries in this process (`running`).
 
-An entry runs in the one group it names (`entry_group`: `RepoConfig.shard_group`, "" the
-default group; a namespace with no entry on this pod is placed in the default group), and
-a pod owns an entry only when the entry's group is one it serves and it wins the
-rendezvous hash among that group's members. Every pod reads the whole set of entries and
-keeps its own groups', so identical lists on every pod work. Moving an entry to another
-group moves its owner and its mirror on the next pass, as a change of members does. With
-no group named anywhere every entry is the default group's and nothing differs.
+An entry runs in the one group `code_shard_group_namespaces` lists its code namespace in (the
+default group when none does), and a pod owns an entry only when the entry's group is one it
+serves and it wins the rendezvous hash among that group's members. Every pod reads the
+whole set of entries and the same setting, and keeps its own groups'. Changing the setting
+and restarting moves an entry's owner and its mirror on the next pass, as a change of
+members does. Nothing is stored. With no group listed every entry is the default group's
+and nothing differs.
 
 ClickHouse-only, and any process that is not a workers pod, owns every entry: `owned` and
 `kept` return their argument and send no statement.
@@ -46,14 +46,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import socket
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from functools import cache
 from typing import Any
 
-from server.code.domain.index import shard_group
 from server.core import leases, readiness
 from server.core.background import detached_task
 from server.core.ch import set_query_tag
@@ -103,10 +104,28 @@ def owner(key: str, members: Iterable[str]) -> str | None:
     )
 
 
+def _group(name: str) -> str:
+    """The stored name of a group: "" for the default group, which `default` also names."""
+    name = name.strip()
+    return "" if name == "default" else name
+
+
 def groups() -> tuple[str, ...]:
     """The shard groups this pod serves: `code_shard_groups`, the default group ("") alone
     when it is empty."""
-    return shard_group.parse_list(settings.code_shard_groups)
+    names = dict.fromkeys(_group(n) for n in settings.code_shard_groups.split(",") if n.strip())
+    return tuple(names) or ("",)
+
+
+@cache
+def _listed(raw: str) -> dict[str, str]:
+    """Namespace -> its group, from `code_shard_group_namespaces` (validated by the settings)."""
+    return {ns: _group(g) for g, names in json.loads(raw or "{}").items() for ns in names}
+
+
+def namespace_group(namespace: str) -> str:
+    """The group `code_shard_group_namespaces` lists `namespace` in, else the default ("")."""
+    return _listed(settings.code_shard_group_namespaces).get(namespace, "")
 
 
 def member_prefix(of: str) -> str:
@@ -115,18 +134,9 @@ def member_prefix(of: str) -> str:
 
 
 def entry_group(cfg: Any) -> str:
-    """The group an entry runs in (`RepoConfig.shard_group`; "" the default group)."""
-    return str(getattr(cfg, "shard_group", "") or "")
-
-
-def of_group[T](entries: Sequence[T], entry: Callable[[T], Any] = lambda e: e) -> list[T]:
-    """The members of `entries` in a group this pod serves, each judged by `entry(item)`:
-    for a caller whose items wrap an entry, that is placed by `owned` afterwards. Every
-    item outside a workers pod."""
-    if not leader.runs_shards():
-        return list(entries)
-    served = groups()
-    return [e for e in entries if entry_group(entry(e)) in served]
+    """The group an entry runs in: the one `code_shard_group_namespaces` lists its code
+    namespace in, else the default group ("")."""
+    return namespace_group(str(cfg.namespace))
 
 
 async def _member_rows(of: str = "") -> dict[str, float]:
@@ -187,24 +197,17 @@ async def owned[T](
 
 async def owned_namespaces(pairs: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
     """`owned` for (org, code namespace) pairs: each is placed by the mirror of the entry
-    that indexes it and in that entry's group, or by its name in the default group when
-    this pod has no entry for it: a pod cannot read the mirror of an entry it does not
-    list."""
+    that indexes it, or by its name when none does, in the group its namespace is listed in."""
     if not leader.runs_shards():
         return list(pairs)
     from server.code.domain.index.repos import configured_repos
 
-    entries = {(c.org, c.namespace): c for c in configured_repos()}
-
-    def key(pair: tuple[str, str]) -> str:
-        cfg = entries.get(pair)
-        return (mirror_key(cfg) if cfg else "") or "/".join(pair)
-
-    def group_of(pair: tuple[str, str]) -> str:
-        cfg = entries.get(pair)
-        return entry_group(cfg) if cfg else ""
-
-    return await owned(pairs, key=key, group_of=group_of)
+    keys = {(c.org, c.namespace): mirror_key(c) for c in configured_repos()}
+    return await owned(
+        pairs,
+        key=lambda p: keys.get(p) or "/".join(p),
+        group_of=lambda p: namespace_group(p[1]),
+    )
 
 
 async def kept[T](entries: Sequence[T]) -> list[T]:
@@ -304,7 +307,7 @@ async def join_cold_cell() -> None:
     wait, now = max(waits.values()), time.monotonic()
     logger.info(
         "code shards: group %s is forming; joining, and warming up in %.0f s",
-        ", ".join(shard_group.label(g) for g in waits),
+        ", ".join(g or "default" for g in waits),
         wait,
     )
     _forming_by.update({g: now + w for g, w in waits.items()})
@@ -375,7 +378,6 @@ __all__ = [
     "member_prefix",
     "members",
     "mirror_key",
-    "of_group",
     "owned",
     "owned_namespaces",
     "owner",

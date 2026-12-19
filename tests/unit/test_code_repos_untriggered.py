@@ -214,15 +214,7 @@ def test_the_count_of_known_repositories_needs_no_registry_read(
         monkeypatch.setattr(settings, "code_org", "acme")
         monkeypatch.setattr(settings, "code_namespace", "code-widget")
         assert repos.known_repo_count() == 1  # the operator's entry, before any read
-        page = SimpleNamespace(
-            org="acme",
-            namespace="code-gadget",
-            row_kind="page",
-            repo="acme/gadget",
-            git_remote="",
-            git_dir="",
-            shard_group="",
-        )
+        page = SimpleNamespace(org="acme", namespace="code-gadget", row_kind="page")
         repos.set_registry_repos([page], frozenset())  # type: ignore[list-item]
         assert not repos.registry_unread() and repos.known_repo_count() == 2
     finally:

@@ -1,8 +1,9 @@
-{{- /* Further workers StatefulSets, one per entry of `workers.groups`, each serving its own
-shard groups (LOOM_CODE_SHARD_GROUPS), with its own replicas, resources, image, env and
-repository list. They share the workers' labels beside one of their own, so the NetworkPolicy,
-the Postgres connection figures and the labels the rest of the chart selects by read them as
-workers pods. The workers StatefulSet above is unchanged and serves the default group. */}}
+{{- /* Further workers StatefulSets, one per entry of `workers.groups`, each serving the shard
+group of its name (LOOM_CODE_SHARD_GROUPS) with its own replicas, resources and env; the
+namespaces it runs are in LOOM_CODE_SHARD_GROUP_NAMESPACES, which every pod carries. They
+share the workers' labels beside one of their own, so the NetworkPolicy, the Postgres
+connection figures and the labels the rest of the chart selects by read them as workers pods.
+The workers StatefulSet above is unchanged and serves the default group. */}}
 {{- $pgFigures := include "loom.pgFigures" . | fromYaml }}
 {{- $pgHost := (include "loom.postgres" . | fromYaml).host }}
 {{- range $g := include "loom.workerGroups" . | fromJsonArray }}

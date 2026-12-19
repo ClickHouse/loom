@@ -779,12 +779,6 @@ type CodeRepoSetPrDecisionsInput = wire.CodeRepoSetPrDecisionsInput
 // CodeRepoSetPrDecisionsOutput is the response from code.repo.set_pr_decisions.
 type CodeRepoSetPrDecisionsOutput = wire.CodeRepoSetPrDecisionsOutput
 
-// CodeRepoSetShardGroupInput is the request to code.repo.set_shard_group.
-type CodeRepoSetShardGroupInput = wire.CodeRepoSetShardGroupInput
-
-// CodeRepoSetShardGroupOutput is the response from code.repo.set_shard_group.
-type CodeRepoSetShardGroupOutput = wire.CodeRepoSetShardGroupOutput
-
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
 type CodeRepoSetSourceInput = wire.CodeRepoSetSourceInput
 
@@ -7171,20 +7165,6 @@ func (s CodeService) RepoSetPrDecisions(ctx context.Context, opts ...Option[Code
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoSetPrDecisionsOutput](s.client, ctx, "code.repo.set_pr_decisions", in)
-}
-
-// RepoSetShardGroup calls code.repo.set_shard_group.
-// Use WithInput to supply additional request fields.
-func (s CodeService) RepoSetShardGroup(ctx context.Context, shardGroup string, opts ...Option[CodeRepoSetShardGroupInput]) (*CodeRepoSetShardGroupOutput, error) {
-	in := applyOptions(opts)
-	in.ShardGroup = shardGroup
-	if in.Namespace == "" {
-		in.Namespace = s.client.identity.Namespace
-	}
-	if in.Org == "" {
-		in.Org = s.client.identity.Org
-	}
-	return callOperation[CodeRepoSetShardGroupOutput](s.client, ctx, "code.repo.set_shard_group", in)
 }
 
 // RepoSetSource calls code.repo.set_source.
@@ -13842,7 +13822,6 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.set_access":                   {idempotent: true, readOnly: false, replays: true},
 	"code.repo.set_documents":                {idempotent: true, readOnly: false, replays: true},
 	"code.repo.set_pr_decisions":             {idempotent: true, readOnly: false, replays: true},
-	"code.repo.set_shard_group":              {idempotent: true, readOnly: false, replays: true},
 	"code.repo.set_source":                   {idempotent: true, readOnly: false, replays: true},
 	"code.repo_group.delete":                 {idempotent: true, readOnly: false, replays: true},
 	"code.repo_group.list":                   {idempotent: true, readOnly: true, replays: true},

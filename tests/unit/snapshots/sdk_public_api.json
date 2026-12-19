@@ -549,10 +549,6 @@
               "body",
               "options"
             ],
-            "repo_set_shard_group": [
-              "body",
-              "options"
-            ],
             "repo_set_source": [
               "body",
               "options"

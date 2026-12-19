@@ -98,7 +98,6 @@ def _entry(org: str, namespace: str, **fields: Any) -> dict[str, Any]:
         "include_contrib": 3,
         "include_contrib_paths": ["contrib"],
         "ignore_file": None,
-        "shard_group": "heavy",
         **fields,
     }
 
@@ -168,60 +167,14 @@ async def test_an_access_change_keeps_every_other_column(copied: str) -> None:
     )
 
 
-async def test_a_shard_group_change_keeps_every_other_column_and_owes_its_delivery(
-    copied: str,
-) -> None:
-    org = unique_org("repos-head")
-    written = _entry(org, "code-app", row_kind="page")
-    await pg_code_repos.put(written)
-    before = await pg_code_repos.row(org, "code-app")
-    assert await pg_code_repos.change_shard_group(org, "code-app", "vllm")
-    after = await pg_code_repos.row(org, "code-app")
-    assert before is not None and after is not None
-    _same(after, written, but={"shard_group", "version", "updated_at"})
-    assert after["shard_group"] == "vllm" and after["version"] > before["version"]
-    assert await _owed(copied, org) == [["code-app"], ["code-app"]]
-    rows = await pg_code_repos.registry_rows([org])
-    assert [r["shard_group"] for r in rows] == ["vllm"]
-    assert not await pg_code_repos.change_shard_group(org, "code-none", "vllm")
-
-
-async def test_a_governed_shard_group_change_records_no_bypass(copied: str) -> None:
-    from server.code.app.index import repo_registry
-    from server.core import governance_journal
-
-    org = unique_org("repos-governed")
-    await pg_code_repos.put(_entry(org, "code-app", row_kind="page"))
-    cfg = repo_registry.row_to_config(await pg_code_repos.row(org, "code-app") or {})
-    before = set(governance_journal.bypasses())
-    await repo_registry.set_shard_group(
-        cfg, "vllm", current=await pg_code_repos.row(org, "code-app") or {}
-    )
-    assert set(governance_journal.bypasses()) == before
-    assert (await pg_code_repos.row(org, "code-app") or {})["shard_group"] == "vllm"
-
-
-async def test_a_namespace_added_again_starts_in_the_default_group(copied: str) -> None:
-    """A retired entry keeps no placement: a repository added under its namespace, even by a
-    build whose upsert names only the columns it knows, does not inherit it."""
-    org = unique_org("repos-readd")
-    await pg_code_repos.put(_entry(org, "code-app", row_kind="page", shard_group="heavy"))
-    assert await pg_code_repos.deactivate(org, "code-app")
-    assert (await pg_code_repos.row(org, "code-app") or {})["shard_group"] == ""
-    previous = _entry(org, "code-app", repo="other/app", row_kind="page")
-    del previous["shard_group"]
-    await pg_code_repos.put(previous)
-    assert (await pg_code_repos.row(org, "code-app") or {})["shard_group"] == ""
-
-
 async def test_a_removal_keeps_every_column_but_active_and_the_token(copied: str) -> None:
     org = unique_org("repos-remove")
     written = _entry(org, "code-app")
     await pg_code_repos.put(written)
     assert await pg_code_repos.deactivate(org, "code-app")
     stored = await pg_code_repos.row(org, "code-app")
-    _same(stored, written, but={"active", "shard_group", pg_code_repos.TOKEN})
-    assert stored is not None and stored["active"] is False and stored["shard_group"] == ""
+    _same(stored, written, but={"active", pg_code_repos.TOKEN})
+    assert stored is not None and stored["active"] is False
     assert stored[pg_code_repos.TOKEN] == ""  # a sealed copy would outlive the repository
     assert not await pg_code_repos.deactivate(org, "code-app")
     assert not await pg_code_repos.is_registered(org, "code-app")
@@ -414,90 +367,6 @@ async def test_the_name_in_use_check_reads_the_head_and_waits_on_no_delivery(
             org, namespace, [], ch=client, pg_answered=pg_answered
         )
     assert await _owed(dsn, org) == [["code-app"], ["code-gone"]]
-
-
-async def _settle(dsn: str, org: str) -> None:
-    for _ in range(400):
-        if not await _owed(dsn, org):
-            return
-        await pg_mirrors.send_pass(TABLE)
-        await asyncio.sleep(0.05)
-    raise AssertionError(f"mirror deliveries for {org} never landed")
-
-
-def _comparable(row: dict[str, Any], columns: tuple[str, ...]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for column in columns:
-        value = row[column]
-        if isinstance(value, datetime):
-            value = value.replace(tzinfo=None)
-        out[column] = value
-    return out
-
-
-async def test_set_shard_group_moves_one_row_and_lands_it(
-    dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The platform-admin handler moves one namespace under the Postgres head, keeps its
-    other columns and every other row, replays idempotently, and the mirror sender lands the
-    new shard group in ClickHouse with every mirrored column equal to the Postgres head."""
-    import contextlib
-
-    from server.code.api.models_repos import CodeRepoSetShardGroupInput
-    from server.code.app import repo_admin
-    from server.code.app.index import repo_registry, shard_groups
-
-    org = unique_org("repos-group")
-    pg_code_repos.register_mirror()
-    await mode_steps.run_once(pg_code_repos.STEP, _step(client))
-    await mode_steps.require_passed(pg_code_repos.STEP)
-    trunk = _entry(
-        org, "code-app", repo="acme/app", git_branch="main", row_kind="page", shard_group=""
-    )
-    branch = _entry(
-        org,
-        "code-app-26-8",
-        repo="acme/app",
-        git_branch="26.8",
-        row_kind="page",
-        shard_group="",
-    )
-    for row in (trunk, branch):
-        await pg_code_repos.put(row)
-    repo_registry.reset_for_tests()
-    shard_groups.reset_for_tests()
-    monkeypatch.setattr(repo_admin, "require_code_intel", lambda: None)
-    monkeypatch.setattr(repo_admin, "_require_same_org", lambda org: None)
-    monkeypatch.setattr(repo_admin, "_is_platform_admin", lambda auth: True)
-    monkeypatch.setattr(repo_admin, "current_auth", lambda: None)
-    monkeypatch.setattr(repo_admin, "account_change", lambda *a: contextlib.nullcontext())
-
-    call = CodeRepoSetShardGroupInput(org=org, namespace="code-app-26-8", shard_group="heavy")
-    first = await repo_admin.handle_code_repo_set_shard_group(call)
-    assert (first.shard_group, first.previous_shard_group) == ("heavy", "")
-    moved = await pg_code_repos.row(org, "code-app-26-8")
-    assert moved is not None and moved["shard_group"] == "heavy"
-    _same(moved, branch, but={"shard_group", "version", "updated_at"})
-    still = await pg_code_repos.row(org, "code-app")
-    assert still is not None and still["shard_group"] == "", "its trunk stays where it was"
-    await _settle(dsn, org)
-    mirror = {r["namespace"]: r for r in await _mirror(client, org)}
-    assert sorted(mirror) == ["code-app", "code-app-26-8"]
-    assert [mirror[ns]["shard_group"] for ns in sorted(mirror)] == ["", "heavy"]
-    for namespace in mirror:
-        head = await pg_code_repos.row(org, namespace)
-        assert head is not None
-        assert _comparable(mirror[namespace], pg_code_repos.MIRRORED) == _comparable(
-            head, pg_code_repos.MIRRORED
-        ), namespace
-
-    # The same call again (an idempotent replay) leaves one active row per namespace and
-    # still lands in the mirror.
-    again = await repo_admin.handle_code_repo_set_shard_group(call)
-    assert (again.shard_group, again.previous_shard_group) == ("heavy", "heavy")
-    await _settle(dsn, org)
-    seen = {r["namespace"]: r for r in await _mirror(client, org)}
-    assert [seen[ns]["shard_group"] for ns in sorted(seen)] == ["", "heavy"]
 
 
 async def test_reconcile_records_the_step_only_over_a_mirror_without_the_token(

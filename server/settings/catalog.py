@@ -1715,14 +1715,33 @@ class CodeSettings(BaseModel):
     # 0 with workers.replicaCount 1 (0 to 3600).
     code_shard_forming_s: int = Field(default=300, ge=0, le=3600)
     # Postgres mode, with workers pods: the shard groups this workers pod serves, a comma
-    # list; empty = the default group alone, which `default` also names. An entry runs in
-    # the one group it names (`shard_group`, "" = the default group) and a pod runs the
-    # entries of the groups it serves that it wins among that group's pods, whatever list
-    # of entries it reads. An operator entry that names no group is the default group's.
-    # Each name is 1 to 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only.
+    # list; empty = the default group alone, which `default` also names. A pod runs the
+    # entries of the groups it serves that it wins among that group's pods. Each name is 1 to
+    # 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only.
     code_shard_groups: Annotated[
         str, Field(pattern=r"^(?:[a-z0-9][a-z0-9._-]{0,31}(?:,[a-z0-9][a-z0-9._-]{0,31})*)?$")
     ] = ""
+    # The same on every process: a JSON object of shard group -> the code namespaces it runs,
+    # e.g. {"heavy": ["code-loom"], "other": ["code-a", "code-b"]}. A namespace no group lists
+    # is in the default group; one listed twice, or a bad group name, is refused at startup.
+    # Restart-only.
+    code_shard_group_namespaces: Annotated[str, JsonObject] = ""
+
+    @field_validator("code_shard_group_namespaces")
+    @classmethod
+    def _check_shard_group_namespaces(cls, value: str) -> str:
+        """A group name the pattern of `code_shard_groups` allows (or `default`), a list of
+        names for each, and no namespace in two groups."""
+        listed: dict[str, str] = {}
+        for group, names in (json.loads(value) if value.strip() else {}).items():
+            ok = isinstance(names, list) and all(isinstance(n, str) and n for n in names)
+            if not (ok and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", group)):
+                raise ValueError("each shard group must be a valid name listing code namespaces")
+            for ns in names:
+                if listed.setdefault(ns, group) != group:
+                    raise ValueError("a code namespace is listed in two shard groups")
+        return value
+
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
     # `scip_producer` "typescript" when git_head outruns scip_commit_ts. The
     # worker prepares dependencies with lifecycle scripts disabled; needs Node
@@ -8093,7 +8112,6 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.set_documents": 3000,
     "code.repo.set_pr_decisions": 3000,
     "code.repo.set_source": 3000,
-    "code.repo.set_shard_group": 5000,
     # One sequentially consistent read of the org's groups (at most 201 rows), one
     # directory read and the admin checks of the members of the groups the caller reads
     # whole.

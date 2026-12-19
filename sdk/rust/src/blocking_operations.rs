@@ -7514,23 +7514,6 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CodeRepoRemoveAllOutput>, crate::CallFailure> {
         self.call("code.repo.remove_all", &request, options)
     }
-    /// Call `code.repo.set_shard_group`.
-    pub fn code_repo_set_shard_group(
-        &self,
-        request: crate::CodeRepoSetShardGroupInput,
-    ) -> Result<crate::CodeRepoSetShardGroupOutput, crate::Error> {
-        self.code_repo_set_shard_group_with_options(request, crate::CallOptions::default())
-            .map(|result| result.data)
-            .map_err(|failure| failure.error)
-    }
-    /// Call `code.repo.set_shard_group` with per-request options and metadata.
-    pub fn code_repo_set_shard_group_with_options(
-        &self,
-        request: crate::CodeRepoSetShardGroupInput,
-        options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::CodeRepoSetShardGroupOutput>, crate::CallFailure> {
-        self.call("code.repo.set_shard_group", &request, options)
-    }
     /// Call `code.repo.set_access`.
     pub fn code_repo_set_access(
         &self,

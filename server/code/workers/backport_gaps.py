@@ -142,9 +142,8 @@ async def _run(
     # each trunk is asked for its tracker, each fix for its release branches
     refused = await org_registry.work_refused()
     with derived_once():
-        # A workers pod in Postgres mode reports the trunks of its groups its shard owns: it
-        # holds their mirrors, which the history leg reads. A trunk is placed in its own
-        # entry's group, not the default group `owned` reads off a bare tuple.
+        # A workers pod in Postgres mode reports the trunks its shard owns: it holds their
+        # mirrors, which the history leg reads.
         owned = await shards.owned(
             trunks(),
             key=lambda t: shards.mirror_key(t[0]),

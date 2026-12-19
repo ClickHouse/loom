@@ -519,10 +519,6 @@ Raised in `server/transport/mcp_refusals.py`.
 
 Raised in `server/code/app/bisect.py`.
 
-#### `BAD_SHARD_GROUP`
-
-Raised in `server/code/app/repo_admin.py`.
-
 #### `BAD_TIME`
 
 Raised in `server/code/app/bisect.py`, `server/code/app/symbol_history.py`, `server/code/domain/time_window.py`.
@@ -1334,10 +1330,6 @@ HTTP 429, raised as `server.core.admission.ServerBusyError`. 429 — this server
 #### `SESSION_PROTECTION_REQUIRED`
 
 HTTP 409, raised as `server.core.errors.SessionProtectionRequiredError`. 409 — session-content operations need the client's protection promise; a protection proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead. Category `configuration`, retryable: no.
-
-#### `SHARD_GROUP_SPLIT`
-
-Raised in `server/code/app/repo_admin.py`.
 
 #### `SHARED_CONFLICT`
 

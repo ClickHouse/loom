@@ -275,6 +275,9 @@ they need: set anywhere else, the probes would still use HTTP. */}}
 {{- end }}
 LOOM_DEPLOYMENT: "1"
 LOOM_OTEL_SERVICE_NAME: {{ include "loom.otelServiceName" . | quote }}
+{{- if include "loom.workerGroups" . | fromJsonArray }}
+LOOM_CODE_SHARD_GROUP_NAMESPACES: {{ include "loom.shardGroupNamespaces" . | quote }}
+{{- end }}
 LOOM_CELL_PROBE_PORT: {{ include "loom.cellProbePort" . | quote }}
 LOOM_PUBLIC_BASE_URL: {{ required "publicBaseUrl is required" .Values.publicBaseUrl | quote }}
 {{- if not (hasKey .Values.env "LOOM_OAUTH_ISSUER") }}
@@ -416,11 +419,11 @@ pgDedicatedLongMax: {{ dig "pgDedicatedLongMax" 2 $w }}
 {{- end }}
 
 {{/* The workers groups of `workers.groups` as a JSON list, each with its defaults applied
-(`groups` the shard groups it serves, [name] when it names none; `replicaCount` 1; the
-resources, claim and image of the workers when it names none) and refused when it cannot
-render: a group needs `workers.enabled`, a name of lower-case letters, digits and `-` that
-no other group has, shard group names the server accepts, and no env name the chart
-owns. Each group is a StatefulSet of its own beside the workers one. */}}
+(`replicaCount` 1; the resources and claim of the workers when it names none) and refused when it cannot render: a group needs `workers.enabled`,
+a name of lower-case letters, digits and `-` that no other group has (`default` is the
+workers StatefulSet's own), and no env name the chart owns.
+Each group is a StatefulSet of its own beside the workers one, serving the shard group of its
+name. */}}
 {{- define "loom.workerGroups" -}}
 {{- $w := .Values.workers | default dict -}}
 {{- $out := list -}}
@@ -433,53 +436,32 @@ StatefulSet, Service and budget, then each group's; two of them equal is one obj
 {{- range $i, $g := ($w.groups | default list) -}}
 {{- $at := printf "workers.groups[%d]" $i -}}
 {{- $name := toString (required (printf "%s.name is required" $at) $g.name) -}}
-{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$" $name) }}{{ fail (printf "%s.name %q must be 1 to 20 lower-case letters, digits and '-', beginning and ending with a letter or digit" $at $name) }}{{ end -}}
+{{- if or (eq $name "default") (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$" $name)) }}{{ fail (printf "%s.name %q must be 1 to 20 lower-case letters, digits and '-', beginning and ending with a letter or digit, and not `default`, the workers StatefulSet's own group" $at $name) }}{{ end -}}
 {{- if hasKey $seen $name }}{{ fail (printf "%s.name %q is used twice" $at $name) }}{{ end -}}
 {{- $_ := set $seen $name true -}}
 {{- $final := include "loom.suffixed" (dict "root" $ "suffix" (printf "workers-%s" $name) "max" 52) -}}
 {{- if hasKey $finals $final }}{{ fail (printf "%s.name %q renders the name %s, which %s has too: rename the group or shorten fullnameOverride" $at $name $final (get $finals $final)) }}{{ end -}}
 {{- $_ := set $finals $final (printf "workers.groups[%d]" $i) -}}
-{{- $served := list -}}
-{{- range ($g.groups | default (list $name)) }}{{ $served = append $served (toString .) }}{{ end -}}
-{{- range $served }}
-{{- if not (regexMatch "^[a-z0-9][a-z0-9._-]{0,31}$" (toString .)) }}{{ fail (printf "%s.groups: %q is not a shard group name (1 to 32 lower-case letters, digits, '.', '_' or '-')" $at (toString .)) }}{{ end }}
-{{- end }}
 {{- $replicas := ternary (int $g.replicaCount) 1 (hasKey $g "replicaCount") -}}
 {{- if lt $replicas 1 }}{{ fail (printf "%s.replicaCount must be at least 1: remove the group to stop it" $at) }}{{ end -}}
 {{- $guarded := include "loom.guardedNames" $ | fromJsonArray -}}
-{{- $own := list "LOOM_SERVES_TRAFFIC" "LOOM_WORKERS_PROCESS" "LOOM_BACKGROUND_WORKERS" "LOOM_WEB_WORKERS" "LOOM_CODE_SHARD_GROUPS" "LOOM_OTEL_SERVICE_NAME" "LOOM_TLS_CERT_FILE" "LOOM_TLS_KEY_FILE" "LOOM_TLS_MIN_VERSION" -}}
+{{- $own := list "LOOM_SERVES_TRAFFIC" "LOOM_WORKERS_PROCESS" "LOOM_BACKGROUND_WORKERS" "LOOM_WEB_WORKERS" "LOOM_CODE_SHARD_GROUPS" "LOOM_CODE_SHARD_GROUP_NAMESPACES" "LOOM_OTEL_SERVICE_NAME" "LOOM_TLS_CERT_FILE" "LOOM_TLS_KEY_FILE" "LOOM_TLS_MIN_VERSION" -}}
 {{- $pgOwn := list -}}
 {{- if dig "host" "" ($.Values.postgres | default dict) }}{{ $pgOwn = concat (list "LOOM_STORAGE_AUTHORITY" "LOOM_PG_DSN" "LOOM_PG_DURABILITY" "PGPASSWORD") (include "loom.pgSizeNames" $ | fromJsonArray) }}{{ end -}}
-{{- if and $g.repos (hasKey ($g.env | default dict) "LOOM_CODE_REPOS_JSON") }}{{ fail (printf "%s sets repos and env.LOOM_CODE_REPOS_JSON: the env value would replace the repos list; use one" $at) }}{{ end -}}
 {{- range $k, $_ := ($g.env | default dict) }}
 {{- if has $k $pgOwn }}{{ fail (printf "set %s through postgres.* and workers.pg*, not %s.env, beside postgres.host: the connection budget counts those" $k $at) }}{{ end }}
-{{- if or (has $k $guarded) (has $k $own) }}{{ fail (printf "%s.env.%s is set by the chart: use its own value (groups, repos, image) or the chart's setting" $at $k) }}{{ end }}
+{{- if or (has $k $guarded) (has $k $own) }}{{ fail (printf "%s.env.%s is set by the chart: use its own value (repos) or the chart's setting" $at $k) }}{{ end }}
 {{- end }}
-{{- $repos := list -}}
-{{- range $j, $r := ($g.repos | default list) -}}
-{{- if not (kindIs "map" $r) }}{{ fail (printf "%s.repos[%d] must be an object" $at $j) }}{{ end -}}
-{{- $stamped := deepCopy $r -}}
-{{- $own := toString (get $r "namespace" | default (printf "#%d" $j)) -}}
-{{- if hasKey $r "shard_group" -}}
-{{- $n := toString $r.shard_group -}}
-{{- $named := ternary "" $n (eq $n "default") -}}
-{{- if not (has $named (include "loom.shardNames" $served | fromJsonArray)) }}{{ fail (printf "%s.repos[%d] (%s) names shard_group %q, which this group does not serve (%s)" $at $j $own (toString $r.shard_group) (join "," $served)) }}{{ end -}}
-{{- else if eq (len $served) 1 -}}
-{{- $_ := set $stamped "shard_group" (index $served 0) -}}
-{{- else }}{{ fail (printf "%s.repos[%d] (%s) needs its own shard_group: the group serves several (%s)" $at $j $own (join "," $served)) }}{{ end -}}
-{{- $repos = append $repos $stamped -}}
-{{- end -}}
-{{- $item := dict "name" $name "index" $i "groups" $served "replicaCount" $replicas "resources" ($g.resources | default $w.resources) "image" ($g.image | default dict) "env" ($g.env | default dict) "repos" $repos "claim" (merge (dict) ($g.claim | default dict) ($w.claim | default dict)) -}}
+{{- $item := dict "name" $name "index" $i "replicaCount" $replicas "resources" ($g.resources | default $w.resources) "env" ($g.env | default dict) "repos" ($g.repos | default list) "claim" (merge (dict) ($g.claim | default dict) ($w.claim | default dict)) -}}
 {{- $out = append $out $item -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end }}
 
-{{/* The stored names of shard groups, as the server reads them: `default` is the default
-group, \"\". */}}
-{{- define "loom.shardNames" -}}
-{{- $out := list -}}
-{{- range . }}{{ $out = append $out (ternary "" (toString .) (eq (toString .) "default")) }}{{ end -}}
+{{/* `LOOM_CODE_SHARD_GROUP_NAMESPACES`: each group's `repos`, as a JSON object. */}}
+{{- define "loom.shardGroupNamespaces" -}}
+{{- $out := dict -}}
+{{- range include "loom.workerGroups" . | fromJsonArray }}{{ if .repos }}{{ $_ := set $out .name .repos }}{{ end }}{{ end -}}
 {{- toJson $out -}}
 {{- end }}
 
@@ -488,20 +470,6 @@ group, \"\". */}}
 {{- $n := 0 -}}
 {{- range include "loom.workerGroups" . | fromJsonArray }}{{ $n = add $n (int .replicaCount) }}{{ end -}}
 {{- $n -}}
-{{- end }}
-
-{{/* A workers group's image: `image` of the release, each of repository, tag and digest
-replaced by the group's own when it names one. A group that names a tag but no digest
-takes no digest of the release's, which would win over the tag; one that names neither
-keeps the release's digest. */}}
-{{- define "loom.groupImage" -}}
-{{- $g := .group.image | default dict -}}
-{{- $base := .root.Values.image -}}
-{{- $repository := $g.repository | default $base.repository -}}
-{{- $digest := $g.digest | default (ternary "" $base.digest (not (empty $g.tag))) -}}
-{{- if $digest }}{{ printf "%s@%s" $repository $digest }}
-{{- else }}{{ printf "%s:%s" $repository ($g.tag | default (default .root.Chart.AppVersion $base.tag)) }}
-{{- end }}
 {{- end }}
 
 {{/* The Postgres connections the release's pods can open, from its values
@@ -1122,17 +1090,16 @@ for the workers. */}}
 {{- define "loom.container" -}}
 {{- $serves := .serves -}}
 {{- $ := .root -}}
-{{- /* `group`: a workers group of `workers.groups` (loom.workerGroups): its image, replicas,
-the shard groups it serves, its repository list and its env. */}}
+{{- /* `group`: a workers group of `workers.groups` (loom.workerGroups): its replicas, the
+shard group it serves and its env. */}}
 {{- $group := .group | default dict -}}
 {{- $over := dict -}}
 {{- if $group }}
-{{- $_ := set $over "LOOM_CODE_SHARD_GROUPS" (join "," $group.groups) }}
-{{- if $group.repos }}{{ $_ := set $over "LOOM_CODE_REPOS_JSON" (toJson $group.repos) }}{{ end }}
+{{- $_ := set $over "LOOM_CODE_SHARD_GROUPS" $group.name }}
 {{- range $k, $v := $group.env }}{{ $_ := set $over $k (toString $v) }}{{ end }}
 {{- end -}}
 - name: loom
-  image: {{ ternary (include "loom.groupImage" (dict "root" $ "group" $group)) (include "loom.image" $) (not (empty $group)) }}
+  image: {{ include "loom.image" $ }}
   imagePullPolicy: {{ $.Values.image.pullPolicy }}
   ports:
     - name: http

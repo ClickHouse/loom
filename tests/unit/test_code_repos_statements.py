@@ -50,7 +50,6 @@ SITES = {
     "server/core/pg_code_repos.py::_upsert_sql": "pg",
     "server/core/pg_code_repos.py::put": "pg",
     "server/core/pg_code_repos.py::change_access": "pg",
-    "server/core/pg_code_repos.py::change_shard_group": "pg",
     "server/core/pg_code_repos.py::deactivate": "pg",
     "server/core/pg_code_repos.py::_copy_page": "pg",
     "server/core/pg_code_repos.py::page": "copy",

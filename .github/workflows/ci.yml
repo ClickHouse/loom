@@ -1934,7 +1934,6 @@ jobs:
           tests/integration/test_namespace_types_pg.py
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_code_repos_head_pg.py
-          tests/integration/test_code_shard_groups_pg.py
           tests/integration/test_code_repos_changes_pg.py
           tests/integration/test_registry_settings_pg.py
           tests/integration/test_registry_plane_reads_pg.py

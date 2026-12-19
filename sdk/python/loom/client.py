@@ -587,15 +587,6 @@ class CodeOps:
             await self._agent.call("code.repo.set_pr_decisions", body, **options),
         )
 
-    async def repo_set_shard_group(
-        self, body: _ops.CodeRepoSetShardGroupBody | None = None, /, **options: Any
-    ) -> _ops.CodeRepoSetShardGroupOutput:
-        """`code.repo.set_shard_group`."""
-        return cast(
-            "_ops.CodeRepoSetShardGroupOutput",
-            await self._agent.call("code.repo.set_shard_group", body, **options),
-        )
-
     async def repo_set_source(
         self, body: _ops.CodeRepoSetSourceBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoSetSourceOutput:

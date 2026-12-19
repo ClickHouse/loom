@@ -1603,7 +1603,6 @@ Add a repository's branch as a new read-only index.
 | `exclude` | `list[str]` | *(computed)* | Globs never indexed for this repository (`vendor/`, `*.generated.go`); [] keeps the deployment's default exclude list. |
 | `exclude_generated` | `bool` | `True` | Refuse generated content (Go's `// Code generated … DO NOT EDIT.` header, the `@generated` marker, the repository's `.gitattributes` linguist rules) — on unless the maintainer says otherwise |
 | `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python', 'jvm']` | `''` | The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go, tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject → python, a root pom.xml, Gradle build or settings file, or build.sbt → jvm) |
-| `shard_group` | `str` | `''` | The shard group of workers pods that index this repository; only a platform admin may set it. |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity and paths; per-branch refusals come back in `skipped`, never undoing the ones registered. |
 
 | Output field | Type | Meaning |
@@ -1619,7 +1618,6 @@ Add a repository's branch as a new read-only index.
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
 | `remote_head` | `str` | The branch head SHA the remote answered with at add time. |
-| `shard_group` | `str` | The shard group the entry is indexed by ('' the default group). |
 | `also` | `list[dict[str, str]]` | The other branches registered in the same call ({branch, namespace, remote_head}) |
 | `skipped` | `list[dict[str, str]]` | The extra branches refused, per branch {branch, reason}; the others stay registered. |
 
@@ -1648,7 +1646,6 @@ Index another branch of a repository the caller maintains.
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
 | `remote_head` | `str` | The branch head SHA the remote answered with at add time. |
-| `shard_group` | `str` | The shard group the entry is indexed by ('' the default group). |
 | `also` | `list[dict[str, str]]` | The other branches registered in the same call ({branch, namespace, remote_head}) |
 | `skipped` | `list[dict[str, str]]` | The extra branches refused, per branch {branch, reason}; the others stay registered. |
 
@@ -1820,28 +1817,6 @@ A maintainer turns decision offers or read-back on or off for one repository.
 | `inactive_because` | `list[Literal['forge_unsupported', 'pr_history_off', 'awaiting_first_index', 'no_model']]` | Why read-back cannot take effect while it is on; empty while it is off. |
 | `inactive_lines` | `list[str]` | The sentence for each of `inactive_because`, index for index. |
 | `set_at` | `str` | When the switches were last set, ISO-8601 UTC to the millisecond: this call's time when it changed them, else the stored one (empty before the first set). |
-
-## `code.repo.set_shard_group`
-
-Set the shard group of a repository: the group of workers pods that indexes it.
-
-`POST /v1/code.repo.set_shard_group` · not served over MCP · role `admin` · idempotent · audited · experimental
-
-| Input field | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | required | Any namespace of the repository: its trunk or one of its branches. |
-| `shard_group` | `str` | required | '' or `default` moves the repository to the default group. |
-
-| Output field | Type | Meaning |
-| --- | --- | --- |
-| `org` | `str` | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | The namespace the op reads or writes. |
-| `namespaces` | `list[str]` | Every namespace of the repository that moved. |
-| `shard_group` | `str` | The group the repository resolves to after the call, read back ('' the default group), and the one before it. |
-| `previous_shard_group` | `str` |  |
-| `effective_within_s` | `int` | Seconds within which every process re-reads the entries. |
-| `warning` | `str` | Said when no workers pod of the group is alive as this process last read them: the repository is indexed by nobody until one starts. |
 
 ## `code.repo.set_source`
 
