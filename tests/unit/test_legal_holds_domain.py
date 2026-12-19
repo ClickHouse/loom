@@ -135,6 +135,40 @@ def test_a_repository_is_named_by_its_tag_its_id_or_its_remote() -> None:
             normalized_targets([("repository", bad)])
 
 
+@pytest.mark.parametrize(
+    ("value", "named"),
+    [
+        ("https://ci:made-up@git.example/api.git", "git.example/api"),
+        ("ssh://ci:made-up@git.example:2222/api.git", "git.example/api"),
+        ("ci@git.example:api.git", "git.example/api"),
+        ("https://git.example/api.git?token=made-up", ""),
+    ],
+)
+def test_a_refused_repository_target_is_named_with_no_scheme_user_info_or_port(
+    value: str, named: str
+) -> None:
+    """Fails when the refusal of a remote that names no repository holds its scheme, its
+    user info, its port, or any of a value with a query."""
+    with pytest.raises(ValidationError) as e:
+        normalized_targets([("repository", value)])
+    text = e.value.message
+    for part in ("ci", "made-up", "://", "2222", "token", ".git"):
+        assert part not in text
+    if named:
+        assert named in text
+    else:
+        assert "git.example" not in text and "api" not in text
+
+
+def test_a_refused_repository_target_with_no_scheme_or_login_is_named_as_typed() -> None:
+    """Fails when the refusal of a value with no scheme and no `@` leaves the value out: a
+    caller that sends several targets reads there which one was refused."""
+    with pytest.raises(ValidationError) as e:
+        normalized_targets([("repository", "not a repository")])
+    assert "not a repository" in e.value.message
+    assert "repo:<id>" in e.value.message  # the remedy
+
+
 def test_the_targets_gate_names_its_migration_file() -> None:
     (path,) = MIGRATIONS.glob(f"{d.HOLD_TARGETS_MIGRATION:03d}_*.sql")
     assert path.name == f"{d.HOLD_TARGETS_MIGRATION:03d}_legal_hold_targets.sql"

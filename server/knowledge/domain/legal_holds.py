@@ -21,7 +21,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final
 
-from server.code.domain.index.remote import repo_id_of
+from server.code.domain.index.remote import repo_id_of, written_ref
 from server.code.domain.index.repo_documents import ADDRESS_ROOT, address_prefix, rid_of
 from server.core.errors import ValidationError
 from server.core.naming import is_mirror_name
@@ -276,11 +276,14 @@ def held_set_in(namespace: str, holds: Iterable[Hold]) -> HeldSet:
 
 def _repository_id(value: str) -> str:
     """The 10-hex id a repository target's value names: `repo:<id>`, `<id>` or a git
-    remote. ValidationError for anything else."""
+    remote. ValidationError for anything else, which names the value as `written_ref`
+    reads it and names no value where that answers ''."""
     rid = repo_id_of(value)
     if not rid:
+        named = written_ref(value) or "the value sent"
         raise ValidationError(
-            f"target repository:{value}: name a repository by its remote or its repo:<id> tag"
+            f"target repository: {named} names no repository; "
+            "name one by its remote or its repo:<id> tag"
         )
     return rid
 
