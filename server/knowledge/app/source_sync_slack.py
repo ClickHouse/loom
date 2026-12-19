@@ -2308,7 +2308,12 @@ async def _write(
             await _owe_purge(t, uri)
         written = await discussion_writes.write_item(
             t.src,
-            {**f, "createdTime": created.isoformat(), "author": rendered.author},
+            {
+                **f,
+                "createdTime": created.isoformat(),
+                "author": rendered.author,
+                "channel_name": t.name(a.channel_id),
+            },
             item,
             ingested_format="slack",
             description=f"{kind} in #{t.name(a.channel_id)}",

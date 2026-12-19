@@ -14,6 +14,7 @@ from typing import Literal, NamedTuple, get_args
 from urllib.parse import urlsplit
 
 from server.core.invisible_chars import HIDDEN, INVISIBLE, strip_invisible
+from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 
 DESCRIPTION_MAX = 500  # not a setting: the card wire contract
 ITEM_DESCRIPTION_MAX = 300  # not a setting: the card wire contract
@@ -47,6 +48,18 @@ RESERVED_PREFIXES = (
 RESERVED_PREFIX_START = "prop-"  # a page property's facet prefix
 # Item keys whose copies carry the key, so an item's tags reach them.
 TAGGABLE_ITEM_TYPES = ("channel",)
+CHANNEL_ITEM = "channel:"  # a chat channel's item key: `channel:<id>`
+
+
+def item_key_of(uri: str) -> str:
+    """The item key a copy's address names: `channel:<id>` for a chat thread or day, in
+    its namespace or its mirrored form, else ''. Read off the address's text alone."""
+    if not uri.startswith(CHAT_PREFIX):
+        return ""
+    parts = uri.removeprefix(CHAT_PREFIX).split("/")
+    channel = parts[1] if len(parts) > 1 else ""
+    return CHANNEL_ITEM + channel if channel else ""
+
 
 LintRule = Literal[
     # refuse

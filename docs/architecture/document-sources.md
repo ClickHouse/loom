@@ -3399,7 +3399,9 @@ An update that sends only `kind_options` is a switch, written under the sources 
 the row as it is then. The first option, `author_tags`, records whether the source's
 documents are to be tagged `author:<name>`: `true` every document item type, `false`
 none, unset the kind's default (`kinds.author_types`). Loom stores and answers the
-choice, and no sync writes an `author:` tag.
+choice, and a copy of a covered item type carries `author:<name>` from its stamped
+`source_author`, among the tags its card gives it
+([card tags](source-governance.md#card-tags)).
 
 **Drive spreadsheets, text files and comments.** A `gdrive` source's `include` and a
 filter's `kinds` also take `sheets`, `xlsx`, `md`, `txt`, `csv` and `html`

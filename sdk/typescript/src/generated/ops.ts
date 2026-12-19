@@ -2568,6 +2568,7 @@ export interface SourceCardSummary {
   item_tags?: Record<string, string[]> | null;
   card_lint?: CardLintFinding[] | null;
   authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+  tags_pending?: boolean | null;
 }
 
 export interface CardLintFinding {
@@ -9498,7 +9499,7 @@ export interface KnowledgeSourceCrawlSubject {
 }
 
 export interface KnowledgeSourceKindOptions {
-  /** Whether the source's documents are to be tagged `author:<name>`, a choice stored and answered that no sync writes a tag from; null keeps the stored value on upd */
+  /** Whether the source's documents of every item type are tagged `author:<name>` from their stamped author; the copies already stored are retagged; null keeps the s */
   author_tags?: boolean | null;
   /** gdrive only: whether each file's copy ends with a Comments section, each comment's author name, time and text with its replies, at most 500 comments; a file tak */
   include_comments?: boolean | null;

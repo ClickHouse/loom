@@ -1014,9 +1014,9 @@ class KnowledgeSourceKindOptions(ClosedModel):
 
     author_tags: bool | None = Field(
         default=None,
-        description="Whether the source's documents are to be tagged `author:<name>`, a "
-        "choice stored and answered that no sync writes a tag from; null keeps the stored value "
-        "on update.",
+        description="Whether the source's documents of every item type are tagged "
+        "`author:<name>` from their stamped author; the copies already stored are retagged; "
+        "null keeps the stored value on update.",
     )
     include_comments: bool | None = Field(
         default=None,

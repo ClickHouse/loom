@@ -2176,6 +2176,46 @@ async def _store_edit(
         raise
 
 
+async def store_edits(
+    lives: Sequence[DocumentRow], rows: Sequence[DocumentInsertRow], admission: DocumentAdmission
+) -> None:
+    """One namespace's tag rewrites of sync and repository copies, each row over its head
+    in `lives` (the same order), under the sources' claims: every revision's chunks copied
+    to its row's version with the row's tags first, in one statement, then the rows in one
+    insert that retires the older chunk versions. No text is embedded. No head is an
+    ingested document, whose edit carries its datasets (`_carry_and_edit`): the caller
+    leaves one out. The copies of a write that did not land go again."""
+    if not rows:
+        return
+    org, ns = lives[0].org, lives[0].namespace
+    moves = [
+        knowledge_repo.RevisionMove(
+            live.source_uri, live.revision, live.version, int(row["version"]), list(row["tags"])
+        )
+        for live, row in zip(lives, rows, strict=True)
+    ]
+    try:
+        if not await chunk_writes.copy_revisions(org, ns, moves):
+            raise BackendUnavailableError(
+                "the retagged chunks did not all land", operation="knowledge.catalog.retag"
+            )
+        await documents_repo.insert_many(
+            list(rows),
+            admission=admission,
+            over={live.source_uri: live.version for live in lives},
+            retire_older={live.source_uri for live in lives},
+            chunked=True,
+        )
+    except BaseException as e:
+        if not published_anyway(e):
+            own = [(m.source_uri, m.to_version) for m in moves]
+            # Shielded: a cancelled pass's cleanup still runs.
+            await asyncio.shield(
+                _drop_own_chunks(org, ns, own, e, naive_utc_now_ms(), get_embedder().model_name)
+            )
+        raise
+
+
 async def _confirm_plan(
     input: KnowledgeUpdateMetadataInput, live: DocumentRow
 ) -> marks_confirm.ConfirmPlan:

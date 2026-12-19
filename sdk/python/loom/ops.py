@@ -11561,6 +11561,7 @@ class SourceCardSummary(TypedDict, total=False):
     item_tags: NotRequired[Optional[dict[str, list[str]]]]
     card_lint: NotRequired[Optional[list["CardLintFinding"]]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    tags_pending: NotRequired[Optional[bool]]
 
 
 class CardLintFinding(TypedDict, total=False):
