@@ -1682,7 +1682,9 @@ async def residue_census(
     passes an erasure with rows live."""
     with decision_reads():
         out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
-        held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+        held_ns, held, originals = await _pg_held(
+            org, scope_type, scope_value, spellings or (), ch=ch
+        )
         out.update(
             await pg_residue(
                 org,
@@ -1691,6 +1693,7 @@ async def residue_census(
                 spellings=spellings or (),
                 held_documents=held,
                 held_namespaces=held_ns,
+                held_originals=originals,
             )
         )
         if scope_type != "session":
@@ -1705,11 +1708,12 @@ async def _pg_held(
     spellings: Sequence[str],
     *,
     ch: _CHClient | None,
-) -> tuple[list[str], list[tuple[str, str]]]:
+) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
     """The scope's held namespaces and the documents a legal hold keeps, whose Postgres
-    rows are not residue."""
+    rows are not residue, and for a user scope the originals those documents name, whose
+    upload records are not either."""
     if not pg.enabled() or scope_type == "session":
-        return [], []
+        return [], [], []
     return await steps_held.held_addresses(org, scope_type, scope_value, spellings=spellings, ch=ch)
 
 
@@ -1902,7 +1906,9 @@ async def evidence_census(
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     errors: dict[str, Exception] = {}
     try:
-        held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+        held_ns, held, originals = await _pg_held(
+            org, scope_type, scope_value, spellings or (), ch=ch
+        )
         out.update(
             await pg_residue(
                 org,
@@ -1911,6 +1917,7 @@ async def evidence_census(
                 spellings=spellings or (),
                 held_documents=held,
                 held_namespaces=held_ns,
+                held_originals=originals,
             )
         )
         if scope_type != "session":  # a pre-copy holds nothing of a session
