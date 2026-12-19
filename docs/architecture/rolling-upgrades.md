@@ -11048,33 +11048,43 @@ in ClickHouse as before.
 530. **A path on the machine names no repository** (no migration, no stored form): N
      derives no `host/owner/name`, no id and no name from a repository reference that
      is a path on the machine, or whose reduction holds a `\` in a part. A path on the
-     machine starts, after any remote-helper prefix, with `/`, `./`, `../`, `file://` in
-     any letter case, or one letter followed by `:` and a `/` or a `\`:
+     machine starts, after any remote-helper prefix, with `/`, `~/`, `./`, `../`,
+     `file://` in any letter case, or one letter followed by `:` and a `/` or a `\`:
      `/srv/git/acme/api.git`, `file:///srv/git/acme/api.git` and `C:\Users\ci\acme\api`
-     name none. N-1, the build before this rule, reduces such a reference as it reduces
-     a host and a path. Every other reference reduces alike on both builds. So does the
-     remote of a registry entry, a path on the machine included: the code registry
-     stores an entry's remote, and no entry changes its id, its tag or its key. An
-     operation that is sent such a path resolves it on N by the name the code index
+     name none. A value with no `:` before its first `/` is such a path too where its
+     login, the text up to its first `@`, stands right before `/`, `~/`, `./` or `../`,
+     or holds a `\`. N-1, the build before this rule, reduces such a reference as it
+     reduces a host and a path. Every other reference reduces alike on both builds. So
+     does the remote of a registry entry, a path on the machine included: the code
+     registry stores an entry's remote, and no entry changes its id, its tag or its key.
+     An operation that is sent such a path resolves it on N by the name the code index
      holds, as both builds resolve an `owner/name`. The Python SDK and the coding-agent
      plugins reduce by N's rule from the release and the plugin version that carry it.
      A client without the rule sends the folders of a path already reduced, which no
      build can tell from a host and a path: the server's part of the rule is for a path
      sent as written and for `loom ingest-transcript` and `loom import-native-memory`.
-     A memory, a run, a legal hold and an instruction ref keep what they stored. A
-     capture by a client with the rule, in a checkout whose remote is such a path,
+     A memory, a run, a legal hold and an instruction ref keep what they stored. For a
+     document whose `loom-repo:` is such a path, a record parsed on N-1 holds the id
+     N-1 derives from its folders until the document is parsed again, and N resolves
+     the path by the name the code index holds, or to no repository. A capture
+     by a client with the rule, in a checkout whose remote is such a path,
      carries its `project:` tag and no `repo:` tag, as one captured in a checkout
      before it had a remote: a read that filters by the repository tag does not find
      it, and every other read does. `LOOM_REPO_REMOTE` set to an address of the
      repository tags such a checkout by it. A `repo:<id>` and an `X-Loom-Repo` are
      taken as sent on both builds, so a plugin without the rule works against N as it
-     does against N-1. A legal hold on `repository:<path>` is stored by a replica of
-     N-1 and refused by one of N, and so is a `memory.instructions_sync` whose `repo`
-     is such a path, until every replica runs N; a hold N-1 stored keeps holding the
-     rows under the id it stored. A run begun with such a path as its `repo`, for a
-     repository the registry does not name for the caller, takes an id and a name from
-     it on N-1 and none on N, and keeps what its begin stored. N answers a run's stored
-     repository name that holds a `\` as an empty text, where N-1 answers the name. No
+     does against N-1. Where the reduction of such a path has three parts or more, a
+     replica of N-1 takes a legal hold on `repository:<path>`, and a
+     `memory.instructions_sync` or a `memory.instructions_plan` whose `repo` is the
+     path, under the id it derives; a replica of N refuses each, whatever the path,
+     until every replica runs N; a hold N-1 stored keeps holding the rows under the id
+     it stored. An operator places a hold on the repository of a registry entry whose
+     remote is such a path by its `repo:<id>` tag or its 10-hex id. A run begun with
+     such a path as its `repo`, for a repository the registry does not name for the
+     caller, takes from it on N-1 a name where its reduction has two parts or more and
+     an id where it has three or more, and neither on N, and keeps what its begin
+     stored. N answers, and copies into a run's link rows, a stored repository name
+     that holds a `\` as an empty text, where N-1 answers and copies the name. No
      fleet gate, and no stored row is rewritten. After a rollback N-1 derives its own
      values again, and a memory captured by a plugin with the rule keeps its
      `project:` tag alone. `tests/unit/test_checkout.py`,

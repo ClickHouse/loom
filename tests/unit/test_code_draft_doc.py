@@ -362,6 +362,24 @@ async def test_a_missing_repository_whose_reduction_holds_an_at_sign_is_not_name
     assert missing.value.message == "No repository of that name here, or you can't read it."
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/git/acme/nothing.git",
+        "file:///srv/git/acme/nothing.git",
+        "C:/Users/ci/acme/nothing",
+    ],
+)
+async def test_a_missing_repository_named_by_a_path_on_the_machine_is_not_named(
+    world: World, path: str
+) -> None:
+    """Fails when the refusal names a reference that is a path on the machine, plain, as
+    a `file` URL or with a drive letter: it then holds a folder of the path."""
+    with pytest.raises(NotFoundError) as missing:
+        await handler.handle_code_draft_doc(CodeDraftDocInput(org="acme", repo=path))
+    assert missing.value.message == "No repository of that name here, or you can't read it."
+
+
 async def test_a_branch_index_is_no_target(world: World) -> None:
     with pytest.raises(ValidationError, match="code-shop-feature is a branch index of acme/shop"):
         await _call(path="svc", namespace="code-shop-feature")

@@ -47,9 +47,17 @@ NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[
 # with the `:` it holds.
 BRACKETED = re.compile(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]")
 # What a path on the machine starts with, after the remote-helper prefixes (`_address`):
-# `file://` in any letter case, `/`, `./`, `../`, or one letter followed by `:` and a
-# `/` or a `\`. A `~` starts none: git does not expand it, and an owner can start with it.
-LOCAL_PATH = re.compile(r"file://|/|\.\.?/|[a-z]:[\\/]", re.IGNORECASE)
+# `file://` in any letter case, `/`, `~/`, `./`, `../`, or one letter followed by `:`
+# and a `/` or a `\`. No host is `~`; an owner that starts with one stands after a
+# host. git reads a value with no `:` before its first `/` as a path, so such a value
+# is one too where its login, the text up to its first `@` that the reduction cuts,
+# stands right before `/`, `~/`, `./` or `../`, or holds a `\`: the cut would leave
+# the folders that follow it. With a `:` before the first `/` the value names a host.
+LOCAL_PATH = re.compile(
+    r"file://|(?:~|\.\.?)?/|[a-z]:[\\/]"
+    r"|(?![^/:]*:)(?:[^@/]+@(?:~|\.\.?)?/|[^@/\\]*\\[^@/]*@)",
+    re.IGNORECASE,
+)
 # What the checkout's copy of a section means, as tests/fixtures/checkout_compare/cases.json
 # pins it for this module and the file hook.
 Verdict = Literal["equal", "different", "predates", "changes", "still_names"]
@@ -339,8 +347,8 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
 
 # The two forms that state a host and that `repo_reference` takes. Every value it
 # refuses is neither: a URL it refuses names no owner or holds one of the three
-# characters after the host it is read with, and a path on the machine or a value with
-# a `\` states no host.
+# characters after the host it is read with, a path on the machine names no host, and
+# a reduction that holds a `\` names no host/owner/name.
 HOSTED = (
     "host/owner/name with no @, ? or #, or a URL of a host, an owner and a name with no "
     "@, ? or # after the host"

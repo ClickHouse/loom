@@ -383,9 +383,17 @@ OptionalRepoReference = Annotated[str | None, READ_REFERENCE]
 # with the `:` it holds.
 _BRACKETED = re.compile(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]")
 # What a path on the machine starts with, after the remote-helper prefixes (`_address`):
-# `file://` in any letter case, `/`, `./`, `../`, or one letter followed by `:` and a
-# `/` or a `\`. A `~` starts none: git does not expand it, and an owner can start with it.
-_LOCAL_PATH = re.compile(r"file://|/|\.\.?/|[a-z]:[\\/]", re.IGNORECASE)
+# `file://` in any letter case, `/`, `~/`, `./`, `../`, or one letter followed by `:`
+# and a `/` or a `\`. No host is `~`; an owner that starts with one stands after a
+# host. git reads a value with no `:` before its first `/` as a path, so such a value
+# is one too where its login, the text up to its first `@` that the reduction cuts,
+# stands right before `/`, `~/`, `./` or `../`, or holds a `\`: the cut would leave
+# the folders that follow it. With a `:` before the first `/` the value names a host.
+_LOCAL_PATH = re.compile(
+    r"file://|(?:~|\.\.?)?/|[a-z]:[\\/]"
+    r"|(?![^/:]*:)(?:[^@/]+@(?:~|\.\.?)?/|[^@/\\]*\\[^@/]*@)",
+    re.IGNORECASE,
+)
 
 
 def _address(remote: str) -> str:
@@ -487,13 +495,16 @@ def written_ref(ref: str) -> str:
     three it shows included: the refusal then names no reference. '' as well for a
     value that holds a `?` or a `#`, with a scheme or without one: a query or a fragment
     is no part of a repository's name, and the refusal names no reference that holds
-    one."""
+    one. A value typed with no scheme and no `@` is named as typed, and by '' where
+    `identity_parts` gives it no part: a path on the machine and a value whose reduction
+    holds a `\\` are named by no refusal, which then holds no folder of a path."""
     ref = ref.strip()
     if "?" in ref or "#" in ref:
         return ""
-    if "://" not in ref and "@" not in ref:
+    parts = identity_parts(ref)
+    if parts and "://" not in ref and "@" not in ref:
         return ref
-    return "/".join(identity_parts(ref)[:3])
+    return "/".join(parts[:3])
 
 
 def repo_id_of(ref: str) -> str:

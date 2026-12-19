@@ -227,6 +227,8 @@ SOURCE_NOT_NAMED = (
         "https://git.example/acme/api.git?name=made-up",
         "git.example/acme/api#made-up",
         "git.example/acme/api@v2",
+        "/srv/git/acme/api.git",
+        "~/git/acme/api",
     ],
 )
 @pytest.mark.parametrize("flags", [(), ("--apply",), ("--json",), ("--apply", "--json")])
@@ -239,9 +241,9 @@ def test_a_source_repo_that_names_no_repository_is_not_sent_or_printed(
 ) -> None:
     """Fails when `loom skill save`, with or without `--apply` and `--json`, for a
     `--source-repo` that names no `host/owner/name` and holds `://`, an `@`, a `?` or a
-    `#`, sends a request, saves a revision, prints a part of the value on standard
-    output or on standard error, or ends otherwise than with exit 2 and the line that
-    names what `--source-repo` takes."""
+    `#`, or is a path on the machine, sends a request, saves a revision, prints a part
+    of the value on standard output or on standard error, or ends otherwise than with
+    exit 2 and the line that names what `--source-repo` takes."""
     assert _save(folder, "--source-repo", typed, *flags) == 2
     said = capsys.readouterr()
     assert (said.out, said.err) == ("", SOURCE_NOT_NAMED)

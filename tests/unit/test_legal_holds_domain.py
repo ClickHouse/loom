@@ -179,6 +179,34 @@ def test_a_refused_repository_target_with_no_scheme_or_login_is_named_as_typed()
 
 
 @pytest.mark.parametrize(
+    "value",
+    [
+        "/srv/git/acme/api.git",
+        "file:///srv/git/acme/api.git",
+        "C:/Users/ci/acme/api",
+        "C:\\Users\\ci\\acme\\api",
+        "~/git/acme/api",
+        "ci@/srv/git/acme/api.git",
+        "git.example/acme/api\\1234",
+    ],
+)
+def test_a_refused_repository_target_that_is_a_path_on_the_machine_is_named_by_no_folder(
+    value: str,
+) -> None:
+    """Fails when the refusal of a repository target that is a path on the machine (plain,
+    a `file` URL, one with a drive letter, one under `~/` or one after a login) or whose
+    reduction holds a `\\` is any text but the fixed words and the remedy, in the answer
+    or in its bounded first line: it then holds a folder of the value."""
+    with pytest.raises(ValidationError) as e:
+        normalized_targets([("repository", value)])
+    assert e.value.message == _refusal("the value sent")
+    assert bounded_error(e.value) == ("ValidationError", _refusal("the value sent"))
+    assert not any(
+        part in e.value.message for part in ("srv", "git", "acme", "api", "Users", "1234")
+    )
+
+
+@pytest.mark.parametrize(
     ("value", "named"),
     [
         pytest.param("acme/api", "'acme/api'", id="two-parts"),

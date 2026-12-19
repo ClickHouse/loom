@@ -298,6 +298,46 @@ def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> Non
     assert written_ref(ref) == shown
 
 
+@pytest.mark.parametrize(
+    "ref",
+    [
+        # a path on the machine, as plain text, as a `file` URL, behind a remote-helper
+        # prefix and after a login
+        "/srv/git/acme/api.git",
+        "file:///srv/git/acme/api.git",
+        "C:/Users/ci/acme/api",
+        "C:\\Users\\ci\\acme\\api",
+        "//corp/acme/api",
+        "./git/acme/api",
+        "../acme/api.git",
+        "~/git/acme/api",
+        "helper::/srv/git/acme/api.git",
+        "ci@/srv/git/acme/api.git",
+        "ci@./git/acme/api",
+        "\\\\corp\\share\\ci@team/acme/api",
+        # a reduction that holds a `\`, typed as plain text, with a scheme and with an `@`
+        "git.example/acme/api\\1234",
+        "https://git.example/acme/api\\1234",
+        "ci@git.example:acme/api\\1234",
+    ],
+)
+def test_a_written_ref_names_no_path_on_the_machine_and_no_reduction_with_a_backslash(
+    ref: str,
+) -> None:
+    """Fails when a refusal names a reference that has no repository identity because
+    it is a path on the machine or its reduction holds a `\\`, typed with a scheme, with
+    an `@` or as plain text: the refusal then holds a folder of the path."""
+    assert identity_parts(ref) == []
+    assert written_ref(ref) == ""
+
+
+@pytest.mark.parametrize("ref", ["acme/api", "code-api", "repo:0123456789", "not a repository"])
+def test_a_written_ref_names_plain_text_that_is_no_path_as_typed(ref: str) -> None:
+    """Fails when a refusal leaves out a value typed with no scheme and no `@` that is no
+    path on the machine and holds no `\\`: a caller reads there which name was refused."""
+    assert written_ref(ref) == ref
+
+
 class _Sources:
     """The modules under the FOLDERS of `root` whose text holds a name a function of
     OF_AN_ENTRY goes by, each parsed once, with the names it binds to one of the two by

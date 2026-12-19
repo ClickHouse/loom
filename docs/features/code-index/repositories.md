@@ -727,10 +727,14 @@ derives from a remote is the id of that remote without its user info. A referenc
 repository identity when it is no path on the machine and its reduction (the value read,
 lowercased, without its scheme, the login of `user@host:path`, its port and `.git`, split
 at `/`) names a host and holds no `@`, `?`, `#` or `\` in any part. A path on the machine
-starts, after any remote-helper prefix, with `/`, `./`, `../`, `file://` in any letter
-case, or one letter followed by `:` and a `/` or a `\`: its folders are no host, owner or
-name. A value that starts with `~` is no such path, since git does not expand it and an
-owner can start with it. A port stands after the host of a URL with a scheme, of
+starts, after any remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://` in any
+letter case, or one letter followed by `:` and a `/` or a `\`: its folders are no host,
+owner or name. A value that starts with a login, the text up to its first `@`, and
+holds no `:` before its first `/` is no `login@host:path`, which git reads only with
+that `:`. It is such a path too where the login stands right before `/`, `~/`, `./` or
+`../`, or holds a `\`. A value that starts with `~/` is such a path since no host is
+`~`; a `~` that starts an owner, after a host, is a part of the owner's name. A port
+stands after the host of a URL with a scheme, of
 a `host:port/path` written with none, and of a value with no scheme whose text before
 the `@` holds a `:`. In `login@host:path` the digits after the `:`
 are a part of the path, so `git@host:1234/name.git` names `host/1234/name`, as its URL

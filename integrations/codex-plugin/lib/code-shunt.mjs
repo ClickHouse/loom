@@ -141,12 +141,21 @@ const REDUCED_BRACKETED = /^(?:[^@/:[]*@)*\[[^\]/?#@]*\]/;
 // takes a final line feed too.
 const REDUCED_SUFFIX = /\.g[i\u0130\u0131]t(?=\n?$)/i;
 // What a path on the machine starts with, after the remote-helper prefixes
-// (`address`): `file://` in any letter case, `/`, `./`, `../`, or one letter
-// followed by `:` and a `/` or a `\`. The letters are the reader's (`LETTER`)
-// and the `i` of `file` is spelled as `REDUCED_SUFFIX` spells its own, so the
-// server's case-insensitive pattern and this one take the same values. A `~`
-// starts none: git does not expand it, and an owner can start with it.
-const LOCAL_PATH = new RegExp(`^(?:f[i\\u0130\\u0131]le://|/|\\.\\.?/|[${LETTER}]:[\\\\/])`, "i");
+// (`address`): `file://` in any letter case, `/`, `~/`, `./`, `../`, or one
+// letter followed by `:` and a `/` or a `\`. The letters are the reader's
+// (`LETTER`) and the `i` of `file` is spelled as `REDUCED_SUFFIX` spells its
+// own, so the server's case-insensitive pattern and this one take the same
+// values. No host is `~`; an owner that starts with one stands after a host.
+// git reads a value with no `:` before its first `/` as a path, so such a
+// value is one too where its login, the text up to its first `@` that the
+// reduction cuts, stands right before `/`, `~/`, `./` or `../`, or holds a
+// `\`: the cut would leave the folders that follow it. With a `:` before the
+// first `/` the value names a host.
+const LOCAL_PATH = new RegExp(
+  `^(?:f[i\\u0130\\u0131]le://|(?:~|\\.\\.?)?/|[${LETTER}]:[\\\\/]` +
+    "|(?![^/:]*:)(?:[^@/]+@(?:~|\\.\\.?)?/|[^@/\\\\]*\\\\[^@/]*@))",
+  "i",
+);
 // The characters no part of a reduction with a repository identity holds.
 const NO_IDENTITY = /[@?#\\]/;
 // The characters that render as nothing, as the body of a character class
@@ -229,9 +238,13 @@ function address(reference) {
 
 /** Whether a repository reference is a path on the machine (`LOCAL_PATH`),
  *  whose folders name no repository: the test `identityParts` makes before it
- *  reduces a reference. */
+ *  reduces a reference, made here on the value `withoutUserInfo` reads, of
+ *  any length. A path of more than REFERENCE_CHARS_MAX characters is one too:
+ *  `readReference` reads it as "", which starts no path. The pattern is
+ *  anchored at the start, so its cost grows with the length of the value and
+ *  no faster. */
 export function onTheMachine(reference) {
-  return LOCAL_PATH.test(address(reference));
+  return LOCAL_PATH.test(withoutUserInfo(reference).replace(REDUCED_HELPERS, ""));
 }
 
 /** The parts of a repository reference that has a repository identity, by the

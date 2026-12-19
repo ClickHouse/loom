@@ -2467,6 +2467,32 @@ def test_an_unknown_repo_whose_reduction_holds_an_at_sign_is_not_named(
     assert fake.probes == [] and fake.rows == {}
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/git/acme/nothing.git",
+        "file:///srv/git/acme/nothing.git",
+        "C:/Users/ci/acme/nothing",
+    ],
+)
+def test_an_unknown_repo_named_by_a_path_on_the_machine_is_not_named(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Fails when the refusal names a source's `repo` that is a path on the machine,
+    plain, as a `file` URL or with a drive letter: it then holds a folder of the path."""
+
+    async def unknown(org: str, ref: str) -> None:
+        return None
+
+    monkeypatch.setattr(app, "readable_repo", unknown)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add(repo=path)))
+    assert refused.value.message == (
+        "repo: the repository named is unknown to this server, or you cannot read it"
+    )
+    assert fake.probes == [] and fake.rows == {}
+
+
 def test_a_filter_names_no_person() -> None:
     # An owner email would stay in the registry after the person's erasure.
     with pytest.raises(BadConfigError, match="unknown"):

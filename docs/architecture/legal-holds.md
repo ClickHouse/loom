@@ -48,7 +48,8 @@ Reads take no lease: they read `FINAL`.
   address under `repo-doc:<id>:`, live or deleted, whatever its tags. It goes by the
   address alone: a source's document that links the repository carries its `repo:<id>`
   tag too, and no repository target holds it. A target names the repository by its
-  `repo:<id>` tag, its 10-hex id or its git remote, and is stored as the id;
+  `repo:<id>` tag, its 10-hex id or its git remote where that names a host, an owner
+  and a name, and is stored as the id;
   `place` refuses one with no document of the namespace (`detail.reason`
   `unknown_repository`).
 

@@ -132,12 +132,12 @@ IDENTITIES: list[tuple[str, str]] = [(ref, named) for ref, named in _TABLE["iden
 
 
 def _path_or_backslash(ref: str) -> bool:
-    """Whether a reference is a path on the machine or holds a `\\`. A path on the
-    machine starts, after the remote-helper prefixes the reference starts with, with
-    `/`, `./`, `../`, `file://` in any letter case, or one letter followed by `:` and a
-    `/` or a `\\`."""
+    """Whether a reference holds a `\\` or starts as a path on the machine does: after
+    the remote-helper prefixes it starts with, with `/`, `~/`, `./`, `../`, `file://` in
+    any letter case, or one letter followed by `:` and a `/` or a `\\`. A path that
+    follows a login holds an `@`, which `UNNAMED` and `_offered` read themselves."""
     address = re.sub(r"^(?:[a-z0-9+.-]+::)*", "", ref, flags=re.IGNORECASE)
-    starts = re.match(r"file://|/|\.\.?/|[a-z]:[\\/]", address, re.IGNORECASE)
+    starts = re.match(r"file://|(?:~|\.\.?)?/|[a-z]:[\\/]", address, re.IGNORECASE)
     return "\\" in ref or starts is not None
 
 
@@ -220,7 +220,8 @@ def _offered(ref: str) -> bool:
     """Whether a reference is a form the refusal of `--repo` offers: a `repo:<id>`, a
     code namespace, an owner/name or a host/owner/name with no `@`, `?` or `#`, or a URL
     of a host, an owner and a name with none of the three after the host. A path on the
-    machine and a value with a `\\` are none of them."""
+    machine is none of them. A value with a `\\` is counted as not offered by decision:
+    the line does not name that character."""
     if _path_or_backslash(ref):
         return False
     if not any(c in ref for c in ("://", "@", "?", "#")):
