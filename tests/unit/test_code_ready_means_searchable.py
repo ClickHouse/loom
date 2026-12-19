@@ -485,7 +485,7 @@ def test_a_cursor_an_older_build_left_starts_the_first_index_over(
 
 
 @pytest.mark.parametrize("slow", ["live paths", "walk"])
-def test_a_walk_that_spends_the_budget_still_resolves_a_round_each_slice(
+def test_a_discovery_that_spends_the_budget_still_resolves_a_round_each_slice(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
     """Finding the files below rewritten classes reads from the first page in every
