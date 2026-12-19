@@ -537,20 +537,20 @@ async def count_rows(
 async def copies_marks(
     org: str, namespace: str, tags: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
-    """{ownership tag: its mark} of each of `tags`: how many addresses of `namespace` have
-    a row that carries the tag and the newest version of those rows, as one word, '0:0'
-    for a tag no row carries. A write of an owner's copy adds a newer version and a purge
-    of one takes its address away, so either moves its mark and no other owner's, and
-    copies counted under the same mark are counted again only when their own moved. A
-    merge that drops the older versions of a copy that still carries the tag keeps its
-    address and its newest version, so the mark stays. One read of the namespace, which
-    the tags' skipping index narrows; no FINAL, which neither value needs."""
+    """{ownership tag: its mark} of each of `tags`: how many rows of `namespace` carry the
+    tag and their newest row version, as one word, '0:0' for a tag no row carries. A write
+    or a delete of an owner's copies moves its mark and no other owner's, so copies counted
+    under the same mark are counted again only when their own moved. A background merge
+    that drops a copy's older versions moves the row count too, so a write can cause one
+    more count of its owner once its versions merge. A mark that a merge leaves alone
+    counts distinct addresses, about twice the bytes and six times the memory of this one
+    on every read, to save one count after a write. One read of the namespace, which the
+    tags' skipping index narrows; no FINAL: two columns of its rows."""
     wanted = sorted(set(tags))
     if not wanted:
         return {}
     rows = await (ch or _default_client()).query_all(
-        "SELECT owner_tag, uniqExact(source_uri) AS n, max(version) AS newest"
-        " FROM loom.documents"
+        "SELECT owner_tag, count() AS n, max(version) AS newest FROM loom.documents"
         " ARRAY JOIN arrayFilter(t -> has({tags:Array(String)}, t), tags) AS owner_tag"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND hasAny(tags, {tags:Array(String)})"

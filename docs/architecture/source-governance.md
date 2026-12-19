@@ -562,11 +562,14 @@ namespace at a time in turn, so the four visits running at once start in differe
 namespaces and their count reads run side by side. A visit that starts writes its clocks
 row however long the count takes, so a slow count never leaves a pass with nothing
 refreshed. A count is due when there is none, when it is a day old, or when the source's
-copies changed since: one cheap read per namespace gives each source's mark, the number of
-addresses and the newest row version of the rows that carry its ownership tag, which any
-write or purge of its copies moves, whichever path made it, and neither another source's
-write nor a background merge of older versions does. A sync turn that wrote nothing leaves
-the mark as it was, so it causes no count. A source with
+copies changed since: one cheap read per namespace gives each source's mark, the row count
+and newest row version of the rows that carry its ownership tag, which any write or delete
+of its copies moves, whichever path made it, and another source's write does not. A
+background merge that drops a copy's older versions moves the row count too, so a write can
+cause one more count of its source once its versions merge. A mark that merges leave alone
+would count distinct addresses, about twice the read and six times the memory on every
+pass, to save one count after a write. A sync turn that wrote nothing leaves the mark as
+it was, so it causes no count. A source with
 more than 20,000 item and access-list groups gets no count rows and is not counted again
 for a day. A mirrored source's rows are refreshed at the end of its sync turn, in its
 mirror, after its retag, its copies counted there under the same rule, so one mirrored

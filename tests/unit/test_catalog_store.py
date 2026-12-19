@@ -287,8 +287,6 @@ async def test_the_copies_marks_are_one_read_with_a_mark_per_ownership_tag(
     assert marks == {"source:a": "3:70", "source:b": "0:0"}  # a tag no row carries
     (read,) = ch.statements("FROM loom.documents")
     assert "FINAL" not in read.sql and "GROUP BY owner_tag" in read.sql
-    # Distinct addresses, which a merge of a copy's older versions leaves as they were.
-    assert "uniqExact(source_uri) AS n" in read.sql
     assert read.params == {
         "org": "acme",
         "ns": "support",

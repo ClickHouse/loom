@@ -296,33 +296,6 @@ async def test_the_governance_pass_reads_no_clocks_row_of_a_mirror(served: Any) 
         }
 
 
-async def test_a_merge_of_older_versions_leaves_a_sources_mark(served: Any, ch_client: Any) -> None:
-    """A source's mark moves on a write of its copies and not when a background merge
-    drops a copy's older versions, so a merge causes no count of its own."""
-    from server.core.ch import get_client, own_write_reads
-    from server.knowledge.store import catalog as store
-
-    org, ns, tag = unique_org("catalog-mark"), "support", "source:chat"
-    first = await document(org, ns, "slack://T1/C1/1.1", "one", title="t", tags=(tag,))
-    await document(org, ns, "slack://T1/C1/2.2", "two", title="t", tags=(tag,))
-    with own_write_reads():
-        before = (await store.copies_marks(org, ns, [tag]))[tag]
-    await get_client().insert("loom.documents", [{**first, "version": first["version"] + 1}])
-    with own_write_reads():
-        written = (await store.copies_marks(org, ns, [tag]))[tag]
-    # The copies' partitions alone are merged: the store is shared with other tests.
-    for (partition,) in ch_client.query(
-        "SELECT DISTINCT _partition_id FROM loom.documents"
-        " WHERE org = {org:String} AND namespace = {ns:String}",
-        parameters={"org": org, "ns": ns},
-    ).result_rows:
-        ch_client.command(f"OPTIMIZE TABLE loom.documents PARTITION ID '{partition}' FINAL")
-    with own_write_reads():
-        merged = (await store.copies_marks(org, ns, [tag]))[tag]
-    assert before == f"2:{first['version']}" and written == f"2:{first['version'] + 1}"
-    assert merged == written
-
-
 async def test_a_shared_source_past_its_deletion_bound_is_a_contract_incident(
     served: Any,
 ) -> None:
