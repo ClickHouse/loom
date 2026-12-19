@@ -131,21 +131,29 @@ module ClickHouse
       # its host, port and path as given. An address that holds none of "@", "?" and "#"
       # is repeated as given. SERVER_PLACEHOLDER for an address that still holds "@" once
       # its user information is cut, where what stands before the "@" cannot be told from
-      # a path, and for a value that is no http(s) URL with a host and holds one of the
-      # three.
+      # a path, for a value that is no http(s) URL with a host and holds one of the
+      # three, and for an address whose host part holds "%40" once the three are cut,
+      # where it would read as an "@".
       def server_shown(text)
         text = text.to_s
-        return text unless text.match?(/[@?#]/)
+        return without_at_in_host_part(text) unless text.match?(/[@?#]/)
 
         uri = URI(text)
         return SERVER_PLACEHOLDER unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
 
         # The user information is the authority up to its last "@", whatever the case of the scheme.
         shown = text.sub(%r{\A([a-z][a-z0-9+.-]*://)[^/?#]*@}i, '\1')
-        shown.include?("@") ? SERVER_PLACEHOLDER : shown[/\A[^?#]*/]
+        shown.include?("@") ? SERVER_PLACEHOLDER : without_at_in_host_part(shown[/\A[^?#]*/])
       rescue URI::InvalidURIError
         SERVER_PLACEHOLDER
       end
+
+      # +shown+, or SERVER_PLACEHOLDER when its host part holds "%40": the text between
+      # its first "//" and the first "/", "?" or "#" after it.
+      def without_at_in_host_part(shown)
+        shown.partition("//").last[%r{\A[^/?#]*}].include?("%40") ? SERVER_PLACEHOLDER : shown
+      end
+      private_class_method :without_at_in_host_part
 
       # The logger a client writes to: +sink+ filtered to +level+ and above, every line
       # redacted. A nil +sink+ (no logger configured) or level :off logs nothing.

@@ -17,8 +17,11 @@ describe("serverShown", () => {
     ["https://ci:made-up@loom.example/base?key=word#frag", S],
     ["not a url", "not a url"],
     ["https://loom.example/%40team", "https://loom.example/%40team"],
+    ["https://git.example/%40acme", "https://git.example/%40acme"],
     ["https://ci:made-up@LOOM.example:443/Base", "https://LOOM.example:443/Base"],
     ["HTTPS://ci:made-up@loom.example/base", "HTTPS://loom.example/base"],
+    // A %40 inside the user:password@ is cut with it.
+    ["https://me%40corp:made-up@loom.example/base", S],
   ])("shows %s without user:password@, query or fragment", (given, shown) => {
     expect(serverShown(given)).toBe(shown);
   });
@@ -34,6 +37,10 @@ describe("serverShown", () => {
     "https://one.example\\@two.example",
     "https://a.example\\b@c.example/base",
     "https://CORP\\ci:made-up@loom.example",
+    // A %40 in the host part reads as an @ there.
+    "https://ci:made-up%40git.example",
+    "https://ci%40git.example/acme",
+    "//ci%40git.example",
   ])("shows the placeholder for %s, which it cannot tell an address in", (given) => {
     expect(serverShown(given)).toBe(SERVER_PLACEHOLDER);
   });
@@ -61,12 +68,16 @@ describe("checkBaseUrl", () => {
   };
 
   it("takes an http(s) address that is shown as given", () => {
-    for (const baseUrl of [S, "http://localhost:7777", "https://loom.example/%40team"])
+    for (const baseUrl of [S, "http://localhost:7777", "https://loom.example/%40team", "https://git.example/%40acme"])
       expect(() => checkBaseUrl(baseUrl)).not.toThrow();
   });
 
   it.each([
     ["https://ci:made-up@loom.example/base", ""],
+    // A %40 inside the user:password@ is no @ of a path.
+    ["https://me%40corp:made-up@loom.example/base", ""],
+    // Nor is a %40 in the host part.
+    ["https://ci:made-up%40git.example", ""],
     ["https://loom.example/base?key=word", ""],
     ["https://loom.example/base#frag", ""],
     ["not a url", ""],

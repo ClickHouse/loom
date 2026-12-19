@@ -404,7 +404,10 @@ class LoggingTest < LoomTest
       "not a url" => "not a url",
       "https://loom.example/%40team" => "https://loom.example/%40team",
       "https://ci:made-up@LOOM.example:443/Base" => "https://LOOM.example:443/Base",
-      "HTTPS://ci:made-up@loom.example/base" => "HTTPS://loom.example/base" }.each do |given, shown|
+      "HTTPS://ci:made-up@loom.example/base" => "HTTPS://loom.example/base",
+      "https://git.example/%40acme" => "https://git.example/%40acme",
+      # A %40 inside the user information is cut with it.
+      "https://me%40corp:made-up@loom.example/base" => SHOWN }.each do |given, shown|
       assert_equal shown, Loom::Logging.server_shown(given), given
       assert_equal shown, Loom::Logging.server_shown(shown), "#{given}, applied twice"
     end
@@ -412,7 +415,10 @@ class LoggingTest < LoomTest
 
   def test_server_shown_is_the_placeholder_where_it_cannot_tell_an_address
     ["https://loom.example/@team", "https://ci:8443/made-up@loom.example", "https://ci:made-up@loom.example:port",
-     "ci:made-up@loom.example", "not a url?x", "https://me@corp:made-up@loom.example/base"].each do |given|
+     "ci:made-up@loom.example", "not a url?x", "https://me@corp:made-up@loom.example/base",
+     # A %40 in the host part reads as an "@" there.
+     "https://ci:made-up%40git.example", "https://ci%40git.example/acme",
+     "https://ci%40git.example/acme?key=word"].each do |given|
       assert_equal "<server-url>", Loom::Logging.server_shown(given), given
     end
     assert_equal "<server-url>", Loom::Logging.server_shown(Loom::Logging::SERVER_PLACEHOLDER)
