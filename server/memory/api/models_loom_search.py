@@ -31,6 +31,7 @@ from typing_extensions import TypedDict
 
 from server.core.read_envelope import Applied, Coverage, CoverageView
 from server.knowledge.api.models_discussion import DiscussionHit
+from server.live.domain.model import LegResult
 from server.memory.domain.use_guidance import UseGuidance
 
 # The corpora `search.query` searches; the live sources are asked for by `live`.
@@ -196,7 +197,7 @@ class SearchOutput(BaseModel):
     _memory_hits: list[Any] = PrivateAttr(default_factory=list)
     # The live legs of the `live` section, as served: its read receipts. Private, never on
     # the wire.
-    _live_legs: tuple[Any, ...] = PrivateAttr(default=())
+    _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

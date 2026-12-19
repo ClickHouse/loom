@@ -8,12 +8,11 @@ a later read.
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Final, Literal, NamedTuple
 
-from server.core.hashing import as_valid_unicode
+from server.core.hashing import as_valid_unicode, sha256_text
 from server.core.read_envelope import SERVED_STATES
 from server.live.domain.model import LegResult
 
@@ -61,6 +60,17 @@ class Item(NamedTuple):
     op_digest: str = ""
     rows: int = 0
     bytes: int = 0
+
+
+class ReceiptedDocument(NamedTuple):
+    """A document as its read receipt names it: the namespace and address it is stored at
+    (a source's copy is served at another), its revision, and its source's id, '' for a
+    namespace's own document."""
+
+    namespace: str
+    source_uri: str
+    revision: int
+    source_id: str = ""
 
 
 class Noted(NamedTuple):
@@ -206,7 +216,7 @@ def _locator_key(locator: str) -> str:
     locator = as_valid_unicode(locator)
     if len(locator) <= LOCATOR_MAX:
         return locator
-    return "sha256:" + hashlib.sha256(locator.encode()).hexdigest()
+    return "sha256:" + sha256_text(locator)
 
 
 class ServedPair(NamedTuple):

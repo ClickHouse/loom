@@ -56,6 +56,7 @@ from server.memory.domain.read_receipts import (
     Item,
     Noted,
     Notes,
+    ReceiptedDocument,
     add_note,
     every_noted,
     live_receipt_items,
@@ -301,14 +302,15 @@ def _replicas_can_erase() -> bool:
     return False
 
 
-def is_private_answer(served: Sequence[tuple[Item, Noted]]) -> bool:
+def is_private_answer(served: Sequence[tuple[Item, Noted]], *, noted_private: bool) -> bool:
     """Whether an answer's receipts go to the private store: its request read a mirror,
-    it ran as private work, or it carried an item under a reserved name (a mirror's or a
-    code store's), which the ordinary table refuses with every row of its insert. Such an
-    answer is routed whole, so one request's rows are never split between the two. An
-    answer that noted under private work goes there too (`_Bag.private`)."""
+    it ran as private work or noted a revision under it (`noted_private`), or it carried
+    an item under a reserved name (a mirror's or a code store's), which the ordinary table
+    refuses with every row of its insert. Such an answer is routed whole, so one request's
+    rows are never split between the two."""
     return (
-        request_work.mirror_marked()
+        noted_private
+        or request_work.mirror_marked()
         or not public_diagnostics()
         or any(is_reserved_name(item.namespace) for item, _ in served)
     )
@@ -324,7 +326,7 @@ def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, bag: _Bag
         served += receipts(live_receipt_items(getattr(out, "_live_legs", ())), notes)
         if not served or not _replicas_can_erase():
             return
-        private = bag.private or is_private_answer(served)
+        private = is_private_answer(served, noted_private=bag.private)
         reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
         rows = store.build_rows(reader, served, private=private)
         (PRIVATE if private else RECEIPTS).enqueue(rows)
@@ -630,11 +632,13 @@ def knowledge_items(input: Any, out: Any) -> list[Item]:
     return _document_items(out.results, input.namespace)
 
 
-def source_copy_item(copy: tuple[str, str, int, str]) -> Item:
-    """A source's copy a fetch served, from its (mirror, stored address, revision, source
-    id)."""
-    namespace, uri, revision, source_id = copy
-    return Item(SOURCE_COPY, namespace, uri, revision, source_id=source_id)
+def _stored_item(kind: str, doc: ReceiptedDocument) -> Item:
+    return Item(kind, doc.namespace, doc.source_uri, doc.revision, source_id=doc.source_id)
+
+
+def source_copy_item(copy: ReceiptedDocument) -> Item:
+    """A source's copy a fetch served, where its mirror stores it."""
+    return _stored_item(SOURCE_COPY, copy)
 
 
 def knowledge_get_items(input: Any, out: Any) -> list[Item] | None:
@@ -648,10 +652,10 @@ def knowledge_list_items(input: Any, out: Any) -> list[Item]:
     """knowledge.list: each document listed, where it is stored, at its revision, with its
     source's id (`_receipt`); a row that names none, at its listed address."""
     return [
-        Item(LIST_ENTRY, namespace, uri, revision, source_id=source_id)
-        for namespace, uri, revision, source_id in (
-            row._receipt or (row.namespace, row.source_uri, 0, "") for row in out.rows
+        _stored_item(
+            LIST_ENTRY, row._receipt or ReceiptedDocument(row.namespace, row.source_uri, 0)
         )
+        for row in out.rows
     ]
 
 

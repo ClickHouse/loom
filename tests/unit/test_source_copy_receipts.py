@@ -13,7 +13,7 @@ import pytest
 from server.core.diagnostics import private_work
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.memory.app import read_receipts as rr
-from server.memory.domain.read_receipts import DOCUMENT, SOURCE_COPY, Item
+from server.memory.domain.read_receipts import DOCUMENT, SOURCE_COPY, Item, ReceiptedDocument
 from tests.unit.test_read_receipts import (  # noqa: F401 — fixture reuse
     MIRROR,
     _receipts_wrapper,
@@ -52,7 +52,7 @@ def _get(monkeypatch: pytest.MonkeyPatch, answer: KnowledgeGetOutput, note: Any)
 def test_the_item_of_a_copy_names_its_mirror_revision_and_source() -> None:
     out = KnowledgeGetOutput(source_uri="drive:plan", found=True)
     assert rr.knowledge_get_items(INPUT, out) is None  # the namespace's own: its notes
-    out._source_copy = (MIRROR, STORED, 4, SOURCE)
+    out._source_copy = ReceiptedDocument(MIRROR, STORED, 4, SOURCE)
     assert rr.knowledge_get_items(INPUT, out) == [
         Item(SOURCE_COPY, MIRROR, STORED, 4, source_id=SOURCE)
     ]
@@ -66,7 +66,7 @@ def test_a_fetched_copy_writes_one_private_row_with_its_source(
     """A note the copy's read made under private work is not a second row: the answer
     names the copy, and the copy alone is receipted."""
     out = KnowledgeGetOutput(source_uri="drive:plan", found=True)
-    out._source_copy = (MIRROR, STORED, 4, SOURCE)
+    out._source_copy = ReceiptedDocument(MIRROR, STORED, 4, SOURCE)
 
     def note() -> None:
         with private_work():

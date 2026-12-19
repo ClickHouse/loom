@@ -94,6 +94,7 @@ from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document
+from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.read_projection import resolve as _resolve_projection
@@ -675,7 +676,9 @@ def list_entries(
         for r, (link, date) in zip(page, served, strict=True)
     ]
     for row, r in zip(rows, page, strict=True):
-        row._receipt = (*list_living.stored_at(r), r.get("revision", 0), r.get("source_id", ""))
+        row._receipt = ReceiptedDocument(
+            *list_living.stored_at(r), r.get("revision", 0), r.get("source_id", "")
+        )
     return projected(rows, input.fields)
 
 
@@ -1075,11 +1078,8 @@ async def _fetched(
         lines=input.lines,
         include_hidden=input.include_hidden,
     )
-    output._source_copy = (
-        row.namespace,
-        row.source_uri,
-        row.revision,
-        source_id(row.source_uri, row.tags),
+    output._source_copy = ReceiptedDocument(
+        row.namespace, row.source_uri, row.revision, source_id(row.source_uri, row.tags)
     )
     return row, output, True
 

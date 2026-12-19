@@ -6,6 +6,7 @@ never a parameter or a returned value."""
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -135,6 +136,48 @@ def test_two_calls_of_one_operation_and_two_sources_searches_stay_apart() -> Non
     served = receipts(live_receipt_items([*calls, calls[0], *searches]), {})
     assert len(served) == 5
     assert {item.source_id for item, _ in served if item.key == ""} == {"reg-1", "reg-2"}
+
+
+def test_a_leg_the_hit_budget_trimmed_counts_only_the_hits_it_served() -> None:
+    """Four sources asked for 4 hits each under a budget of 10: the third serves 2 of its
+    4 and its row counts those 2 and their bytes; the fourth, displaced whole, served
+    nothing and counts nothing."""
+    from server.knowledge.app import live_search
+    from server.knowledge.app.live_provider_search import LiveProviderHit
+
+    names = ("a", "b", "c", "d")
+    # 4 + 11 bytes a hit: its title and its text.
+    hits = {
+        name: tuple(
+            LiveProviderHit(f"{name}-{i}", "Plan", "https://example.com", "notion", "x" * 11)
+            for i in range(4)
+        )
+        for name in names
+    }
+    legs = [
+        replace(
+            _leg("", registration_id=f"reg-{name}", rows=4, size=60),
+            id=f"live:team/{name}",
+            locators=tuple(f"team/{name}/{hit.id}" for hit in hits[name]),
+        )
+        for name in names
+    ]
+    parts = {
+        leg.id: live_search.Contribution(SimpleNamespace(), hits[name], None, leg.id)  # type: ignore[arg-type]
+        for name, leg in zip(names, legs, strict=True)
+    }
+    _, served = live_search._fill(legs, parts, 10, named=False)
+    items = live_receipt_items(served)
+    assert [(i.source_id, i.rows, i.bytes) for i in items if i.kind == LIVE_OP] == [
+        ("reg-a", 4, 60),
+        ("reg-b", 4, 60),
+        ("reg-c", 2, 30),
+        ("reg-d", 0, 0),
+    ]
+    assert [i.key for i in items if i.kind == LIVE_ITEM and i.source_id == "reg-c"] == [
+        "team/c/c-0",
+        "team/c/c-1",
+    ]
 
 
 # --------------------------------------------------------------------------- the wrapper

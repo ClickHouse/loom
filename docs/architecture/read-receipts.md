@@ -111,10 +111,10 @@ Each leg that answered (`searched` or `partial`) leaves a `live_op` row and one
 `live_item` row for each hit it served. Each row names the leg's source (`source_id`,
 the registration), `leg` `live`, the credential mode, and the digest of the call
 (`op_digest`: of the operation and its parameters, or of an ad hoc statement's text);
-the `live_op` row also holds the rows and bytes the leg returned. A leg that was
-refused, skipped, cut off or unavailable read nothing and leaves none. Two calls of one
-operation with different parameters are two rows; one call made twice is one. A locator
-past 1,024 characters is stored as `sha256:` and its digest.
+the `live_op` row also holds the number of hits the leg served and their bytes. A leg
+that was refused, skipped, cut off or unavailable read nothing and leaves none. Two
+calls of one operation with different parameters are two rows; one call made twice is
+one. A locator past 1,024 characters is stored as `sha256:` and its digest.
 
 No row holds a parameter or a returned value. The digest of a short parameter set can
 be matched by guessing the parameters; no op answers a row's `op_digest`. A connected
@@ -263,10 +263,12 @@ Three kinds of answer write their rows to `loom.read_receipts_private`, never to
   ordinary document included
   ([access follows the source](document-sources.md#the-mirror): what a marked request
   writes may depend on what a mirror holds). With auth on, that is every request of
-  `knowledge.search`, `knowledge.get`, `knowledge.list`, `search.query`, `memory.ask` (which reads
-  documents unless told not to), `memory.brief` (which runs `memory.ask`), and
-  `context.pack` and `memory.stack` with `include_knowledge`, while a namespace in the
-  request's scope has an active mirrored source.
+  `knowledge.search`, `knowledge.get`, `knowledge.list` (a list by time, with no
+  `deleted_only`, `delimiter`, stale, `mine`, `rests_on`, hidden-text or drafts filter),
+  `search.query`, `memory.ask` (which reads documents unless told not to),
+  `memory.brief` (which runs `memory.ask`), and `context.pack` and `memory.stack` with
+  `include_knowledge`, while a namespace in the request's scope has an active mirrored
+  source.
 - **An answer made under private work** (`public_diagnostics()` false), and one whose
   read noted a revision under private work.
 - **An answer that carries an item under a mirror's or a code store's name.** The
@@ -498,11 +500,12 @@ namespace.
 
 ### A read scope that does not resolve
 
-`knowledge.search` and `knowledge.get` take no `user_id` or `session_id`, so a call
-cannot complete the scope of an `own_session` token, or of an `own_user` token with no
-`read_user_id`. The read is served: documents are the namespace's under any scope. They
-are the only receipted ops such a token reaches with a scope that does not resolve; the
-read scope gate refuses every other one before it reads.
+`knowledge.search`, `knowledge.get` and `knowledge.list` take no `user_id` or
+`session_id`, so a call cannot complete the scope of an `own_session` token, or of an
+`own_user` token with no `read_user_id`. The read is served: documents are the
+namespace's under any scope. They are the only receipted ops such a token reaches with a
+scope that does not resolve; the read scope gate refuses every other one before it
+reads.
 
 The receipt of such a read names who the token is and no end user:
 

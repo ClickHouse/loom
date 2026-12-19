@@ -27,6 +27,7 @@ from server.memory.domain.read_receipts import (
     Item,
     Noted,
     Notes,
+    ReceiptedDocument,
     add_note,
     every_noted,
     receipts,
@@ -1051,23 +1052,30 @@ def test_a_note_made_under_private_work_is_kept_and_routes_the_answer_private(
     )
 
 
-def test_a_note_made_outside_private_work_names_a_revision_over_one_made_under_it() -> None:
+@pytest.mark.parametrize("revisions", [(4,), (4, 3)])
+def test_a_note_made_outside_private_work_names_a_revision_over_one_made_under_it(
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    revisions: tuple[int, ...],
+) -> None:
     """Private work's notes fill only what no other note names: a render it dropped can
-    have noted the address the answer serves at another stored version."""
-    bag = rr._Bag()
-    token = rr._notes.set(bag)
-    try:
+    have noted the address the answer serves at another stored version. Revision 4's
+    stored version is the ordinary note's; revision 3, which only private work noted,
+    takes that note's."""
+
+    def note() -> None:
         rr.note_document("n", "doc://a", revision=4, doc_version=11)
         with private_work():
             rr.note_document("n", "doc://a", revision=4, doc_version=10)
             rr.note_document("n", "doc://a", revision=3, doc_version=9)
-    finally:
-        rr._notes.reset(token)
-    assert bag.private
-    assert bag.paired() == {
-        (DOCUMENT, "n", "doc://a"): {4: Noted(4, "", 11), 3: Noted(3, "", 9)},
-    }
-    assert bag.notes == {(DOCUMENT, "n", "doc://a"): {4: Noted(4, "", 11)}}
+
+    answer = [Item(DOCUMENT, "n", "doc://a", revision) for revision in revisions]
+    _run(_op(note, items_of=lambda _i, _o: answer))
+    assert written == []
+    assert _receipts(private_written) == [
+        _receipt(DOCUMENT, "n", "doc://a", revision, doc_version={4: 11, 3: 9}[revision])
+        for revision in revisions
+    ]
 
 
 def test_a_note_under_private_work_outside_a_receipted_op_is_kept_nowhere(
@@ -2289,7 +2297,7 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             ]
         }
     )
-    listed.rows[0]._receipt = ("n", "doc://a", 3, "")
+    listed.rows[0]._receipt = ReceiptedDocument("n", "doc://a", 3)
     entries = MemoryListOutput.model_validate(
         {
             "entries": [
