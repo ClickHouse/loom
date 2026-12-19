@@ -13,8 +13,9 @@ reads the heads the history must hold for the read to be caught up. The worklist
 upstream keys it evaluates to those whose rows changed after the first edge into them
 (`changed_upstreams`), and in a namespace that holds kind rows (`holds_state_rows`) also to
 those whose refuted or set-aside state began after it or before an edge into them was
-declared. `keys_of_ids` finds the key a row named by id is stored at: where
-a moved row went.
+declared, or ended after it, but for a decision restored since it was set aside: it holds
+no `set-aside:` tag to find it by. `keys_of_ids` finds the key a row named by id is stored
+at: where a moved row went.
 
 `decision_changes_since` and `decision_lapses_since` read a namespace's decision keys
 whose rows or records took a version, or whose live rows lapsed, since a cursor: a check
@@ -277,7 +278,7 @@ _HOLDS_STATE_ROWS_SQL = """
 # The identities holding each of `keys` with a requirement, hypothesis or experiment row, or
 # a decision row the server set aside, read from `loom.memory` in the same two legs. Tags
 # carry the state on every version, so a decision written again since it was set aside is
-# still found.
+# still found, and one restored since is not.
 _STATE_HOLDERS = """(agent, user_id, session_id, memory_key) IN (
                   SELECT agent, user_id, session_id, memory_key FROM loom.memory
                   WHERE org = {org:String} AND namespace = {ns:String}
@@ -334,14 +335,19 @@ _CLAIM_CHANGES_SQL = (
 # The keys whose kind row is refuted or set aside in a run of versions that started after
 # the key's `since`, or before the key's `declared`, the latest declaration of an edge into
 # it no later write re-affirmed: such an edge raises a note for a state that began before
-# it (`upstream.state_reference`), whatever its write time. `{declared}` (epoch
-# microseconds, 0 for none) is parallel to `{keys}`.
+# it (`upstream.state_reference`), whatever its write time; and the keys whose kind row's
+# last such run ended after `since`, which a dependent set aside for that premise hears
+# (`upstream.reinstated_changes`), but for a decision restored since it was set aside: it
+# holds no `set-aside:` tag for `_STATE_HOLDERS` to find, so the `reinstated` notes of
+# rows resting on it show on reads only. `{declared}` (epoch microseconds, 0 for none) is
+# parallel to `{keys}`.
 _STATE_CHANGES_SQL = (
     """
-        SELECT memory_key, run_start AS newest
+        SELECT memory_key, if(head_state != '', run_start, ended) AS newest
         FROM (
             SELECT memory_key, argMax(kind_state, version) AS head_state,
                    maxIf(ev, n = 1 OR kind_state != before) AS run_start,
+                   maxIf(ev, n > 1 AND kind_state = '' AND before != '') AS ended,
                    any(since) AS since, any(declared) AS declared
             FROM (
                 SELECT memory_key, memory_id, version, ev, since, declared, kind_state,
@@ -371,7 +377,8 @@ _STATE_CHANGES_SQL = (
             )
             GROUP BY memory_key, memory_id
         )
-        WHERE head_state != '' AND (run_start > since OR run_start < declared)
+        WHERE (head_state != '' AND (run_start > since OR run_start < declared))
+           OR (head_state = '' AND ended > since)
         """
 )
 
@@ -426,8 +433,10 @@ async def changed_upstreams(
     or whose expiry or stated end passed since then, each with its newest such time:
     newest first, then by key, at most `limit`. With `states` (`holds_state_rows`), also
     those whose refuted or set-aside state began after it or before the key's time in
-    `declared`. Every key whose claim or state can differ from what a dependent stood
-    behind is listed, unless `limit` cuts it."""
+    `declared`, or ended after it. Every key whose claim or state can differ from what a
+    dependent stood behind is listed, unless `limit` cuts it, or it is a decision restored
+    since it was set aside: it holds no `set-aside:` tag for `_STATE_HOLDERS` to find, so
+    the `reinstated` notes of rows resting on it show on reads only."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,

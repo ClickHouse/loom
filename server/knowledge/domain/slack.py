@@ -65,7 +65,12 @@ TITLE_SEPARATOR = " · "
 # handed to removal (`removal` "done"), the ts of the oldest message Slack returned to the
 # last completed walk (`oldest_seen`) and to the pending walk so far (`walk_oldest`), the
 # highest top the pending walk listed from (`walk_top`), and how many stored copies below
-# `oldest_seen` that walk kept (`beyond_api_window`, decimal).
+# `oldest_seen` that walk kept (`beyond_api_window`, decimal). A channel a follow item
+# reads also holds its state there (`follow`, one of FOLLOW_STATES; '' for a channel item),
+# when the follow item first matched it (`followed_since`), when it began to wait for its
+# notice (`pending_since`), the confirmation it is read under (`confirmed_at` and the
+# notice's `notice_sha256`), and how many complete resolutions in a row missed it
+# (`absent_resolutions`, decimal).
 ENTRY_DEFAULTS = {
     "read_from": "",
     "name": "",
@@ -80,7 +85,33 @@ ENTRY_DEFAULTS = {
     "walk_oldest": "",
     "walk_top": "",
     "beyond_api_window": "",
+    "follow": "",
+    "followed_since": "",
+    "pending_since": "",
+    "confirmed_at": "",
+    "notice_sha256": "",
+    "absent_resolutions": "0",
 }
+# A followed channel's states: waiting for its notice to be confirmed, read, stopped (the
+# app left it or a pattern no longer matches; its copies retired), past the follow limit
+# (`knowledge_source_follow_max_channels`; nothing new read, its copies kept), and read by
+# an older source of the same workspace.
+FOLLOW_STATES = ("pending_notice", "reading", "stopped", "follow_capped", "overlap")
+# The follow keys, and the keys a followed channel that holds no walk keeps in the sync
+# state (`stored_entry`).
+_FOLLOW_KEYS = frozenset(
+    {
+        "follow",
+        "followed_since",
+        "pending_since",
+        "confirmed_at",
+        "notice_sha256",
+        "absent_resolutions",
+    }
+)
+_WALKLESS_KEYS = frozenset(
+    {"name", "status", "removal", "follow", "followed_since", "pending_since", "absent_resolutions"}
+)
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _MAX_LABEL = 80  # not a setting: a speaker label fits one line
 _FIRST_LINE = 200  # not a setting: ItemMeta.first_line's bound
@@ -223,6 +254,35 @@ def channel_entry(stored: Mapping[str, Any] | None = None, **fields: str) -> dic
     kept = dict(stored or {})
     base = {k: (v if isinstance(v := kept.get(k), str) else d) for k, d in ENTRY_DEFAULTS.items()}
     return {**kept, **base, **fields}
+
+
+def checked_entry(entry: Mapping[str, Any], status: str, name: str, at: str) -> dict[str, Any]:
+    """A channel's entry with the status and name a check read (the stored name when it
+    read none); one seen private or shared is stopped `at`, ISO UTC to the second."""
+    changes = {"status": status, "name": name or entry["name"]}
+    if status in ("channel_private", "channel_external"):
+        changes["stopped_at"] = at
+    return channel_entry(entry, **changes)
+
+
+def stored_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """A channel's entry as the sync state keeps it, `channel_entry` filling the defaults
+    back when it is read. Every entry leaves out the follow keys at their defaults, so a
+    channel item's stores none; a followed channel that holds no walk (waiting, stopped,
+    an older source's, or past the follow limit before it was read) keeps only its name,
+    status, removal and follow keys, and those only off their defaults, so thousands of
+    them stay small. A key this build does not know is kept."""
+    follow = entry.get("follow")
+    walkless = follow in ("pending_notice", "stopped", "overlap") or (
+        follow == "follow_capped" and not entry.get("confirmed_at")
+    )
+    if walkless:
+        return {
+            k: v
+            for k, v in entry.items()
+            if k not in ENTRY_DEFAULTS or (k in _WALKLESS_KEYS and v != ENTRY_DEFAULTS[k])
+        }
+    return {k: v for k, v in entry.items() if k not in _FOLLOW_KEYS or v != ENTRY_DEFAULTS[k]}
 
 
 def parse_link(url: str) -> SlackLink | str:
@@ -836,7 +896,13 @@ def render(
         if key not in index:
             index[key] = len(participants)
             participants.append(
-                Participant(who.name, who.email, who.store_id, non_human=who.non_human)
+                Participant(
+                    who.name,
+                    who.email,
+                    who.store_id,
+                    non_human=who.non_human,
+                    store_kind="slack" if who.store_id else "",
+                )
             )
         parts = _parts(m, people)
         kept = _distinct(parts)
@@ -1385,6 +1451,7 @@ __all__ = [
     "channel_floor",
     "channel_prefix",
     "channel_status",
+    "checked_entry",
     "day_address",
     "day_heading",
     "day_meta",
@@ -1416,6 +1483,7 @@ __all__ = [
     "rendered_meta",
     "rule_scopes",
     "shape",
+    "stored_entry",
     "stored_item_meta",
     "stored_part_metas",
     "stored_ts",

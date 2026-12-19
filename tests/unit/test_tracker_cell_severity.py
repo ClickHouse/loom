@@ -28,7 +28,6 @@ REPO, PREPO = "ClickHouse/ClickHouse", "ClickHouse/example-private"
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
@@ -36,6 +35,7 @@ def _cfg(monkeypatch):
             f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}',
             restricted=PRIV,
             audience={"containers": [PREPO]},
+            org=ORG,
         ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())

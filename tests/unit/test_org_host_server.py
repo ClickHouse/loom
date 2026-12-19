@@ -926,7 +926,7 @@ CENSUS = {
     "server/memory/app/reminders.py:_turn": "c",
     "server/knowledge/app/source_push.py:callback_url": "c",
     "server/knowledge/app/connection_routes.py:worker_start": "c",
-    "server/knowledge/app/connections.py:handle_connection_list": "c",
+    "server/knowledge/app/connections.py:connect_url": "c",
     "server/knowledge/app/connected_accounts.py:client": "c",
     "server/knowledge/app/drafts.py:dashboard_origin": "b",
     "server/identity/app/admin_account_routes.py:sso_password_link": "b",

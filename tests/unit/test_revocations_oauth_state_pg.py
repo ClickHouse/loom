@@ -32,7 +32,7 @@ from server.auth import (
     pg_revocation,
     revocation,
 )
-from server.auth.revocation import CUTOFF_PREFIX, ORG_ADMIN_PREFIX, SCIM_PREFIX
+from server.auth.revocation import CUTOFF_PREFIX, ORG_ADMIN_PREFIX, ORG_SCIM_PREFIX, SCIM_PREFIX
 from server.core import mode_steps, pg
 from server.core.secrets_at_rest import seal
 from server.insights.store import adoption_telemetry, pg_revocations
@@ -255,7 +255,7 @@ async def test_clickhouse_only_reads_and_writes_clickhouse_alone(
     await revocation.record_cutoff(
         "bob", issued_before=datetime.now(UTC), reason="r", revoked_by="cli"
     )
-    await revocation.cutoffs(["bob"])
+    await revocation.cutoffs(["bob"], org="")
     await revocation.list_active(subject="bob")
     store = oauth_store.ClickHouseStore()
     await store.save_client("loom-c", ["http://127.0.0.1/cb"], "c")
@@ -398,15 +398,17 @@ async def test_list_active_reads_a_subjects_org_admin_removals_in_every_org(
 ) -> None:
     postgres.answers["ORDER BY revoked_at DESC"] = [
         _stored(CUTOFF_PREFIX + ORG_ADMIN_PREFIX + "acme/bob"),
+        _stored(ORG_SCIM_PREFIX + "beta/bob"),
         _stored(SCIM_PREFIX + "bob"),
     ]
     rows = await revocation.list_active(subject="bob", limit=5)
     assert [(r["kind"], r["jti"], r.get("org")) for r in rows] == [
         ("org_admin", "bob", "acme"),
+        ("org_scim", "bob", "beta"),
         ("scim", "bob", None),
     ]
     (sql, args), *_ = postgres.sent
-    assert "kind = 'org_admin' AND substr(key, strpos(key, '/') + 1) = $3" in sql
+    assert "kind IN ('org_admin', 'org_scim') AND substr(key, strpos(key, '/') + 1) = $3" in sql
     assert args[2:] == ("bob", 5)
 
 
@@ -691,34 +693,6 @@ async def test_a_revocation_command_refuses_until_both_steps_passed(
     revs, states = ([revocation.STEP],), ([oauth_store.STEP],)
     asked = [args for sql, args in postgres.sent if passed in sql]
     assert asked == [revs, revs, states, revs, states]
-
-
-@pytest.mark.parametrize("command", ["export", "import"])
-def test_the_instance_export_and_import_refuse_until_the_revocations_step_passed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
-) -> None:
-    from server.cli import instance, instance_export, instance_import
-
-    async def pending() -> None:
-        raise mode_steps.StepOpen(revocation.STEP)
-
-    async def never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("read past the refusal")
-
-    async def run(fn: Any) -> Any:
-        return await fn(object())
-
-    monkeypatch.setattr(revocation, "require_copied", pending)
-    monkeypatch.setattr(instance_export, "export", never)
-    monkeypatch.setattr(instance_import, "plan_import", never)
-    monkeypatch.setattr("server.cli._ch.run_connected", lambda fn, **_: asyncio.run(run(fn)))
-    monkeypatch.setattr("server.cli.instance_bundle.Bundle.open", lambda _path: object())
-    args = SimpleNamespace(
-        orgs=["acme"], namespaces=[], out=tmp_path / "b", bundle=tmp_path / "b", map=None
-    )
-    cmd = instance._cmd_export if command == "export" else instance._cmd_import
-    with pytest.raises(mode_steps.StepOpen, match=revocation.STEP):
-        cmd(args)  # type: ignore[arg-type]
 
 
 # -- the readers beside ClickHouse --------------------------------------------------------

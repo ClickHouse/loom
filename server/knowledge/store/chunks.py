@@ -9,7 +9,7 @@ the vector-search SQL lives in the search service.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import groupby, pairwise
@@ -20,7 +20,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
 from pydantic import BaseModel, ConfigDict
 
-from server.core import rmt_carry
+from server.core import ch_params, rmt_carry
 from server.core.ch import late_send, start_guard, write_limit_s
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_writes import mirrored_insert_settings
@@ -32,9 +32,9 @@ from server.knowledge.domain.chunking import Chunk, embed_input_digest, embeddin
 from server.knowledge.domain.discussion import loom_titled
 from server.knowledge.domain.extract.structural import StructuralChunk
 from server.knowledge.domain.live_chunks import (
-    OF_REVISION_SQL,
     SUPERSESSIONS_TABLE,
     live_chunk_sql,
+    of_revision_sql,
 )
 from server.knowledge.domain.section_value import is_noise
 from server.knowledge.domain.sources import json_object
@@ -461,13 +461,21 @@ async def count_active_for_doc(
     return int(row["n"]) if row else 0
 
 
-# `chunk_metadata` with its `revision` set to `{to_rev:UInt64}`, its other keys kept. Every
-# reader parses it (`read_structure`), so the key order and spacing need not match
-# `build_chunk_rows`.
-_WITH_REVISION_SQL = (
-    "jsonMergePatch(if(chunk_metadata = '', '{}', chunk_metadata),"
-    " concat('{\"revision\":', toString({to_rev:UInt64}), '}'))"
-)
+def _with_revision_sql(revision: str) -> str:
+    """`chunk_metadata` with its `revision` set to `revision` (an SQL expression), its
+    other keys kept. Every reader parses it (`read_structure`), so the key order and
+    spacing need not match `build_chunk_rows`."""
+    return (
+        "jsonMergePatch(if(chunk_metadata = '', '{}', chunk_metadata),"
+        f" concat('{{\"revision\":', toString({revision}), '}}'))"
+    )
+
+
+def _served_sql(version: str, revision: str, live: str) -> str:
+    """The live chunks (`live`, a `live_chunk_sql` predicate) of a source's revision
+    `revision`, of any version up to `version` (SQL expressions): what a document row at
+    that version serves."""
+    return f"doc_version <= {version} AND {of_revision_sql(revision)} AND {live}"
 
 
 async def embedding_models(
@@ -484,8 +492,9 @@ async def embedding_models(
 
 
 # The live chunks of a source's revision `{rev:UInt64}`, of any version up to
-# `{v:UInt64}`: what a document row at that version serves.
-SERVED_SQL = f"doc_version <= {{v:UInt64}} AND {OF_REVISION_SQL} AND {_LIVE_SQL}"
+# `{v:UInt64}` (`_served_sql`), and their metadata at revision `{to_rev:UInt64}`.
+SERVED_SQL = _served_sql("{v:UInt64}", "{rev:UInt64}", _LIVE_SQL)
+_WITH_REVISION_SQL = _with_revision_sql("{to_rev:UInt64}")
 
 
 async def count_revision(
@@ -672,6 +681,106 @@ async def copy_revision(
         params=params,
     )
     return row is not None and int(row["here"]) == int(row["there"])
+
+
+@dataclass(frozen=True, slots=True)
+class RevisionMove:
+    """One document's chunks moved to its new version with its new tags: the live chunks
+    of `revision` of any version up to `upto_version`, copied at `to_version`."""
+
+    source_uri: str
+    revision: int
+    upto_version: int
+    to_version: int
+    tags: list[str]
+
+
+def _moved(param: str, of: str = "UInt64") -> str:
+    """A moved document's value of the parameter array `param`, by its address's place in
+    `uris`."""
+    return f"{{{param}:Array({of})}}[indexOf({{uris:Array(String)}}, source_uri)]"
+
+
+_MOVED_URIS = "source_uri IN {uris:Array(String)}"
+# The stored chunks `copy_revisions` copies: for each address bound in `uris`, what its
+# document row serves (`_served_sql`) at its own version and revision. The liveness
+# subquery reads those addresses' retired ingestions alone.
+MOVED_SQL = f"{_MOVED_URIS} AND " + _served_sql(
+    _moved("vs"), _moved("revs"), live_chunk_sql(namespace="ns", addresses=_MOVED_URIS)
+)
+
+
+def moves_params(moves: Sequence[RevisionMove]) -> dict[str, Any]:
+    """The parameters `MOVED_SQL` binds for `moves`."""
+    return {
+        "uris": [m.source_uri for m in moves],
+        "vs": [m.upto_version for m in moves],
+        "revs": [m.revision for m in moves],
+        "to_vs": [m.to_version for m in moves],
+    }
+
+
+def moves_parts(moves: Sequence[RevisionMove]) -> Iterator[list[RevisionMove]]:
+    """`moves` in lists whose every parameter one statement binds fits a field."""
+    return ch_params.chunks_multi(
+        moves,
+        widths=lambda m: (
+            ch_params.rendered_width(m.source_uri),
+            ch_params.rendered_width(m.upto_version),
+            ch_params.rendered_width(m.revision),
+            ch_params.rendered_width(m.to_version),
+            ch_params.rendered_width(m.tags),
+        ),
+    )
+
+
+async def copy_revisions(
+    org: str,
+    namespace: str,
+    moves: Sequence[RevisionMove],
+    *,
+    stamp: tuple[int, int, int],
+    ch: _CHClient | None = None,
+) -> bool:
+    """Copy the live chunks of each move's revision to its `to_version` with its `tags`,
+    in the namespace, every other column and vector with them, inside ClickHouse: one
+    statement for every list of moves one set of parameters carries. A tag rewrite of
+    many documents, with nothing embedded. `stamp` is the namespace's retention stamps,
+    as `copy_revision` takes them. Whether every chunk landed."""
+    ch = ch or _default_client()
+    landed = True
+    for part in moves_parts(moves):
+        params = moves_params(part) | {
+            "org": org,
+            "ns": namespace,
+            "tags": [m.tags for m in part],
+            "rd": stamp[0],
+            "ord": stamp[1],
+            "wd": stamp[2],
+        }
+        # Picked in an inner query, as `copy_revision` picks one document's: an outer
+        # WHERE would read the replaced columns.
+        to_v = _moved("to_vs")
+        await ch.execute(
+            f"INSERT INTO loom.chunks SELECT * REPLACE ({to_v} AS doc_version,"
+            f" {_moved('tags', 'Array(String)')} AS tags,"
+            f" {_with_revision_sql(_moved('revs'))} AS chunk_metadata, now() AS created_at,"
+            " {rd:UInt16} AS retention_days, {ord:UInt16} AS org_retention_days,"
+            " {wd:UInt16} AS warm_days)"
+            " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
+            f" AND namespace = {{ns:String}} AND {MOVED_SQL})",
+            params=params,
+            settings=mirrored_insert_settings(),
+        )
+        row = await ch.query_one(
+            f"SELECT countIf(doc_version != {to_v}) AS here,"
+            f" countIf(doc_version = {to_v}) AS there"
+            " FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}"
+            f" AND (({MOVED_SQL}) OR ({_MOVED_URIS} AND doc_version = {to_v}))",
+            params=params,
+        )
+        landed = landed and row is not None and int(row["here"]) == int(row["there"])
+    return landed
 
 
 async def count_version(

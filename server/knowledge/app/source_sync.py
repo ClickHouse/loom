@@ -137,12 +137,7 @@ from server.clients import gdrive, upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.code.app.index import repo_registry
 from server.code.app.index.pass_budget import PassBudget, rotate_to
-from server.code.domain.index.remote import repo_tag
-from server.code.domain.index.repos import (
-    configured_repos,
-    repo_members,
-    require_registry_read,
-)
+from server.code.domain.index.repos import require_registry_read
 from server.core import leases, org_quota, org_registry, source_context, upstream_budget
 from server.core.ch import query_tag, sequential_reads
 from server.core.errors import (
@@ -157,6 +152,8 @@ from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import (
+    catalog_leg,
+    catalog_tags,
     discussion_writes,
     document_removals,
     extractors,
@@ -165,7 +162,6 @@ from server.knowledge.app import (
     private_sync,
     source_draw,
     source_gate,
-    source_retag,
     suite_checks,
     suppression,
     writes,
@@ -175,6 +171,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import (
     access_list,
+    card_tags,
     convert,
     hidden_text,
     kinds,
@@ -187,7 +184,12 @@ from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.removals import Decided
-from server.knowledge.domain.source_controls import RULES_UNREADABLE, Change, merge_blocked
+from server.knowledge.domain.source_controls import (
+    RULES_UNREADABLE,
+    Change,
+    merge_blocked,
+    new_pass_id,
+)
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
@@ -421,9 +423,6 @@ class TurnResult:
     addresses_touched: set[str] = field(default_factory=set)
     # New files held back past the room.
     held: int = 0
-    # The repository tag every document of the source carries once the turn's retag
-    # finished, else `source_retag.UNFINISHED`; None when the turn ran none.
-    repo_applied: str | None = None
     # New files held back because the org holds its documents limit.
     quota_held: int = 0
     # Under the Postgres authority, the org's documents room as this turn read it once
@@ -605,10 +604,6 @@ class Pass:
     formats: dict[str, bool | None] = field(default_factory=dict)
     # Names the removal records the pass's retirements a legal hold keeps back write.
     pass_id: str = field(default_factory=lambda: "p_" + uuid.uuid4().hex[:12])
-    # The speaker suppressors and the held sets ungated turns read, one of each per source
-    # a pass (`discussion_writes.pass_reads`).
-    suppressors: dict[tuple[str, str, str], suppression.Suppressor] = field(default_factory=dict)
-    holds: dict[tuple[str, str, str], HeldSet] = field(default_factory=dict)
     # The source workers that gave a watch call no answer in this pass, by the channel's
     # deadline or for a failed connection: no later turn of the pass sends them one, so a
     # worker that hangs costs the pass one deadline and not one a source.
@@ -1102,6 +1097,11 @@ async def _sync_turn(
                         return None
                 _budget_ending(src, turn, draws)
                 await _end_turn(src, state, gate, turn, wait_s=lease_wait_s)
+                if _mirrored(src) and turn.mirror:
+                    # A mirror's copies are retagged in its private scope, never by the
+                    # governance pass, under bounds of their own from the turn's end.
+                    mirrored = dataclasses.replace(src, mirror=turn.mirror)
+                    await catalog_leg.in_turn(mirrored, pass_end=_pass_end(run))
                 outcome.error_code = turn.status if _turn_failed(src, turn) else ""
     except leases.LeaseBusy:
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
@@ -1151,7 +1151,7 @@ async def _kind_turn(
             await ensure_current(src)
         if governed(src):  # retention, holds and rules read first: unread, nothing is listed
             gate = await _opened_gate(src, state)
-        with source_gate.bound(gate), discussion_writes.pass_reads(run.suppressors, run.holds):
+        with source_gate.bound(gate), discussion_writes.turn_reads():
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
             await revalidation.run_phase(src, state, run, turn)
         if src.credential_mode == "connected":
@@ -1202,11 +1202,10 @@ async def _end_turn(
     *,
     wait_s: float,
 ) -> None:
-    """What a turn records once it ran: what its gate learned, its documents' repository
-    tag and its sync state. Its read of every copy is dropped then, since only the turn
-    reads it and a pass keeps the turn's result through the next turn."""
+    """What a turn records once it ran: what its gate learned and its sync state. Its read
+    of every copy is dropped then, since only the turn reads it and a pass keeps the
+    turn's result through the next turn."""
     await _close_gate(gate, turn)
-    await _retag(src, state, turn)
     await _write_state(src, state, turn, wait_s=wait_s)
     turn.copies = None
 
@@ -1699,7 +1698,8 @@ async def retire_absent(
     address, gets a `deferred` record instead (`store_retired`), which the release leg
     runs once the hold is released; one already deferred is looked up for nothing. A
     deferred document the listing names at its own address again has its record
-    cancelled. Unread holds retire nothing. The turn's read of every copy (`turn.copies`)
+    cancelled, unless a keep-out deferred it (`_cancel_relisted`). Unread holds retire
+    nothing. The turn's read of every copy (`turn.copies`)
     predates its writes, so an address the turn wrote, or retired as an item's old one,
     is left alone. Each retirement and deferral records how it was decided: an item the
     listing lacks by the listing (its count and digest), one listed at another address by
@@ -1758,7 +1758,7 @@ async def retire_absent(
             listing = listing or document_removals.decided_for(src, "listing", listed=listed.keys())
             decided = listing
         if uri in kept:
-            await _defer_retired(src, {uri: kept[uri]}, decided, run, turn)
+            turn.deferred += await _defer_retired(src, {uri: kept[uri]}, decided, run.pass_id)
             continue
         doomed.setdefault(decided, []).append(uri)
     for decided, uris in doomed.items():
@@ -1773,7 +1773,9 @@ async def retire_absent(
 
 async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -> None:
     """Cancel the `store_retired` deferrals of the source's documents a complete listing
-    names at their own address again: the store has them, so nothing runs on release."""
+    names at their own address again: the store has them, so nothing runs on release. A
+    keep-out's deferral stays (`_retire_kept_out`): the store still having the document is
+    no reason to keep its copy."""
     namespace = home(src)[0]
     after = ("", "")
     while page := await document_removals.removals_where(
@@ -1786,7 +1788,7 @@ async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -
         after=after,
         limit=WHERE_MAX,
     ):
-        back = [r for r in page if r.source_uri in uris]
+        back = [r for r in page if r.source_uri in uris and r.mechanism != "erasure"]
         await document_removals.set_state(src.org, namespace, back, "cancelled", pass_id=pass_id)
         if len(page) < WHERE_MAX:
             return
@@ -1794,47 +1796,73 @@ async def _cancel_relisted(src: KnowledgeSource, uris: set[str], pass_id: str) -
 
 
 async def _defer_retired(
-    src: KnowledgeSource,
-    docs: dict[str, tuple[int, ...]],
-    decided: Decided,
-    run: Pass,
-    turn: TurnResult,
-) -> None:
+    src: KnowledgeSource, docs: dict[str, tuple[int, ...]], decided: Decided, pass_id: str
+) -> int:
     """The documents of `docs` (address -> the holds covering it) the store reports gone,
-    or moved away from, while a legal hold keeps them: a `store_retired` deferral each,
-    naming how it was decided, which the release leg retires once nothing holds them."""
-    turn.deferred += await document_removals.defer_restorable(
+    or moved away from, or whose new version a keep-out holds, while a legal hold keeps
+    them: a `store_retired` deferral each, naming how it was decided, which the release leg
+    retires once nothing holds them. Answers the deferrals written."""
+    return await document_removals.defer_restorable(
         src.org,
         home(src)[0],
         docs,
         cause="store_retired",
         source_name=src.name,
-        pass_id=run.pass_id,
+        pass_id=pass_id,
         actor=SYNC_WORKER_ACTOR,
         decided=decided,
     )
 
 
-async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnResult) -> None:
-    """Retire the address a written document's item moved away from. A legal hold that
-    covers it (by any source tag of its head, or the address) defers the retirement; so
-    does one placed since, which refuses the delete, and holds that cannot be read (the
-    release leg judges the record once they read)."""
-    turn.addresses_touched.add(uri)
+async def _retire_or_defer(
+    src: KnowledgeSource, uri: str, decided: Decided, pass_id: str, held: HeldSet | None
+) -> tuple[int, int]:
+    """Retire the source's document at `uri` (`retire_page`, cause `store_retired`, naming
+    `decided`). A legal hold that covers it (by any source tag of its head, or the
+    address) defers the retirement (`_defer_retired`); so does one placed since, which
+    refuses the delete, and holds that cannot be read (`held` None: the release leg judges
+    the record once they read). Answers the documents retired and deferred."""
     namespace = home(src)[0]
-    decided = document_removals.decided_for(src, "lookup")
-    held = await _turn_holds(src, turn)
     hit = await _held_now(src, namespace, uri, held) if held is not None else {uri: ()}
     if uri not in hit:
-        if await retire_page(
-            src, [uri], cause="store_retired", decided=decided, pass_id=run.pass_id
-        ):
-            turn.removed += 1
-            return
+        if await retire_page(src, [uri], cause="store_retired", decided=decided, pass_id=pass_id):
+            return 1, 0
         hit = await _held_now(src, namespace, uri, None)  # refused: a hold landed since?
         if uri not in hit:
-            return  # no longer the source's
-    await _defer_retired(src, {uri: hit[uri]}, decided, run, turn)
+            return 0, 0  # no longer the source's
+    return 0, await _defer_retired(src, {uri: hit[uri]}, decided, pass_id)
+
+
+async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnResult) -> None:
+    """Retire the address a written document's item moved away from, as its lookup decided
+    (`_retire_or_defer`)."""
+    turn.addresses_touched.add(uri)
+    retired, deferred = await _retire_or_defer(
+        src,
+        uri,
+        document_removals.decided_for(src, "lookup"),
+        run.pass_id,
+        await _turn_holds(src, turn),
+    )
+    turn.removed += retired
+    turn.deferred += deferred
+
+
+async def _retire_kept_out(src: KnowledgeSource, uri: str) -> None:
+    """Retire the source's copy at `uri`, whose new version a keep-out entry holds, as the
+    erasure decided (`_retire_or_defer`), so no earlier version reads as current. Where the
+    source holds no copy nothing is recorded: a kept-out item is tested again at each
+    fetch. The records name a pass of their own, since a write knows none."""
+    # not served: whether the source holds a copy at the address
+    namespace = home(src)[0]
+    with sequential_reads():  # a replica behind the copy's write would say none
+        doc = await documents.get_one(src.org, namespace, uri, include_superseded=False)
+    if doc is None or not ours(src, doc):
+        return
+    gate = source_gate.current()
+    held = gate.held if gate is not None else await _held_or_none(src)
+    decided = document_removals.decided_for(src, "erasure")
+    await _retire_or_defer(src, uri, decided, new_pass_id(), held)
 
 
 async def _held_now(
@@ -2505,7 +2533,8 @@ async def _extracted(
 def counted(turn: TurnResult, written: bool) -> str:
     """The outcome of a write step: `written`, or `skipped` for an address another writer
     took, or the exclusion list came to name, during the fetch (counted as the check
-    before the fetch counts it)."""
+    before the fetch counts it), and for a version a keep-out entry holds
+    (`write_document`)."""
     if not written:
         turn.skipped += 1
         return "skipped"
@@ -2580,42 +2609,6 @@ async def publication_guard(src: KnowledgeSource) -> AsyncIterator[None]:
         yield
 
 
-def source_repo_tag(src: KnowledgeSource) -> str:
-    """The `repo:<id>` tag the source's documents carry: its trunk's, else its `repo`
-    setting's; '' none."""
-    return _repo_tag(src) or (f"repo:{src.repo}" if src.repo else "")
-
-
-async def _retag(src: KnowledgeSource, state: dict[str, str], turn: TurnResult) -> None:
-    """Bring a served source's documents to its repository tag (`source_retag`); what is
-    left waits for the next turn, which reads its candidates whatever the setting says by
-    then. A source never retagged was tagged by its trunk alone."""
-    if not served(src):
-        return
-    wanted = source_repo_tag(src)
-    applied = json_object(state.get("detail", "")).get("repo_applied")
-    turn.repo_applied = source_retag.UNFINISHED
-    try:
-        if await source_retag.retag_repository(
-            src, wanted, _repo_tag(src) if applied is None else str(applied)
-        ):
-            turn.repo_applied = wanted
-    except Exception as e:  # noqa: BLE001 — the retag waits for the next turn; the turn's record stands
-        log.warning("knowledge_source_sync: %s retag failed: %s", _cursor_of(src), e)
-
-
-def _repo_tag(src: KnowledgeSource) -> str:
-    """`repo:<id>` for a source on a repository's trunk code namespace, else ""."""
-    entries = configured_repos()  # one snapshot for both lookups
-    cfg = next((c for c in entries if (c.org, c.namespace) == (src.org, src.namespace)), None)
-    if cfg is None:
-        return ""
-    members = repo_members(cfg.org, cfg.repo, entries)
-    if members[0].namespace != src.namespace:
-        return ""
-    return repo_tag(cfg.git_remote or cfg.repo)
-
-
 async def write_document(
     src: KnowledgeSource,
     f: dict[str, Any],
@@ -2632,16 +2625,18 @@ async def write_document(
     description: str | None = None,
     item_meta: ItemMeta | None = None,
     kind_tags: Sequence[str] = (),
+    suppressor: suppression.Suppressor | None = None,
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
     `mimeType`, and what the upstream says of it: `createdTime`, `author` and
-    `item_type`, each stamped when known (`source_fields.stamped`)) at `uri` in the
-    source's home (`domain.home`) with
+    `item_type`, each stamped when known (`source_fields.stamped`); a chat item's
+    `channel_name`) at `uri` in the source's home (`domain.home`) with
     `knowledge.upsert`, as the sync worker: tagged `source-kind:design_doc`,
-    `source:<name>`, in a mirror `source-id:<id>` and, on a repository's trunk code
-    namespace, its `repo:<id>`, class `imported`, with the source's kind and name, the
-    item's id and revision and the conversion in its metadata, and the permission
-    list its turn read (`unread` outside a mirror). The item's link at the store
+    `source:<name>`, in a mirror `source-id:<id>`, and the managed tags of its card and
+    facets (`card_tags.stamp`: a served source's `repo:<id>` among them), class
+    `imported`, with the source's kind and name, the item's id and revision and the
+    conversion in its metadata, and the permission list its turn read (`unread` outside a
+    mirror). The item's link at the store
     (`webViewLink`) and its change time (`modifiedTime`) are the document's source link
     and source date when a write would store them (`source_fields`); an item whose link
     or revision is not one is written without. False, writing nothing, when another
@@ -2659,18 +2654,18 @@ async def write_document(
     chat item with its starter), else `source_gate.meta_of`. Its container, labels and
     path are recorded in the metadata for the rules that judge the stored copy
     (`recorded_fields`), and a stored copy drops the governance note at `uri`
-    (`Gate.wrote`). ExclusionsUnreadable as `_may_write`; RulesUnreadable when the rules
-    cannot be read."""
+    (`Gate.wrote`). A version a keep-out entry of the namespace holds (a document a person
+    erasure erased whole, whose title or text writes one of the person's forms) is not
+    written and its stored copy is retired, or deferred under a legal hold
+    (`_retire_kept_out`; False); `suppressor` is the one the caller applied (`write_item`),
+    else the turn's. ExclusionsUnreadable as `_may_write`; RulesUnreadable when the rules
+    cannot be read; SuppressionUnreadable as `discussion_writes.turn_suppressor`."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
     tags = ["source-kind:design_doc", source_tag(src.name)]
     if not served(src):
-        tags.append(tag)  # its `source-id:<id>`, and no repository tag
-    elif repo := source_repo_tag(src):
-        tags.insert(1, repo)
-    # The author goes into the metadata only: no sync write adds an `author:` tag,
-    # whatever the source's `author_tags` option holds.
+        tags.append(tag)  # its `source-id:<id>`
     metadata: dict[str, Any] = {
         "source_kind": src.kind,
         "source_name": src.name,
@@ -2688,9 +2683,22 @@ async def write_document(
         item_meta or source_gate.meta_of(src, f, uri)
     )
     metadata |= recorded_fields(seen)
+    # The author tag, like every managed tag, is computed from the stamped metadata.
+    tags, metadata = card_tags.stamp(
+        await catalog_tags.wanted_for(src),
+        tags,
+        uri=uri,
+        metadata=metadata,
+        channel_name=str(f.get("channel_name") or ""),
+    )
     with sequential_reads():  # a replica behind the person's write would say free
         free = await _may_write(src, uri)
     if not free or await source_gate.recheck(src, f, uri, seen, fetched=True):
+        return False
+    title = str(f.get("name") or "")
+    suppress = suppressor or await discussion_writes.turn_suppressor(src)
+    if await suppress.kept_out_by(uri, title, content):
+        await _retire_kept_out(src, uri)
         return False
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
     request = KnowledgeUpsertInput(
@@ -2698,7 +2706,7 @@ async def write_document(
         namespace=namespace,
         source_uri=uri,
         content=content,
-        title=str(f.get("name") or ""),
+        title=title,
         description=description
         if description is not None
         else convert.description_of(
@@ -2886,8 +2894,6 @@ async def _write_state(
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
         detail["cut_reason"] = turn.cut_reason
         detail["cut_at"] = now
-        if turn.repo_applied is not None:
-            detail["repo_applied"] = turn.repo_applied
         stamp = current.get("state_value", "")
         if turn.changed or turn.removed:
             detail.pop("request_idle_at", None)

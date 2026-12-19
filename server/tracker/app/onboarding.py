@@ -113,9 +113,15 @@ class GrantReview:
 
 
 def review_grants(
-    lines: list[str], enabled: list[dict[str, Any]], *, allow_remote: bool = False
+    lines: list[str],
+    enabled: list[dict[str, Any]],
+    *,
+    allow_remote: bool = False,
+    read_access: frozenset[str] = _READ_ACCESS,
 ) -> GrantReview:
-    """Review `SHOW GRANTS` output and the `system.enabled_roles` rows.
+    """Review `SHOW GRANTS` output and the `system.enabled_roles` rows. `read_access`:
+    the access types a read-only user may hold, upper-case (a live source's user may hold
+    fewer than a tracker's).
 
     `GRANT <types> ON <scope> TO <user>` lines name access types; `GRANT
     <role>[, …] TO <user>` lines name roles; `REVOKE` lines only narrow a
@@ -124,6 +130,7 @@ def review_grants(
     chain cannot be checked) and an admin option on any role in the chain,
     nested ones included."""
     rev = GrantReview()
+    admitted = read_access | {"REMOTE"} if allow_remote else read_access
     for raw in lines:
         # whitespace collapses outside quoted names only, which keep theirs
         line = _QUOTED_OR_SPACE.sub(lambda m: " " if m[0].isspace() else m[0], str(raw)).strip()
@@ -150,9 +157,7 @@ def review_grants(
             rev.refused.append("WITH GRANT OPTION")
         for t in names:
             name = _ACCESS_TYPE.fullmatch(_QUOTED.sub("_", t))
-            if name is None or name.group(1).strip().upper() not in (
-                _READ_ACCESS | ({"REMOTE"} if allow_remote else set())
-            ):
+            if name is None or name.group(1).strip().upper() not in admitted:
                 rev.refused.append(t)
     enabled_names = {str(r.get("role_name")) for r in enabled}
     rev.not_enabled.extend(r for r in rev.roles if r not in enabled_names)

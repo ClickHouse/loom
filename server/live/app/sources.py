@@ -25,13 +25,14 @@ from typing import Any, Final
 
 from server.auth import authz
 from server.auth.context import current_auth, principal_of
-from server.core.datetimes import naive_utc_now_ms
+from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.errors import ErasureRunningError, NotFoundError, ValidationError
 from server.core.listed_names import quoted_scope
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.live.api.models_sources import (
     RESERVED_NAMES,
     LiveSourceAddInput,
+    LiveSourceCheckInput,
     LiveSourceListInput,
     LiveSourceListOutput,
     LiveSourceRemoveInput,
@@ -39,30 +40,36 @@ from server.live.api.models_sources import (
     LiveSourceRotateInput,
     LiveSourceRow,
 )
-from server.live.app import checklist, engines, registrations
+from server.live.app import checklist, engines, notices, registrations
 from server.live.app.checklist import Candidate
 from server.live.app.engines import EngineAdapter
 from server.live.domain import checks
 from server.live.domain.checks import CheckResult
-from server.live.domain.model import Limits, SourceRow, instant
+from server.live.domain.model import SYSTEM_ACTOR, Limits, SourceRow, instant
 from server.live.store import sources
 from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import source_class_for
+from server.observability import metrics
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The bound of an add's or a rotate's checklist as a whole, below the ops'
-# `client_timeout_s`, so a client never gives up while the server goes on.
+# The bound of one checklist run as a whole (an add's, a rotate's, a check's), below the
+# ops' `client_timeout_s`, so a client never gives up while the server goes on, and the
+# re-check worker sizes its claim from it.
 # not a setting: tied to the ops' declared client timeout
 CHECKLIST_S: Final = 40.0
+# The principal a re-check runs as: no caller's reads go through it.
+_CHECK_PRINCIPAL: Final = "service"
+_UNOPENED: Final = "The stored credential cannot be opened."
 # The `reason` of every add refusal that asks for the credential.
 CREDENTIAL_REQUIRED: Final = "credential_required"
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
 _CHANGED = "the source changed while it was checked; nothing was stored; send it again"
+_CHANGED_UNDER_CHECK = "the source changed while it was checked; nothing was stored; check it again"
 
 
 def audit_subject(input: Any, response: Any) -> dict[str, Any]:
@@ -99,8 +106,9 @@ def input_of(head: SourceRow, a: EngineAdapter) -> dict[str, Any]:
 
 
 def view(row: SourceRow, *, admin: bool) -> LiveSourceRow:
-    """The row a caller is shown: connection details and checks for a namespace admin
-    only."""
+    """The row a caller is shown: whether it serves for every reader, connection details
+    and checks for a namespace admin only."""
+    serving, expires = registrations.serving_state(row, utc_now())
     out: dict[str, Any] = {
         "name": row.source_name,
         "source_id": row.source_id,
@@ -108,8 +116,10 @@ def view(row: SourceRow, *, admin: bool) -> LiveSourceRow:
         "credential_mode": row.credential_mode,
         "generation": row.generation,
         "check_state": row.check_state,
+        "serving": serving,
         "checked_at": instant(row.checked_at),
         "check_ok_at": instant(row.check_ok_at),
+        "check_expires_at": expires,
         "objects": list(row.objects),
         "cluster_reads": row.cluster_reads,
         "active_spec": row.active_spec,
@@ -255,6 +265,7 @@ def _candidate(
         objects=tuple(input.objects),
         cluster_reads=input.cluster_reads,
         limits=Limits(**input.limits.model_dump()),
+        attested_objects=tuple(input.attested_objects or ()),
     )
 
 
@@ -426,6 +437,109 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
             **_checked_fields(results, candidate.login, version, spec_ready=bool(head.active_spec)),
         )
     log.info("live source %s/%s rotate: %s", ns, name, row["check_state"])
+    return view(SourceRow.of(row), admin=True)
+
+
+async def _rechecked(
+    a: EngineAdapter, head: SourceRow
+) -> tuple[list[CheckResult], str, str] | None:
+    """The engine's checklist on the stored registration within `CHECKLIST_S`: (results,
+    version, objects' description), or None when the run was cut. A stored credential
+    that cannot be opened fails the login with no connection."""
+    c = checklist.candidate_of(head)
+    secret = ""
+    if a.needs_secret(c):
+        secret = unseal(CREDENTIAL_PURPOSE, head.credential_enc)
+        if not secret:
+            return [checks.result("login", False, detail=_UNOPENED)], "", ""
+    try:
+        async with asyncio.timeout(CHECKLIST_S):
+            return await a.checklist(c, secret, principal=_CHECK_PRINCIPAL)
+    except TimeoutError:
+        return None
+
+
+def _timeout_text(row: SourceRow) -> str:
+    _, expires = registrations.serving_state(row, utc_now())
+    stands = (
+        f"the last passing check stands until {as_aware_utc(expires):%Y-%m-%d %H:%M} UTC."
+        if expires is not None
+        else "this live source has no passing check."
+    )
+    return f"The checklist did not finish within {CHECKLIST_S:.0f} seconds; {stands}"
+
+
+async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, Any] | None:
+    """Run the stored registration's checklist again, every item but the golden one, which
+    keeps what approval proved, and write the verdict: the row written, or None when the
+    registration is gone, or changed or went while it was checked, so nothing was written.
+    A failed run keeps the stored `check_ok_at` and objects, so a refused registration's
+    age is never restarted; a run cut at `CHECKLIST_S` writes only `checked_at`, which puts
+    the registration behind the others due, and refuses with `check_timeout`. With
+    `notify`, every run that reads refused tells the owners (`notices.notify_owner`): the
+    inbox keeps one notice per registration and UTC day, and the audit row and the metric
+    count the turn to refused once."""
+    started = int(time.time())
+    head = await registrations.row(org, ns, name, fresh=True)
+    if head is None or head.deleted:
+        return None
+    a = _adapter(head.engine)
+    ran = await _rechecked(a, head)
+    async with registrations.writing(org, ns, wait_s=registrations.WRITE_WAIT_S):
+        current = await registrations.row(org, ns, name, fresh=True)
+        if (
+            current is None
+            or current.deleted
+            or current.source_id != head.source_id
+            or current.credential_enc != head.credential_enc
+            or checklist.candidate_of(current) != checklist.candidate_of(head)
+        ):
+            return None
+        now = naive_utc_now_ms()
+        actor = writer_actor(SYSTEM_ACTOR)
+        if ran is None:
+            await registrations.write_next(current, started, checked_at=now, actor=actor)
+            metrics.record_live_check_failure(reason="timeout")
+            raise ValidationError(_timeout_text(current), reason="check_timeout")
+        results, version, objects_json = ran
+        golden = [r for r in checks.results_of(current.check_items) if r.code == "golden"]
+        results = checks.merge(golden, results)
+        ok = all(r.ok for r in results)
+        row = await registrations.write_next(
+            current,
+            started,
+            actor=actor,
+            checked_at=now,
+            check_ok_at=now if ok else current.check_ok_at,
+            check_items=json.dumps(checks.items_of(results, login=current.login)),
+            check_state=checks.registration_state(results, spec_ready=bool(current.active_spec)),
+            objects_json=objects_json if ok else current.objects_json,
+            server_version=version or current.server_version,
+        )
+    failing = [r.code for r in results if not r.ok]
+    if notify and row["check_state"] == "refused":
+        await notices.notify_owner(
+            current,
+            kind="refused",
+            subject={"items": failing},
+            turned=current.check_state != "refused",
+        )
+    for code in failing:
+        metrics.record_live_check_failure(reason=code)
+    log.info("live source %s/%s check: %s", ns, name, row["check_state"])
+    return row
+
+
+async def handle_check(input: LiveSourceCheckInput) -> LiveSourceRow:
+    await registrations.require_fleet()
+    org, ns, name = input.org, input.namespace, input.name
+    # The admin reads the verdict in the reply: no notice.
+    row = await recheck(org, ns, name, notify=False)
+    if row is None:
+        head = await registrations.row(org, ns, name, fresh=True)
+        if head is None or head.deleted:
+            raise NotFoundError("no live source by that name")
+        raise ValidationError(_CHANGED_UNDER_CHECK)
     return view(SourceRow.of(row), admin=True)
 
 

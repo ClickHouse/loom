@@ -35,6 +35,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.domain import catalog_card as card
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.card_tag_state import OwnerState, source_state_key, tags_pending
 from server.knowledge.domain.catalog_card import CardFields, LintFinding
 from server.knowledge.domain.source_links import KIND_HOSTS
 from server.knowledge.domain.sources import KnowledgeSource
@@ -358,9 +359,40 @@ async def cards_of(
         degradations.partial(op, "cards_unread", e)
         return {}
     own = {s.name: rows.get((s.name, s.source_id)) for s in srcs}
+    pending = await _tags_pending(srcs, own, op=op)
+    out: dict[str, SourceCardSummary] = {}
+    for name, row in own.items():
+        out[name] = summary_for(_fields(row), admin=shown and row is not None, items=items)
+        out[name].tags_pending = pending.get(name)
+    return out
+
+
+async def _tags_pending(
+    srcs: Sequence[KnowledgeSource], rows: Mapping[str, Mapping[str, Any] | None], *, op: str
+) -> dict[str, bool]:
+    """Whether each namespace-wide source's copies may not all carry its card's tags yet
+    (`card_tag_state.tags_pending`), from the catalogue leg's state row beside them. A
+    mirrored source's row is in its mirror, whose state no answer reads, so it answers
+    none; {} when the read failed."""
+    org, ns = srcs[0].org, srcs[0].namespace
+    homes = {
+        s.name: (org, ns, source_state_key(s.source_id))
+        for s in srcs
+        if s.access == domain.NAMESPACE_ACCESS
+    }
+    if not homes:
+        return {}
+    try:
+        states = await catalog_store.read_owner_states(list(homes.values()))
+    except Exception as e:  # noqa: BLE001 — the copies' state must not fail the sources' answer
+        degradations.partial(op, "tags_pending_unread", e)
+        return {}
     return {
-        name: summary_for(_fields(row), admin=shown and row is not None, items=items)
-        for name, row in own.items()
+        name: tags_pending(
+            OwnerState.parse(states[at]) if at in states else None,
+            int((rows.get(name) or {}).get("version") or 0),
+        )
+        for name, at in homes.items()
     }
 
 

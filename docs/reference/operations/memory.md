@@ -2722,7 +2722,7 @@ Set aside a requirement, hypothesis, experiment or decision the team no longer p
 | `memory_key` | `str` | The key sent. |
 | `rows` | `list[SetAsideRow]` | Every row at the key this call wrote or found already as asked: the team's rows and the caller's own. |
 | `kind_state` | `KindState` | The state of the caller's own row at the key as this call left it, else the first team row's. |
-| `notes_settled` | `list[SettledNote]` | Upstream notes on these rows that setting them aside cleared; a restore clears none, and the notes the set-aside cleared show again. |
+| `notes_settled` | `list[SettledNote]` | Upstream notes on these rows that setting them aside cleared; a restore clears only their reinstated notes, and the notes the set-aside cleared show again. |
 
 ## `memory.set_from_messages`
 
@@ -2891,7 +2891,7 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | `suggestions` | `list[Suggestion]` | The page, newest first. |
 | `total` | `int` | The pending suggestions the filters match, whether or not the caller can read their rows, so `since` or `workstream` tells a token narrowed to one user whether other users' captures made such suggestions. |
 | `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
-| `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one whose text changed since the suggestion was made; they are never named. |
+| `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one that changed or was deleted since the suggestion was made; they are never named. |
 | `paused_reason` | `str \| None` | Why no new suggestions are being made: `off` (switched off, or no model call can be made) or `cost_cap` (the pass's share of the day's cost cap, the rest of the cap, or an uncapped namespace's allowance is spent); None when they are. |
 
 ## `memory.sweep_expired`

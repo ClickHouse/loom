@@ -767,7 +767,8 @@ def off_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         registry_sources, "find", lambda org, name: SimpleNamespace(namespaces={name: {}})
     )
-    monkeypatch.setattr("server.tracker.domain.sources.source_origin", lambda name: "db")
+    monkeypatch.setattr("server.tracker.domain.sources.key_for", lambda org, name: f"{org}/{name}")
+    monkeypatch.setattr("server.tracker.domain.sources.source_origin", lambda key: "registry")
     # Every replica serves copy rules, a claim is always free and every rule read finds
     # `_RULE`; an inbox's owner namespace is its name.
     monkeypatch.setattr(copy_rules, "fleet_at", AsyncMock(return_value=True))
