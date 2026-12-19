@@ -118,7 +118,8 @@ erasure_speaker_preview = Operation(
     required_role=Role.WRITER,
     # `namespaces` is a list the handler authorizes, admin on each.
     skip_namespace_authz=True,
-    # The audit row, with hashed identifiers, is the op's only write.
+    # It writes the audit row, with hashed identifiers, and the preview record (hashes and
+    # addresses, no text), which a confirmation reads.
     audit=True,
     audit_subject=preview_audit_subject,
     audit_namespace=preview_audit_namespace,

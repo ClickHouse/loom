@@ -217,7 +217,11 @@ Every memory the server stores from them carries `source_class` `imported` and t
 `source:<client>` and `import-batch:<batch id>`. While the session's folder is still on
 this machine, they also carry the tags the plugins stamp in their default project scope:
 `project:<name>`, the name of the folder's checkout (or of the folder outside one), and,
-when the checkout has a remote, `repo:<id>` from that remote. `LOOM_PROJECT_NAME` and
+when the checkout's remote has a repository identity
+([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)),
+`repo:<id>` from that remote: the id the plugins stamp for a remote that holds no `?` or
+`#` and no `@` but the one that ends its login, and for any other remote the id of the
+server's reduction. `LOOM_PROJECT_NAME` and
 `LOOM_REPO_REMOTE` in the shell that runs the import apply to the checkout it runs in
 alone, not to a repository nested in it, as the plugin applies them to the session it runs
 in. The import does not know the branch a session ran on or its line of work, so it sends

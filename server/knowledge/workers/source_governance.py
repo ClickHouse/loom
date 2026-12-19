@@ -28,6 +28,9 @@ MAX_PASS_SECONDS = 600.0  # not a setting: within the 900 s cadence
 # release leg runs in every pass
 SOURCES_SHARE = 0.5
 RELEASE_SHARE = hold_release.RELEASE_SHARE  # no batch of either leg starts past it
+# not a setting: the catalogue leg's refresh phase starts no source past it, a share of
+# its own that no retag can take
+REFRESH_SHARE = 0.85
 CATALOG_SHARE = 0.95  # not a setting: the catalogue leg starts no owner past it
 
 
@@ -40,7 +43,11 @@ async def run_pass() -> dict[str, int]:
         set_worker_identity(WORKER)
         leg = await hold_release.run_pass(stop_at=started + MAX_PASS_SECONDS * RELEASE_SHARE)
         set_worker_identity(WORKER)
-        catalog = await _catalog_leg(reads, stop_at=started + MAX_PASS_SECONDS * CATALOG_SHARE)
+        catalog = await _catalog_leg(
+            reads,
+            refresh_stop_at=started + MAX_PASS_SECONDS * REFRESH_SHARE,
+            stop_at=started + MAX_PASS_SECONDS * CATALOG_SHARE,
+        )
         rec.outcome = {
             "sources": tally.counts(),
             "release": leg.outcome(),
@@ -74,10 +81,14 @@ async def _sources_leg(
         return source_governance.Tally()
 
 
-async def _catalog_leg(reads: source_governance.PassReads, *, stop_at: float) -> catalog_leg.Tally:
+async def _catalog_leg(
+    reads: source_governance.PassReads, *, refresh_stop_at: float, stop_at: float
+) -> catalog_leg.Tally:
     """The catalogue leg's tally; an empty one when a deployment-wide read failed."""
     try:
-        return await catalog_leg.run_once(stop_at=stop_at, reads=reads)
+        return await catalog_leg.run_once(
+            refresh_stop_at=refresh_stop_at, stop_at=stop_at, reads=reads
+        )
     except Exception as e:  # noqa: BLE001 — a failed catalogue read must not fail the other legs
         pass_context.note_failure(e, "catalog retag")
         return catalog_leg.Tally()

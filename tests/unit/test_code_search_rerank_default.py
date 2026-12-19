@@ -79,6 +79,39 @@ def _run(query: str, default: str, kinds: str = "responsibility", **kw: Any):
     return calls, res
 
 
+def test_the_reranker_gets_the_org_the_search_addresses() -> None:
+    """The org code.search is called for reaches the reranker, through the ranking and the
+    rerank stage: builtin:local takes its turn at the process's one inference under it."""
+    orgs: list[str] = []
+
+    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300):
+        orgs.append(org)
+        return units, True
+
+    with (
+        patch.multiple(
+            settings,
+            code_fusion_signals=False,
+            code_search_card_leg=False,
+            code_search_concept_expand_model="",
+            code_search_rerank_default="",
+        ),
+        patch.object(cs_rerank, "_rerank_units", fake_rerank),
+    ):
+        asyncio.run(
+            cs.search(
+                _Repo(),
+                "acme",
+                "n",
+                query="how does the server sort data that does not fit in memory",
+                top_k=5,
+                embedder=_Embedder(),
+                rerank_endpoint="builtin:cohere",
+            )
+        )
+    assert orgs == ["acme"]
+
+
 def test_default_rerank_applies_to_the_named_kind_and_reports_itself() -> None:
     calls, res = _run(
         "how does the server sort data that does not fit in memory", "builtin:openai:gpt-4o-mini"

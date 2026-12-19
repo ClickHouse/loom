@@ -51,10 +51,11 @@ CUT_RESERVE_S = 0.5
 # can move out while another call is a provider wait (`BudgetDeadline`)
 _RECHECK_S = 0.25
 # not a setting: the threads up to which each pair runs in a batch of its own, and the batch
-# above them. A batch pads every pair to its longest, so one passage dense in tokens (a table
-# rule is a token per dash) makes every pair cost as much, in time and memory; above six
-# threads, where one pair at a time slows prose, batches of four come close to one batch's
-# speed on prose, beat it on dense text and use a fraction of its memory.
+# above them. A batch pads every pair to its longest, so one passage dense in tokens (hashes,
+# symbols) makes every pair in its batch cost as much, in time and memory. On four threads
+# batches of four gain nothing and lose when one dense passage sits among prose; on eight and
+# sixteen they score 5 to 7% and 10 to 13% faster than one pair at a time, for about 80 MB
+# more at the peak on dense text, and one dense passage slows only the three pairs beside it.
 ONE_PAIR_MAX_THREADS = 6
 MANY_THREADS_BATCH = 4
 # not a setting: the characters a pair's fixed cost in an inference is worth, counted per
@@ -138,31 +139,43 @@ class _Turns:
     (`Busy`) at once. So no org holds the slot and the seat while another org's search wants
     a turn, and that search's turn comes after the running inference. A seat held by another
     org than the holder's is kept, so with three orgs asking at once the third can still find
-    no turn. The org is the one the search addresses, which its caller passes.
+    no turn, and a search the last rate says could not run once the running inference ends
+    takes none (`admit`). The org is the one the search addresses, which its caller passes.
 
     `rate` holds each alias's seconds per character in its last inference here, each pair
     counting PAIR_CHARS beside its text, and sets how many of a search's first pairs are
-    scored (`fits`)."""
+    scored (`fits`); `ends` holds when the running inference should end at its alias's
+    rate, in loop time: None while there is no rate, or no inference."""
 
     def __init__(self) -> None:
         self.slot = asyncio.Semaphore(1)
         self.holder: str | None = None
         self.seat: _Seat | None = None
         self.rate: dict[str, float] = {}
+        self.ends: float | None = None
 
     def release(self) -> None:
         """Free the slot: its inference ended, or never started."""
-        self.holder = None
+        self.holder = self.ends = None
         self.slot.release()
 
-    def fits(self, alias: str, deadline: float, sizes: list[int]) -> int:
+    def _hold(self, alias: str, chars: int, org: str) -> None:
+        """Mark the slot just taken as `org`'s inference of `alias` over `chars` characters."""
+        self.holder = org
+        rate = self.rate.get(alias)
+        self.ends = None if rate is None else asyncio.get_running_loop().time() + rate * chars
+
+    def fits(
+        self, alias: str, deadline: float, sizes: list[int], starts: float | None = None
+    ) -> int:
         """How many of the first pairs, of `sizes` characters each (as `rate` counts them),
-        end by `deadline`, in loop time, at the rate of `alias`'s last finished inference
-        here: all of them while there is none."""
+        started now, or at `starts` if later, end by `deadline`, in loop time, at the rate of
+        `alias`'s last finished inference here: all of them while there is none."""
         rate = self.rate.get(alias)
         if rate is None:
             return len(sizes)
-        left = deadline - asyncio.get_running_loop().time()
+        now = asyncio.get_running_loop().time()
+        left = deadline - (now if starts is None else max(now, starts))
         total = 0
         for n, size in enumerate(sizes):
             total += size
@@ -181,9 +194,10 @@ class _Turns:
         ends as Busy; when the slot is free but the caller's cut is due; when `deadline` or
         the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again every _RECHECK_S)
         passes during the wait; or when a search that finds the slot taken fits no pair in
-        the time it has left, before its wait or after it. Before the wait the rate is that
-        of the inference before the running one, whose rate is not known until it ends, so a
-        search the running inference's rate would have let start can still be refused."""
+        the time it has left, before its wait or after it. Before the wait the time left
+        counts from when the running inference should end (`ends`), and the rate is that of
+        the inference before it, whose own is not known until it ends, so a search the
+        running inference's rate would have let start can still be refused."""
         loop = asyncio.get_running_loop()
 
         def wait_left() -> float:
@@ -198,14 +212,16 @@ class _Turns:
             if cut_deadline.left_s() <= 0:
                 raise Busy(alias)
             await self.slot.acquire()  # free: returns without suspending
-            self.holder = org
-            return max(1, self.fits(alias, deadline, sizes))
+            n = max(1, self.fits(alias, deadline, sizes))
+            self._hold(alias, sum(sizes[:n]), org)
+            return n
         # The time left never rises (`BudgetDeadline`), so a search with none left to wait
         # gets none by waiting, and takes no seat from another search. Nor does one that fits
-        # no pair at the rate of `alias`'s last finished inference here: the running inference
-        # may end at a lower rate that would let it start, but seated it would keep other
-        # searches out on that chance.
-        if wait_left() <= 0 or not self.fits(alias, deadline, sizes):
+        # no pair in what is left after the running inference should end, at the rate of
+        # `alias`'s last finished inference here: it would wait only to be refused, keeping
+        # other searches out meanwhile, a seated one of the holder's org included. The
+        # running inference may end sooner or at a lower rate, but not on that chance.
+        if wait_left() <= 0 or not self.fits(alias, deadline, sizes, self.ends):
             raise Busy(alias)
         if (seated := self.seat) is not None:
             # From a release until the waiter it woke runs, the slot is that waiter's.
@@ -227,12 +243,12 @@ class _Turns:
         finally:
             if self.seat is seat:
                 self.seat = None
-        self.holder = org
         if not (n := self.fits(alias, deadline, sizes)):
             # Started, it would end past its deadline and hold the slot from the next search,
             # leaving that one the same short time.
             self.release()
             raise Busy(alias)
+        self._hold(alias, sum(sizes[:n]), org)
         return n
 
 

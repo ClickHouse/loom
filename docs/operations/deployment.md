@@ -977,8 +977,8 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   asked for twice more, after its `Retry-After` (at most 10 s), else after 1 s and 2 s;
   any other error fails the fetch at once.
 - **Local reranker.** `LOOM_LOCAL_RERANKERS` lists the `builtin:local` aliases the
-  deployment serves: `minilm-l6` by default, `minilm-l6,minilm-l12` for both, and empty
-  to turn it off. A request or namespace naming another gets a 422 naming the setting,
+  deployment serves: `jina-v1-tiny` by default, `jina-v1-tiny,jina-v1-turbo` for both, or
+  none when empty. A request or namespace naming another gets a 422 naming the setting,
   and a code or knowledge search default naming one stops startup; a live change of the
   knowledge default naming one is refused, and a stored override a replica cannot run is
   ignored there. Without fastembed (the `local-embedder` extra, which the image has), a
@@ -987,14 +987,14 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   not used; a script that only reads the settings, run from a clone with no extras, still
   loads them. A namespace row stored before its alias left the list, or naming
   `builtin:local` without fastembed, searches as with no reranker (no wider pool, no
-  unmatched rows) and says so in `degraded`, with no model loaded. The image
-  carries `minilm-l6` (92 MB of files), beside `bge-small`: it reranks with no network,
-  under the chart's read-only root filesystem and behind a gateway with no egress.
-  `minilm-l12` (134 MB) is fetched at its pinned revision into
-  `LOOM_LOCAL_EMBEDDING_MODEL_DIR/rerank/minilm-l12/` when a search first names it,
+  unmatched rows) and says so in `degraded`, with no model loaded. The image carries
+  `jina-v1-tiny` (134 MB of files), beside `bge-small`: it reranks with no network,
+  under the chart's read-only root filesystem and behind a gateway with no egress. The
+  larger alias, `jina-v1-turbo` (153 MB), is fetched at its pinned revision into
+  `LOOM_LOCAL_EMBEDDING_MODEL_DIR/rerank/jina-v1-turbo/` when a search first names it,
   which needs network and a directory the server can write. To serve it under the chart,
   add it to `LOOM_LOCAL_RERANKERS` and either build an image from Loom's that runs
-  `python -m server.embedding.local_models fetch-reranker minilm-l12` with
+  `python -m server.embedding.local_models fetch-reranker jina-v1-turbo` with
   `LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models`, or set that variable to a directory
   under `/app/var` as for another local embedding model above (every local model is then
   fetched there). `fetch-reranker` checks each file's hash and runs the model once. While
@@ -1002,13 +1002,13 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   order at once and names the reason in `degraded`.
 - **Local reranker memory and CPU.** Each web process loads its own copy of each alias a
   search has named. Measured on one machine, a process's resident memory grew by about
-  140 MB when `minilm-l6` loaded (210 MB for `minilm-l12`) and peaked about 55 MB higher
-  while it scored 30 candidates of 300 to 800 characters one at a time, as a process with
-  up to six threads does; with more threads it scores them four at a time, which peaked
-  about 230 MB higher on text dense in tokens. ONNX Runtime keeps that working memory.
-  Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one inference
-  at a time over at most the first 30 candidates, on its share of the CPUs (the CPUs
-  divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
+  175 MB when `jina-v1-tiny` loaded (205 MB for `jina-v1-turbo`) and peaked about 75 MB
+  higher while it scored 30 candidates of 300 to 800 characters one at a time, as a
+  process with up to six threads does; with more threads it scores them four at a time,
+  which peaked about 155 MB higher on dense text. ONNX Runtime keeps that working
+  memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
+  inference at a time over at most the first 30 candidates, on its share of the CPUs (the
+  CPUs divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
   finds both taken, whose rerank timeout passes while it waits, or whose `search.query`
   section deadline comes within 500 ms meanwhile, keeps its fused order and names `busy`
   in `degraded`, which counts no provider failure. Once an inference of the alias has
@@ -1018,10 +1018,11 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   count in `degraded`. A search that finds the slot free scores at least its first
   candidate, so the rate stays current; one that finds the slot taken and fits none,
   before its wait or after it, keeps its order as `busy`, since an inference ending past
-  its deadline would hold the slot from the next search. Before its wait the rate is that
-  of the inference before the running one, so a search that would fit at the running
-  inference's speed can still keep its order; waiting on that chance, it would keep other
-  searches from the wait. The wait goes to
+  its deadline would hold the slot from the next search. Before its wait the time left
+  counts from when the running inference should end, and the rate is the one before that
+  inference's, so a search that would fit were the running inference faster can still keep
+  its order; waiting on that chance, it would keep other searches from the wait. The wait
+  goes to
   another org than the running inference's when one asks: a search of another org takes
   it from a waiting search of the inference's org (a `search.query` section waiting for
   its other section's inference included), and the search it displaced keeps its fused
@@ -1029,17 +1030,20 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   org's waiting for one inference at most; a wait held by a third org is kept, so with
   three orgs reranking at once one can still keep its order as `busy`. A `code.search`
   `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
-  `partial_reason`. Text dense in tokens costs more than prose: a table rule makes each
-  dash a token, and code is dense too. On one thread, as in a pod of two CPUs and two web
-  workers, `minilm-l6` took 1.0 s for 30 excerpts of 300 characters of prose and 1.4 s for
-  docs with tables and code, 2.2 s and 3.6 s for knowledge.search's 30 of 800, and 7.4 s
-  with every excerpt at the model's 512-token limit; `minilm-l12` takes twice as long, and
-  four threads under a third of the time. So on one thread `minilm-l12` can pass
-  knowledge.search's 8 s rerank timeout when most excerpts are dense: before an inference
-  of the alias has finished in the process, the search then serves its fused order with a
-  partial note in `degraded`, and later ones score the head the rate fits, which a search
-  denser than the last one can still overrun. To score every candidate, give each web
-  process more threads (fewer web workers per pod, or more CPUs) or raise
+  `partial_reason`. Text dense in tokens costs more than prose: hashes and symbols run to
+  a token every character or two, and code is denser than prose too. The aliases share a
+  tokenizer that reads about seven dashes a token (27 for a table rule of 190), so docs
+  with tables cost less than prose. On one thread, as in a pod of two CPUs and two web
+  workers, `jina-v1-tiny` took 1.0 s for 30 excerpts of 300 characters of prose and 0.8 s
+  for docs with tables, 2.4 s and 1.8 s for knowledge.search's 30 of 800, and 6.3 s with
+  every excerpt at the 512-token limit its tokenizer files state; `jina-v1-turbo` takes
+  about one and a half times as long (9.4 s at that limit), and four threads under a
+  third of the time. So on one thread `jina-v1-turbo` can pass knowledge.search's 8 s
+  rerank timeout when most excerpts are dense: before an inference of the alias has
+  finished in the process, the search then serves its fused order with a partial note in
+  `degraded`, and later ones score the head the rate fits, which a search denser than the
+  last one can still overrun. To score every candidate, give each web process more threads
+  (fewer web workers per pod, or more CPUs) or raise
   `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
@@ -1438,15 +1442,15 @@ serve` refuses to start with the settings set.
 
 The repository [`Dockerfile`](../../Dockerfile) builds the server image every rung uses:
 
-| Stage              | Produces                                                                                                                                                                               |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                 |
-| `local-models`     | the pinned files of `bge-small` and of the `minilm-l6` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker minilm-l6`) |
-| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                |
-| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                          |
-| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                        |
-| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                     |
-| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models`    |
+| Stage              | Produces                                                                                                                                                                                     |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                       |
+| `local-models`     | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`) |
+| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                      |
+| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                |
+| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                              |
+| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                           |
+| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models`          |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,
 over HTTPS when `LOOM_TLS_CERT_FILE` is in its environment), and

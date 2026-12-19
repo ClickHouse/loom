@@ -13,7 +13,7 @@ nothing. Loom owns the data plane, not the model.
 Built-in rerankers (no separate service to run): `builtin:openai` (or
 `builtin:openai:gpt-4o-mini`) routes through Loom's LLM client;
 `builtin:cohere` (or `builtin:cohere:rerank-english-v3.0`) calls Cohere;
-`builtin:local` (or `builtin:local:minilm-l12`) scores the first 30 candidates
+`builtin:local` (or `builtin:local:jina-v1-turbo`) scores the first 30 candidates
 (`LOCAL_RERANK_TOP`), the rest after them in input order, with a pinned cross-encoder
 in this process (`server.embedding.local_rerank`), with no key and no call out once its
 files are on disk.
