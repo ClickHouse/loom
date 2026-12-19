@@ -625,6 +625,10 @@ P_KEPT: tuple[Kept, ...] = (
                 "document_rules",
                 "knowledge_source_archive_imports",
             ),
+            *_seq(
+                "erasure.store.steps_archive_imports.blank_by_user",
+                "knowledge_source_archive_imports",
+            ),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
             # the legal holds the steps work beside
             *_seq("erasure.store.steps_held._read", "legal_holds"),
@@ -712,8 +716,8 @@ _SPELLING_SETTINGS = (
 # Scans a process caches, named by statement: whichever request first finds the cache
 # cold sends them, whatever its op, and another FINAL read of their tables is flagged.
 # They read ClickHouse's own rows, or the copy of the memory rows that search and advice
-# read in both modes: an agent's mentor profile and the spellings of a search's words
-# (for a minute).
+# read in both modes: an agent's mentor profile, the spellings of a search's words (for a
+# minute) and the org's memory vector index state, which ClickHouse holds in both modes.
 CACHED_SCANS: frozenset[str] = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
@@ -748,6 +752,8 @@ CACHED_SCANS: frozenset[str] = frozenset(
         " AS episodic_blobs FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
         " AND (agent = 'a') AND (tombstoned_at IS NULL)",
         f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * 4)}){_SPELLING_SETTINGS}",
+        "SELECT namespace, slot, value, detail, written_at FROM loom.memory_vector_state FINAL"
+        " WHERE org = 'o'",
     )
 )
 
