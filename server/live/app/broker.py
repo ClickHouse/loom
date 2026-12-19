@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import httpx
 
 from server.auth.context import principal_of
+from server.auth.reader_identity import reader_subject
 from server.clients import _vendor, github, linear, upstream_draw
 from server.core import (
     admission,
@@ -365,6 +366,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         subject=auth.subject,
         principal=principal,
         headless=bool(auth.is_service_account and not auth.reads_as_creator),
+        reader=reader_subject(auth),
     )
 
 
@@ -448,9 +450,9 @@ async def _run(
         finished.append(r)
     if not service:
         request_work.note_live_legs(finished)
-    for r in finished:
+    for leg, r in zip(legs, finished, strict=True):
         metrics.record_live_leg(
-            kind=r.engine,
+            kind=leg.upstream if leg.kind == "verify" and leg.upstream else r.engine,
             state=r.state,
             reason=outcomes.metric_reason(r.reason),
             seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
@@ -934,7 +936,7 @@ async def _audit(
     row of a leg on another org's registration goes to `caller_org` under no namespace and
     names none of the registration, so that org never learns of the call and the caller's
     log never holds its names. The rows of a `private` run hold no outcome or work
-    figure (`_subject`)."""
+    figure (`_subject`). A re-read leg's row names the item it read (`locators`)."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for leg, r in zip(legs, results, strict=True):
         subject = _subject(r, private=private)
@@ -942,6 +944,9 @@ async def _audit(
         if caller_org and caller_org != scope[0]:
             scope = (caller_org, "")
             subject.update(dict.fromkeys(_REGISTRATION_FIELDS, ""))
+        elif leg.kind == "verify" and not private:
+            # A re-read names the one item it read; a search's hits are named by receipts.
+            subject["locators"] = list(r.locators)
         groups.setdefault(scope, []).append(subject)
     await asyncio.gather(
         *(

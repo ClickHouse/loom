@@ -136,6 +136,7 @@ _live_cache: Any = None
 _live_check_failures: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
+_live_verifies: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
@@ -895,6 +896,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
+    global _live_verifies
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -942,6 +944,16 @@ def _init_live_instruments(meter: Any) -> None:
     _live_owner_notices = meter.create_counter(
         name="loom.live.owner_notices",
         description="Notices to a live source's owners, by kind: a source its checklist refused",
+        unit="1",
+    )
+    # A rising share of `unavailable` or `rate_limited` beside the item states says cited
+    # items are served from their copies rather than read upstream.
+    _live_verifies = meter.create_counter(
+        name="loom.live.verifies",
+        description=(
+            "Fresh reads of one cited item, by its source kind and outcome: the item's state"
+            " upstream, or why none was read"
+        ),
         unit="1",
     )
 
@@ -1700,6 +1712,18 @@ def record_live_cache(*, outcome: str) -> None:
         return
     try:
         _live_cache.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_verify(*, kind: str, outcome: str) -> None:
+    """One tick of `loom.live.verifies`: `kind` is a registered reader's source kind,
+    `outcome` an item state or a `FreshUnavailableReason`. Never raises."""
+    if _live_verifies is None:
+        return
+    try:
+        _live_verifies.add(1, attributes={"kind": kind, "outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

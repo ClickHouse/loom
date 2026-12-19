@@ -273,6 +273,16 @@ async def test_a_second_delivery_past_the_marker_read_reads_no_state(env: Simple
 
 
 @pytest.mark.asyncio
+async def test_a_request_that_is_no_delivery_stamps_no_delivery_time(
+    env: SimpleNamespace,
+) -> None:
+    await app.request_sync(env.src, delivered=False)
+    [(_, changes)] = env.requests
+    assert set(changes) == {"requested_at", "full"}
+    assert "push_delivered_at" not in json.loads(env.sync["detail"])
+
+
+@pytest.mark.asyncio
 async def test_a_delivery_that_fails_its_proof_costs_the_setup_read_only(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

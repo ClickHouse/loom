@@ -1,0 +1,159 @@
+"""The one-item readers a fresh read re-reads a cited copy with, one per source kind.
+
+A kind registers its reader with `register(kind, reader, binds=...)` when its module is
+imported; `reader_for` imports every module of `_READER_MODULES` once, so a process that
+never imported one still finds its readers. A reader takes the source, the copy's address
+and `ReadOptions`, and answers the item's current state (`ItemRead`) or why it read none
+(`ReadUnavailable`). It runs under the credential `read_once` checked out of the source,
+a shared source's own or the owner's connected account, and never writes the copy.
+
+The live plane calls these through `server.live.app.fresh`, which runs each read as one
+leg of the live broker; this module is its one way into the knowledge plane, so the live
+plane imports no knowledge module at import time.
+"""
+
+from __future__ import annotations
+
+import functools
+import importlib
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from typing import Any, Literal
+
+from server.clients._checked_access import CheckedAccess, Credential
+from server.core.ch import sequential_reads
+from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.fresh import FreshState
+from server.knowledge.app import connected_accounts, source_push, sources
+from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import sources as source_store
+
+
+@dataclass(frozen=True, slots=True)
+class ItemRead:
+    """One item as its upstream reads now. A state other than `present` holds no more
+    than its `status`."""
+
+    state: FreshState
+    revision: str | None = None
+    source_modified_at: datetime | None = None
+    status: str | None = None
+    title: str | None = None
+    # Read only when asked (`ReadOptions.text`).
+    text: str | None = field(default=None, repr=False)
+    fields: Mapping[str, Any] = field(default_factory=dict)
+    permalink: str | None = None
+    moved_to: str | None = None
+    # The item's current access list, read only for a source whose copies sit in a mirror.
+    access: AccessList | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReadUnavailable:
+    """Why a reader read no state: the upstream's or the budget's rate limit, the leg's
+    deadline, an upstream failure, or a credential that does not open or was refused."""
+
+    reason: Literal["rate_limited", "deadline", "unavailable", "credential"]
+    retry_after_s: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReadOptions:
+    # Read the item's text too.
+    text: bool
+    # time.monotonic(): the reader's calls stop here.
+    deadline: float
+    upstream_id: str = ""
+    # The copy's revision: a reader may skip the text when the live revision equals it.
+    stored_revision: str = ""
+    # What `read_once` checked out; None outside it.
+    credential: Credential | None = field(default=None, repr=False)
+
+
+ReadItem = Callable[[KnowledgeSource, str, ReadOptions], Awaitable[ItemRead | ReadUnavailable]]
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderEntry:
+    reader: ReadItem
+    # Whether the kind can re-read the copy at an address.
+    binds: Callable[[str], bool]
+
+
+READERS: dict[str, ReaderEntry] = {}
+_READER_MODULES: tuple[str, ...] = ("server.knowledge.app.read_item_native",)
+
+
+def _every_address(address: str) -> bool:
+    return True
+
+
+def register(kind: str, reader: ReadItem, *, binds: Callable[[str], bool] | None = None) -> None:
+    """Register `kind`'s reader; `binds` (every address by default) says which copies it
+    can re-read. A second registration of one kind raises RuntimeError."""
+    if kind in READERS:
+        raise RuntimeError(f"a reader for {kind} is registered already")
+    READERS[kind] = ReaderEntry(reader, binds or _every_address)
+
+
+@functools.cache
+def _load() -> None:
+    for module in _READER_MODULES:
+        importlib.import_module(module)
+
+
+def reader_for(kind: str) -> ReaderEntry | None:
+    """The reader of `kind`, or None when no module registers one."""
+    _load()
+    return READERS.get(kind)
+
+
+async def source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+    """The active source of that name, as a fresh read re-reads its item."""
+    with sequential_reads():
+        return await source_store.get_source(org, namespace, name)
+
+
+async def read_once(
+    src: KnowledgeSource, entry: ReaderEntry, address: str, opts: ReadOptions
+) -> ItemRead | ReadUnavailable:
+    """The item at `address` read under `src`'s credential: a shared source's own, or for
+    a connected source the caller's own account, checked again around the read. A
+    credential that does not open, or an account or caller whose standing no longer
+    holds, answers `credential`; the checkout's own deadline answers `deadline`."""
+    if src.credential_mode == "shared":
+        credential = sources.credential_of(src, warn=False)
+        if not credential:
+            return ReadUnavailable("credential")
+        return await entry.reader(src, address, replace(opts, credential=credential))
+    if src.credential_mode != "connected":
+        return ReadUnavailable("credential")
+    try:
+        authority = await connected_accounts.resolve(
+            src.org,
+            src.namespace,
+            src.name,
+            deadline=opts.deadline,
+            expected_source_id=src.source_id,
+        )
+
+        async def read(access: CheckedAccess) -> ItemRead | ReadUnavailable:
+            return await entry.reader(authority.source, address, replace(opts, credential=access))
+
+        return await authority.run(read)
+    except (ValidationError, AuthInsufficientError):
+        return ReadUnavailable("credential")
+    except TimeoutError:
+        return ReadUnavailable("deadline")
+
+
+async def request_sync(src: KnowledgeSource) -> None:
+    """Ask for a sync of `src`, whose cited item a fresh read found gone, moved or
+    changed: under the namespace's sources lease, when the source is still active under
+    the same id. A fresh read is no delivery, so no delivery time is stamped."""
+    async with sources.sources_lease(src.org, src.namespace):
+        current = await source(src.org, src.namespace, src.name)
+        if current is not None and current.source_id == src.source_id:
+            await source_push.request_sync(current, delivered=False)

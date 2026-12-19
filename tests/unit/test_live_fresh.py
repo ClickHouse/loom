@@ -1,0 +1,707 @@
+"""A fresh read re-reads one cited copy through its source's own credential, in one live
+leg: it answers the item's current state and whether it changed, never writes the copy,
+and asks the source's sync to run when the item is gone, moved or changed. A mirrored
+item the caller may no longer read answers `no_access` with nothing else."""
+
+from __future__ import annotations
+
+import contextlib
+import time
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
+from typing import Any
+
+import httpx
+import pytest
+
+from server.auth import context
+from server.auth.jwt import AuthInfo
+from server.auth.reader_identity import ReaderIdentity
+from server.clients import gdrive, upstream_draw
+from server.clients._checked_access import CheckedAccess
+from server.core import background, ch, request_work
+from server.core.errors import AuthInsufficientError
+from server.core.fresh import Fresh, FreshItem, FreshUnavailable
+from server.core.hashing import sha256_text
+from server.knowledge.app import (
+    connected_accounts,
+    read_item,
+    source_access,
+    source_draw,
+    source_push,
+    sources,
+)
+from server.knowledge.app.read_item import ItemRead, ReaderEntry, ReadOptions, ReadUnavailable
+from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.live.app import broker, fresh
+from server.observability import metrics
+from server.operations.base import Role
+from server.settings import settings
+from tests.fixtures.live.registrations import reach
+from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack
+from tests.unit.upstream_budget_fake import FakeBudgets
+
+KIND = "fixture_issue"
+SOURCE_ID = "5b0a3a0e-6f43-4b8e-9f43-1d2c3b4a5f60"
+MIRROR = "acl-0123456789abcdef01234567"
+CHANNEL = "C0123ABCD"
+PARENT = "1700000000.000100"
+FILE_ID = "file-abc_123"
+
+
+class _Statements:
+    """A ClickHouse client that refuses and records every statement: a fresh read sends
+    none of its own, its audit row aside."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        async def refuse(*args: Any, **kwargs: Any) -> Any:
+            self.sent.append(name)
+            raise AssertionError(f"a fresh read sent a statement: {name}")
+
+        return refuse
+
+
+@pytest.fixture(autouse=True)
+def statements(monkeypatch: pytest.MonkeyPatch) -> _Statements:
+    client = _Statements()
+    monkeypatch.setattr(ch, "_ch", client)
+    return client
+
+
+@pytest.fixture(autouse=True)
+def _no_sync_asked() -> Iterator[None]:
+    fresh._SYNC_ASKED.clear()
+    yield
+    fresh._SYNC_ASKED.clear()
+
+
+@pytest.fixture
+def rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Every audit row the broker writes, with its event and scope."""
+    written: list[dict[str, Any]] = []
+
+    async def emit(
+        event: str,
+        org: str,
+        namespace: str,
+        actor: str,
+        subjects: list[dict[str, Any]],
+        request_id: str = "",
+    ) -> None:
+        written.extend(
+            {"event": event, "org": org, "namespace": namespace, "subject": s} for s in subjects
+        )
+
+    monkeypatch.setattr(broker, "_emit", emit)
+    return written
+
+
+class _Upstream:
+    """The fixture kind's upstream: each read draws one call from the leg's budget, as a
+    client does, then answers the next scripted step, the last one repeating."""
+
+    def __init__(self) -> None:
+        self.steps: list[ItemRead | ReadUnavailable | BaseException] = [ItemRead("present")]
+        self.calls = 0
+        self.opts: list[ReadOptions] = []
+        self.scopes: list[upstream_draw.DrawScope] = []
+
+    def script(self, *steps: ItemRead | ReadUnavailable | BaseException) -> None:
+        self.steps = list(steps)
+
+    async def __call__(
+        self, src: KnowledgeSource, address: str, opts: ReadOptions
+    ) -> ItemRead | ReadUnavailable:
+        scope = upstream_draw.current()
+        assert scope is not None
+        self.scopes.append(scope)
+        await upstream_draw.draw()
+        self.calls += 1
+        self.opts.append(opts)
+        step = self.steps.pop(0) if len(self.steps) > 1 else self.steps[0]
+        if isinstance(step, BaseException):
+            raise step
+        return step
+
+
+@pytest.fixture
+def upstream(monkeypatch: pytest.MonkeyPatch) -> _Upstream:
+    one = _Upstream()
+    monkeypatch.setitem(read_item.READERS, KIND, ReaderEntry(one, lambda address: True))
+    return one
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, KnowledgeSource]:
+    """The active sources by name, and the shared credential every one opens."""
+    held: dict[str, KnowledgeSource] = {}
+
+    async def source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        found = held.get(name)
+        return found if found is not None and found.namespace == namespace else None
+
+    monkeypatch.setattr(read_item, "source", source)
+    monkeypatch.setattr(sources, "credential_of", lambda src, warn=True: TOKEN)
+    return held
+
+
+@pytest.fixture
+def asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bool]]:
+    """Each sync request a fresh read makes: the source and whether it was a delivery."""
+    made: list[tuple[str, bool]] = []
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, namespace: str) -> AsyncIterator[None]:
+        yield
+
+    async def request_sync(src: KnowledgeSource, *, delivered: bool = True) -> None:
+        made.append((src.name, delivered))
+
+    monkeypatch.setattr(sources, "sources_lease", lease)
+    monkeypatch.setattr(source_push, "request_sync", request_sync)
+    return made
+
+
+def _source(name: str = "issues", *, kind: str = KIND, **over: Any) -> KnowledgeSource:
+    return KnowledgeSource("acme", "team", name, kind, SOURCE_ID, version=3, **over)
+
+
+def _item(**over: Any) -> FreshItem:
+    values: dict[str, Any] = {
+        "org": "acme",
+        "namespace": "team",
+        "source_name": "issues",
+        "kind": KIND,
+        "upstream_id": "ISSUE-7",
+        "container": "",
+        "stored_revision": "r1",
+        "stored_sha256": sha256_text("old text"),
+        "synced_at": None,
+        "mirrored": False,
+        "range": None,
+        "source_uri": "https://issues.example.com/ISSUE-7",
+    }
+    values.update(over)
+    return FreshItem(**values)
+
+
+async def _verify(item: FreshItem, **reach_over: Any) -> Fresh | FreshUnavailable:
+    result = await fresh.verify(item, reach(**reach_over), deadline=time.monotonic() + 5)
+    assert await background.drain_task_sets(timeout_s=5)
+    return result
+
+
+# --- the item's state --------------------------------------------------------------------
+
+
+async def test_an_item_closed_upstream_reads_closed_and_changed(
+    upstream: _Upstream,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+    rows: list[dict[str, Any]],
+    statements: _Statements,
+) -> None:
+    registry["issues"] = _source()
+    upstream.script(ItemRead("present", revision="r2", status="closed", title="Login fails"))
+    got = await _verify(_item())
+    assert isinstance(got, Fresh)
+    assert (got.state, got.status, got.changed, got.title) == (
+        "present",
+        "closed",
+        True,
+        "Login fails",
+    )
+    assert got.read_at is not None and got.text is None
+    # The copy is never written; the leg's audit row is the one record.
+    assert statements.sent == []
+    [row] = rows
+    assert row["event"] == "live.leg" and (row["org"], row["namespace"]) == ("acme", "team")
+    subject = row["subject"]
+    assert (subject["operation_id"], subject["state"]) == (KIND, "searched")
+    assert subject["locators"] == ["https://issues.example.com/ISSUE-7"]
+    assert asked == [("issues", False)]
+
+
+async def test_an_unchanged_item_asks_no_sync(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], asked: list[tuple[str, bool]]
+) -> None:
+    registry["issues"] = _source()
+    upstream.script(ItemRead("present", revision="r1", status="open"))
+    got = await _verify(_item(range=(0, 4)))
+    assert isinstance(got, Fresh) and (got.changed, got.text) == (False, None)
+    assert asked == []
+
+
+async def test_a_changed_item_serves_the_live_text_over_the_range(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], asked: list[tuple[str, bool]]
+) -> None:
+    """With no revision to compare, the text's hash says whether the item changed."""
+    registry["issues"] = _source()
+    upstream.script(ItemRead("present", text="new text here"))
+    got = await _verify(_item(stored_revision="", range=(0, 8)))
+    assert isinstance(got, Fresh) and (got.changed, got.text) == (True, "new text")
+    assert upstream.opts[0].text is True and upstream.opts[0].stored_revision == ""
+    upstream.script(ItemRead("present", text="old text"))
+    fresh._SYNC_ASKED.clear()
+    got = await _verify(_item(stored_revision="", range=(0, 3)))
+    assert isinstance(got, Fresh) and (got.changed, got.text) == (False, None)
+
+
+async def test_a_long_upstream_value_is_cut_to_its_bound(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], asked: list[tuple[str, bool]]
+) -> None:
+    registry["issues"] = _source()
+    upstream.script(ItemRead("present", revision="r1", title="t" * 5000, status="s" * 100))
+    got = await _verify(_item())
+    assert isinstance(got, Fresh)
+    assert (len(got.title or ""), len(got.status or "")) == (1024, 64)
+
+
+async def test_an_item_the_upstream_does_not_say_reads_unavailable(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], asked: list[tuple[str, bool]]
+) -> None:
+    registry["issues"] = _source()
+    upstream.script(ItemRead("unknown"))
+    assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
+    assert asked == []
+
+
+async def test_a_notion_page_in_the_trash_reads_gone(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+) -> None:
+    from server.clients import notion
+
+    async def page(token: Any, page_id: str) -> dict[str, Any]:
+        await upstream_draw.draw()
+        return {"in_trash": True, "last_edited_time": "2026-03-01T09:00:00.000Z"}
+
+    monkeypatch.setattr(notion, "page", page)
+    registry["pages"] = _source("pages", kind="notion")
+    item = _item(
+        source_name="pages",
+        kind="notion",
+        upstream_id="1c2d3e4f-1111-4222-8333-444455556666",
+        source_uri="https://notion.example.com/Plan-1c2d",
+    )
+    got = await _verify(item)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.status, got.changed) == ("gone", "deleted", True)
+    assert asked == [("pages", False)]
+
+
+async def test_each_read_is_counted_by_kind_and_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: _Upstream,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+) -> None:
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        metrics, "record_live_verify", lambda *, kind, outcome: counted.append((kind, outcome))
+    )
+    registry["issues"] = _source()
+    upstream.script(ItemRead("gone", status="deleted"), ReadUnavailable("rate_limited"))
+    await _verify(_item())
+    await _verify(_item())
+    await _verify(_item(source_name="missing"))
+    assert counted == [(KIND, "gone"), (KIND, "rate_limited"), (KIND, "no_binding")]
+
+
+# --- a deleted slack thread asks its sync once a minute ----------------------------------
+
+
+async def test_a_deleted_thread_reads_gone_and_asks_its_sync_once(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+    statements: _Statements,
+) -> None:
+    slack = FakeSlack().install(monkeypatch)
+    slack.channel(CHANNEL, "eng")
+    registry["chat"] = _source(
+        "chat", kind="slack", items=[{"type": "channel", "id": CHANNEL, "read_from": ""}]
+    )
+    item = _item(
+        source_name="chat",
+        kind="slack",
+        upstream_id=f"{CHANNEL}/{PARENT}",
+        source_uri=slack_domain.thread_address(TEAM, CHANNEL, PARENT),
+    )
+    got = await _verify(item)
+    assert isinstance(got, Fresh) and (got.state, got.status, got.changed) == (
+        "gone",
+        "deleted",
+        True,
+    )
+    assert asked == [("chat", False)]
+    # Within the spacing a second read finds it gone again and asks nothing.
+    again = await _verify(item)
+    assert isinstance(again, Fresh) and again.state == "gone"
+    assert asked == [("chat", False)]
+    assert statements.sent == []
+
+
+async def test_a_sync_request_skips_a_source_recreated_meanwhile(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], asked: list[tuple[str, bool]]
+) -> None:
+    src = registry["issues"] = _source()
+    upstream.script(ItemRead("gone", status="deleted"))
+    got = await fresh.verify(_item(), reach(), deadline=time.monotonic() + 5)
+    # Re-created under the same name before the request runs: the request is not its.
+    registry["issues"] = replace(src, source_id="7d6c5b4a-0000-4000-8000-000000000000")
+    assert await background.drain_task_sets(timeout_s=5)
+    assert isinstance(got, Fresh) and got.state == "gone"
+    assert asked == []
+
+
+async def test_a_failed_sync_request_never_fails_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: _Upstream,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def down(src: KnowledgeSource, *, delivered: bool = True) -> None:
+        raise ConnectionError("store detail that must not be logged")
+
+    monkeypatch.setattr(source_push, "request_sync", down)
+    registry["issues"] = _source()
+    upstream.script(ItemRead("moved"))
+    got = await _verify(_item())
+    assert isinstance(got, Fresh) and (got.state, got.changed) == ("moved", True)
+    assert "ConnectionError" in caplog.text and "store detail" not in caplog.text
+
+
+# --- rate limits and the budget ----------------------------------------------------------
+
+
+async def test_a_throttled_thread_reads_rate_limited_with_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, KnowledgeSource],
+    upstream_budgets: FakeBudgets,
+) -> None:
+    slack = FakeSlack().install(monkeypatch)
+    slack.channel(CHANNEL, "eng")
+    slack.queue("conversations.replies", httpx.Response(429, headers={"Retry-After": "30"}))
+    registry["chat"] = _source(
+        "chat", kind="slack", items=[{"type": "channel", "id": CHANNEL, "read_from": ""}]
+    )
+    item = _item(
+        source_name="chat",
+        kind="slack",
+        upstream_id=f"{CHANNEL}/{PARENT}",
+        source_uri=slack_domain.thread_address(TEAM, CHANNEL, PARENT),
+    )
+    assert await _verify(item) == FreshUnavailable(reason="rate_limited", retry_after_s=30)
+    # The budget learnt the wait: the next read sends nothing until it ends.
+    assert await _verify(item) == FreshUnavailable(reason="rate_limited", retry_after_s=30)
+    assert slack.methods() == ["conversations.replies"]
+
+
+async def test_verify_draws_on_the_sync_key(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], upstream_budgets: FakeBudgets
+) -> None:
+    src = registry["issues"] = _source(connection_id="")
+    await _verify(_item())
+    [scope] = upstream.scopes
+    assert (scope.credential_id, scope.upstream) == source_draw.key_parts(src)
+    assert scope.cls == "live"
+    # A sync turn's 429 pauses the key: the read sends nothing while it lasts.
+    credential_id, kind = source_draw.key_parts(src)
+    with upstream_draw.scope(
+        "acme", "sync", credential_id=credential_id, upstream=kind, principal="sync"
+    ):
+        await upstream_draw.observed(429, {"Retry-After": "40"})
+    got = await _verify(_item())
+    assert isinstance(got, FreshUnavailable) and got.reason == "rate_limited"
+    assert got.retry_after_s is not None and 0 < got.retry_after_s <= 40
+    assert upstream.calls == 1
+
+
+async def test_a_reader_rate_limit_reads_rate_limited(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource]
+) -> None:
+    registry["issues"] = _source()
+    upstream.script(ReadUnavailable("rate_limited", 12.0))
+    assert await _verify(_item()) == FreshUnavailable(reason="rate_limited", retry_after_s=12)
+
+
+# --- failures ----------------------------------------------------------------------------
+
+
+async def test_a_transient_failure_is_tried_once_more(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource]
+) -> None:
+    registry["issues"] = _source()
+    upstream.script(ReadUnavailable("unavailable"))
+    assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == 2
+
+
+async def test_the_deadline_reads_deadline(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource]
+) -> None:
+    registry["issues"] = _source()
+    upstream.script(ReadUnavailable("deadline"))
+    assert await _verify(_item()) == FreshUnavailable(reason="deadline")
+    upstream.script(TimeoutError())
+    assert await _verify(_item()) == FreshUnavailable(reason="deadline")
+
+
+async def test_a_credential_that_does_not_open_reads_unavailable(
+    monkeypatch: pytest.MonkeyPatch, upstream: _Upstream, registry: dict[str, KnowledgeSource]
+) -> None:
+    registry["issues"] = _source()
+    monkeypatch.setattr(sources, "credential_of", lambda src, warn=True: "")
+    for _ in range(settings.live_breaker_failures + 1):
+        assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == 0
+    # One source's credential says nothing of its upstream's health.
+    assert broker._BREAKERS.get(("acme", SOURCE_ID)).state == "CLOSED"
+
+
+async def test_a_source_store_that_cannot_be_read_reads_unavailable(
+    monkeypatch: pytest.MonkeyPatch, upstream: _Upstream
+) -> None:
+    async def down(org: str, namespace: str, name: str) -> KnowledgeSource:
+        raise ConnectionError("store detail")
+
+    monkeypatch.setattr(read_item, "source", down)
+    assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == 0
+
+
+# --- who may read ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"kind": "notion"},  # another kind under the name
+        {"credential_mode": "crawl"},
+        {"credential_mode": "worker"},
+    ],
+)
+async def test_a_source_that_cannot_reread_reads_no_binding(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], change: dict[str, Any]
+) -> None:
+    registry["issues"] = replace(_source(), **change)
+    assert await _verify(_item()) == FreshUnavailable(reason="no_binding")
+    assert upstream.calls == 0
+
+
+async def test_a_missing_source_or_reader_reads_no_binding(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource]
+) -> None:
+    assert await _verify(_item()) == FreshUnavailable(reason="no_binding")
+    registry["issues"] = _source()
+    assert await _verify(_item(kind="fixture_unknown")) == FreshUnavailable(reason="no_binding")
+    assert upstream.calls == 0
+
+
+async def test_a_namespace_the_caller_may_not_read_says_nothing(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource]
+) -> None:
+    registry["issues"] = _source()
+    assert await _verify(_item(), team=False) == FreshUnavailable(reason="not_permitted")
+    assert await _verify(_item(), org="other") == FreshUnavailable(reason="not_permitted")
+    assert await _verify(_item(), unreadable=True) == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == 0
+
+
+class _Authority:
+    """A connected account checked out for its owner."""
+
+    def __init__(self, src: KnowledgeSource) -> None:
+        self.source = src
+
+    async def run(self, call: Any) -> Any:
+        async def valid() -> None:
+            return None
+
+        access = CheckedAccess(
+            "token-acme", kind="gdrive", deadline=time.monotonic() + 60, validate=valid
+        )
+        return await call(access)
+
+
+@pytest.fixture
+def connected(
+    monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource]
+) -> KnowledgeSource:
+    src = registry["issues"] = _source(
+        credential_mode="connected", owner_subject="alice@example.com", connection_id="conn-1"
+    )
+
+    async def own_subject(auth: Any) -> tuple[str, str]:
+        if auth is None:
+            raise AuthInsufficientError("a personal signed-in identity is required")
+        return auth.org, auth.subject
+
+    async def resolve(org: str, namespace: str, name: str, **kw: Any) -> _Authority:
+        return _Authority(src)
+
+    monkeypatch.setattr(connected_accounts, "own_subject", own_subject)
+    monkeypatch.setattr(connected_accounts, "resolve", resolve)
+    return src
+
+
+@contextlib.contextmanager
+def _signed_in(subject: str) -> Iterator[None]:
+    """`subject` as the request's caller, a person; `own_subject` above reads it."""
+    auth = AuthInfo(
+        subject=subject,
+        org="acme",
+        namespaces=("team",),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+    token = context.current_auth_var.set(auth)
+    try:
+        yield
+    finally:
+        context.current_auth_var.reset(token)
+
+
+async def test_a_connected_source_reads_for_its_owner_only(
+    upstream: _Upstream, connected: KnowledgeSource
+) -> None:
+    with _signed_in("bob@example.com"):
+        assert await _verify(_item()) == FreshUnavailable(reason="not_permitted")
+    assert upstream.calls == 0
+    # A person's own account is read as their private work, inside a request.
+    with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
+        got = await _verify(_item())
+        assert request_work.mirror_marked()
+    assert isinstance(got, Fresh) and got.state == "present"
+    assert isinstance(upstream.opts[0].credential, CheckedAccess)
+
+
+async def test_a_headless_caller_reads_not_permitted(
+    upstream: _Upstream, connected: KnowledgeSource
+) -> None:
+    assert await _verify(_item()) == FreshUnavailable(reason="not_permitted")
+    assert upstream.calls == 0
+
+
+async def test_a_private_read_outside_a_request_reads_unavailable(
+    upstream: _Upstream, connected: KnowledgeSource
+) -> None:
+    with _signed_in("alice@example.com"):
+        assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == 0
+
+
+# --- a mirrored copy ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def drive(monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource]) -> dict[str, Any]:
+    """A shared drive source whose copies sit in the namespace's mirror; `world` holds the
+    file's current permissions and the caller's verified identity."""
+    world: dict[str, Any] = {
+        "permissions": [{"type": "user", "role": "reader", "emailAddress": "alice@example.com"}],
+        "identity": ReaderIdentity(
+            "alice@example.com", frozenset({"alice@example.com"}), frozenset({"example.com"})
+        ),
+    }
+    registry["drive"] = _source("drive", kind="gdrive", access=MIRRORED_ACCESS)
+
+    async def access_token(account: Any) -> str:
+        return "token-acme"
+
+    async def file_meta(token: Any, file_id: str) -> dict[str, Any]:
+        await upstream_draw.draw()
+        return {
+            "id": file_id,
+            "name": "Plan",
+            "modifiedTime": "2026-03-01T09:00:00.000Z",
+            "webViewLink": "https://docs.example.com/document/d/x/edit",
+        }
+
+    async def file_permissions(token: Any, file_id: str) -> list[dict[str, Any]] | None:
+        return world["permissions"]
+
+    async def resolve_reader(org: str, subject: str) -> ReaderIdentity | None:
+        identity = world["identity"]
+        if isinstance(identity, Exception):
+            raise identity
+        return identity
+
+    monkeypatch.setattr(gdrive, "parse_service_account", lambda credential: object())
+    monkeypatch.setattr(gdrive, "access_token", access_token)
+    monkeypatch.setattr(gdrive, "file_meta", file_meta)
+    monkeypatch.setattr(gdrive, "file_permissions", file_permissions)
+    monkeypatch.setattr(source_access, "resolve_reader", resolve_reader)
+    return world
+
+
+def _mirrored_item(**over: Any) -> FreshItem:
+    values: dict[str, Any] = {
+        "source_name": "drive",
+        "kind": "gdrive",
+        "upstream_id": FILE_ID,
+        "stored_revision": "2026-03-01T09:00:00.000Z",
+        "mirrored": True,
+        "source_uri": f"https://docs.example.com/document/d/x/edit#{SOURCE_ID}",
+        "copy_namespace": MIRROR,
+        "source_id": SOURCE_ID,
+    }
+    return _item(**{**values, **over})
+
+
+async def _read_mirrored(item: FreshItem) -> Fresh | FreshUnavailable:
+    with request_work.bind(request_work.begin()):
+        return await _verify(item, reader="alice@example.com")
+
+
+async def test_a_mirrored_file_reads_for_a_reader_its_list_admits(
+    drive: dict[str, Any], rows: list[dict[str, Any]]
+) -> None:
+    got = await _read_mirrored(_mirrored_item())
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.title) == ("present", False, "Plan")
+    # Private work: the row names neither the item nor its outcome.
+    [row] = rows
+    assert "locators" not in row["subject"]
+
+
+@pytest.mark.parametrize(
+    "world",
+    [
+        {"permissions": [{"type": "user", "role": "reader", "emailAddress": "bob@example.com"}]},
+        {"permissions": None},  # the store withholds the list
+        {"identity": ConnectionError("store detail")},  # the identity cannot be read
+        {"identity": None},  # no verified identity
+    ],
+)
+async def test_a_mirrored_file_the_caller_may_no_longer_read_reads_no_access(
+    drive: dict[str, Any], world: dict[str, Any], asked: list[tuple[str, bool]]
+) -> None:
+    drive.update(world)
+    got = await _read_mirrored(_mirrored_item(range=(0, 10)))
+    assert isinstance(got, Fresh)
+    assert got.model_dump(exclude={"read_at"}) == {
+        "changed": False,
+        "state": "no_access",
+        "revision": None,
+        "source_modified_at": None,
+        "status": None,
+        "title": None,
+        "permalink": None,
+        "text": None,
+    }
+    assert asked == []
+
+
+async def test_a_mirrored_copy_of_an_earlier_source_reads_no_binding(
+    drive: dict[str, Any],
+) -> None:
+    got = await _read_mirrored(_mirrored_item(source_id="7d6c5b4a-0000-4000-8000-000000000000"))
+    assert got == FreshUnavailable(reason="no_binding")

@@ -343,6 +343,46 @@ def _address(item: Admitted) -> tuple[str, str]:
     return item.candidate["namespace"], item.candidate["source_uri"]
 
 
+async def current_access_admits(
+    org: str, copy_namespace: str, source_id: str, access: AccessList, *, reader: str
+) -> bool:
+    """Whether `reader` passes `access`, an item's list as its upstream reads it now, as a
+    mirror read admits a copy: by the reader's verified identity, the list's canonical
+    owner and the source's group evidence read within `knowledge_source_acl_stale_seconds`.
+    An empty reader, an unread list or any failure to read the evidence answers False."""
+    if not reader or access.unread:
+        return False
+    try:
+        # Decision statements: a wrong read admits an item to a reader.
+        with sequential_reads(), private_work(), decision_reads():
+            identity = await resolve_reader(org, reader)
+            if identity is None:
+                return False
+            owner = await canonical_subject(org, access.owner) if access.owner else ""
+            groups: frozenset[str] = frozenset()
+            if access.groups and identity.emails:
+                wanted = {(copy_namespace, source_id, group) for group in access.groups}
+                at = now()
+                groups = frozenset(
+                    row["group"]
+                    for row in await store.group_members(org, sorted(wanted))
+                    if (row["namespace"], row["source_id"], row["group"]) in wanted
+                    and not row["deleted"]
+                    and fresh(row["read_at"], at, settings.knowledge_source_acl_stale_seconds)
+                    and identity.emails.intersection(m.strip().lower() for m in row["members"])
+                )
+    except Exception:  # noqa: BLE001 — unreadable access evidence admits nobody
+        return False
+    return allows(
+        access,
+        subject=identity.subject,
+        canonical_owner=owner,
+        emails=identity.emails,
+        domains=identity.domains,
+        groups=groups,
+    )
+
+
 def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) -> bool:
     state = head.serving
     if state.deleted or head.row.get("revision") != state.revision:

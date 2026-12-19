@@ -463,7 +463,7 @@ def test_a_renamed_page_moves_to_its_new_address(world: _Store) -> None:
 def test_a_page_past_its_request_bound_is_given_up_as_too_large(
     world: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(source_sync_notion, "_MAX_BLOCK_REQUESTS", 1)
+    monkeypatch.setattr(source_sync_notion, "MAX_BLOCK_REQUESTS", 1)
     world.blocks[PAGE] = [_para("Has children.", id=TOGGLE, has_children=True)]
     world.sources[0] = _source(config={"page_ids": [PAGE], "database_ids": []})
     _run()
@@ -1415,7 +1415,7 @@ def test_a_page_past_its_request_bound_keeps_the_children_it_held(
     world: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _with_children(world, CHILD)
-    monkeypatch.setattr(source_sync_notion, "_MAX_BLOCK_REQUESTS", 1)
+    monkeypatch.setattr(source_sync_notion, "MAX_BLOCK_REQUESTS", 1)
     world.pages[PAGE] = _page(PAGE, "2026-02-01T00:00:00.000Z", title="Design notes")
     world.blocks[PAGE] = [_para("Has children.", id=TOGGLE, has_children=True), _child_page(CHILD)]
     _run(full=True)

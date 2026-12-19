@@ -1,0 +1,425 @@
+"""The native readers map each client's answer to an item state, and each typed error to a
+state or to why nothing was read; the slack reader against a Slack API in memory, the
+others with their client functions replaced. No network."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import httpx
+import pytest
+
+from server.clients import gdrive, linear, notion
+from server.clients._checked_access import CheckedAccess
+from server.clients.upstream_draw import DrawScope
+from server.knowledge.app import read_item_native as native
+from server.knowledge.app import source_sync
+from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
+from server.knowledge.domain import access_list
+from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack, refused
+
+CHANNEL = "C0123ABCD"
+PARENT = "1700000000.000100"
+REPLY = "1700000300.000200"
+THREAD = slack_domain.thread_address(TEAM, CHANNEL, PARENT)
+PROJECT = "0f3c2b1a-1111-4222-8333-444455556666"
+DOC_ID = "9a8b7c6d-1111-4222-8333-444455556666"
+PAGE_ID = "1c2d3e4f-1111-4222-8333-444455556666"
+FILE_ID = "file-abc_123"
+
+
+def _opts(**over: Any) -> ReadOptions:
+    values: dict[str, Any] = {
+        "text": False,
+        "deadline": time.monotonic() + 5,
+        "credential": "key-acme",
+    }
+    values.update(over)
+    return ReadOptions(**values)
+
+
+def _source(kind: str, **over: Any) -> KnowledgeSource:
+    items = {
+        "slack": [{"type": "channel", "id": CHANNEL, "read_from": "2026-01-01T00:00:00+00:00"}],
+        "linear": [{"type": "project", "id": PROJECT}],
+    }.get(kind, [])
+    return KnowledgeSource("acme", "team", f"{kind}-docs", kind, "src-1", items=items, **over)
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch, draw_scope: DrawScope) -> FakeSlack:
+    fake = FakeSlack().install(monkeypatch)
+    fake.channel(CHANNEL, "eng")
+    return fake
+
+
+# --- slack -------------------------------------------------------------------------------
+
+
+async def test_a_thread_reads_its_newest_reply(fake: FakeSlack) -> None:
+    fake.threads[(CHANNEL, PARENT)] = [
+        {"ts": PARENT, "text": "question"},
+        {"ts": REPLY, "text": "answer"},
+    ]
+    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    at = slack_domain.parse_ts(REPLY)
+    assert at is not None
+    assert got == ItemRead(
+        state="present",
+        revision=source_sync.stamp_of(at),
+        source_modified_at=at,
+        fields={"replies": 1},
+    )
+
+
+async def test_a_thread_outside_the_sources_channels_reads_no_access(fake: FakeSlack) -> None:
+    elsewhere = slack_domain.thread_address(TEAM, "C9999ZZZZ", PARENT)
+    got = await native.slack_thread_item(_source("slack"), elsewhere, _opts(credential=TOKEN))
+    assert got == ItemRead(state="no_access")
+    assert fake.requests == []
+
+
+async def test_a_deleted_thread_reads_gone(fake: FakeSlack) -> None:
+    """Not found, and its parent is gone from the channel's history too."""
+    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    assert got == ItemRead(state="gone", status="deleted")
+    assert fake.methods() == ["conversations.replies", "conversations.history"]
+
+
+async def test_a_thread_whose_parent_stays_reads_unknown(fake: FakeSlack) -> None:
+    """A not-found the history does not confirm is never `gone`."""
+    fake.messages[CHANNEL] = [{"ts": PARENT, "text": "question"}]
+    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    assert got == ItemRead(state="unknown")
+
+
+async def test_a_tombstoned_parent_reads_gone(fake: FakeSlack) -> None:
+    fake.threads[(CHANNEL, PARENT)] = [
+        {"ts": PARENT, "subtype": "tombstone"},
+        {"ts": REPLY, "text": "answer"},
+    ]
+    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    assert got.state == "gone"
+
+
+async def test_a_throttled_thread_reads_rate_limited_with_the_wait(fake: FakeSlack) -> None:
+    fake.queue("conversations.replies", httpx.Response(429, headers={"Retry-After": "30"}))
+    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    assert got == ReadUnavailable("rate_limited", 30.0)
+
+
+@pytest.mark.parametrize("error", ["invalid_auth", "not_in_channel"])
+async def test_a_refused_token_reads_credential(fake: FakeSlack, error: str) -> None:
+    fake.queue("conversations.replies", refused(error))
+    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    assert got == ReadUnavailable("credential")
+
+
+async def test_a_thread_without_a_token_reads_credential(fake: FakeSlack) -> None:
+    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=None))
+    assert got == ReadUnavailable("credential")
+    assert fake.requests == []
+
+
+# --- linear ------------------------------------------------------------------------------
+
+
+def _linear(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any] | Exception,
+    doc: dict[str, Any] | None = None,
+) -> list[str]:
+    calls: list[str] = []
+
+    async def document_state(key: Any, document_id: str) -> dict[str, Any]:
+        calls.append("state")
+        if isinstance(state, Exception):
+            raise state
+        return state
+
+    async def document(key: Any, document_id: str, *, max_bytes: int) -> dict[str, Any]:
+        calls.append("document")
+        return doc or {}
+
+    monkeypatch.setattr(linear, "document_state", document_state)
+    monkeypatch.setattr(linear, "document", document)
+    return calls
+
+
+async def test_a_linear_document_reads_its_update_and_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doc = {
+        "updatedAt": "2026-02-01T10:00:00.000Z",
+        "url": "https://linear.example.com/acme/document/plan",
+        "content": "# Plan",
+    }
+    _linear(monkeypatch, {"project": {"id": PROJECT}}, doc)
+    got = await native.linear_document_item(
+        _source("linear"), doc["url"], _opts(text=True, upstream_id=DOC_ID)
+    )
+    assert isinstance(got, ItemRead)
+    assert (got.state, got.revision, got.permalink, got.text) == (
+        "present",
+        "2026-02-01T10:00:00.000Z",
+        doc["url"],
+        "# Plan",
+    )
+    assert got.source_modified_at is not None
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ({"trashed": True}, ItemRead(state="gone", status="deleted")),
+        ({"archivedAt": "2026-02-01T10:00:00Z"}, ItemRead(state="gone", status="archived")),
+        ({"project": {"id": "another"}}, ItemRead(state="moved")),
+        (linear.NotFound("document", "not_found"), ItemRead(state="gone", status="deleted")),
+        (
+            linear.RateLimited("document", "rate_limited", status=429),
+            ReadUnavailable("rate_limited"),
+        ),
+        (
+            linear.CredentialRefused("document", "http_401", status=401),
+            ReadUnavailable("credential"),
+        ),
+        (
+            linear.LinearError("document", "forbidden", kind="forbidden"),
+            ItemRead(state="no_access"),
+        ),
+        (linear.LinearError("document", "http_500", status=500), ReadUnavailable("unavailable")),
+    ],
+)
+async def test_a_linear_document_state(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any] | Exception,
+    expected: ItemRead | ReadUnavailable,
+) -> None:
+    calls = _linear(monkeypatch, state)
+    got = await native.linear_document_item(
+        _source("linear"), "https://linear.example.com/acme/document/x", _opts(upstream_id=DOC_ID)
+    )
+    assert got == expected
+    # Out of the source's projects, nothing but its state is read.
+    assert calls == ["state"]
+
+
+async def test_a_linear_copy_with_no_document_id_reads_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _linear(monkeypatch, {"project": {"id": PROJECT}})
+    got = await native.linear_document_item(
+        _source("linear"), "https://linear.example.com/acme/document/x", _opts(upstream_id="x")
+    )
+    assert got == ItemRead(state="unknown") and calls == []
+
+
+# --- notion ------------------------------------------------------------------------------
+
+
+def _notion(monkeypatch: pytest.MonkeyPatch, page: dict[str, Any] | Exception) -> list[str]:
+    calls: list[str] = []
+
+    async def read_page(token: Any, page_id: str) -> dict[str, Any]:
+        calls.append("page")
+        if isinstance(page, Exception):
+            raise page
+        return page
+
+    async def page_blocks(token: Any, page_id: str, *, max_requests: int) -> list[dict[str, Any]]:
+        calls.append("blocks")
+        return [
+            {
+                "type": "paragraph",
+                "paragraph": {"rich_text": [{"plain_text": "Current text."}]},
+            }
+        ]
+
+    monkeypatch.setattr(notion, "page", read_page)
+    monkeypatch.setattr(notion, "page_blocks", page_blocks)
+    return calls
+
+
+_PAGE = {
+    "last_edited_time": "2026-03-01T09:00:00.000Z",
+    "url": "https://notion.example.com/Plan-1c2d",
+    "properties": {"title": {"type": "title", "title": [{"plain_text": "Plan"}]}},
+}
+
+
+async def test_an_unchanged_notion_page_reads_no_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _notion(monkeypatch, _PAGE)
+    got = await native.notion_page_item(
+        _source("notion"),
+        _PAGE["url"],
+        _opts(text=True, upstream_id=PAGE_ID, stored_revision=_PAGE["last_edited_time"]),
+    )
+    assert isinstance(got, ItemRead)
+    assert (got.state, got.revision, got.title, got.permalink, got.text) == (
+        "present",
+        _PAGE["last_edited_time"],
+        "Plan",
+        _PAGE["url"],
+        None,
+    )
+    assert calls == ["page"]
+
+
+async def test_a_changed_notion_page_reads_its_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _notion(monkeypatch, _PAGE)
+    got = await native.notion_page_item(
+        _source("notion"),
+        _PAGE["url"],
+        _opts(text=True, upstream_id=PAGE_ID, stored_revision="2026-01-01T00:00:00.000Z"),
+    )
+    assert isinstance(got, ItemRead) and got.text is not None
+    assert "Current text." in got.text
+    assert calls == ["page", "blocks"]
+
+
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [
+        ({**_PAGE, "in_trash": True}, ItemRead(state="gone", status="deleted")),
+        (notion.NotFound("page: not found", status=404), ItemRead(state="gone", status="deleted")),
+        (notion.RateLimited("page: rate limited", status=429), ReadUnavailable("rate_limited")),
+        (notion.CredentialRefused("page: refused", status=403), ItemRead(state="no_access")),
+        (notion.CredentialRefused("page: refused", status=401), ReadUnavailable("credential")),
+        (notion.VendorError("page: failed", status=500), ReadUnavailable("unavailable")),
+    ],
+)
+async def test_a_notion_page_state(
+    monkeypatch: pytest.MonkeyPatch,
+    page: dict[str, Any] | Exception,
+    expected: ItemRead | ReadUnavailable,
+) -> None:
+    _notion(monkeypatch, page)
+    got = await native.notion_page_item(_source("notion"), "", _opts(upstream_id=PAGE_ID))
+    assert got == expected
+
+
+# --- gdrive ------------------------------------------------------------------------------
+
+
+def _gdrive(
+    monkeypatch: pytest.MonkeyPatch,
+    meta: dict[str, Any] | Exception,
+    permissions: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    calls: list[str] = []
+
+    async def file_meta(token: Any, file_id: str) -> dict[str, Any]:
+        calls.append("meta")
+        if isinstance(meta, Exception):
+            raise meta
+        return meta
+
+    async def file_permissions(token: Any, file_id: str) -> list[dict[str, Any]] | None:
+        calls.append("permissions")
+        return permissions
+
+    async def export_markdown(token: Any, file_id: str, *, max_bytes: int) -> str:
+        calls.append("export")
+        return "Current text."
+
+    monkeypatch.setattr(gdrive, "file_meta", file_meta)
+    monkeypatch.setattr(gdrive, "file_permissions", file_permissions)
+    monkeypatch.setattr(gdrive, "export_markdown", export_markdown)
+    return calls
+
+
+_FILE = {
+    "id": FILE_ID,
+    "name": "Plan",
+    "mimeType": "application/vnd.google-apps.document",
+    "modifiedTime": "2026-03-01T09:00:00.000Z",
+    "webViewLink": "https://docs.example.com/document/d/file-abc_123/edit",
+}
+
+
+def _mirrored(credential_mode: str = "shared") -> KnowledgeSource:
+    return _source(
+        "gdrive",
+        access=MIRRORED_ACCESS,
+        credential_mode=credential_mode,
+        owner_subject="alice@example.com" if credential_mode == "connected" else "",
+    )
+
+
+async def test_a_mirrored_file_reads_its_current_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    permissions = [{"type": "user", "role": "reader", "emailAddress": "bob@example.com"}]
+    calls = _gdrive(monkeypatch, _FILE, permissions)
+    got = await native.gdrive_file_item(
+        _mirrored(), "", _opts(upstream_id=FILE_ID, credential=_checked())
+    )
+    assert isinstance(got, ItemRead)
+    assert (got.state, got.title, got.revision) == ("present", "Plan", _FILE["modifiedTime"])
+    assert got.access == access_list.AccessList(emails=("bob@example.com",))
+    assert calls == ["meta", "permissions"]
+
+
+async def test_a_file_whose_list_the_store_withholds_reads_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _gdrive(monkeypatch, _FILE, None)
+    got = await native.gdrive_file_item(
+        _mirrored(), "", _opts(upstream_id=FILE_ID, credential=_checked())
+    )
+    assert isinstance(got, ItemRead) and got.access == access_list.UNREAD
+
+
+async def test_a_namespace_files_list_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _gdrive(monkeypatch, _FILE)
+    got = await native.gdrive_file_item(
+        _source("gdrive"),
+        "",
+        _opts(text=True, upstream_id=FILE_ID, credential=_checked(), stored_revision="old"),
+    )
+    assert isinstance(got, ItemRead)
+    assert (got.access, got.text) == (None, "Current text.")
+    assert calls == ["meta", "export"]
+
+
+@pytest.mark.parametrize(
+    ("meta", "expected"),
+    [
+        ({**_FILE, "trashed": True}, ItemRead(state="gone", status="deleted")),
+        (gdrive.NotFound("file: not found", status=404), ItemRead(state="gone", status="deleted")),
+        (gdrive.RateLimited("file: rate limited", status=429), ReadUnavailable("rate_limited")),
+        (gdrive.CredentialRefused("file: refused", status=403), ItemRead(state="no_access")),
+        (gdrive.CredentialRefused("file: refused", status=401), ReadUnavailable("credential")),
+        (gdrive.VendorError("file: failed", status=500), ReadUnavailable("unavailable")),
+    ],
+)
+async def test_a_gdrive_file_state(
+    monkeypatch: pytest.MonkeyPatch,
+    meta: dict[str, Any] | Exception,
+    expected: ItemRead | ReadUnavailable,
+) -> None:
+    _gdrive(monkeypatch, meta)
+    got = await native.gdrive_file_item(
+        _source("gdrive"), "", _opts(upstream_id=FILE_ID, credential=_checked())
+    )
+    assert got == expected
+
+
+async def test_a_copy_with_no_file_id_reads_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _gdrive(monkeypatch, _FILE)
+    got = await native.gdrive_file_item(
+        _source("gdrive"), "", _opts(upstream_id="", credential=_checked())
+    )
+    assert got == ItemRead(state="unknown") and calls == []
+
+
+def _checked() -> CheckedAccess:
+    """A checked-out account's access, which the reader hands to the client as it is."""
+
+    async def valid() -> None:
+        return None
+
+    return CheckedAccess(
+        "token-acme", kind="gdrive", deadline=time.monotonic() + 60, validate=valid
+    )

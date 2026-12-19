@@ -418,30 +418,26 @@ def _relevant(
     raise DeliveryRefused("unverifiable delivery")
 
 
-async def request_sync(src: KnowledgeSource) -> None:
+async def request_sync(src: KnowledgeSource, *, delivered: bool = True) -> None:
     """Record a proven delivery about `src`'s documents as a sync request and mark it for
     the request worker (`sources.start_soon`, whose refusals apply). The caller holds
     `sources_lease`. While the source's marker reads pending a request already waits on
     that worker: the sync state, which can be a megabyte, is neither read nor written.
     A delivery that finds a request no marker waits on (a turn is running on it, or it
     was left to the sync worker's pass) joins it with no state write, and the marker it
-    writes renews the request when that turn ends (`source_sync._write_state`)."""
+    writes renews the request when that turn ends (`source_sync._write_state`). A request
+    that is no delivery (`delivered=False`, a fresh read's) stamps no delivery time."""
     with sequential_reads():
         if await request_markers.read(src.org, src.namespace, src.name):
             return
         state = await sources._read_state(src)
     if not json_object(state.get("detail", "")).get("requested_at"):
+        changes: dict[str, Any] = {"requested_at": sources._request_stamp(), "full": False}
+        if delivered:
+            changes["push_delivered_at"] = sources._now_iso()
         async with fenced(domain.writer_lease_name(src.org, src.namespace)) as uncertain:
             uncertain(True)
-            await sources._update_state(
-                src,
-                state,
-                {
-                    "requested_at": sources._request_stamp(),
-                    "full": False,
-                    "push_delivered_at": sources._now_iso(),
-                },
-            )
+            await sources._update_state(src, state, changes)
             uncertain(False)
     await sources.start_soon(src, state)
 
