@@ -19,10 +19,12 @@ _real_require_ready = preflight.require_ready
 
 
 @pytest.fixture(autouse=True)
-def _no_analyst(monkeypatch: pytest.MonkeyPatch) -> None:
+def analyst_writes(monkeypatch: pytest.MonkeyPatch) -> list[None]:
     """Setup's last step writes the analyst user over a connection of its own, to the
-    configured ClickHouse; test_analysis_app.py tests that step."""
-    monkeypatch.setattr(ch_setup, "_write_analyst", lambda: None)
+    configured ClickHouse; test_analysis_app.py tests that step. Each call is recorded."""
+    calls: list[None] = []
+    monkeypatch.setattr(ch_setup, "_write_analyst", lambda: calls.append(None))
+    return calls
 
 
 @pytest.fixture(autouse=True)
@@ -677,13 +679,14 @@ def test_ch_setup_checks_for_the_next_migration_even_with_nothing_pending(
 
 
 def test_a_reader_that_logs_in_with_loom_s_password_is_rebuilt(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, analyst_writes: list[None]
 ) -> None:
     monkeypatch.setattr(ch_setup, "reader_status", lambda r: (True, "its profile does not match"))
     monkeypatch.setattr(ch_setup, "reader_objects", lambda ch, r: "user")
     ch = FakeCH()
     assert ch_setup._set_up(ch, "loom", "loom_reader") == 0
     assert any(sql.startswith("CREATE USER OR REPLACE `loom_reader`") for sql in ch.ran)
+    assert analyst_writes == [None]
 
 
 def test_a_bundled_reader_whose_caps_differ_is_a_failure(
