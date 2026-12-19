@@ -194,18 +194,14 @@ def read_floor_days(backfill_days: int, retention_days: int) -> int:
     return min(backfill_days, retention_days) if retention_days > 0 else backfill_days
 
 
-def channel_floor(
-    read_from: str, backfill_days: int, retention_days: int, now: datetime
-) -> date | None:
+def channel_floor(read_from: str, backfill_days: int, cutoff: datetime | None) -> date | None:
     """The UTC day a channel's reading reaches back to: `backfill_days` before its
-    `read_from`, never before the retention's cut-off. None for a `read_from` that is no
-    ISO time with an offset."""
+    `read_from`, never before the retention's `cutoff` (`Controls.cutoff`, None without
+    retention). None for a `read_from` that is no ISO time with an offset."""
     floor = read_floor(read_from, backfill_days)
     if floor is None:
         return None
-    if retention_days > 0:
-        floor = max(floor, now - timedelta(days=retention_days))
-    return utc_day(floor)
+    return utc_day(max(floor, cutoff) if cutoff is not None else floor)
 
 
 def channel_status(*, private: bool, external: bool, archived: bool, member: bool) -> str:
@@ -306,15 +302,17 @@ def notice_text(
         ]
     if mining:
         sentences.append("A language model reads them to find decisions.")
+    # A copy older than every message Slack returns is kept: Slack's history may end above
+    # it, and a deletion there looks the same as that end.
+    deleted = (
+        "removes any message deleted here unless it is older than every message Slack still shows."
+    )
     if retention_days > 0:
         sentences.append(
-            f"Loom keeps a thread for {retention_days} days after its last message, and "
-            "removes any message deleted here."
+            f"Loom keeps a thread for {retention_days} days after its last message, and {deleted}"
         )
     else:
-        sentences.append(
-            "Loom keeps the messages while they are in Slack, and removes any message deleted here."
-        )
+        sentences.append(f"Loom keeps the messages, and {deleted}")
     if optout_reaction:
         sentences.append(
             f"To exclude a thread from Loom, add the :{optout_reaction}: reaction to its "

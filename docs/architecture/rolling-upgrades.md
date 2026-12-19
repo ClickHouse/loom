@@ -10894,11 +10894,16 @@ in ClickHouse as before.
      N finishes holds in `walk_oldest` only what N listed: when N's last listings return
      nothing, `oldest_seen` lands above messages N-1 listed, so until the next completed
      walk the reply rounds skip threads Slack still returns and `beyond_api_window`
-     counts present copies; it removes nothing. Rolled back to N-1, a source with a
-     window above 365 reads from each channel's `read_from`, and N-1's absence removals
-     have no history-window guard, so a copy older than what Slack still returns is
-     removed at its channel's next walk or reply round; set every window to 365 or less
-     before a rollback, and expect those copies to go.
+     counts present copies; it removes nothing. N's notice adds to the keep sentence
+     that a message older than every message Slack still shows stays; N-1 answers the
+     notice without it, so while both serve, a check and its save can name two texts,
+     and the audit row holds the hash of the text the saving process answered. Rolled
+     back to N-1, a source with a window above 365 reads from each channel's
+     `read_from`, and N-1's absence removals have no history-window guard, so a copy
+     older than what Slack still returns is removed at its channel's next walk or reply
+     round, and the channel-day where that history ends is written again without its
+     earlier messages; set every window to 365 or less before a rollback, and expect
+     those copies to go.
      `tests/unit/test_knowledge_source_slack.py` checks the gate; the mixed-version gate
      does not.
 

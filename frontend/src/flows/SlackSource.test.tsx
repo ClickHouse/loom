@@ -619,6 +619,7 @@ describe("editing a slack source's channels", () => {
       )
       .mockResolvedValueOnce({ ...UPDATED, backfill_days: 400 })
       .mockResolvedValueOnce({ ...UPDATED, backfill_days: 7 });
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [SOURCE] });
     const { onUpdated } = editSlack();
     const user = userEvent.setup();
     const field = () => screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 3,650" });
@@ -649,17 +650,13 @@ describe("editing a slack source's channels", () => {
     expect(vi.mocked(updateKnowledgeSource).mock.calls[2]?.[2]).toEqual({ backfill_days: 7 });
   });
 
-  // Fails when a check the server saved is ignored: a window that no longer widens the one
-  // stored, which another change moved since the dialog opened, needs no notice, so the
-  // server saves it, and the dialog must say so and take the saved window.
-  it("says what a check saved once the stored window moved since the dialog opened", async () => {
-    vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({
-      ...UPDATED,
-      items: SOURCE.items ?? [],
-      channels: SOURCE.channels,
-      backfill_days: 60,
-    });
-    const { onUpdated, onClose } = editSlack();
+  // Fails when a check of a wider window alone is sent over a stored window another change
+  // moved since the dialog opened: that check no longer widens, so the server would save it
+  // and undo the other change, from a button that only reviews.
+  it("reads the stored window again before checking a wider one, and sends no check once it moved", async () => {
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, backfill_days: 90 }] });
+    vi.mocked(updateKnowledgeSource).mockResolvedValue({ ...UPDATED, backfill_days: 60 });
+    const { onUpdated } = editSlack();
     const user = userEvent.setup();
     const field = screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 3,650" });
     await user.clear(field);
@@ -667,7 +664,38 @@ describe("editing a slack source's channels", () => {
     await user.click(screen.getByRole("button", { name: "Review changes" }));
     expect(
       await screen.findByText(
-        "Saved: threads read back 60 days. The source changed since this dialog opened, so this needed no notice.",
+        "This source now reads back 90 days: another change set it since this dialog opened. Review your change again.",
+      ),
+    ).toBeInTheDocument();
+    expect(updateKnowledgeSource).not.toHaveBeenCalled();
+    expect(field).toHaveValue(60);
+    // Against 90 days, 60 narrows: no notice, and only Save sends it.
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onUpdated).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ backfill_days: 60 });
+  });
+
+  // Fails when a check the server saved is ignored, or loses the removals it did not send: a
+  // window another change moved between the read and the check needs no notice, so the
+  // server saves it, and the dialog must say so, take the saved window and keep the
+  // channels picked for removal for Save.
+  it("says what a check saved and keeps the removals it did not send", async () => {
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [SOURCE] });
+    vi.mocked(updateKnowledgeSource)
+      .mockResolvedValueOnce({ ...UPDATED, items: SOURCE.items ?? [], channels: SOURCE.channels, backfill_days: 60 })
+      .mockResolvedValueOnce({ ...UPDATED, backfill_days: 60 });
+    const { onUpdated, onClose } = editSlack();
+    const user = userEvent.setup();
+    const leadership = screen.getByRole("checkbox", { name: `#leadership (${ENG}): private` });
+    await user.click(leadership);
+    const field = screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 3,650" });
+    await user.clear(field);
+    await user.type(field, "60");
+    await user.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(
+      await screen.findByText(
+        "Saved: threads read back 60 days. The source changed since this dialog opened, so this needed no notice. The selected channels were not removed: Save removes them.",
       ),
     ).toBeInTheDocument();
     expect(vi.mocked(updateKnowledgeSource).mock.calls).toHaveLength(1);
@@ -676,8 +704,13 @@ describe("editing a slack source's channels", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(field).toHaveValue(60);
     expect(screen.queryByRole("checkbox", { name: /^I've told the members/ })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: `#leadership (${ENG}): private` })).toBeChecked();
     expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[1]?.[2]).toEqual({
+      remove_items: [{ type: "channel", id: ENG }],
+    });
   });
 
   it("refuses a window past ten years before any call", async () => {

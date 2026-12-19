@@ -856,6 +856,44 @@ def test_a_day_below_the_oldest_message_seen_is_answered_by_the_probe_alone(
     assert _stored_entry(world)["beyond_api_window"] == "3"
 
 
+def _boundary_day(world: _World, docs: _Docs) -> tuple[datetime, str]:
+    """A stored channel-day 100 days back holding a message at 09:00 and one at 15:00
+    UTC, of which Slack lists only the 15:00 one: its start, and its address."""
+    start = slack_domain.day_start((T0 - timedelta(days=100)).date())
+    uri = _put_day(docs, DESIGN, start.date())
+    docs.rows[uri]["last_message_ts"] = _ts(start + timedelta(hours=15))
+    world.slack.messages[DESIGN] = [_msg(start + timedelta(hours=15), "afternoon")]
+    return start, uri
+
+
+def test_the_day_where_slack_s_history_ends_keeps_its_earlier_messages(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a walk writes a stored channel-day again on the messages Slack still
+    returns, so its messages before the end of Slack's history (midday here) are dropped
+    and purged an hour later, or leaves that day uncounted."""
+    src = _added(world, backfill_days=3650)
+    start, uri = _boundary_day(world, docs)
+    world.slack.history_floor[DESIGN] = _ts(start + timedelta(hours=12))
+    result = _turn(world, src, monkeypatch)
+    assert uri not in docs.written() and docs.removals == [] and uri in docs.rows
+    assert result.kind_state["slack_purge_below"] == {}
+    assert _stored_entry(world)["beyond_api_window"] == "1" and len(_probes(world)) == 1
+
+
+def test_a_day_that_lost_its_first_message_above_older_history_is_written_again(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a stored channel-day whose first message was deleted, with older
+    history listed below it, is kept as stored, or costs a probe."""
+    src = _added(world, backfill_days=3650)
+    start, uri = _boundary_day(world, docs)
+    world.slack.messages[DESIGN].append(_msg(start - timedelta(hours=1), "the day before"))
+    result = _turn(world, src, monkeypatch)
+    assert uri in docs.written() and uri in result.kind_state["slack_purge_below"]
+    assert _stored_entry(world)["beyond_api_window"] == "0" and _probes(world) == []
+
+
 def test_the_reply_rounds_keep_a_thread_below_slack_s_history_then_skip_it(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

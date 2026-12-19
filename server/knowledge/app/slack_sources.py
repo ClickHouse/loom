@@ -56,6 +56,7 @@ from server.knowledge.domain.source_controls import (
     Controls,
     ControlsUnreadable,
     StoredControls,
+    retention_cutoff,
 )
 from server.knowledge.domain.sources import (
     DEFAULT_BACKFILL_DAYS,
@@ -415,12 +416,12 @@ def channels_answer(
     and last completed walk of its sync entry while that entry is the item's (the same
     `read_from`), else its name and `ok`."""
     entries = _stored_entries(detail)
-    now = utc_now()
+    cutoff = retention_cutoff(retention_days, utc_now())
     answer = []
     for item in src.items:
         channel, read_from = str(item.get("id") or ""), str(item.get("read_from") or "")
         entry, current = _entry_of(entries, item)
-        floor = slack_domain.channel_floor(read_from, backfill_days, retention_days, now)
+        floor = slack_domain.channel_floor(read_from, backfill_days, cutoff)
         seen = slack_domain.parse_ts(entry["oldest_seen"]) if current else None
         beyond = entry["beyond_api_window"] if current else ""
         answer.append(
@@ -527,11 +528,16 @@ class _Change(NamedTuple):
     options: dict[str, Any]
     # The source's sync-state detail as the change read it.
     detail: dict[str, Any]
-    # The backfill window after the update (`config`'s) and before it, and whether the new
-    # one moves a channel's read floor down: the write then asks for a full pass.
-    backfill: int
+    # The backfill window before the update, and whether the new one moves a channel's
+    # read floor down: the write then asks for a full pass.
     held_backfill: int
     deepens: bool
+
+    @property
+    def backfill(self) -> int:
+        """The backfill window after the update."""
+        days: int = self.config["backfill_days"]
+        return days
 
     @property
     def backfill_changed(self) -> bool:
@@ -610,7 +616,6 @@ async def _change(
         probe=KnowledgeSourceProbe(),
         options=options,
         detail=detail,
-        backfill=days,
         held_backfill=held_days,
         deepens=await _deepens(src, held_days, days),
     )

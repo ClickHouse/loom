@@ -84,9 +84,9 @@ For a source of the namespace titled Engineering, read back 30 days, the notice 
 Loom now reads the public messages of this channel, including threads started in the
 30 days before today, so that people and agents with access to Engineering in Loom can
 search and cite them. A language model reads them to find decisions. Loom keeps the
-messages while they are in Slack, and removes any message deleted here. To have a
-thread excluded or your words removed, reply to the person who posted this. If you use
-Loom, you can also choose Ask to remove… on the thread.
+messages, and removes any message deleted here unless it is older than every message
+Slack still shows. To have a thread excluded or your words removed, reply to the person
+who posted this. If you use Loom, you can also choose Ask to remove… on the thread.
 ```
 
 The notice follows the source's options:
@@ -95,9 +95,10 @@ The notice follows the source's options:
   of this channel posted from now on, so that …".
 - With decision mining off (`mine_decisions: false`), the sentence about the language
   model is left out.
-- Without a retention period, Loom keeps the messages while they are in Slack, as above.
-  With one, the sentence reads "Loom keeps a thread for 90 days after its last message,
-  and removes any message deleted here."
+- Without a retention period, Loom keeps the messages, as above. With one, the sentence
+  reads "Loom keeps a thread for 90 days after its last message, and removes any message
+  deleted here unless it is older than every message Slack still shows." That exception
+  is the one in [Copies Slack no longer returns](#copies-slack-no-longer-returns).
 - With a retention period shorter than `backfill_days`, the first sentence still names
   `backfill_days`, though reading stops at the retention's cut-off: a retention changed
   later asks for no new notice, so Loom never reads further back than the notice says.
@@ -238,7 +239,9 @@ retention's cut-off when that is later. `knowledge.source.list` and
 | `channels[].beyond_api_window` | Copies older than what Slack still returns that Loom keeps, as that read counted them.               |
 
 The dashboard's source details show the same per channel: "Reading back to", "Oldest
-seen", and "N copies kept that Slack no longer returns".
+seen", and "N copies kept that Slack no longer returns". The server CLI's
+`loom knowledge source inspect` prints `read_floor_days` with the source's settings, and
+each channel's read floor, oldest seen day and kept copies after its `read_from`.
 
 ### Copies Slack no longer returns
 
@@ -248,9 +251,15 @@ while Slack still returns an older message of its channel: Loom asks Slack for t
 message older than the copy, once per channel and turn for every older copy. When Slack
 returns none, the copy stays until an exclusion rule, retention, a privacy removal (the
 channel turned private, shared or deleted) or a re-import removes it, and the reply
-re-reads skip it. One consequence: when the oldest thread Slack still returns is deleted
-and nothing older remains, Loom cannot tell the deletion from the history limit and keeps
-the copy; exclude the thread with a rule to remove it.
+re-reads skip it. A channel-day whose first messages Slack no longer returns is kept as
+stored in the same way, not written again with only its later messages.
+
+So under Slack message retention every copy older than Slack's cut-off stays in Loom,
+though Slack deleted it, and a deleted thread older than every message Slack still
+returns stays too, since Loom cannot tell that deletion from the end of Slack's history.
+The notice tells the members so. To have Loom remove such copies about when Slack does,
+set the source's retention to Slack's retention period (Loom counts it from a thread's
+last message); to remove one copy, exclude it with a rule.
 
 ## Retention, exclusion rules and the opt-out reaction
 

@@ -362,9 +362,10 @@ def test_the_notice_says_what_loom_reads_who_sees_it_and_how_to_be_left_out() ->
         "the 30 days before today, so that people and agents with access to Engineering in "
         "Loom can search and cite them. A language model reads them to find decisions. Loom "
         "keeps a thread for 90 days after its last message, and removes any message deleted "
-        "here. To exclude a thread from Loom, add the :no_entry_sign: reaction to its first "
-        "message. To have a thread excluded or your words removed, reply to the person who "
-        "posted this. If you use Loom, you can also choose Ask to remove… on the thread."
+        "here unless it is older than every message Slack still shows. To exclude a thread "
+        "from Loom, add the :no_entry_sign: reaction to its first message. To have a thread "
+        "excluded or your words removed, reply to the person who posted this. If you use "
+        "Loom, you can also choose Ask to remove… on the thread."
     )
 
 
@@ -374,7 +375,7 @@ def test_each_variant_of_the_notice_drops_or_words_its_sentence() -> None:
     assert "the day before today" in _notice(backfill_days=1)
     assert "language model" not in _notice(mining=False)
     plain = _notice()
-    assert "while they are in Slack" in plain and "reaction" not in plain
+    assert "Loom keeps the messages, and removes" in plain and "reaction" not in plain
     for text in (from_now, plain, _notice(mining=False)):
         assert "[" not in text and "{" not in text
 
@@ -1053,14 +1054,16 @@ def test_the_read_floor_is_the_window_or_a_shorter_retention() -> None:
     assert slack_domain.read_floor_days(3650, 0) == 3650
     assert slack_domain.read_floor_days(3650, 400) == 400
     assert slack_domain.read_floor_days(30, 400) == 30
-    # The notice members were shown for 30 days reads, and so hashes, as before.
+    # The window is written with no separator, and the notice says a copy older than all
+    # Slack shows stays.
     assert _notice() == (
         "Loom now reads the public messages of this channel, including threads started in "
         "the 30 days before today, so that people and agents with access to Engineering in "
         "Loom can search and cite them. A language model reads them to find decisions. "
-        "Loom keeps the messages while they are in Slack, and removes any message deleted "
-        "here. To have a thread excluded or your words removed, reply to the person who "
-        "posted this. If you use Loom, you can also choose Ask to remove… on the thread."
+        "Loom keeps the messages, and removes any message deleted here unless it is older "
+        "than every message Slack still shows. To have a thread excluded or your words "
+        "removed, reply to the person who posted this. If you use Loom, you can also choose "
+        "Ask to remove… on the thread."
     )
     assert "the 3650 days before today" in _notice(3650)
 

@@ -3030,20 +3030,28 @@ the copy; an empty answer keeps it (`_remove_absent`), counted in the turn's
 `slack_beyond_kept` and one log line; a failed probe decides nothing, and no other probe,
 `conversations.replies` call or day listing for the channel's absent copies is sent that
 turn, while a channel error on it ends the channel's legs as on any call. Each channel's
-answers are cached for the turn (`_Window`: the ts below which Slack returned nothing,
-the ts below which it returned a message, and a failed probe), so one probe answers every
-older copy of the channel. For a copy that ends below the oldest message the last
-completed walk saw, the probe goes before the `conversations.replies` call or the day's
-listing, which would learn nothing (`_settled_unasked`). A removal on what Slack returned
-(a thread read empty, a day whose listing shows its parents) and a stopped channel's
-removals are not guarded. A completed walk records on the channel's entry the oldest
-message it listed (`oldest_seen`) and how many stored copies below it Slack no longer
-returns (`beyond_api_window`; below the highest top the walk listed from, `walk_top`,
-when it listed nothing, since leg 1 lists the days above); list and inspect serve both
-per channel, beside the `read_floor`, for the entry made for the item's `read_from`. The
-guard cannot tell a deletion of the oldest thread Slack returns, with nothing older left,
-from the history limit, and keeps that copy; an exclusion rule, retention, a privacy
-removal or a re-import removes it.
+answers are kept for the turn (`_Window`: the ts below which Slack returned nothing, the
+oldest ts it returned to a listing or a probe, and a failed probe), so one probe answers
+every older copy of the channel, and none is sent for a copy that starts after a message
+a listing returned. For a copy that ends below the oldest message the last completed
+walk saw, the probe goes before the `conversations.replies` call or the day's listing,
+which would learn nothing (`_settled_unasked`). A stored channel-day whose first message
+is older than every message the turn's listings returned is not written again on the
+messages listed, nor removed when its listing shows its parents, unless the probe finds
+older history (`_kept_beyond`): on the day where Slack's history ends, its earlier
+messages are past that history, not deleted. A removal on what Slack returned (a thread
+read empty, a channel-day whose first message Slack still returns) and a stopped
+channel's removals are not guarded. A completed walk records on the channel's entry the
+oldest message it listed (`oldest_seen`) and how many stored copies below it Slack no
+longer returns (`beyond_api_window`; below the highest top the walk listed from,
+`walk_top`, when it listed nothing, since leg 1 lists the days above); list and inspect
+serve both per channel, beside the `read_floor`, for the entry made for the item's
+`read_from`. The guard cannot tell a deletion from the history limit: under Slack
+message retention every copy past Slack's cut-off is kept, as is a deleted thread older
+than every message Slack returns, until an exclusion rule, Loom's retention, a privacy
+removal or a re-import removes it. The notice says so ("unless it is older than every
+message Slack still shows"), and the guide tells an admin to set the source's retention
+to Slack's.
 
 Reply edits do not change a channel's history, so two rounds read the stored threads with
 replies again (`_recheck`, at most 60 a turn): the recent round (a last message in the

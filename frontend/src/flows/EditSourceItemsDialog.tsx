@@ -223,7 +223,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         setReview(matches ? { stamp, links: parsed, valid: failures.length === 0 } : null);
         if (failures.length) {
           setError(failures.join(" "));
-        } else if (matches && needsNotice) {
+        } else if (matches && needsNotice && (links.length > 0 || !(await windowMoved(controller.signal)))) {
           await checkChannels(controller.signal);
         }
       } else {
@@ -283,11 +283,13 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   /** What an update stored, taken into the form: the items as the answer holds them, and
    *  the stored edits leave it. A field an older server `missed` stays as edited, so Save
    *  sends only those again, while the members' statement leaves with the links it was
-   *  given for and the removals with the rows they picked. */
-  const takeStored = (out: KnowledgeSourceUpdateResult, missed: string[]) => {
+   *  given for and the removals with the rows they picked. The channels in `unsent`, which
+   *  the call did not name for removal, stay selected where the answer still holds them. */
+  const takeStored = (out: KnowledgeSourceUpdateResult, missed: string[], unsent: string[] = []) => {
+    const fresh = slackChannelsOf(out);
     setItems(out.items);
-    setChannels(slackChannelsOf(out));
-    setRemoved([]);
+    setChannels(fresh);
+    setRemoved(fresh.flatMap((c, index) => (unsent.includes(c.id) ? [index] : [])));
     if (!missed.includes("add_links")) setLinksText("");
     if (!missed.includes("mine_decisions")) setStoredMining(mining);
     if (!missed.includes("kind_options")) {
@@ -298,14 +300,32 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     setReview(null);
   };
 
+  /** Whether the window the server holds moved since the form read it, read again before
+   *  a check of a wider window alone: a check that no longer widens the stored window needs
+   *  no notice, so the server would save it, undoing the other change. A moved window
+   *  becomes the stored one and the form says so, for the person to review the change
+   *  again; a source the list no longer holds is left to the check to refuse. */
+  const windowMoved = async (signal: AbortSignal) => {
+    const result = await listKnowledgeSources({ org, namespace }, { signal });
+    if (!current()) return true;
+    const held = result.sources.find((entry) => entry.name === source.name)?.backfill_days;
+    if (held == null || held === storedDays) return false;
+    setStoredDays(held);
+    setReview(null);
+    setSaveNote(
+      `This source now reads back ${fmtInt(held)} ${held === 1 ? "day" : "days"}: another change set it since this dialog opened. Review your change again.`,
+    );
+    return true;
+  };
+
   /** The update's check of the channels a slack source adds or of a wider window: an update
    *  naming channels to add or widening the window without the statement writes nothing,
    *  and answers the notice once every added channel is readable, with the channels to post
    *  it in. The switches and the window go with the links, so the notice says whether a
    *  language model reads the channels after the save and how far back; removals are left
-   *  out, as the notice does not depend on them. A window that no longer widens the one
-   *  the server holds, which another change moved since the form read it, needs no notice:
-   *  the server saves that check, and the form says what it saved. */
+   *  out, as the notice does not depend on them. A window another change moved between
+   *  `windowMoved` and the check may no longer widen: the server saves that check, and the
+   *  form says what it saved and keeps the removals, which it did not send. */
   const checkChannels = async (signal: AbortSignal) => {
     const body = { ...(links.length ? { add_links: links } : {}), ...switched };
     let out: KnowledgeSourceUpdateResult;
@@ -327,13 +347,17 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     const missed = notApplied(out, sent);
     const stored = missed.length < sent.length;
     if (stored) {
-      takeStored(out, missed);
+      // The check sent no removal: the channels picked stay picked for Save.
+      const unsent = selectedChannels.map((c) => c.id);
+      takeStored(out, missed, unsent);
       onUpdated();
     }
+    const unsaved = removals > 0 ? " The selected channels were not removed: Save removes them." : "";
     setSaveNote(
-      missed.length
+      (missed.length
         ? unappliedLine(missed, stored)
-        : `Saved: ${switchedWords.filter(Boolean).join(" · ")}. The source changed since this dialog opened, so this needed no notice.`,
+        : `Saved: ${switchedWords.filter(Boolean).join(" · ")}. The source changed since this dialog opened, so this needed no notice.`) +
+        unsaved,
     );
   };
 
