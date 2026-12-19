@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.auth import machines
@@ -20,6 +21,7 @@ from server.core.errors import (
     BadConfigError,
     HoldsUnreadableError,
     LegalHoldError,
+    LoomServerError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -48,6 +50,7 @@ from server.knowledge.domain.legal_holds import (
 )
 from server.observability.event_args import bounded_error
 from server.settings import settings
+from server.transport._common import validation_errors, validation_note
 from tests.unit.legal_holds_fake import ADMIN, NS, ORG, PLACED, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
 
@@ -663,6 +666,116 @@ def test_a_repository_the_hold_does_not_name_is_refused_by_its_id(corpus: HoldsW
         refusal = _refused("remove_targets", _repo(sent))
         assert refusal.message == f"repository '{RID}' is not a target of H-7"
         assert refusal.extra["reason"] == "unknown_target"
+
+
+# ---- a refusal names the namespace as a quoted name, and a hold id in fixed words ----
+
+
+def _refused_in(path: str, ns: str) -> LoomServerError:
+    """The refusal of a source, a document or the hold H-7 that namespace `ns` does not
+    have: place's for the first two, get's for the hold."""
+    with pytest.raises((BadConfigError, NotFoundError)) as e:
+        if path == "source":
+            place(_src("team"), dry_run=True, ns=ns)
+        elif path == "document":
+            place(_doc("https://git.example/acme/api"), dry_run=True, ns=ns)
+        else:
+            asyncio.run(
+                legal_holds.handle_knowledge_legal_hold_get(
+                    KnowledgeLegalHoldGetInput(org=ORG, namespace=ns, hold_id="H-7")
+                )
+            )
+    return e.value
+
+
+@pytest.mark.parametrize(
+    ("path", "error", "text", "line"),
+    [
+        ("source", "BadConfigError", "no source 'team' in {}", "no source '…' in {}"),
+        (
+            "document",
+            "BadConfigError",
+            "no document 'https://git.example/acme/api' in {}",
+            "no document '…' in {}",
+        ),
+        ("hold", "NotFoundError", "no legal hold H-7 in {}", "no legal hold H-7 in {}"),
+    ],
+    ids=["place source", "place document", "get"],
+)
+@pytest.mark.parametrize(
+    ("ns", "written"),
+    [
+        (NS, f"'{NS}'"),
+        ("team'\"api", r"'team\x27\x22api'"),
+        ("team\u200bapi", "'team\\u200bapi'"),
+        ("a" * 2048, "(name not shown)"),
+    ],
+    ids=["plain", "both quote marks", "zero-width character", "2048 characters"],
+)
+def test_a_hold_refusal_writes_the_namespace_as_a_quoted_name(
+    corpus: HoldsWorld, path: str, error: str, text: str, line: str, ns: str, written: str
+) -> None:
+    """Fails when a hold refusal that names the namespace writes it as anything but a
+    quoted name (whole between single quotes with its escapes, or `(name not shown)` for a
+    name that cannot be listed), or when the first line the request ledger keeps of the
+    refusal holds a part of the name."""
+    refusal = _refused_in(path, ns)
+    assert refusal.message == text.format(written)
+    kept = "'…'" if written.startswith("'") else written
+    assert bounded_error(refusal) == (error, line.format(kept))
+
+
+@pytest.mark.parametrize(
+    "call",
+    [lambda: update("H-7", reason="Matter 2026-15"), lambda: release("H-7")],
+    ids=["update", "release"],
+)
+def test_update_and_release_name_the_namespace_of_a_missing_hold_as_a_quoted_name(
+    corpus: HoldsWorld, call: Callable[[], Any]
+) -> None:
+    """Fails when update or release answers a hold the namespace does not have with any
+    text but the hold's id and the namespace as a quoted name."""
+    with pytest.raises(NotFoundError) as e:
+        call()
+    assert e.value.message == f"no legal hold H-7 in '{NS}'"
+
+
+@pytest.mark.parametrize(
+    "model",
+    [KnowledgeLegalHoldGetInput, KnowledgeLegalHoldUpdateInput, KnowledgeLegalHoldReleaseInput],
+    ids=["get", "update", "release"],
+)
+@pytest.mark.parametrize(
+    "sent",
+    ["7", ADDRESS, BOTH_QUOTE_MARKS, "https://ci:made-up@git.example/" + "team/" * 2000],
+    ids=["number", "address", "both quote marks", "10031 characters"],
+)
+def test_a_hold_id_that_is_not_h_number_is_refused_in_fixed_words(
+    model: type[pydantic.BaseModel], sent: str
+) -> None:
+    """Fails when the refusal of a `hold_id` that is not `H-<number>` is anything but one
+    error under `hold_id` with the fixed words, or when the first line the request ledger
+    keeps of it holds a part of the value sent."""
+    with pytest.raises(pydantic.ValidationError) as e:
+        model(org=ORG, namespace=NS, hold_id=sent)
+    listed = validation_errors(e.value)
+    assert [(error["loc"], error["msg"]) for error in listed] == [
+        (["hold_id"], "a legal hold id is H-<number>")
+    ]
+    kept = ("ValidationError", "hold_id: a legal hold id is H-<number>")
+    assert bounded_error(validation_note(listed)) == kept
+
+
+@pytest.mark.parametrize("sent", ["H-7", "h-7", " h-7 "])
+def test_a_hold_id_is_read_in_either_case_with_spaces_around_it(sent: str) -> None:
+    """Fails when a hold id written in lower case or with spaces around it is not read
+    as the hold's id."""
+    for model in (
+        KnowledgeLegalHoldGetInput,
+        KnowledgeLegalHoldUpdateInput,
+        KnowledgeLegalHoldReleaseInput,
+    ):
+        assert model(org=ORG, namespace=NS, hold_id=sent).hold_id == "H-7"
 
 
 def test_a_repository_holds_waiting_erasures_are_the_rows_in_its_document_set(

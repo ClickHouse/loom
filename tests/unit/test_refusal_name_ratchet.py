@@ -129,7 +129,7 @@ BASELINE = {
     "server/insights/app/sql_access.py": 2,
     "server/knowledge/app/assigned_sources.py": 4,
     "server/knowledge/app/conversations.py": 1,
-    "server/knowledge/app/legal_holds.py": 6,
+    "server/knowledge/app/legal_holds.py": 3,
     "server/knowledge/app/protection.py": 2,
     "server/knowledge/app/query_history_sources.py": 2,
     "server/knowledge/app/schema_checks.py": 3,

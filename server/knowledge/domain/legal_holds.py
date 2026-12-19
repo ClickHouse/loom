@@ -55,7 +55,7 @@ def parse_hold_label(label: str) -> int:
     """ "H-7" or "h-7" -> 7; ValueError for anything else."""
     m = _LABEL.match(label.strip())
     if m is None:
-        raise ValueError(f"{label!r} is not a legal hold id (H-<number>)")
+        raise ValueError("a legal hold id is H-<number>")
     return int(m.group(1))
 
 

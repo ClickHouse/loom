@@ -56,6 +56,8 @@ A refusal that names a target's value (`detail.reason` `unknown_source`,
 `unknown_document` or `unknown_target`) writes it as a quoted name, whole between single
 quotes with its escapes or as `(name not shown)`, by
 [the rule for a name in an error text](../reference/errors.md#the-error-envelope-over-http).
+A refusal that names the namespace writes it by the same rule, and a `hold_id` that is
+not `H-<number>` is refused with `a legal hold id is H-<number>`.
 
 Coverage reads the head row of each address (`loom.documents FINAL` in SQL,
 `argMax(tags, version)` in Python), never an older version. `loom.documents` keeps one

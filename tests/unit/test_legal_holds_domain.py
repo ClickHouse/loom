@@ -66,8 +66,9 @@ def test_labels_round_trip() -> None:
     assert hold_label(7) == "H-7"
     assert parse_hold_label("H-7") == parse_hold_label(" h-7 ") == 7
     for bad in ("H-0", "H-07", "7", "H-", "H-1234567890", "X-7"):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError) as e:
             parse_hold_label(bad)
+        assert str(e.value) == "a legal hold id is H-<number>"
 
 
 def test_a_row_reads_as_a_hold() -> None:
