@@ -258,18 +258,18 @@ async def test_a_cleanup_with_one_store_runs_beside_an_assignment_and_leaves_it(
     from server.core.ch import get_client
     from server.knowledge.domain.restore import RestoreRefused
     from server.knowledge.store import sources
-    from tests.integration._sources import retirement
+    from tests.integration._sources import retirement as registry_rows
     from tests.integration.test_assigned_source_ch import HOME
     from tests.integration.test_assigned_source_ch import _row as assigned
 
     org = fleet.org
     try:
         await sources.insert_assigned_source(assigned(org))
-        stored = retirement(ch_client, org, HOME, "*")
+        stored = registry_rows(ch_client, org, HOME, "*")
         assert len(stored) == 1
         for apply in (False, True):
             await cli_restore._restore_private_sources(get_client(), apply=apply, restored=None)
-            assert retirement(ch_client, org, HOME, "*") == stored
+            assert registry_rows(ch_client, org, HOME, "*") == stored
 
         # A registration beside it refuses the cleanup, which names `loom reconcile`.
         await get_client().insert(
