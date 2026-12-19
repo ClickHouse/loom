@@ -5268,7 +5268,14 @@ CREATE TABLE IF NOT EXISTS loom.namespace_ontology
     `created_by` String DEFAULT '',
     `created_at` DateTime DEFAULT now(),
     `updated_at` DateTime DEFAULT now(),
-    `version` UInt64 MATERIALIZED toUnixTimestamp(updated_at) * 1000000000
+    `version` UInt64 MATERIALIZED toUnixTimestamp(updated_at) * 1000000000,
+    `inverse` String DEFAULT '',
+    `direction` String DEFAULT '',
+    `authority_class` LowCardinality(String) DEFAULT '',
+    `from_types` Array(String) DEFAULT [],
+    `to_types` Array(String) DEFAULT [],
+    `attributes` String DEFAULT '[]',
+    `aliases` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY org

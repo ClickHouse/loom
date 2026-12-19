@@ -68,6 +68,9 @@ class World:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def listed(inp: Any) -> Any:
             assert inp.status is None  # every status: a rejected name is not drafted again
+            # The namespace's own entries: a seed relation's name, such as member_of, is
+            # not taken, so a memory verb of that name is still drafted.
+            assert inp.origin == "namespace"
             self.reads.append("ontology")
             return SimpleNamespace(entries=self.entries)
 

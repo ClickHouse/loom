@@ -10607,6 +10607,16 @@ fn namespace_register_ontology() {
     let value: clickhouse_loom::NamespaceRegisterOntologyOutput = serde_json::from_str("{\"registered\":false,\"org\":\"sample\",\"namespace\":\"sample\",\"kind\":\"sample\",\"name\":\"sample\",\"status\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["previous"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register_ontology:previous"
+    );
+    assert_eq!(
+        encoded["entry"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register_ontology:entry"
+    );
 }
 #[test]
 fn namespace_list_ontology() {

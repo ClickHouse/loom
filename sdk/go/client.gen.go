@@ -4571,6 +4571,12 @@ type RelatedEntity = wire.RelatedEntity
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
+// RelationAttribute is a model used by Loom operations.
+type RelationAttribute = wire.RelationAttribute
+
+// RelationAttributeIn is a model used by Loom operations.
+type RelationAttributeIn = wire.RelationAttributeIn
+
 // RemovalEffect is a model used by Loom operations.
 type RemovalEffect = wire.RemovalEffect
 

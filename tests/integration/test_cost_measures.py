@@ -263,7 +263,7 @@ async def test_a_token_of_another_namespace_or_org_reads_no_measure_of_team_a(
     reader = mint_test_token(org=org, namespaces=["team-a"], roles=["viewer"], subject="ana")
 
     async def team_a_measured() -> dict[str, Any] | None:
-        await ch.execute("SYSTEM FLUSH LOGS")
+        await ch.execute("SYSTEM FLUSH LOGS query_log")
         r = await _post_summary(control_plane_url, reader, org)
         assert r.status_code == 200, r.text
         (row,) = [row for row in r.json()["rows"] if row["namespace"] == "team-a"]
@@ -337,7 +337,7 @@ def _ledger_row(org: str, namespace: str) -> dict[str, Any]:
 async def _ledger_cpu(ch: CHClient, org: str, namespace: str) -> float:
     """The query-log CPU seconds of the statements tagged with the operation and request
     id of one of the namespace's ledger rows, after a flush of the log."""
-    await ch.execute("SYSTEM FLUSH LOGS")
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
     row = await ch.query_one(
         """
         SELECT sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'])

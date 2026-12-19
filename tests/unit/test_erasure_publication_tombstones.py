@@ -8,11 +8,16 @@ import pytest
 from server.core import content_deliveries, pg_lease
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import sha256_value
+from server.core.vectors.index import state as index_state
 from server.memory.domain.refusals import fingerprint
+from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import refusals
 from server.memory.store.inserts import insert_embedding_rows, insert_memory_versions
 from server.memory.store.rows import build_embedding_row, build_memory_version_row
 from tests.unit.test_memory_verify import _row
+
+# The memory vector index's request to drop the copies of deleted rows.
+PURGE = index_state.sql(MEMORY_INDEX).write_purge
 
 
 class CH:
@@ -23,6 +28,7 @@ class CH:
         self.failure = failure
         self.inserts = []
         self.deletes = []
+        self.purges = []
         self.patterns = set(fingerprint("retired copper lark"))
 
     async def query_all(self, sql, params=None):
@@ -43,6 +49,13 @@ class CH:
         self.inserts.extend(rows)
 
     async def execute(self, sql, params=None, *, settings=None):
+        if sql == PURGE:
+            # Asked after a delete, for the deleted rows' namespace.
+            assert len(self.purges) < len(self.deletes)
+            deleted = self.deletes[-1]
+            assert (params["org"], params["ns"]) == (deleted["org"], deleted["namespace"])
+            self.purges.append(params)
+            return
         assert sql.startswith("DELETE FROM loom.memory_embeddings")
         assert "created_at" not in sql
         assert settings == {"lightweight_deletes_sync": 2}
@@ -239,7 +252,8 @@ async def test_orphan_cleanup_preserves_newer_vectors_and_removes_older_months(s
 
         async def execute(self, sql, params=None, *, settings=None):
             await super().execute(sql, params, settings=settings)
-            self.rows = [r for r in self.rows if r["version"] >= params["version"]]
+            if sql != PURGE:
+                self.rows = [r for r in self.rows if r["version"] >= params["version"]]
 
     ch = State()
     await insert_embedding_rows([requested], ch=ch)

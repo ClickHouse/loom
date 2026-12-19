@@ -40,7 +40,7 @@ from server.auth import pg_machines
 from server.auth.keyring import MIN_RSA_BITS
 from server.core import mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
-from server.core.errors import GrantBusyError
+from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
 from server.core.versions import next_version
 
@@ -123,6 +123,13 @@ async def fleet_state(ch: Any, migration: int) -> bool | None:
     except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
         log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
         return None
+
+
+async def require_fleet(ch: Any, migration: int) -> None:
+    """Refuse a write, 503 `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, until every
+    live replica runs `migration` (`fleet_at`); an unread fleet refuses."""
+    if not await fleet_at(ch, migration):
+        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
 
 
 class Refused(Exception):

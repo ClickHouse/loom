@@ -55,7 +55,7 @@ COLLECTION_COLUMNS = ("org", "namespace", "parent", "owner", "created_at", "dele
 # The columns a writer sets: Postgres sets `version`, and members are rows.
 _GROUP_WRITTEN = tuple(c for c in GROUP_COLUMNS if c not in ("members", "version"))
 _COLLECTION_WRITTEN = tuple(c for c in COLLECTION_COLUMNS if c != "version")
-_VERSION_MAX = 2**63 - 1
+_VERSION_MAX = 2**63 - 1  # not a setting: the largest version a bigint column stores
 # Nanoseconds since the epoch on the Postgres clock, as the writers' `time.time_ns()`.
 _NOW_NS = "(extract(epoch FROM clock_timestamp()) * 1000000000)::bigint"
 

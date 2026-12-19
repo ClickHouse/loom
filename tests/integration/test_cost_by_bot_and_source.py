@@ -233,7 +233,7 @@ async def test_a_source_turn_writes_the_one_row_its_statements_cpu_joins(
     )
     assert (turn["success"], turn["error_code"]) == (1, "")
     assert re.fullmatch(r"st_[0-9a-f]{32}", turn["request_id"])
-    ch_client.command("SYSTEM FLUSH LOGS")
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
     token = mint_test_token(org=org, namespaces=[SOURCE_NS])
     async with Agent(
         org=org, namespace=SOURCE_NS, agent="reader", base_url=control_plane_url, api_key=token

@@ -16,7 +16,7 @@ from server.auth import machines
 from server.clients.recording import PARTICIPANT_SCOPES, PARTICIPANTS_SCOPE_NAMED, zoom_token
 from server.core import ch
 from server.core.ch import sequential_reads
-from server.core.errors import OverloadedError, RuleUncheckableError
+from server.core.errors import RuleUncheckableError
 from server.knowledge.api.models_sources import RuleOut, RuleSample
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
@@ -85,10 +85,7 @@ STORED_PART_METAS: dict[str, StoredPartMetas] = {
 async def require_rules_fleet() -> None:
     """A rule write is refused until every live replica runs the rules migration: a build
     before it would fetch an item a rule refuses."""
-    if not await machines.fleet_at(ch.get_client(), SOURCE_RULES_MIGRATION):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    await machines.require_fleet(ch.get_client(), SOURCE_RULES_MIGRATION)
 
 
 async def require_participants_readable(credential: str) -> None:
