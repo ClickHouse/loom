@@ -29,6 +29,7 @@ import plistlib
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -83,6 +84,12 @@ PostJson = Callable[[str, str, dict[str, Any], str, float], tuple[int, dict[str,
 STALE_FLUSH_S = 600
 EXPIRING_SOON_S = 7 * 86400
 _FLUSH_RE = re.compile(r"^loom-(?:flush|record-[A-Za-z]+)-(\d{13})-\d+\.json$")
+# The write spool (lib/write-spool.mjs): its spool and claim files, and its drop counts.
+_SPOOL_RE = re.compile(r"^loom-write-spool(?:-claim)?-[0-9a-f]{12}\.writes\.jsonl$")
+_DROPS_RE = re.compile(r"^loom-write-spool-[0-9a-f]{12}\.drops\.json$")
+WRITE_SPOOL_MAX_AGE_S = 24 * 3600  # a line or a drop count older than this counts for nothing
+WRITE_SPOOL_OLD_S = 3600  # a write waiting this long is a warning
+_DROP_REASONS = ("evicted", "expired", "refused", "conflict", "off_record")
 
 
 # ---- the commands a line names -----------------------------------------------------
@@ -2005,6 +2012,97 @@ def flush_check(tmp: Path, now: float) -> Check:
     )
 
 
+def _own_files(tmp: Path, pattern: re.Pattern[str]) -> Iterator[Path]:
+    """This user's regular files in `tmp` named as `pattern` says; a link, a hard link or
+    another user's file is left alone, as the hooks leave it."""
+    try:
+        paths = list(tmp.iterdir())
+    except OSError:
+        return
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    for p in paths:
+        if not pattern.match(p.name):
+            continue
+        try:
+            st = p.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and (uid is None or st.st_uid == uid):
+            yield p
+
+
+def _age(seconds: float) -> str:
+    return f"{int(seconds // 60)} min" if seconds < 3600 else f"{seconds / 3600:.1f} h"
+
+
+def write_spool_check(tmp: Path, now: float) -> Check:
+    """Writes the hooks kept for a server that did not answer (`observe.record`,
+    `cost.record_turns`; `loom-write-spool-<h>.writes.jsonl` and its claims) and what the
+    spool dropped (`loom-write-spool-<h>.drops.json`), from the files themselves. A line or
+    a drop count older than a day counts for nothing, as in the hooks. A warning when the
+    oldest write waits over an hour or any was dropped; no body, header or key is shown."""
+    name = "client:write-spool"
+    now_ms = now * 1000
+    max_ms = WRITE_SPOOL_MAX_AGE_S * 1000
+    waiting = 0
+    oldest = now_ms
+    for path in _own_files(tmp, _SPOOL_RE):
+        try:
+            rows = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for row in rows:
+            try:
+                line = json.loads(row)
+                ts = line["ts_ms"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            if not isinstance(line, dict) or line.get("v") != 1:
+                continue
+            if isinstance(ts, bool) or not isinstance(ts, int | float) or now_ms - ts > max_ms:
+                continue
+            waiting += 1
+            oldest = min(oldest, ts)
+    dropped = dict.fromkeys(_DROP_REASONS, 0)
+    for path in _own_files(tmp, _DROPS_RE):
+        try:
+            counts = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            ts = counts["ts"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if isinstance(ts, bool) or not isinstance(ts, int | float) or now_ms - ts > max_ms:
+            continue
+        for key in dropped:
+            n = counts.get(key)
+            if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                dropped[key] += n
+    lost = sum(dropped.values())
+    age = max(0.0, (now_ms - oldest) / 1000)
+    wait = (
+        f"{waiting} write{'' if waiting == 1 else 's'} waiting for the server (oldest {_age(age)})"
+    )
+    if not waiting and not lost:
+        return (name, PASS, f"no writes waiting for the server in {tmp}")
+    if not lost and age <= WRITE_SPOOL_OLD_S:
+        them = "it" if waiting == 1 else "them"
+        return (name, PASS, f"{wait}; the hooks post {them} again once the server answers")
+    parts = []
+    if waiting:
+        parts.append(wait)
+    if lost:
+        reasons = ", ".join(
+            f"{key.replace('_', ' ')} {dropped[key]}" for key in _DROP_REASONS if dropped[key]
+        )
+        parts.append(f"{lost} dropped ({reasons})")
+    fix = (
+        " Fix: the server and auth checks above; the hooks post a waiting write again once "
+        "the server answers."
+        if waiting and age > WRITE_SPOOL_OLD_S
+        else ""
+    )
+    return (name, WARN, f"{' and '.join(parts)}.{fix}")
+
+
 # ---- the code hook ---------------------------------------------------------------------
 
 # not a setting: above bin/loom-code-check.mjs's own 6 s bound, so its lines arrive
@@ -2300,6 +2398,7 @@ def client_checks(
     cwd = Path(env.get("PWD") or os.getcwd())
     checks.extend(code_hook_checks(home, env, cwd, project, carried, unstarted))
     checks.append(flush_check(tmp, now))
+    checks.append(write_spool_check(tmp, now))
     from server.cli.native_memory import native_memory_checks  # it imports this module
 
     checks.extend(native_memory_checks(home, env, project))

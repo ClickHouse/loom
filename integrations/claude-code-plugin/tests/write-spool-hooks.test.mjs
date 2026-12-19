@@ -1,0 +1,637 @@
+// The two spooled writes through the hooks that send them: observe.record
+// (hooks/loom-capture.mjs) and cost.record_turns (hooks/loom-usage.mjs). Each
+// case runs the hook as the host does, against a stand-in server that commits
+// a write on arrival and keeps its answer back when told to, so "the server
+// has it" and "the hook got an answer" are told apart. A write that got no
+// answer waits in the spool (lib/write-spool.mjs) and a replay sends it again
+// with the Idempotency-Key of its first send.
+import "./temp-home.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { postFireAndForget } from "../lib/loom-client.mjs";
+import { appendWrite, replayWrites, spoolBacklog, startReplay } from "../lib/write-spool.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const CAPTURE = path.join(root, "hooks", "loom-capture.mjs");
+const USAGE = path.join(root, "hooks", "loom-usage.mjs");
+const SESSION_START = path.join(root, "hooks", "loom-session-start.mjs");
+const CLIENT = path.join(root, "lib", "loom-client.mjs");
+/** A JWT-shaped token whose one claim is `jti: "t"`. */
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
+const SESSION = "spool-session-1";
+const SPOOL_RE = /^loom-write-spool-[0-9a-f]{12}\.writes\.jsonl$/;
+
+function sandbox() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-spool-hook-"));
+  const box = { dir, home: path.join(dir, "home"), tmp: path.join(dir, "tmp"), cwd: path.join(dir, "work") };
+  for (const d of [box.home, box.tmp, box.cwd]) fs.mkdirSync(d);
+  execFileSync("git", ["init", "-q"], { cwd: box.cwd });
+  box.transcript = path.join(dir, "session.jsonl");
+  const rows = [
+    { type: "user", uuid: "u1", message: { role: "user", content: "fix the flaky parser test please" } },
+    {
+      type: "assistant",
+      uuid: "a1",
+      message: {
+        id: "m1",
+        model: "claude-test",
+        role: "assistant",
+        content: [{ type: "text", text: "Fixed." }],
+        usage: { input_tokens: 10, output_tokens: 5 },
+      },
+    },
+  ];
+  fs.writeFileSync(box.transcript, rows.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  return box;
+}
+const cleanup = (box) => fs.rmSync(box.dir, { recursive: true, force: true });
+
+/** A stand-in Loom. A write with an Idempotency-Key is committed on arrival
+ *  (`committed`, by key); the ops in `hold` are then never answered, as if the
+ *  answer was lost; a key already committed is answered at once, as a replay;
+ *  `status` is what another op answers with. */
+async function standIn({ hold = [], status = {}, port = 0, delay = () => 0 } = {}) {
+  const seen = [];
+  const committed = new Map();
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const op = String(req.url).replace("/v1/", "");
+      const key = req.headers["idempotency-key"];
+      let body = null;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        /* not JSON */
+      }
+      const entry = { op, key, headers: req.headers, body, answeredAt: 0 };
+      seen.push(entry);
+      const replayed = key && committed.has(key);
+      if (key && !replayed) committed.set(key, op);
+      if (!replayed && hold.includes(op)) return;
+      setTimeout(() => {
+        res.writeHead(status[op] ?? 200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify(status[op] >= 400 ? { detail: [{ msg: "bad" }] } : { ok: true, replayed: Boolean(replayed) }),
+        );
+        entry.answeredAt = Date.now();
+      }, delay(entry));
+    });
+  });
+  server.on("connection", (s) => {
+    sockets.add(s);
+    s.on("close", () => sockets.delete(s));
+  });
+  await new Promise((r) => server.listen(port, "127.0.0.1", r));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    seen,
+    committed,
+    ofOp: (op) => seen.filter((s) => s.op === op),
+    close: () =>
+      new Promise((r) => {
+        for (const s of sockets) s.destroy();
+        server.close(() => r());
+      }),
+  };
+}
+
+/** A URL nothing listens on. */
+async function closedUrl() {
+  const s = net.createServer();
+  await new Promise((r) => s.listen(0, "127.0.0.1", r));
+  const { port } = s.address();
+  await new Promise((r) => s.close(r));
+  return `http://127.0.0.1:${port}`;
+}
+
+const envOf = (box, url, extra = {}) =>
+  hostEnv({
+    PATH: process.env.PATH,
+    HOME: box.home,
+    TMPDIR: box.tmp,
+    LOOM_BASE_URL: url,
+    LOOM_API_KEY: TOKEN,
+    LOOM_AUTO_SIGNUP: "off",
+    LOOM_HOOK_DEBUG: "on",
+    ...extra,
+  });
+
+/** Run `script` with `args`, `stdin` on its input; {code, stdout, stderr}. */
+function run(script, args, env, stdin, cwd = os.tmpdir()) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [script, ...args], { env, cwd });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (c) => (stdout += c));
+    child.stderr.on("data", (c) => (stderr += c));
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+    child.stdin.end(stdin);
+  });
+}
+
+const toolCall = (box, extra = {}) =>
+  JSON.stringify({
+    hook_event_name: "PostToolUse",
+    session_id: SESSION,
+    transcript_path: box.transcript,
+    cwd: box.cwd,
+    tool_name: "Bash",
+    tool_input: { command: "npm test" },
+    tool_response: { stdout: "ok" },
+    ...extra,
+  });
+const capture = (box, url, extra, payload = toolCall(box)) =>
+  run(CAPTURE, ["PostToolUse"], envOf(box, url, extra), payload);
+const stop = (box, url, extra) =>
+  run(
+    USAGE,
+    [],
+    envOf(box, url, extra),
+    JSON.stringify({ hook_event_name: "Stop", session_id: SESSION, transcript_path: box.transcript, cwd: box.cwd }),
+  );
+
+/** The spooled lines under `box`, parsed. */
+const spooled = (box) =>
+  fs
+    .readdirSync(box.tmp)
+    .filter((f) => SPOOL_RE.test(f))
+    .flatMap((f) =>
+      fs
+        .readFileSync(path.join(box.tmp, f), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l)),
+    );
+const spooledOps = (box) => spooled(box).map((l) => l.op);
+const spoolFiles = (box) => fs.readdirSync(box.tmp).filter((f) => SPOOL_RE.test(f));
+async function until(pred, ms = 5000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end && !pred()) await new Promise((r) => setTimeout(r, 20));
+  return pred();
+}
+/** Replay `box`'s spool in this process against `url`, as the replayer will. */
+const replay = (box, url) =>
+  withEnv(hostEnv({ HOME: box.home, TMPDIR: box.tmp, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN }), () =>
+    replayWrites({ tmp: box.tmp }),
+  );
+
+test("a refused connection spools the observation, silently, with its headers and no bearer", async () => {
+  const box = sandbox();
+  try {
+    const url = await closedUrl();
+    const r = await capture(box, url);
+    assert.deepEqual([r.code, r.stdout], [0, ""]);
+    const lines = spooled(box);
+    assert.deepEqual(spooledOps(box), ["observe.record"]);
+    const [line] = lines;
+    assert.match(line.key, /^[0-9a-f-]{36}$/);
+    assert.equal(line.srv, url);
+    assert.equal(line.tid, "t");
+    assert.equal(line.session_id, SESSION);
+    assert.equal(line.body.session_id, SESSION);
+    assert.equal(line.body.tool_name, "Bash");
+    assert.equal(line.headers["Idempotency-Key"], line.key);
+    assert.equal(line.headers["x-loom-hook-name"], "loom-capture");
+    assert.match(line.headers["x-request-id"], /^loomhook-/);
+    const text = JSON.stringify(line);
+    assert.ok(!text.includes(TOKEN) && !/authorization/i.test(text));
+    assert.equal(
+      fs.statSync(path.join(box.tmp, spoolFiles(box)[0])).mode & 0o777,
+      process.platform === "win32" ? 0o666 : 0o600,
+    );
+  } finally {
+    cleanup(box);
+  }
+});
+
+test("a write the server committed but never answered is spooled, and its replay reuses the key and stores nothing twice", async () => {
+  const box = sandbox();
+  const loom = await standIn({ hold: ["observe.record"] });
+  try {
+    const r = await capture(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "400", LOOM_HOOK_EXIT_MS: "400" });
+    assert.deepEqual([r.code, r.stdout], [0, ""]);
+    assert.ok(await until(() => loom.ofOp("observe.record").length === 1));
+    const [first] = loom.ofOp("observe.record");
+    assert.ok(first.key, "the first send carries an Idempotency-Key");
+    assert.equal(first.headers.authorization, `Bearer ${TOKEN}`);
+    assert.equal(loom.committed.size, 1);
+    const [line] = spooled(box);
+    assert.equal(line.key, first.key);
+    // The replay: the same key and the saved attribution headers, a fresh bearer.
+    const out = await replay(box, loom.url);
+    assert.equal(out.sent, 1);
+    const again = loom.ofOp("observe.record");
+    assert.equal(again.length, 2);
+    assert.equal(again[1].key, first.key);
+    assert.equal(again[1].headers["x-loom-hook-name"], "loom-capture");
+    assert.equal(again[1].headers["x-request-id"], first.headers["x-request-id"]);
+    assert.equal(again[1].headers.authorization, `Bearer ${TOKEN}`);
+    assert.deepEqual(again[1].body, first.body);
+    assert.equal(loom.committed.size, 1, "one stored row");
+    assert.deepEqual(spoolFiles(box), []);
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
+test("an answered write leaves no spool: a 2xx, a 422, a token with no jti", async () => {
+  const box = sandbox();
+  const loom = await standIn({ status: { "observe.record": 422 } });
+  try {
+    await capture(box, loom.url);
+    assert.ok(await until(() => loom.ofOp("observe.record").length === 1));
+    assert.ok(loom.ofOp("observe.record")[0].key);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(spoolFiles(box), []);
+    const ok = await standIn();
+    try {
+      await capture(box, ok.url, { SESSION_NOTE: "x" });
+      assert.ok(await until(() => ok.ofOp("observe.record").length === 1));
+      assert.deepEqual(spoolFiles(box), []);
+    } finally {
+      await ok.close();
+    }
+    // No jti: no spool, and no key to reuse.
+    const down = await closedUrl();
+    await capture(box, down, { LOOM_API_KEY: "opaque-token" });
+    assert.deepEqual(spoolFiles(box), []);
+    const plain = await standIn();
+    try {
+      await capture(box, plain.url, { LOOM_API_KEY: "opaque-token" });
+      assert.ok(await until(() => plain.ofOp("observe.record").length === 1));
+      assert.equal(plain.ofOp("observe.record")[0].key, undefined);
+    } finally {
+      await plain.close();
+    }
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
+test("a session off the record sends nothing and spools nothing", async () => {
+  const box = sandbox();
+  const down = await closedUrl();
+  try {
+    const r = await capture(box, down, {}, toolCall(box, { loom_off_record: true }));
+    assert.deepEqual([r.code, r.stdout], [0, ""]);
+    assert.deepEqual(spoolFiles(box), []);
+    const loom = await standIn();
+    try {
+      await capture(box, loom.url, {}, toolCall(box, { loom_off_record: true }));
+      await new Promise((r2) => setTimeout(r2, 200));
+      assert.deepEqual(loom.ofOp("observe.record"), []);
+    } finally {
+      await loom.close();
+    }
+  } finally {
+    cleanup(box);
+  }
+});
+
+test("the transport: only the two ops spool; a send the off-record gate holds is not kept", async () => {
+  const box = sandbox();
+  const loom = await standIn();
+  const down = await closedUrl();
+  try {
+    const vars = hostEnv({ HOME: box.home, TMPDIR: box.tmp, LOOM_API_KEY: TOKEN, LOOM_AUTO_SIGNUP: "off" });
+    await withEnv({ ...vars, LOOM_BASE_URL: down }, async () => {
+      postFireAndForget("working_memory.set", { org: "o", namespace: "n", content: "x", session_id: SESSION });
+      postFireAndForget("run.progress", { org: "o", namespace: "n", session_id: SESSION });
+      await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(spoolFiles(box), []);
+      // The gate holds an observation of a session off the record: nothing leaves, nothing is kept.
+      await withEnv({ LOOM_GATE_OFF: "1" }, async () => {
+        postFireAndForget("observe.record", { org: "o", namespace: "n", session_id: SESSION });
+        postFireAndForget("cost.record_turns", { org: "o", namespace: "n", session_id: SESSION, turns: [] });
+        await new Promise((r) => setTimeout(r, 200));
+      });
+      assert.deepEqual(spoolFiles(box), []);
+      // Open, the same call is kept.
+      postFireAndForget("observe.record", { org: "o", namespace: "n", session_id: SESSION });
+      assert.ok(await until(() => spoolFiles(box).length === 1));
+    });
+    await withEnv({ ...vars, LOOM_BASE_URL: loom.url }, async () => {
+      postFireAndForget("working_memory.set", { org: "o", namespace: "n", content: "x", session_id: SESSION });
+      assert.ok(await until(() => loom.ofOp("working_memory.set").length === 1));
+      assert.equal(loom.ofOp("working_memory.set")[0].key, undefined);
+    });
+    assert.deepEqual(spooledOps(box), ["observe.record"]);
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
+test("a request still in flight when the process exits is spooled by its exit", async () => {
+  const box = sandbox();
+  const loom = await standIn({ hold: ["observe.record"] });
+  try {
+    const script = path.join(box.dir, "exit-race.mjs");
+    fs.writeFileSync(
+      script,
+      `import { postFireAndForget } from ${JSON.stringify(new URL(`file://${CLIENT}`).href)};
+postFireAndForget("observe.record", { org: "o", namespace: "n", session_id: "exit-race", text: "t" }, {});
+// The host's hook exits at once, the request in flight.
+setTimeout(() => process.exit(0), 100);
+`,
+    );
+    const r = await run(script, [], envOf(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "5000" }), "");
+    assert.equal(r.code, 0, r.stderr);
+    const [line] = spooled(box);
+    assert.equal(line.op, "observe.record");
+    assert.equal(line.session_id, "exit-race");
+    assert.equal(line.key, loom.ofOp("observe.record")[0]?.key);
+    assert.equal(spooled(box).length, 1);
+    assert.equal(spoolBacklog({ tmp: box.tmp }).events, 1);
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
+test("a process that sends no spooled op adds no exit listener", async () => {
+  const box = sandbox();
+  try {
+    const script = path.join(box.dir, "listeners.mjs");
+    fs.writeFileSync(
+      script,
+      `import { postFireAndForget } from ${JSON.stringify(new URL(`file://${CLIENT}`).href)};
+const before = process.listenerCount("exit");
+postFireAndForget("working_memory.set", { org: "o", namespace: "n", content: "x" }, {});
+const other = process.listenerCount("exit");
+postFireAndForget("observe.record", { org: "o", namespace: "n", session_id: "s" }, {});
+postFireAndForget("observe.record", { org: "o", namespace: "n", session_id: "s" }, {});
+console.log(JSON.stringify([before, other, process.listenerCount("exit")]));
+setTimeout(() => process.exit(0), 50);
+`,
+    );
+    const down = await closedUrl();
+    const r = await run(script, [], envOf(box, down), "");
+    const [before, other, after] = JSON.parse(r.stdout);
+    assert.equal(other, before);
+    assert.equal(after, before + 1);
+  } finally {
+    cleanup(box);
+  }
+});
+
+test("cost.record_turns through the usage hook is spooled with its session, and replays", async () => {
+  const box = sandbox();
+  // The server the hook meant is down, then up again on its address.
+  const gone = await standIn();
+  const { url } = gone;
+  await gone.close();
+  try {
+    const r = await stop(box, url);
+    assert.deepEqual([r.code, r.stdout], [0, ""]);
+    const [line] = spooled(box);
+    assert.equal(line.op, "cost.record_turns");
+    assert.equal(line.srv, url);
+    assert.equal(line.session_id, SESSION);
+    assert.equal(line.body.session_id, SESSION);
+    assert.equal(line.body.turns.length, 1);
+    assert.equal(line.headers["x-loom-hook-name"], "loom-usage");
+    assert.ok(!JSON.stringify(line).includes(TOKEN));
+    const loom = await standIn({ port: Number(new URL(url).port) });
+    try {
+      const out = await replay(box, loom.url);
+      assert.equal(out.sent, 1);
+      assert.equal(out.off_record, 0);
+      const [got] = loom.ofOp("cost.record_turns");
+      assert.equal(got.key, line.key);
+      assert.equal(got.body.session_id, SESSION);
+      assert.deepEqual(spoolFiles(box), []);
+    } finally {
+      await loom.close();
+    }
+  } finally {
+    cleanup(box);
+  }
+});
+
+test("cost.record_turns that times out keeps its 1.5 s bound and is spooled", async () => {
+  const box = sandbox();
+  const loom = await standIn({ hold: ["cost.record_turns"] });
+  try {
+    const t0 = Date.now();
+    const r = await stop(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "8000", LOOM_HOOK_EXIT_MS: "8000" });
+    const took = Date.now() - t0;
+    assert.deepEqual([r.code, r.stdout], [0, ""]);
+    assert.ok(took < 5000, `${took} ms`);
+    const [line] = spooled(box);
+    assert.equal(line.op, "cost.record_turns");
+    assert.equal(line.key, loom.ofOp("cost.record_turns")[0].key);
+    assert.equal(loom.committed.size, 1);
+    const out = await replay(box, loom.url);
+    assert.equal(out.sent, 1);
+    assert.equal(loom.committed.size, 1);
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
+const REPLAY_JOB_RE = /^loom-write-replay-\d+-\d+\.json$/;
+const replayers = (box) => fs.readdirSync(box.tmp).filter((f) => REPLAY_JOB_RE.test(f));
+/** Spool a write of the box's session for `url` as a failed send left it. */
+const spoolWrite = (box, url, fields = {}) =>
+  withEnv(hostEnv({ HOME: box.home, TMPDIR: box.tmp, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN }), () =>
+    appendWrite(
+      {
+        srv: url,
+        tid: "t",
+        op: "observe.record",
+        key: "00000000-0000-4000-8000-000000000001",
+        session_id: SESSION,
+        headers: { "x-request-id": "loomhook-1" },
+        body: { org: "o", namespace: "n", session_id: SESSION, text: "waited" },
+        ...fields,
+      },
+      { tmp: box.tmp },
+    ),
+  );
+
+test("startReplay: nothing waiting starts nothing; a waiting spool starts one replayer a minute", () => {
+  const box = sandbox();
+  try {
+    const url = "http://127.0.0.1:9";
+    const starts = [];
+    const spawn = (argv, text, opts) => {
+      starts.push({ argv, text, opts });
+      return true;
+    };
+    const vars = hostEnv({
+      HOME: box.home,
+      TMPDIR: box.tmp,
+      LOOM_BASE_URL: url,
+      LOOM_API_KEY: TOKEN,
+      LOOM_GATE_OFF: "1",
+    });
+    withEnv(vars, () => {
+      const now = Date.now();
+      assert.equal(startReplay({ tmp: box.tmp, now, spawn }), false);
+      assert.deepEqual(
+        fs.readdirSync(box.tmp).filter((f) => f.startsWith("loom-write")),
+        [],
+      );
+      assert.equal(spoolWrite(box, url), true);
+      // The spool of another server is not this one's.
+      assert.equal(startReplay({ tmp: box.tmp, now, spawn, srv: "http://other.example", tid: "t" }), false);
+      assert.equal(startReplay({ tmp: box.tmp, now, spawn }), true);
+      assert.equal(starts.length, 1);
+      assert.match(starts[0].argv[0], /hooks[\\/]loom-write-replay\.mjs$/);
+      assert.equal(starts[0].opts.kind, "write-replay");
+      assert.equal(starts[0].opts.tmp, box.tmp);
+      assert.equal("LOOM_GATE_OFF" in starts[0].opts.env, false, "the replayer checks each session itself");
+      assert.equal(starts[0].opts.env.LOOM_API_KEY, TOKEN);
+      // Within the minute, from this hook or another: no second start.
+      assert.equal(startReplay({ tmp: box.tmp, now: now + 59_000, spawn }), false);
+      assert.equal(startReplay({ tmp: box.tmp, now: now + 59_000, spawn, srv: url, tid: "t" }), false);
+      assert.equal(starts.length, 1);
+      assert.equal(startReplay({ tmp: box.tmp, now: now + 61_000, spawn }), true);
+      assert.equal(starts.length, 2);
+      // A spawn that fails is a start that did not happen, never a throw.
+      assert.equal(
+        startReplay({
+          tmp: box.tmp,
+          now: now + 200_000,
+          spawn: () => {
+            throw new Error("x");
+          },
+        }),
+        false,
+      );
+    });
+    // A token with no jti has no spool to replay.
+    withEnv({ ...vars, LOOM_API_KEY: "opaque" }, () => assert.equal(startReplay({ tmp: box.tmp, spawn }), false));
+  } finally {
+    cleanup(box);
+  }
+});
+
+test("a 2xx after an outage starts a detached replayer: the earlier write arrives once, under its key, and the hook does not wait", async () => {
+  const box = sandbox();
+  const first = await standIn();
+  const { url } = first;
+  const port = Number(new URL(url).port);
+  await first.close();
+  try {
+    // The outage: the hook's observation is spooled.
+    await capture(box, url);
+    const [waiting] = spooled(box);
+    assert.equal(waiting.op, "observe.record");
+    // The server is back; answering the replayed write takes a while.
+    const loom = await standIn({ port, delay: ({ key }) => (key === waiting.key ? 1500 : 0) });
+    try {
+      const t0 = Date.now();
+      const r = await capture(box, url, {}, toolCall(box, { tool_input: { command: "npm run lint" } }));
+      const hookDone = Date.now();
+      assert.deepEqual([r.code, r.stdout], [0, ""]);
+      assert.ok(await until(() => loom.seen.some((x) => x.key === waiting.key), 10000), "the replayer never posted");
+      const replayed = loom.seen.find((x) => x.key === waiting.key);
+      assert.ok(await until(() => replayed.answeredAt > 0, 10000));
+      assert.ok(
+        hookDone < replayed.answeredAt,
+        `hook returned at +${hookDone - t0} ms, the replay answered at +${replayed.answeredAt - t0} ms`,
+      );
+      assert.ok(await until(() => spoolFiles(box).length === 0 && replayers(box).length === 0, 10000));
+      assert.equal(loom.seen.filter((x) => x.key === waiting.key).length, 1, "once, under its original key");
+      assert.equal(loom.ofOp("observe.record").length, 2);
+      assert.equal(replayed.headers["x-request-id"], waiting.headers["x-request-id"]);
+      assert.equal(replayed.headers["x-loom-hook-name"], "loom-capture");
+      // The marker: a write that waits again within the minute is not replayed by the next 2xx.
+      assert.equal(spoolWrite(box, url, { key: "00000000-0000-4000-8000-000000000002" }), true);
+      await capture(box, url, {}, toolCall(box, { tool_input: { command: "npm run build" } }));
+      await new Promise((r2) => setTimeout(r2, 700));
+      assert.equal(spooled(box).length, 1);
+      assert.ok(!loom.seen.some((x) => x.key === "00000000-0000-4000-8000-000000000002"));
+      assert.deepEqual(replayers(box), []);
+    } finally {
+      await loom.close();
+    }
+  } finally {
+    cleanup(box);
+  }
+});
+
+test("session start starts the replayer and returns without waiting for it", async () => {
+  const box = sandbox();
+  const loom = await standIn({ delay: ({ key }) => (key === "00000000-0000-4000-8000-000000000001" ? 1500 : 0) });
+  try {
+    assert.equal(spoolWrite(box, loom.url), true);
+    const t0 = Date.now();
+    const r = await run(
+      SESSION_START,
+      ["SessionStart"],
+      envOf(box, loom.url),
+      JSON.stringify({ hook_event_name: "SessionStart", session_id: "other-session", cwd: box.cwd, source: "startup" }),
+    );
+    const hookDone = Date.now();
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(await until(() => loom.seen.some((x) => x.key === "00000000-0000-4000-8000-000000000001"), 10000));
+    const replayed = loom.seen.find((x) => x.key === "00000000-0000-4000-8000-000000000001");
+    assert.ok(await until(() => replayed.answeredAt > 0, 10000));
+    assert.ok(
+      hookDone < replayed.answeredAt,
+      `session start returned at +${hookDone - t0} ms, the replay answered at +${replayed.answeredAt - t0} ms`,
+    );
+    assert.ok(await until(() => spoolFiles(box).length === 0 && replayers(box).length === 0, 10000));
+    assert.equal(loom.seen.filter((x) => x.key === "00000000-0000-4000-8000-000000000001").length, 1);
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
+test("session start removes a day-old spool of another token and counts it", async () => {
+  const box = sandbox();
+  const loom = await standIn();
+  try {
+    assert.equal(spoolWrite(box, loom.url, { tid: "u", key: "00000000-0000-4000-8000-0000000000aa" }), true);
+    const [other] = fs.readdirSync(box.tmp).filter((f) => SPOOL_RE.test(f));
+    const old = new Date(Date.now() - 25 * 3600 * 1000);
+    fs.utimesSync(path.join(box.tmp, other), old, old);
+    const r = await run(
+      SESSION_START,
+      ["SessionStart"],
+      envOf(box, loom.url),
+      JSON.stringify({ hook_event_name: "SessionStart", session_id: "other-session", cwd: box.cwd, source: "startup" }),
+    );
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(spoolFiles(box), []);
+    assert.equal(spoolBacklog({ tmp: box.tmp }).drops.expired, 1);
+    assert.deepEqual(loom.ofOp("observe.record"), []);
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
+test("a line spooled by a hook carries the time its request was sent, not the time it was kept", async () => {
+  const box = sandbox();
+  const loom = await standIn({ hold: ["observe.record"] });
+  try {
+    const t0 = Date.now();
+    await capture(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "700", LOOM_HOOK_EXIT_MS: "700" });
+    const t1 = Date.now();
+    const [line] = spooled(box);
+    assert.ok(line.ts_ms >= t0 && line.ts_ms < t1 - 500, `sent at +${line.ts_ms - t0} ms of ${t1 - t0}`);
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});

@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 
 // A flusher job, or a payload handed to the recording launcher.
-const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d+-\d+\.json$/;
+const JOB_RE = /^loom-(?:flush|write-replay|record-[A-Za-z]+)-\d+-\d+\.json$/;
 
 export async function removeSandbox(box, { timeoutMs = 45000 } = {}) {
   const deadline = performance.now() + timeoutMs;

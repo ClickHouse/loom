@@ -78,6 +78,7 @@ import {
   removeExitedProjects,
 } from "../lib/mcp-project.mjs";
 import { sweepDurable } from "../lib/durable-state.mjs";
+import { startReplay, sweepExpiredSpools } from "../lib/write-spool.mjs";
 import { armSendGate } from "../lib/off-record-gate.mjs";
 import { startSession } from "../lib/session-lineage.mjs";
 import { recordRoot } from "../lib/main-root.mjs";
@@ -419,6 +420,11 @@ async function main() {
       /* the next judged call sweeps */
     }
   }
+  // Writes the server could not take wait in the write spool: a detached
+  // replayer posts them, and this start does not wait for it. A spool no
+  // replay of this server and token reaches is removed after a day.
+  sweepExpiredSpools();
+  startReplay({ orphans: true });
   // Who sees the presence of the person's runs on this repository, told once
   // per audience before any run shares it; only where the client's wiring
   // begins runs, and for a repository in the code index, as this start's

@@ -1474,6 +1474,7 @@ _EVERY_CLIENT_LINE = {
     "client:codex:mcp",
     "client:codex:mcp-token",
     "client:flush",
+    "client:write-spool",
 }
 
 
@@ -1565,6 +1566,145 @@ def test_stranded_flush_jobs_are_a_warning_with_the_cause(tmp_path: Path) -> Non
     (tmp_path / f"loom-record-Stop-{now_ms - 2_000_000}-1.json").unlink()
     name, grade, detail = dc.flush_check(tmp_path, NOW)
     assert grade == "PASS" and "1 in flight" in detail
+
+
+# ---- the write spool ----------------------------------------------------------------
+
+SPOOL_SECRET = "sk-ant-api03-DONOTSHOWTHIS-1234567890"
+SPOOL_KEY = "6f1c2d3e-0000-4000-8000-00000000abcd"
+
+
+def _spool_line(age_s: float, **fields: Any) -> str:
+    line = {
+        "v": 1,
+        "ts_ms": int((NOW - age_s) * 1000),
+        "srv": "http://127.0.0.1:7777",
+        "tid": "t",
+        "op": "observe.record",
+        "key": SPOOL_KEY,
+        "session_id": "s1",
+        "headers": {"x-request-id": "loomhook-1"},
+        "body": {"text": SPOOL_SECRET},
+        **fields,
+    }
+    return json.dumps(line) + "\n"
+
+
+def _spool(
+    tmp: Path, *ages: float, name: str = "loom-write-spool-0123456789ab.writes.jsonl"
+) -> None:
+    (tmp / name).write_text("".join(_spool_line(a) for a in ages))
+
+
+def _drops(tmp: Path, age_s: float = 60, **counts: int) -> None:
+    body = {"evicted": 0, "expired": 0, "refused": 0, "conflict": 0, "off_record": 0, **counts}
+    (tmp / "loom-write-spool-0123456789ab.drops.json").write_text(
+        json.dumps({**body, "ts": int((NOW - age_s) * 1000)})
+    )
+
+
+def test_write_spool_check_passes_with_nothing_waiting(tmp_path: Path) -> None:
+    name, grade, detail = dc.write_spool_check(tmp_path, NOW)
+    assert (name, grade) == ("client:write-spool", "PASS")
+    assert detail == f"no writes waiting for the server in {tmp_path}"
+    _drops(tmp_path, evicted=0)
+    assert dc.write_spool_check(tmp_path, NOW)[1] == "PASS"
+
+
+def test_write_spool_check_counts_writes_waiting_under_an_hour(tmp_path: Path) -> None:
+    _spool(tmp_path, 120, 600, 1500)
+    # A claim a replayer holds counts too.
+    _spool(tmp_path, 30, name="loom-write-spool-claim-ba9876543210.writes.jsonl")
+    name, grade, detail = dc.write_spool_check(tmp_path, NOW)
+    assert grade == "PASS"
+    assert "4 writes waiting for the server (oldest 25 min)" in detail
+    for claim in tmp_path.glob("loom-write-spool-claim-*"):
+        claim.unlink()
+    _spool(tmp_path, 30)
+    one = dc.write_spool_check(tmp_path, NOW)[2]
+    assert (
+        one
+        == "1 write waiting for the server (oldest 0 min); the hooks post it again once the server answers"
+    )
+
+
+def test_write_spool_check_warns_when_the_oldest_waits_over_an_hour(tmp_path: Path) -> None:
+    _spool(tmp_path, 60, 2 * 3600 + 60)
+    name, grade, detail = dc.write_spool_check(tmp_path, NOW)
+    assert (name, grade) == ("client:write-spool", "WARN")
+    assert detail.startswith("2 writes waiting for the server (oldest 2.0 h).")
+    assert "Fix:" in detail and "dropped" not in detail
+
+
+def test_write_spool_check_warns_on_drops_and_names_each_reason(tmp_path: Path) -> None:
+    _drops(tmp_path, evicted=3, off_record=1, conflict=2)
+    name, grade, detail = dc.write_spool_check(tmp_path, NOW)
+    assert grade == "WARN"
+    assert "6 dropped (evicted 3, conflict 2, off record 1)" in detail
+    assert "waiting" not in detail and "expired" not in detail and "refused" not in detail
+    _spool(tmp_path, 100)
+    detail = dc.write_spool_check(tmp_path, NOW)[2]
+    assert detail.startswith("1 write waiting for the server (oldest 1 min) and 6 dropped (")
+
+
+def test_write_spool_check_ignores_drop_counts_older_than_a_day(tmp_path: Path) -> None:
+    _drops(tmp_path, age_s=24 * 3600 + 1, refused=9)
+    assert dc.write_spool_check(tmp_path, NOW)[1] == "PASS"
+    assert (tmp_path / "loom-write-spool-0123456789ab.drops.json").exists(), "the doctor reads only"
+
+
+def test_write_spool_check_ignores_lines_older_than_a_day(tmp_path: Path) -> None:
+    _spool(tmp_path, 24 * 3600 + 5, 25 * 3600)
+    name, grade, detail = dc.write_spool_check(tmp_path, NOW)
+    assert grade == "PASS" and detail.startswith("no writes waiting")
+    _spool(tmp_path, 24 * 3600 + 5, 90)
+    assert "1 write waiting for the server (oldest 1 min)" in dc.write_spool_check(tmp_path, NOW)[2]
+
+
+def test_write_spool_check_skips_what_it_cannot_read(tmp_path: Path) -> None:
+    spool = tmp_path / "loom-write-spool-0123456789ab.writes.jsonl"
+    spool.write_text(
+        "not json\n[1, 2]\n"
+        + json.dumps({"v": 2, "ts_ms": int(NOW * 1000)})
+        + "\n"
+        + json.dumps({"v": 1, "ts_ms": "soon"})
+        + "\n"
+        + json.dumps({"v": 1})
+        + "\n\xff\n"
+        + _spool_line(200)
+    )
+    (tmp_path / "loom-write-spool-ba9876543210.writes.jsonl").write_bytes(b"\xff\xfe\x00")
+    (tmp_path / "loom-write-spool-111111111111.drops.json").write_text("{not json")
+    (tmp_path / "loom-write-spool-222222222222.drops.json").write_text('{"ts": 1, "evicted": "x"}')
+    (tmp_path / "loom-write-spool-333333333333.drops.json").write_text("[1]")
+    (tmp_path / "loom-write-spool-444444444444.writes.jsonl").mkdir()
+    name, grade, detail = dc.write_spool_check(tmp_path, NOW)
+    assert grade == "PASS"
+    assert "1 write waiting for the server (oldest 3 min)" in detail
+    assert dc.write_spool_check(tmp_path / "missing", NOW)[1] == "PASS"
+
+
+def test_write_spool_check_leaves_other_files_alone(tmp_path: Path) -> None:
+    for n in (
+        "loom-write-spool-0123456789ab.json",
+        "loom-write-spool-0123456789.writes.jsonl",
+        "loom-write-spool-0123456789ab.writes.jsonl.bak",
+        "loom-code-events-0123456789ab.events.jsonl",
+    ):
+        (tmp_path / n).write_text(_spool_line(10))
+    assert dc.write_spool_check(tmp_path, NOW)[2].startswith("no writes waiting")
+    real = tmp_path / "real.jsonl"
+    real.write_text(_spool_line(10))
+    (tmp_path / "loom-write-spool-aaaaaaaaaaaa.writes.jsonl").symlink_to(real)
+    assert dc.write_spool_check(tmp_path, NOW)[2].startswith("no writes waiting")
+
+
+def test_write_spool_check_never_shows_a_body_a_header_or_a_key(tmp_path: Path) -> None:
+    _spool(tmp_path, 2 * 3600, 60)
+    _drops(tmp_path, refused=1)
+    out = " ".join(dc.write_spool_check(tmp_path, NOW))
+    for private in (SPOOL_SECRET, SPOOL_KEY, "loomhook-1", "observe.record", "127.0.0.1"):
+        assert private not in out
 
 
 # ---- the doctor carries the lines ----

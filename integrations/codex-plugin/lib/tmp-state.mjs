@@ -119,6 +119,50 @@ export function writePrivateFile(file, text, { append = false } = {}) {
   }
 }
 
+/** The lines of `file`, [] when it is missing or not ours. */
+export function fileLines(file) {
+  try {
+    return readPrivateFile(file).split("\n").filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** This user's regular files in `tmp` whose name matches one of `res`, as
+ *  {name, file, st}, from one listing: a link, a hard link or another user's
+ *  file is left alone. */
+export function ownFiles(tmp, ...res) {
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  let names = [];
+  try {
+    names = fs.readdirSync(tmp);
+  } catch {
+    return [];
+  }
+  return names.flatMap((name) => {
+    if (!res.some((re) => re.test(name))) return [];
+    const file = path.join(tmp, name);
+    try {
+      const st = fs.lstatSync(file);
+      return st.isFile() && st.nlink === 1 && (uid === null || st.uid === uid) ? [{ name, file, st }] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** Take `file` for this process by renaming it to a claim of its own, named
+ *  by `kind` and `ext`; the claim's path, "" when another process took it first. */
+export function claimFile(file, { kind, ext, tmp = os.tmpdir() }) {
+  const to = tmpStatePath(kind, `${file}|${process.pid}|${crypto.randomBytes(8).toString("hex")}`, { ext, tmp });
+  try {
+    fs.renameSync(file, to);
+    return to;
+  } catch {
+    return "";
+  }
+}
+
 /** Remove `file`; true when it is gone. */
 export function removeFile(file) {
   try {

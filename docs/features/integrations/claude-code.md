@@ -250,13 +250,29 @@ event as the client sent it, tool input and output included and not yet redacted
 until the process that records it has finished. A queued write or event whose
 process stopped before sending it stays until you replay or delete it;
 `loom-status` counts these and names the directory. A write the
-server refuses, or that cannot reach the server, is discarded. Chat turns that fail
-are sent again at the end of the next reply, and a brief's events at the next brief
-save. At session start the plugin tries to remove other state files untouched for a
-day. They can remain longer, especially when no new session starts. The code hook's
-record of the reads and searches it checked (paths, line ranges and search patterns, no
-prompt or file content) stays until the server has stored it, at most seven days
-(`LOOM_SHUNT_REPORT=off` keeps none).
+server refuses, or that cannot reach the server, is discarded, except an
+`observe.record` or `cost.record_turns` that got no answer, which waits in the write
+spool below. Chat turns that fail are sent again at the end of the next reply, and a
+brief's events at the next brief save. At session start the plugin tries to remove
+other state files untouched for a day. They can remain longer, especially when no new
+session starts. The code hook's record of the reads and searches it checked (paths,
+line ranges and search patterns, no prompt or file content) stays until the server
+has stored it, at most seven days (`LOOM_SHUNT_REPORT=off` keeps none).
+An `observe.record` or `cost.record_turns` request that got no answer (the connection
+was refused or unreachable, the request bound passed, or a proxy in front of a stopped
+server answered 502, 503 or 504 with no Loom error), or a 5xx the server marks
+retryable, is kept in `loom-write-spool-<hash>.writes.jsonl`, one file for each server
+and token, mode 0600. A line holds the request body as it was sent, redacted, so it
+holds prompt and tool text, and the headers except the token and any cookie. It holds
+at most 2,000 writes or 8 MiB, the oldest dropped first. A line is never sent once it
+is 24 hours old, and it leaves the disk at the next replay or session start after that, and
+usually at the next append; a session start also removes a file no replay reaches.
+A detached process
+posts the file again at a session start, or when a later `observe.record` or
+`cost.record_turns` is answered 2xx, with the first send's `Idempotency-Key`, and
+removes each line once the server took or refused it. A session off the record writes
+none, and a token with no `jti` has no file. `loom-write-spool-<hash>.drops.json` holds
+only counts of the writes dropped, by reason. `loom doctor --client` shows both.
 
 Under `~/.loom/state/` the plugin keeps one small file for each notice shown once and each
 attention line shown weekly, per server, org and namespace: when it was shown, with a
@@ -3514,7 +3530,11 @@ answer a question on the dashboard or with `loom questions answer`.
   ([decisions blocks in pull requests](#decisions-blocks-in-pull-requests)). It needs
   nothing but the plugin.
 - `loom doctor --client` (the operator CLI, from a source checkout or the server image)
-  adds the Claude Code and Codex wiring checks and the same code hook lines.
+  adds the Claude Code and Codex wiring checks and the same code hook lines, and a
+  `client:write-spool` line: how many writes wait for a server that did not answer, how
+  long the oldest has waited, and how many were dropped, by reason (evicted, expired,
+  refused, conflict, off record). It warns when the oldest has waited over an hour or any
+  write was dropped; counts older than a day are not shown.
 
 ## Troubleshooting
 

@@ -1,0 +1,498 @@
+// The write spool: a fire-and-forget write the server never answered (a
+// refused connection, or no answer inside the request bound) waits here in
+// $TMPDIR and is posted again later, with the Idempotency-Key it was first
+// sent with, so a write the server committed whose answer was lost is not
+// stored twice. Only the ops in SPOOLED_OPS opt in.
+//
+// Files, owner-only through lib/tmp-state.mjs and named by hashes of
+// `<server>|<token jti>` (a spool holds one server's and one token's writes,
+// as lib/code-events.mjs keeps its events):
+//   loom-write-spool-<h>.writes.jsonl         the spool, one JSON line a write
+//   loom-write-spool-claim-<h>.writes.jsonl   lines a replayer or a trim took
+//   loom-write-spool-<h>.drops.json           what was dropped, by reason
+// The two extensions keep them out of the day-old sweep of lib/tmp-state.mjs
+// (STATE_FILE_RE takes one): this module expires lines itself, by their
+// ts_ms, after MAX_AGE_MS.
+//
+// A line holds the request's body and its non-secret headers, never the
+// bearer. A token with no `jti` has no spool: its write is lost, as it was.
+
+import fs from "node:fs";
+import os from "node:os";
+import { fileURLToPath } from "node:url";
+
+import { outcomeOf, spawnDetached } from "./flush-job.mjs";
+import { hookClient } from "./hook-client.mjs";
+import { requestJson, requestTimeoutMs, resolveServerUrl, resolveToken, tokenId } from "./loom-client.mjs";
+import { sessionView } from "./session-lineage.mjs";
+import {
+  claimFile,
+  fileLines,
+  ownFiles,
+  readJsonFile,
+  removeFile,
+  tmpStatePath,
+  writeJsonFile,
+  writePrivateFile,
+} from "./tmp-state.mjs";
+
+export const SPOOLED_OPS = new Set(["observe.record", "cost.record_turns"]);
+export const MAX_EVENTS = 2000;
+export const MAX_BYTES = 8 * 1024 * 1024;
+export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// A claim this old lost its process: the next replay takes it over.
+const CLAIM_STALE_MS = 10 * 60 * 1000;
+const REPLAY_DEADLINE_MS = 60 * 1000;
+// A replayer starts at most this often for one server and token.
+const REPLAY_EVERY_MS = 60 * 1000;
+const REPLAYER = fileURLToPath(new URL("../hooks/loom-write-replay.mjs", import.meta.url));
+
+const LINES_EXT = ".writes.jsonl";
+const SPOOL_RE = /^loom-write-spool-[0-9a-f]{12}\.writes\.jsonl$/;
+const CLAIM_RE = /^loom-write-spool-claim-[0-9a-f]{12}\.writes\.jsonl$/;
+const DROPS_RE = /^loom-write-spool-[0-9a-f]{12}\.drops\.json$/;
+const DROP_KEYS = ["evicted", "expired", "refused", "conflict", "off_record"];
+// Headers a line never keeps: nothing in it may let another process act as the token.
+const SECRET_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie"]);
+
+// A request that failed without an answer for a reason a later try may fix. An
+// explicit list, not UNREACHED_CODES (lib/flush-job.mjs): that one holds the
+// codes of a send the off-record gate held, no token and a malformed request,
+// which must never reach a disk.
+const NETWORK_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ENETDOWN",
+  "EHOSTDOWN",
+  "ECONNRESET",
+  "EPIPE",
+  "ETIMEDOUT",
+  "TIMEOUT",
+]);
+// A full spool is trimmed to this share of each cap, so one rewrite serves many appends.
+const TRIM_TO = 0.9;
+// No line appendWrite writes is shorter, so a spool under MAX_EVENTS of these
+// bytes cannot hold too many lines.
+const MIN_LINE_BYTES = 100;
+// The server keeps the answer of a key for 24 h from its store, which is after the
+// write was sent: a replay a minute short of MAX_AGE_MS is still a replay.
+const REPLAY_MAX_AGE_MS = MAX_AGE_MS - 60 * 1000;
+
+/** Whether a write whose answer was `res` ({status, body, error, code}, as
+ *  lib/loom-client.mjs requestJson gives it) waits in the spool: no answer for
+ *  a network reason (an empty code with an error is a socket that hung up), a
+ *  502, 503 or 504 with no Loom error body (a proxy in front of a stopped
+ *  server), or a 5xx the server marks retryable (a store not up yet). Never a
+ *  send the off-record gate held, no token, a malformed request or a TLS
+ *  failure. */
+export function spoolable(res) {
+  const status = Number(res?.status) || 0;
+  if (status === 0) {
+    const code = String(res?.code ?? "");
+    return code ? NETWORK_CODES.has(code) : Boolean(res?.error);
+  }
+  if (status >= 500 && res?.body?.detail?.retryable === true) return true;
+  return (status === 502 || status === 503 || status === 504) && outcomeOf(res) === "unknown";
+}
+
+const spoolPath = (srv, tid, tmp) => tmpStatePath("write-spool", `${srv}|${tid}`, { ext: LINES_EXT, tmp });
+const dropsPath = (srv, tid, tmp) => tmpStatePath("write-spool", `${srv}|${tid}`, { ext: ".drops.json", tmp });
+const claimOf = (file, tmp) => claimFile(file, { kind: "write-spool-claim", ext: LINES_EXT, tmp });
+
+/** A spool line as {raw, line, ts, bytes}, null when it is not one. */
+function parsed(raw) {
+  try {
+    const line = JSON.parse(raw);
+    const ok =
+      line?.v === 1 &&
+      Number.isFinite(line.ts_ms) &&
+      ["srv", "tid", "op", "key"].every((k) => typeof line[k] === "string" && line[k]);
+    return ok ? { raw, line, ts: line.ts_ms, bytes: Buffer.byteLength(raw) + 1 } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Add `counts` ({reason: n}) to the drop counts of one server and token. A
+ *  count older than MAX_AGE_MS is forgotten, so a doctor warning ends. */
+function addDrops(srv, tid, counts, { tmp, now }) {
+  const file = dropsPath(srv, tid, tmp);
+  const old = readJsonFile(file, {});
+  const base = Number(old.ts) > now - MAX_AGE_MS ? old : {};
+  const next = { ts: now };
+  for (const k of DROP_KEYS) next[k] = (Number(base[k]) || 0) + (counts[k] || 0);
+  writeJsonFile(file, next);
+}
+
+/** Drop what is expired, then the oldest lines past `events` or `bytes`:
+ *  {keep, expired, evicted}, `keep` oldest first. */
+function settle(lines, now, { events = MAX_EVENTS, bytes: maxBytes = MAX_BYTES } = {}) {
+  let expired = 0;
+  const keep = lines
+    .map(parsed)
+    .filter((l) => {
+      if (l && now - l.ts > MAX_AGE_MS) expired += 1;
+      return l && now - l.ts <= MAX_AGE_MS;
+    })
+    .sort((a, b) => a.ts - b.ts);
+  let bytes = keep.reduce((n, l) => n + l.bytes, 0);
+  let evicted = 0;
+  while (keep.length > events || bytes > maxBytes) {
+    bytes -= keep.shift().bytes;
+    evicted += 1;
+  }
+  return { keep, expired, evicted };
+}
+
+/** The number of lines in `file`, from a native scan for newlines (no JSON). */
+function countLines(file) {
+  let n = 0;
+  const buf = fs.readFileSync(file);
+  for (let at = buf.indexOf(10); at !== -1; at = buf.indexOf(10, at + 1)) n += 1;
+  return n;
+}
+
+/** The ts_ms of the first line of `file`, usually its oldest, from its first
+ *  64 bytes and no JSON parse; Infinity when they hold none. */
+function firstTs(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(64);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    const ts = /^\{"v":1,"ts_ms":(\d+),/.exec(buf.toString("utf8", 0, n));
+    return ts ? Number(ts[1]) : Infinity;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Enforce the caps on the spool of one server and token, at the cost of a
+ *  stat and a read of its first line while it is within them: only a spool
+ *  past MAX_EVENTS lines or MAX_BYTES, or whose first line is a day old, is
+ *  parsed. It is claimed by rename and put back cut to TRIM_TO of both caps,
+ *  oldest lines first, so a line another process appends meanwhile lands in a
+ *  new file, kept, and a full spool is rewritten once in many appends. */
+function trim(srv, tid, { tmp, now }) {
+  const file = spoolPath(srv, tid, tmp);
+  const size = fs.statSync(file).size;
+  const full = size > MAX_BYTES || (size >= MAX_EVENTS * MIN_LINE_BYTES && countLines(file) > MAX_EVENTS);
+  if (!full && now - firstTs(file) <= MAX_AGE_MS) return;
+  const taken = claimOf(file, tmp);
+  if (!taken) return;
+  // A spool past a cap is cut below it; one only a day old loses its expired lines.
+  const share = full ? TRIM_TO : 1;
+  const { keep, expired, evicted } = settle(fileLines(taken), now, {
+    events: Math.floor(MAX_EVENTS * share),
+    bytes: Math.floor(MAX_BYTES * share),
+  });
+  if (keep.length) writePrivateFile(file, keep.map((l) => `${l.raw}\n`).join(""), { append: true });
+  removeFile(taken);
+  addDrops(srv, tid, { expired, evicted }, { tmp, now });
+}
+
+/** Append `lines` ({raw, line}) to the spools their identities name, then
+ *  trim each of those. */
+function put(lines, { tmp, now }) {
+  const ids = new Map();
+  for (const l of lines) {
+    const id = [l.line.srv, l.line.tid];
+    ids.set(id.join("|"), id);
+    writePrivateFile(spoolPath(...id, tmp), `${l.raw}\n`, { append: true });
+  }
+  for (const [srv, tid] of ids.values()) trim(srv, tid, { tmp, now });
+}
+
+/**
+ * Keep one write for a later replay: `line` is {srv, tid, op, key,
+ * session_id, headers, body, ts_ms} (ts_ms, when the request was sent, defaults
+ * to `now`), the request as it was sent. Only those fields are written, with
+ * `authorization` and any cookie dropped from `headers`. Nothing is written for
+ * a line with no `tid` (a token with no jti), one that holds `bearer`, the
+ * token the request was sent with (given, never read or written here), or one
+ * over MAX_BYTES (counted as evicted). Returns whether the line was written;
+ * never throws, and never reads the network or renews a token, so it may run
+ * in a process's exit.
+ */
+export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer = "" } = {}) {
+  try {
+    if (!line?.tid || !line.srv || !line.op || !line.key) return false;
+    const headers = Object.fromEntries(
+      Object.entries(line.headers ?? {}).filter(
+        ([k, v]) => typeof v === "string" && !SECRET_HEADERS.has(k.toLowerCase()),
+      ),
+    );
+    const raw = JSON.stringify({
+      v: 1,
+      ts_ms: Number(line.ts_ms) || now,
+      srv: line.srv,
+      tid: line.tid,
+      op: line.op,
+      key: line.key,
+      session_id: line.session_id ?? "",
+      headers,
+      body: line.body,
+    });
+    if (bearer && raw.includes(bearer)) return false;
+    if (Buffer.byteLength(raw) + 1 > MAX_BYTES) {
+      addDrops(line.srv, line.tid, { evicted: 1 }, { tmp, now });
+      return false;
+    }
+    put([parsed(raw)], { tmp, now });
+    return true;
+  } catch {
+    return false; // an unwritable tmp or an unresolvable server: the write is lost, as before
+  }
+}
+
+/** What waits and what was dropped, over this user's spool and claim files
+ *  of every server and token: `events` and `bytes` of the lines not older
+ *  than MAX_AGE_MS, `oldestMs` the ts_ms of the oldest (0 for none), `drops`
+ *  the counts by reason, each forgotten MAX_AGE_MS after its last change.
+ *  Never throws. */
+export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
+  const out = { events: 0, bytes: 0, oldestMs: 0, drops: Object.fromEntries(DROP_KEYS.map((k) => [k, 0])) };
+  try {
+    for (const { file } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
+      for (const l of fileLines(file).map(parsed)) {
+        if (!l || now - l.ts > MAX_AGE_MS) continue;
+        out.events += 1;
+        out.bytes += l.bytes;
+        out.oldestMs = out.oldestMs ? Math.min(out.oldestMs, l.ts) : l.ts;
+      }
+    }
+    for (const { file } of ownFiles(tmp, DROPS_RE)) {
+      const d = readJsonFile(file, {});
+      if (!(Number(d.ts) > now - MAX_AGE_MS)) {
+        removeFile(file);
+        continue;
+      }
+      for (const k of DROP_KEYS) out.drops[k] += Number(d[k]) || 0;
+    }
+  } catch {
+    /* a listing that fails reads as nothing waiting */
+  }
+  return out;
+}
+
+/** What replaying a line did, from the answer to it: "sent", "conflict" and
+ *  "refused" end it; "keep" leaves it, and every later line, for another pass.
+ *  A server that says to retry (`detail.retryable`), is busy or down (503
+ *  IDEMPOTENT_IN_PROGRESS, a 5xx that does not say it is final, a gateway's
+ *  502, 503 or 504), answers a caller it will not serve yet (401, 429), or
+ *  refuses for its own configuration (`detail.category`) is kept; so is a
+ *  request that never got an answer. Every other answer, a 403
+ *  or 404 included, would come again for these bytes: the line is dropped and
+ *  the next one tried. */
+function verdict(res) {
+  const status = Number(res?.status) || 0;
+  const detail = res?.body?.detail;
+  if (status >= 200 && status < 300) return "sent";
+  if (status === 409 && detail?.code === "IDEMPOTENT_CONFLICT") return "conflict";
+  // The server's own state (a store not set up, session protection off), not
+  // this line's: every line would get the same answer, a later pass another.
+  if (detail?.category === "configuration") return "keep";
+  if (detail?.retryable === true || detail?.code === "IDEMPOTENT_IN_PROGRESS" || spoolable(res)) return "keep";
+  if (status < 400 || status === 401 || status === 429) return "keep";
+  if (status >= 500 && detail?.retryable !== false) return "keep";
+  return "refused";
+}
+
+/** Whether a replay holds the session's lines back: off the record, or a
+ *  record it cannot read, or no session to check (fail closed). */
+function sessionOff(id) {
+  try {
+    return !id || sessionView(id).off;
+  } catch {
+    return true;
+  }
+}
+
+/** The default post: one request to the line's server, as the hook sent it. */
+function postOp(srv) {
+  return (op, body, { headers, token, timeoutMs }) =>
+    requestJson(`${srv}/v1/${op}`, { body, token, timeoutMs, headers });
+}
+
+/**
+ * Post the current server's and token's spooled writes again, oldest first,
+ * each with the headers it was sent with and its own Idempotency-Key, until
+ * `deadlineMs` (a duration) is used up. The spool is claimed by rename, so a
+ * second replayer finds nothing; a claim left by a process that died is taken
+ * over after CLAIM_STALE_MS. Per line: older than MAX_AGE_MS less a minute is dropped
+ * (`expired`); an op that is not in SPOOLED_OPS is dropped (`refused`); another
+ * server's or token's line, or one whose op `allowed(op)`
+ * refuses, is kept untouched; a session
+ * that is off the record (`isOff(session_id)`, by default the session record,
+ * fail closed) is dropped (`off_record`); a 2xx ends it; a 409
+ * IDEMPOTENT_CONFLICT drops it (`conflict`); an unreachable server, a
+ * 503 IDEMPOTENT_IN_PROGRESS, a retryable answer, a 5xx, a 401, a 429 or a
+ * configuration refusal keeps it and stops the pass (`verdict`); any other refusal, a 403 or 404 too,
+ * drops it (`refused`) and the pass goes on. Whatever is not done goes back
+ * to its spool in order. `post(op, body, {headers, token, timeoutMs})` is
+ * requestJson's answer, replaceable for a test. Resolves to the count of each
+ * outcome; never throws.
+ */
+export async function replayWrites({
+  tmp = os.tmpdir(),
+  now = Date.now(),
+  post,
+  deadlineMs = REPLAY_DEADLINE_MS,
+  isOff = sessionOff,
+  allowed = () => true,
+} = {}) {
+  const sum = { sent: 0, kept: 0, expired: 0, off_record: 0, conflict: 0, refused: 0 };
+  const claims = [];
+  const drops = new Map();
+  const kept = [];
+  let entries = [];
+  let at = 0;
+  try {
+    const srv = resolveServerUrl();
+    const token = resolveToken();
+    const tid = tokenId(token);
+    if (!tid) return sum;
+    const send = post ?? postOp(srv);
+    const own = claimOf(spoolPath(srv, tid, tmp), tmp);
+    if (own) claims.push(own);
+    for (const { file, st } of ownFiles(tmp, CLAIM_RE)) {
+      if (now - st.ctimeMs >= CLAIM_STALE_MS && !claims.includes(file)) {
+        const taken = claimOf(file, tmp);
+        if (taken) claims.push(taken);
+      }
+    }
+    entries = claims.flatMap((c) => fileLines(c).map(parsed).filter(Boolean)).sort((a, b) => a.ts - b.ts);
+    const started = Date.now();
+    const off = new Map();
+    const tally = (l, reason) => {
+      const id = `${l.line.srv}|${l.line.tid}`;
+      const counts = drops.get(id) ?? { srv: l.line.srv, tid: l.line.tid };
+      counts[reason] = (counts[reason] || 0) + 1;
+      drops.set(id, counts);
+      sum[reason] += 1;
+    };
+    for (; at < entries.length; at += 1) {
+      const e = entries[at];
+      const { line } = e;
+      if (now - e.ts > REPLAY_MAX_AGE_MS) {
+        tally(e, "expired");
+        continue;
+      }
+      // Only the ops that opt in are ever sent from a spool file.
+      if (!SPOOLED_OPS.has(line.op)) {
+        tally(e, "refused");
+        continue;
+      }
+      // Another server's or token's line, or an op whose plane is off: not this pass's to send.
+      if (line.srv !== srv || line.tid !== tid || !allowed(line.op)) {
+        kept.push(e);
+        continue;
+      }
+      if (!off.has(line.session_id)) off.set(line.session_id, isOff(line.session_id) !== false);
+      if (off.get(line.session_id)) {
+        tally(e, "off_record");
+        continue;
+      }
+      const left = deadlineMs - (Date.now() - started);
+      if (left <= 0) break;
+      let res;
+      try {
+        res = await send(line.op, line.body, {
+          headers: { ...line.headers, "Idempotency-Key": line.key },
+          token,
+          timeoutMs: Math.min(requestTimeoutMs(), left),
+        });
+      } catch {
+        break; // a post that throws did not deliver
+      }
+      const v = verdict(res);
+      if (v === "keep") break;
+      if (v === "sent") sum.sent += 1;
+      else tally(e, v);
+    }
+  } catch {
+    /* an unresolvable server or an unreadable tmp: what is not done goes back */
+  } finally {
+    try {
+      const back = [...kept, ...entries.slice(at)];
+      sum.kept = back.length;
+      put(back, { tmp, now });
+      for (const { srv, tid, ...counts } of drops.values()) addDrops(srv, tid, counts, { tmp, now });
+    } catch {
+      /* tmp not writable: those lines are lost */
+    }
+    for (const c of claims) removeFile(c);
+  }
+  return sum;
+}
+
+/**
+ * Start the detached replayer (hooks/loom-write-replay.mjs) when a spool of
+ * this server and token waits and none started in the last REPLAY_EVERY_MS;
+ * true when it started. Never awaited, never throws, and cheap when nothing
+ * waits: one stat of the spool's path. With `orphans`, a claim older than
+ * CLAIM_STALE_MS, whose replayer died, starts one too (a directory listing, so
+ * only session start asks). Called after a 2xx answer of a spooled
+ * op (`srv` and `tid` are the line's) and at session start. The marker is
+ * written before the spawn, so a second hook that finds the server up in the
+ * same moment mostly sees it; one that does not starts a replayer that finds
+ * the spool claimed by the first (claimOf) and exits having posted nothing.
+ * The replayer runs without the off-record gate's flag: it checks each
+ * line's session itself (replayWrites).
+ */
+export function startReplay({
+  tmp = os.tmpdir(),
+  now = Date.now(),
+  spawn = spawnDetached,
+  srv = "",
+  tid = "",
+  orphans = false,
+} = {}) {
+  try {
+    srv ||= resolveServerUrl();
+    tid ||= tokenId(resolveToken());
+    if (!tid) return false;
+    const waits =
+      fs.existsSync(spoolPath(srv, tid, tmp)) ||
+      (orphans && ownFiles(tmp, CLAIM_RE).some(({ st }) => now - st.ctimeMs >= CLAIM_STALE_MS));
+    if (!waits) return false;
+    const marker = tmpStatePath("write-spool-replayed", `${srv}|${tid}`, { tmp });
+    if (now - Number(readJsonFile(marker, {}).ts) < REPLAY_EVERY_MS) return false;
+    writeJsonFile(marker, { ts: now });
+    const env = { ...process.env, LOOM_CLIENT: hookClient() };
+    delete env.LOOM_GATE_OFF;
+    return spawn([REPLAYER], JSON.stringify({ v: 1 }), { kind: "write-replay", env, tmp });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remove this user's spool and claim files, of any server and token, last
+ * written more than MAX_AGE_MS ago, and count their lines as `expired` drops
+ * of the identity each names: the files of another token or server are never
+ * replayed from here, so nothing else would end them. One directory listing and
+ * a stat each, and a read only of a file that is removed. Returns how many
+ * files went; never throws.
+ */
+export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {}) {
+  let removed = 0;
+  try {
+    for (const { file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
+      if (now - st.mtimeMs <= MAX_AGE_MS) continue;
+      const ids = new Map();
+      for (const l of fileLines(file).map(parsed)) {
+        if (!l) continue;
+        const id = `${l.line.srv}|${l.line.tid}`;
+        ids.set(id, { srv: l.line.srv, tid: l.line.tid, n: (ids.get(id)?.n ?? 0) + 1 });
+      }
+      for (const { srv, tid, n } of ids.values()) addDrops(srv, tid, { expired: n }, { tmp, now });
+      if (removeFile(file)) removed += 1;
+    }
+  } catch {
+    /* an unreadable tmp: the next session start sweeps */
+  }
+  return removed;
+}
