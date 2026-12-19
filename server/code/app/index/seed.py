@@ -10,8 +10,9 @@ then the completion:
 1. choose: of the candidates `base_refusal` lets through (a settled base: indexed,
    no first index under way; what it still owes is carried), the one whose
    manifest differs from the branch head in the fewest files, when those files are at
-   most `code_seed_max_differing_share` of the files the two hold between them. None
-   qualifies, or the nearest is farther: the branch takes the full build
+   most `code_seed_max_differing_share` of the files the two hold between them. A base
+   the add named is taken whatever the distance. None qualifies, or the nearest of the
+   unnamed ones is farther: the branch takes the full build
    (`bootstrap.index_slice`) and the reason is recorded in the cursor's detail
    (`_give_up`).
 2. copy: under the branch's and the base's entry locks, the base's live rows are copied
@@ -172,11 +173,12 @@ async def base_refusal(repo: Any, base: Any, cfg: Any) -> str:
     return await access_refusal(base, cfg)
 
 
-async def offer(org: str, ns: str, candidates: list[str]) -> None:
+async def offer(org: str, ns: str, candidates: list[str], *, named: bool = False) -> None:
     """Record the bases a new branch may be built from (`branch_base.seed_bases`), over what
-    an earlier namespace of the name left. No candidates deletes the document: a namespace
-    name registered afresh starts its index in full."""
-    await seed_state.offer(org, ns, candidates)
+    an earlier namespace of the name left; `named` when the add named the base. No
+    candidates deletes the document: a namespace name registered afresh starts its index in
+    full."""
+    await seed_state.offer(org, ns, candidates, named=named)
     id_seed.remember(org, ns, "")
 
 
@@ -364,9 +366,9 @@ async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str
     """Pick the base and record it with the inherited seed; `WAITING`, nothing written, when
     none qualifies now and one is only mid-commit, which its next pass ends (the copy waits
     for the same reason); None (after recording why) when no candidate qualifies or the
-    nearest is too far to pay: the copy is cheap, but the re-extract of the files that
-    depend on the differing ones grows with their number until it costs what the full build
-    does (`code_seed_max_differing_share`)."""
+    nearest, unless the add named it, is too far to pay: the copy is cheap, but the
+    re-extract of the files that depend on the differing ones grows with their number until
+    it costs what the full build does (`code_seed_max_differing_share`)."""
     share = float(settings.code_seed_max_differing_share)
     if await repo.seed_target_rows(cfg.org, cfg.namespace):
         await _give_up(repo, cfg, "the branch already holds rows", leftover=True)
@@ -380,7 +382,7 @@ async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str
     if not best:
         await _give_up(repo, cfg, why)
         return None
-    if best_diff > share * best_total:
+    if not detail.get("named") and best_diff > share * best_total:
         await _give_up(
             repo,
             cfg,

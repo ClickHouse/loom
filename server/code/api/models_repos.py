@@ -385,8 +385,9 @@ class CodeRepoAddBranchInput(BaseModel):
         "",
         description=(
             "An index of the same repository to build the branch from: its rows are copied "
-            "and only the files that differ are indexed. Default '': the readable index "
-            "whose files differ least, or a full build when none is ready."
+            "and only the files that differ are indexed, however many they are. Default '': "
+            "the readable index whose files differ least, or a full build when none is "
+            "ready or the nearest differs in too many files."
         ),
     )
 

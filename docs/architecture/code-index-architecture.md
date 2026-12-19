@@ -718,11 +718,13 @@ owes, as of the copied mark: the dependents queue and the record of dependents s
 owed, the owed second edge pass, and the extractor stamps with the migration's cursor.
 The branch's own heal, edge pass, dependents drain and migration pass converge it at its
 own head, as the base's converge it at its. The base's reconcile record is not copied:
-the heal measures the files left to heal against the branch's head itself. When none qualifies, or
-the nearest differs in more than `code_seed_max_differing_share` (a tenth by default) of
-the files it and the branch hold between them, the branch is built in full and the
-seed document records why: the copy costs seconds at any distance, but the re-extract
-of the files that depend on the differing ones grows with it.
+the heal measures the files left to heal against the branch's head itself. When none
+qualifies, or the nearest differs in more than `code_seed_max_differing_share` (a tenth by
+default) of the files it and the branch hold between them, the branch is built in full and
+the seed document records why: the copy costs seconds at any distance, but the re-extract
+of the files that depend on the differing ones grows with it. The limit is the automatic
+choice's: a named `base` is used whatever the distance, unless the setting is 0, which
+builds every branch in full.
 
 The build's control state is one document per namespace in the control-state store
 (`seed/<org>:<namespace>`, `code/app/index/seed_state.py`; Keeper on a ClickHouse authority,

@@ -1879,9 +1879,10 @@ async def test_a_branch_added_from_the_page_embeds_no_chunk_its_source_holds(
     ]
 
 
+@pytest.mark.parametrize("base", ["", "code-clickhouse"], ids=["automatic", "named"])
 @pytest.mark.asyncio
 async def test_a_branch_offers_its_bases_before_its_row_is_visible(
-    plane, monkeypatch: pytest.MonkeyPatch
+    plane, monkeypatch: pytest.MonkeyPatch, base: str
 ) -> None:
     """The worker reads the registry row and then the branch's seed cursor: a row that is
     visible first is a first index started in full, with the base offered to nobody. The
@@ -1894,8 +1895,9 @@ async def test_a_branch_offers_its_bases_before_its_row_is_visible(
         order.append("row")
         return await real_insert(**kw)
 
-    async def offer(org: str, ns: str, candidates: list[str]) -> None:
+    async def offer(org: str, ns: str, candidates: list[str], *, named: bool) -> None:
         order.append("offer")
+        assert named is bool(base), "the document says that a person named the base"
 
     async def seed_bases(target: Any, base: str, *, restricted: bool) -> list[str]:
         return ["code-clickhouse"]
@@ -1904,7 +1906,7 @@ async def test_a_branch_offers_its_bases_before_its_row_is_visible(
     monkeypatch.setattr(admin, "seed_bases", seed_bases)
     monkeypatch.setattr(admin.seed, "offer", offer)
     await admin.handle_code_repo_add_branch(
-        CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.8")
+        CodeRepoAddBranchInput(org=ORG, namespace="code-clickhouse", branch="26.8", base=base)
     )
     assert "offer" in order and order.index("offer") < order.index("row")
 

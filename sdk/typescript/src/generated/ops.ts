@@ -2451,7 +2451,7 @@ export interface CodeRepoAddBranchInput {
   org: string;
   namespace: string;
   branch: string;
-  /** An index of the same repository to build the branch from: its rows are copied and only the files that differ are indexed. Default '': the readable index whose f */
+  /** An index of the same repository to build the branch from: its rows are copied and only the files that differ are indexed, however many they are. Default '': the */
   base?: string;
 }
 

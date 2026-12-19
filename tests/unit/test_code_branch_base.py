@@ -244,6 +244,10 @@ async def test_an_offer_with_no_candidate_deletes_the_document_an_earlier_add_le
     assert seed_control.doc(_ORG, "code-x")["candidates"] == ["code-app"]
     await seed.offer(_ORG, "code-x", ["code-other"])  # replaces what the name's last life left
     assert seed_control.doc(_ORG, "code-x")["candidates"] == ["code-other"]
+    await seed.offer(_ORG, "code-x", ["code-other"], named=True)  # the same base, now named
+    assert seed_control.doc(_ORG, "code-x")["named"] is True
+    await seed.offer(_ORG, "code-x", ["code-other"])
+    assert "named" not in seed_control.doc(_ORG, "code-x")
     await seed.offer(_ORG, "code-x", [])
     assert seed_control.doc(_ORG, "code-x") == {}
 
@@ -268,7 +272,7 @@ def _register_world(monkeypatch: pytest.MonkeyPatch, *, taken: bool) -> tuple[li
         events.append("taken")
         return taken
 
-    async def _offer(org: str, ns: str, candidates: list[str]) -> None:
+    async def _offer(org: str, ns: str, candidates: list[str], *, named: bool) -> None:
         events.append(f"offer:{','.join(candidates)}")
 
     async def _insert(**_kw: Any) -> None:

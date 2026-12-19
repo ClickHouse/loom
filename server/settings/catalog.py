@@ -1349,7 +1349,8 @@ class CodeSettings(BaseModel):
     # branch instead of in full. The copy of the base's rows is cheap, seconds whatever
     # the distance; what grows with it is the re-extract of the files that depend on the
     # differing ones, which past about a tenth of the files costs as much as the full
-    # build. 0 builds every branch in full; 1 builds from the base whatever the distance.
+    # build. A base named when the branch is added is used whatever the distance. 0 builds
+    # every branch in full, a named base too; 1 builds from the nearest whatever the distance.
     code_seed_max_differing_share: float = Field(default=0.10, ge=0.0, le=1.0)
     # Seconds between re-reads of loom.code_repos; under the Postgres authority each
     # re-read reads only the orgs whose repository entries changed.

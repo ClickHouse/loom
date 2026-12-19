@@ -1728,8 +1728,7 @@ async def test_the_copy_does_not_carry_the_bases_unindexable_map(
 
 
 async def test_an_offer_records_only_the_candidates_it_offered(seed_control: Any) -> None:
-    """`named` said whether the add named a base; nothing reads it, and the branch's own
-    first step re-decides from the candidates it was offered."""
+    """The branch's own first step decides from the candidates it was offered."""
     await seed.offer(_ORG, "code-feat", ["code-main"])
     assert set(_doc()) == {"phase", "candidates", "epoch", "at"}
     assert _doc()["phase"] == "choose" and _doc()["candidates"] == ["code-main"]

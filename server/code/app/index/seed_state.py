@@ -6,7 +6,8 @@ document (`server/core/control_state.py`), key `seed/<org>:<namespace>`, version
     phase         offered at `choose`, then `copy`, `heal`, `edges`, `dependents`, `finish`,
                   and `done` once the build ended or was given up; `giving_up` while a
                   give-up discards the copy
-    candidates    the bases the add offered (`choose`)
+    candidates    the bases the add offered (`choose`); `named` when the add named the one
+                  it offers
     base          the base the build runs from; `differing` the files that differ from it
     chunk_id_seed the seed the branch's chunk ids are computed with (the base's), "" for none
     carried_from  the base whose owed state the branch holds
@@ -123,7 +124,7 @@ async def read_many(pairs: list[tuple[str, str]]) -> list[cs.Versioned | None]:
     return list(await asyncio.gather(*(state.read(key_for(o, n)) for o, n in pairs)))
 
 
-async def offer(org: str, ns: str, candidates: list[str]) -> None:
+async def offer(org: str, ns: str, candidates: list[str], *, named: bool = False) -> None:
     """The bases a new branch may be built from, replacing what the name's last life left.
     No candidates deletes the document: a namespace name registered afresh starts its index
     in full, and a failed add's candidates must not answer for a later one."""
@@ -135,7 +136,11 @@ async def offer(org: str, ns: str, candidates: list[str]) -> None:
         have = cur.body if cur else {}
         if cur is not None:
             phase = str(have.get("phase") or "")
-            if phase == CHOOSE and have.get("candidates") == candidates:
+            if (phase, have.get("candidates"), bool(have.get("named"))) == (
+                CHOOSE,
+                candidates,
+                named,
+            ):
                 return cs.keep(None)
             if phase in UNPUBLISHED:
                 return cs.keep(None)
@@ -144,6 +149,7 @@ async def offer(org: str, ns: str, candidates: list[str]) -> None:
             {
                 "phase": CHOOSE,
                 "candidates": candidates,
+                **({"named": True} if named else {}),
                 "epoch": epoch,
                 "at": int(time.time()),
             },

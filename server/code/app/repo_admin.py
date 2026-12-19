@@ -217,6 +217,7 @@ async def _register(
     git_proxy_identity: str = "",
     base_namespace: str = "",
     bases: list[str] | None = None,
+    base_named: bool = False,
     columns: Mapping[str, Any] | None = None,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
@@ -244,7 +245,7 @@ async def _register(
         # is visible: two adds of one name would otherwise both write it, and the loser
         # would move the winner's seed cursor before failing. The worker reads the row and
         # the cursor in one pass, so the offer is written first either way.
-        await seed.offer(org, namespace, bases or [])
+        await seed.offer(org, namespace, bases or [], named=base_named)
         # Rows a removed namespace of this name left (N-1 clears none; the purge is
         # detached), emptied only once the name is this caller's.
         await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
@@ -1120,6 +1121,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=base or src.namespace,
         bases=bases,
+        base_named=bool(base),
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

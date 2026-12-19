@@ -1632,7 +1632,7 @@ Index another branch of a repository the caller maintains.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `branch` | `str` | required | The branch to index as a new namespace; it must exist on the remote. |
-| `base` | `str` | `''` | An index of the same repository to build the branch from: its rows are copied and only the files that differ are indexed. |
+| `base` | `str` | `''` | An index of the same repository to build the branch from: its rows are copied and only the files that differ are indexed, however many they are. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

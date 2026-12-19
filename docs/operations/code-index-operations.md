@@ -2281,10 +2281,11 @@ base qualifies when it has a `git_head`, the same path prefixes and exclusion ru
 first index under way; it need not be caught up. A repository under continuous commit
 ingest always has dependents queued, so the branch carries what the base owes — the
 dependents queue, the dependents step it owes, its owed second edge pass and its extractor
-stamps — and heals, drains and migrates to its own head. A branch whose nearest base
-differs in more than `LOOM_CODE_SEED_MAX_DIFFERING_SHARE` (0.10) of the files the two hold
-between them is built in full; `0` builds every branch in full and `1` builds from the base
-whatever the distance.
+stamps — and heals, drains and migrates to its own head. A branch added without a `base`
+whose nearest one differs in more than `LOOM_CODE_SEED_MAX_DIFFERING_SHARE` (0.10) of the
+files the two hold between them is built in full; a named `base` is used whatever the
+distance. `0` builds every branch in full, with a named `base` too, and `1` builds from the
+nearest whatever the distance.
 
 ## Repairs
 

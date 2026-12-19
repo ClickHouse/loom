@@ -537,6 +537,7 @@ async def _seed_offer(
     *,
     gone: tuple[str, ...] = (),
     also: dict[str, bytes] | None = None,
+    named: bool = False,
 ) -> Any:
     """A 20-file base (plus the files of `also`) built in full, a branch editing `edit`
     (and dropping `gone`), and the first call of the build from the base: its progress
@@ -550,7 +551,7 @@ async def _seed_offer(
     _git(work, "checkout", "-q", "-b", "feat")
     feat_sha = _commit(work, edit, gone=gone)
     await _build_full(repo, base, main_sha)
-    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace], named=named)
     with git_text_source(seeded.git_dir, feat_sha):
         return await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
 
@@ -613,11 +614,39 @@ async def test_a_branch_far_from_its_base_takes_the_full_build_and_records_why(
     assert (await seed_state.body(seeded.org, seeded.namespace)).get("chunk_id_seed", "") == ""
 
 
-async def test_a_share_of_zero_turns_seeding_off(env, monkeypatch) -> None:
+async def test_a_named_base_is_copied_from_where_the_same_one_unnamed_is_too_far(
+    env, monkeypatch
+) -> None:
+    """The limit is the automatic choice's. The branch built from the base a person named,
+    over the limit, answers as the same head built in full."""
+    from server.code.app.index import seed
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_seed_max_differing_share", 0.10)
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    feat_sha = await _branch_and_base(repo, entries, work)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    with git_text_source(seeded.git_dir, feat_sha):
+        assert await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult()) is None
+    assert "code_seed_max_differing_share" in await _full_reason(env)
+
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace], named=True)
+    steps = await _resume(repo, seeded, feat_sha)
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    doc = await seed_state.body(seeded.org, seeded.namespace)
+    assert doc["built_from"] == base.namespace and "named" not in doc
+    await _assert_parity(repo, seeded, full)
+
+
+@pytest.mark.parametrize("named", [False, True])
+async def test_a_share_of_zero_turns_seeding_off(env, monkeypatch, named) -> None:
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_seed_max_differing_share", 0.0)
-    assert await _seed_offer(env, {"src/m3.py": b"def f3():\n    return 33\n"}) is None
+    edit = {"src/m3.py": b"def f3():\n    return 33\n"}
+    assert await _seed_offer(env, edit, named=named) is None
     assert "code_seed_max_differing_share" in await _full_reason(env)
 
 
