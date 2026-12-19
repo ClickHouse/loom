@@ -130,7 +130,7 @@ class MemorySuggestionsOutput(BaseModel):
     # Send it as `cursor` to read the next page; "" when the list ended.
     next_cursor: str = ""
     # The suggestions this page read past that name a row the caller cannot read, or one
-    # whose text changed since the suggestion was made; they are never named.
+    # that changed or was deleted since the suggestion was made; they are never named.
     hidden: int = 0
     # Why no new suggestions are being made: `off` (switched off, or no model call can be
     # made) or `cost_cap` (the pass's share of the day's cost cap, the rest of the cap, or
