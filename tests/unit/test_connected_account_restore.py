@@ -10,7 +10,7 @@ import pytest
 
 from server.cli import restore as cli_restore
 from server.code.app.index import repo_registry
-from server.core import leases, mode_steps, pg_code_repos, pg_registry
+from server.core import leases, mode_steps, pg_code_repos, pg_mirrors, pg_registry
 from server.erasure.app import replay
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import latch_boot, source_states_boot, sources_boot
@@ -196,10 +196,14 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
         before_publish()
         return restore_backlog.Republished(0, 0)
 
+    async def none_owed(table):
+        return pg_mirrors.Backlog(0, 0, None)
+
     monkeypatch.setattr(repo_registry, "read_registry", readable)
     monkeypatch.setattr(mode_steps, "run_once", zero)
     monkeypatch.setattr(mode_steps, "open_steps", empty)
     monkeypatch.setattr(pg_registry, "rebuild_mirror", zero)
+    monkeypatch.setattr(pg_mirrors, "backlog", none_owed)
     monkeypatch.setattr(pg_code_repos, "rebuild_mirror", zero)
     monkeypatch.setattr(leases, "forget_rows_after_restore", zero)
     monkeypatch.setattr(latch_boot, "reassert_after_restore", no_live_mirror)
