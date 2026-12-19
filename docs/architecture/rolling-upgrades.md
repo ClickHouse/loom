@@ -11020,6 +11020,8 @@ in ClickHouse as before.
      most. Chunk storage grows by the copied versions until `knowledge_retired_purge`
      deletes the replaced ones, after `knowledge_retired_version_purge_seconds` (a week by
      default). `tests/unit/test_catalog_leg.py` checks the leg; the mixed-version gate
+     does not check this rule.
+
 535. **A document write stores no name a user erasure replaced** (`knowledge.add`,
      `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
      `knowledge.move`, `knowledge.restore`, an ingest's publication and a write that
