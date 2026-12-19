@@ -142,6 +142,8 @@ OPTIONAL: dict[str, dict[str, str]] = {
         "source": "String",
         "created_at": "DateTime",
     },
+    # a moved item's earlier `source_id`s: edges written under them stay its edges
+    "item_aliases": {"source_id": "String", "earlier_source_id": "String", "moved_at": "DateTime"},
 }
 
 # optional column groups on required tables, named for the op that needs them
@@ -152,6 +154,11 @@ FEATURES: dict[str, dict[str, dict[str, str]]] = {
     },
     "bisect": {"github_prs": {"diff": "String", "affected_file_paths": "Array(String)"}},
     "merge_time": {"github_prs": {"merged_at": "DateTime"}},
+    # the upstream's own item id, which a move or a visibility change keeps
+    "stable_ids": {
+        "github_issues": {"upstream_id": "String"},
+        "github_prs": {"upstream_id": "String"},
+    },
 }
 
 
@@ -774,17 +781,22 @@ IDENTITY_COLUMNS: frozenset[str] = frozenset(
 )
 
 
-# An item's id is uuid5(NAMESPACE_DNS, "<kind>:<source_id>")
-# (namespaces.doc_id) — loom derives it locally and joins `edges` on it, so a
-# view must produce exactly that value. ClickHouse has no uuid5(); this is the
-# RFC 4122 v5 construction in SQL (SHA-1 of namespace bytes + name, version and
-# variant bits set), checked equal to Python's uuid.uuid5 on ClickHouse 26.5.
+# A view writes an item's id as uuid5(NAMESPACE_DNS, "<kind>:<source_id>"), the form
+# an edge row names its ends by; the forms a reader accepts are `item_ids.py`'s.
+# ClickHouse has no uuid5(); this is the RFC 4122 v5 construction in SQL (SHA-1 of
+# namespace bytes + name, version and variant bits set), checked equal to Python's
+# uuid.uuid5 on ClickHouse 26.5.
 _NAMESPACE_DNS_HEX = "6ba7b8109dad11d180b400c04fd430c8"
 
 
-def uuid5_sql(name_expr: str) -> str:
-    """The ClickHouse expression of uuid5(NAMESPACE_DNS, <name_expr>)."""
-    h = f"SHA1(concat(unhex('{_NAMESPACE_DNS_HEX}'), {name_expr}))"
+def uuid5_sql(name_expr: str, *, namespace_hex: str = _NAMESPACE_DNS_HEX) -> str:
+    """The ClickHouse expression of uuid5(<namespace>, <name_expr>), the namespace given
+    as 32 hex digits (NAMESPACE_DNS by default)."""
+    return uuid5_digest_sql(f"SHA1(concat(unhex('{namespace_hex}'), {name_expr}))")
+
+
+def uuid5_digest_sql(h: str) -> str:
+    """The version-5 UUID of the SHA-1 digest expression `h` (namespace bytes + name)."""
     return (
         f"toUUID(UUIDNumToString(toFixedString(concat(substring({h}, 1, 6), "
         f"char(bitOr(bitAnd(reinterpretAsUInt8(substring({h}, 7, 1)), 15), 80)), "
@@ -794,7 +806,7 @@ def uuid5_sql(name_expr: str) -> str:
     )
 
 
-# the kinds an item table's rows are, public and private (namespaces.item_kinds)
+# the kinds an item table's rows are, public and private (`item_ids.legacy_ids`)
 _ITEM_KIND = {"github_issues": "github_issue", "github_prs": "github_pr"}
 
 

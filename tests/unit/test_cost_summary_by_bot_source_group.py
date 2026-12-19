@@ -7,6 +7,8 @@ head's. The statements run on clickhouse-local against the production table defi
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -15,10 +17,12 @@ import pytest
 
 from server.auth.context import OrgScopeFilter
 from server.core import pg, pg_groups
+from server.core.errors import ScopeTooLargeError
 from server.insights.api.models_cost import CostSummaryInput, CostSummaryOutput
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
 from server.knowledge.app import source_names
+from server.settings import settings
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
@@ -155,7 +159,7 @@ def test_by_group_under_postgres_the_groups_are_the_heads(
     """The head holds the groups and the ClickHouse rows stopped at its copy: Bob left eng
     and Carol joined sre after it, in the head alone."""
 
-    async def memberships(org: str) -> str:
+    async def memberships(org: str, *, at_most: int | None) -> str:
         assert org == "acme"
         return HEAD_MEMBERSHIPS
 
@@ -178,7 +182,7 @@ def test_by_group_and_model_under_postgres_the_groups_are_the_heads(
 ) -> None:
     """The scan by model joins the head's memberships as the plain scan does."""
 
-    async def memberships(org: str) -> str:
+    async def memberships(org: str, *, at_most: int | None) -> str:
         return HEAD_MEMBERSHIPS
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -191,11 +195,96 @@ def test_by_group_and_model_under_postgres_the_groups_are_the_heads(
     assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
 
 
+class _Head:
+    """The head's member rows, (group id, member, group deleted), on one pooled connection
+    that answers the count and each page of `pg_groups.memberships` as their statements do:
+    the rows counted up to the limit; the next rows past the key in key order, the live
+    groups' as text a line."""
+
+    def __init__(self, *rows: tuple[str, str, bool]) -> None:
+        self.rows = sorted(rows)
+        self.pages = 0
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[_Head]:
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, **options: Any) -> AsyncIterator[None]:
+        yield
+
+    async def fetchval(self, sql: str, org: str, limit: int) -> int:
+        return min(len(self.rows), limit)
+
+    async def fetchrow(
+        self, sql: str, org: str, group_id: str, member: str, limit: int
+    ) -> dict[str, Any]:
+        self.pages += 1
+        page = [r for r in self.rows if r[:2] > (group_id, member)][:limit]
+        body = "\n".join(
+            f'{{"member" : "{m}", "group_id" : "{g}"}}' for g, m, deleted in page if not deleted
+        )
+        return {"n": len(page) or None, "last": list(page[-1][:2]) if page else None, "body": body}
+
+
+@sql_test
+@pytest.mark.parametrize(("page", "pages"), [(1, 4), (2, 2), (100, 1)])
+def test_by_group_under_postgres_memberships_read_in_pages_give_the_one_page_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, page: int, pages: int
+) -> None:
+    """Bob is in a deleted group alone, so he counts in none."""
+    head = _Head(("eng", ALICE, False), ("old", BOB, True), ("sre", CAROL, False))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "connection", head.connection)
+    monkeypatch.setattr(pg_groups, "_MEMBERSHIPS_PAGE", page)
+    out = _summary(monkeypatch, ["idp_group"], KeptCH(tmp_path, *_setup()))
+    assert head.pages == pages
+    assert {r.idp_group: (r.ops, r.cost_usd) for r in out.rows} == {
+        "group:eng": (1, 0.25),
+        "group:sre": (1, 0.0625),
+        "": (3, 0.625),
+    }
+    assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
+
+
+class _NoClickHouse:
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"ClickHouse {name} called")
+
+
+@sql_test
+def test_by_group_under_postgres_an_org_past_the_member_ceiling_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Refused on the count, before any page or ClickHouse statement; a deleted group's
+    rows count. At 0 the ceiling is off. ClickHouse-only joins its own table and is not
+    bounded."""
+    head = _Head(("eng", ALICE, False), ("old", BOB, True), ("sre", CAROL, False))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "connection", head.connection)
+    monkeypatch.setattr(pg_groups, "_MEMBERSHIPS_PAGE", 1)
+    monkeypatch.setattr(settings, "cost_group_members_ceiling_rows", 2)
+    with pytest.raises(ScopeTooLargeError) as refused:
+        _summary(monkeypatch, ["idp_group"], _NoClickHouse())
+    assert refused.value.extra == {"field": "group_by", "ceiling": 2}
+    assert head.pages == 0
+
+    monkeypatch.setattr(settings, "cost_group_members_ceiling_rows", 0)
+    out = _summary(monkeypatch, ["idp_group"], KeptCH(tmp_path, *_setup()))
+    assert {r.idp_group: r.ops for r in out.rows} == {"group:eng": 1, "group:sre": 1, "": 3}
+    assert head.pages == 4
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "cost_group_members_ceiling_rows", 1)
+    out = _summary(monkeypatch, ["idp_group"])
+    assert {r.idp_group: r.ops for r in out.rows} == {"group:eng": 2, "group:ops": 1, "": 3}
+
+
 @sql_test
 def test_by_group_under_postgres_an_org_with_no_live_group_reads_one_row(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    async def memberships(org: str) -> str:
+    async def memberships(org: str, *, at_most: int | None) -> str:
         return ""
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

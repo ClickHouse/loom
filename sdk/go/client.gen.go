@@ -1415,6 +1415,9 @@ type CuratorStewardship = wire.CuratorStewardship
 // CuratorWithheldOpinion is a model used by Loom operations.
 type CuratorWithheldOpinion = wire.CuratorWithheldOpinion
 
+// DanglingEdges is a model used by Loom operations.
+type DanglingEdges = wire.DanglingEdges
+
 // DatasetClarificationOut is a model used by Loom operations.
 type DatasetClarificationOut = wire.DatasetClarificationOut
 
@@ -2909,17 +2912,53 @@ type LinkedRequirement = wire.LinkedRequirement
 // LinkedRun is a model used by Loom operations.
 type LinkedRun = wire.LinkedRun
 
+// LiveCheckItem is a model used by Loom operations.
+type LiveCheckItem = wire.LiveCheckItem
+
+// LiveLimits is a model used by Loom operations.
+type LiveLimits = wire.LiveLimits
+
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
 
 // LiveSearchResults is a model used by Loom operations.
 type LiveSearchResults = wire.LiveSearchResults
 
+// LiveSourceAddInput is the request to live.source.add.
+type LiveSourceAddInput = wire.LiveSourceAddInput
+
+// LiveSourceAddOutput is the response from live.source.add.
+type LiveSourceAddOutput = wire.LiveSourceAddOutput
+
+// LiveSourceListInput is the request to live.source.list.
+type LiveSourceListInput = wire.LiveSourceListInput
+
+// LiveSourceListOutput is the response from live.source.list.
+type LiveSourceListOutput = wire.LiveSourceListOutput
+
 // LiveSourceOutcome is a model used by Loom operations.
 type LiveSourceOutcome = wire.LiveSourceOutcome
 
 // LiveSourceRef is a model used by Loom operations.
 type LiveSourceRef = wire.LiveSourceRef
+
+// LiveSourceRemoveInput is the request to live.source.remove.
+type LiveSourceRemoveInput = wire.LiveSourceRemoveInput
+
+// LiveSourceRemoveOutput is the response from live.source.remove.
+type LiveSourceRemoveOutput = wire.LiveSourceRemoveOutput
+
+// LiveSourceRotateInput is the request to live.source.rotate.
+type LiveSourceRotateInput = wire.LiveSourceRotateInput
+
+// LiveSourceRotateOutput is the response from live.source.rotate.
+type LiveSourceRotateOutput = wire.LiveSourceRotateOutput
+
+// LiveSourceRow is a model used by Loom operations.
+type LiveSourceRow = wire.LiveSourceRow
+
+// LiveSourceRowHTTPResponse is a model used by Loom operations.
+type LiveSourceRowHTTPResponse = wire.LiveSourceRowHTTPResponse
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
@@ -5968,6 +6007,7 @@ type Client struct {
 	Instance         InstanceService
 	Knowledge        KnowledgeService
 	Learnings        LearningsService
+	Live             LiveService
 	LoomSearch       LoomSearchService
 	Memory           MemoryService
 	MemorySchema     MemorySchemaService
@@ -6026,6 +6066,7 @@ func (c *Client) initServices() {
 	c.Instance = InstanceService{client: c.clientTransport}
 	c.Knowledge = KnowledgeService{client: c.clientTransport}
 	c.Learnings = LearningsService{client: c.clientTransport}
+	c.Live = LiveService{client: c.clientTransport}
 	c.LoomSearch = LoomSearchService{client: c.clientTransport}
 	c.Memory = MemoryService{client: c.clientTransport}
 	c.MemorySchema = MemorySchemaService{client: c.clientTransport}
@@ -6138,6 +6179,9 @@ type KnowledgeService struct{ client *clientTransport }
 
 // LearningsService provides the operations on Client.Learnings.
 type LearningsService struct{ client *clientTransport }
+
+// LiveService provides the operations on Client.Live.
+type LiveService struct{ client *clientTransport }
 
 // LoomSearchService provides the operations on Client.LoomSearch.
 type LoomSearchService struct{ client *clientTransport }
@@ -9918,6 +9962,58 @@ func (s LearningsService) Review(ctx context.Context, in LearningsReviewInput) (
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[LearningsReviewOutput](s.client, ctx, "learnings.review", in)
+}
+
+// SourceAdd calls live.source.add.
+// Use WithInput to supply additional request fields.
+func (s LiveService) SourceAdd(ctx context.Context, name string, opts ...Option[LiveSourceAddInput]) (*LiveSourceAddOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[LiveSourceAddOutput](s.client, ctx, "live.source.add", in)
+}
+
+// SourceList calls live.source.list.
+// Use WithInput to supply additional request fields.
+func (s LiveService) SourceList(ctx context.Context, opts ...Option[LiveSourceListInput]) (*LiveSourceListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[LiveSourceListOutput](s.client, ctx, "live.source.list", in)
+}
+
+// SourceRemove calls live.source.remove.
+// Use WithInput to supply additional request fields.
+func (s LiveService) SourceRemove(ctx context.Context, name string, opts ...Option[LiveSourceRemoveInput]) (*LiveSourceRemoveOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[LiveSourceRemoveOutput](s.client, ctx, "live.source.remove", in)
+}
+
+// SourceRotate calls live.source.rotate.
+func (s LiveService) SourceRotate(ctx context.Context, in LiveSourceRotateInput) (*LiveSourceRotateOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[LiveSourceRotateOutput](s.client, ctx, "live.source.rotate", in)
 }
 
 // AgentsList calls memory.agents_list.
@@ -13925,6 +14021,10 @@ var operationPolicies = map[string]operationPolicy{
 	"learnings.list":                         {idempotent: true, readOnly: true},
 	"learnings.quality":                      {idempotent: true, readOnly: true},
 	"learnings.review":                       {idempotent: true, readOnly: false},
+	"live.source.add":                        {idempotent: false, readOnly: false},
+	"live.source.list":                       {idempotent: true, readOnly: true},
+	"live.source.remove":                     {idempotent: false, readOnly: false},
+	"live.source.rotate":                     {idempotent: false, readOnly: false},
 	"memory.agents_list":                     {idempotent: true, readOnly: true},
 	"memory.aggregate":                       {idempotent: true, readOnly: true},
 	"memory.amend":                           {idempotent: false, readOnly: false},
@@ -14304,7 +14404,8 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.update_metadata":  {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
 	"knowledge.upsert":           {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"memory.for_file":            {{"include_documents", ""}},
-	"memory.search":              {{"since", ""}, {"until", ""}},
+	"memory.search":              {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}},
+	"memory.search_trace":        {{"exclude_tags", ""}, {"tags_every", ""}},
 	"memory.link":                {{"reaffirm", ""}, {"successor_key", ""}},
 	"memory.set_from_messages":   {{"source_class", ""}},
 	"namespace.worklist":         {{"upstream_key", ""}},

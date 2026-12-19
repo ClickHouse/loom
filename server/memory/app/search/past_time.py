@@ -44,6 +44,7 @@ from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.naming import named
 from server.core.past_time import Instants, Kind
+from server.core.tag_sql import tags_match
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.identity.app.request_scope import request_scope
@@ -183,7 +184,7 @@ def _search_set(input: MemorySearchInput, instants: Instants) -> tuple[SearchSet
         served=served if instants.world is None else None,
         memory_type=input.memory_type,
         excluded_types=tuple(excluded_from_unfiltered_search()),
-        tags=tuple(hard_tag_filter(input.tags, input.tags_soft)),
+        tag_filter=hard_tag_filter(input),
         run_id=input.run_id,
         session_ids=tuple(str(s) for s in input.session_ids),
         exclude_keys=tuple(str(k) for k in input.exclude_keys),
@@ -385,7 +386,7 @@ def _matches(search: SearchSet) -> Any:
                 return False
         elif row.memory_type in search.excluded_types:
             return False
-        if search.tags and not set(search.tags) & set(row.tags):
+        if search.tag_filter is not None and not tags_match(search.tag_filter, row.tags):
             return False
         return search.run_id is None or row.run_id == search.run_id
 
@@ -403,11 +404,12 @@ def _is_shared(key: KeyId) -> bool:
 async def _shared_set(input: MemorySearchInput, search: SearchSet, instants: Instants) -> SharedSet:
     """The namespace's shared copies at the record time asked, less the keys the
     request excludes. A shared copy carries no tag, run, user or session: a request
-    that filters by one reads none. A world time does not narrow them: a shared copy has
-    no validity columns and is judged by the record time alone."""
+    that filters by one reads none, and `exclude_tags` leaves every one. A world time does
+    not narrow them: a shared copy has no validity columns and is judged by the record time
+    alone."""
     query = search.query
     if (
-        search.tags
+        (search.tag_filter is not None and search.tag_filter.tags)
         or search.run_id is not None
         or search.session_ids
         or query.user_id not in ("*", "-")

@@ -976,6 +976,7 @@ off, since only its passes count lags on a schedule. A failing tier run from cro
 | `loom.code.ask_cache`, `ask_cache_saved_ms`, `ask_cache_saved_usd`          | counter            | `code.ask` answer-cache outcomes and what hits saved                                                                                                                                                                         |
 | `loom.tracker.sections`, `loom.tracker.section_ms`                          | counter, histogram | `tracker.answer` sections by template and status; read time                                                                                                                                                                  |
 | `loom.tracker.template_not_provided`                                        | counter            | `tracker.answer` sections and parts the source could not provide, by `loom.tracker.template` and `loom.tracker.part` (`''` for a whole section)                                                                              |
+| `loom.tracker.edges_dropped`                                                | counter            | edges of a `tracker.source.check` sample whose end matches no item row, by `loom.tracker.reason` (`issue`, `change`, `restricted`, `unknown_type`); counted only when an admin runs the check                                |
 
 See [code index freshness](../code-index/freshness.md) for what a lag means to a caller,
 and [monitoring](../../operations/monitoring.md#what-to-alert-on) for the alert rules over

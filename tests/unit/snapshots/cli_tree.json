@@ -45599,7 +45599,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx); repeatable",
+               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), default docs, slides, pdf, pptx; repeatable",
                "metavar": null
               },
               {
@@ -46036,7 +46036,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx); repeatable",
+               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), replacing the stored file kinds; repeatable",
                "metavar": null
               },
               {
@@ -70197,7 +70197,7 @@
     },
     {
      "dest": "tracker-contract-check",
-     "help": "Read-only: does each tracker source's schema meet the record contract (docs/features/tracker/record-contract.md)? Names missing tables / columns, optional tables present, feature columns, templates not provided. Exit 0 when every checked source meets it and every restricted namespace declares an audience.",
+     "help": "Read-only: does each tracker source's schema meet the record contract (docs/features/tracker/record-contract.md)? Names missing tables / columns, optional tables present, feature columns, templates not provided, what item ids follow and the dangling edges of a sample. Exit 0 when every checked source meets it and every restricted namespace declares an audience.",
      "metavar": "tracker-contract-check"
     },
     {

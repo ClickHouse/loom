@@ -419,7 +419,9 @@ async def _search_with_live_sources(input: KnowledgeSearchInput) -> KnowledgeSea
         found = await task
         with private_work() if request_work.mirror_marked() else nullcontext():
             found = await live_search.publish(found)
-        return checked.output.model_copy(update={"live": _live_section(found)})
+        out = checked.output.model_copy(update={"live": _live_section(found)})
+        out._live_legs = () if found is None else found.legs
+        return out
     finally:
         if not task.done():
             task.cancel()

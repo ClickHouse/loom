@@ -60,6 +60,7 @@ _LABELLED_READS = frozenset(
         "search.query",
         "knowledge.search",
         "knowledge.get",
+        "knowledge.list",
         "memory.get_by_id",
         "procedure.match",
         "memory.for_file",

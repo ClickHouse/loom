@@ -34,19 +34,20 @@ def test_the_options_are_written_to_the_row_and_read_back(
     org, ns = unique_org("kopts"), "team-kopts"
     seed_source(ch_client, org, ns)
     named = {"org": org, "namespace": ns, "name": NAME}
-    unset = ({"author_tags": None}, [])
+    unset = ({"author_tags": None, "include_comments": False}, [])
     assert _shown(control_plane_url, named) == [unset, unset]
 
     on = {**named, "kind_options": {"author_tags": True}}
     answer = _post(control_plane_url, "knowledge.source.update", on)
     assert answer.status_code == 200, answer.text
     assert (answer.json()["kind_options"], answer.json()["author_tag_types"]) == (
-        {"author_tags": True},
+        {"author_tags": True, "include_comments": False},
         TAGGED,
     )
     stored = _row(ch_client, org, ns)
     assert json.loads(stored["options_json"]) == {"kind_options": {"author_tags": True}}
-    assert _shown(control_plane_url, named) == [({"author_tags": True}, TAGGED)] * 2
+    shown = ({"author_tags": True, "include_comments": False}, TAGGED)
+    assert _shown(control_plane_url, named) == [shown] * 2
 
     # Sent again, and sent as null: nothing is written.
     for same in (on, {**named, "kind_options": {"author_tags": None}}):
@@ -59,6 +60,15 @@ def test_the_options_are_written_to_the_row_and_read_back(
     assert off.status_code == 200, off.text
     options = json.loads(_row(ch_client, org, ns)["options_json"])
     assert options == {"mine_decisions": False, "kind_options": {"author_tags": True}}
+
+    # The comments option is written beside the author tags, which it leaves as stored.
+    comments = {**named, "kind_options": {"include_comments": True}}
+    answer = _post(control_plane_url, "knowledge.source.update", comments)
+    assert answer.status_code == 200, answer.text
+    options = json.loads(_row(ch_client, org, ns)["options_json"])
+    assert options["kind_options"] == {"author_tags": True, "include_comments": True}
+    shown = ({"author_tags": True, "include_comments": True}, TAGGED)
+    assert _shown(control_plane_url, named) == [shown] * 2
 
 
 def test_an_option_this_build_does_not_know_survives_an_update(
@@ -86,7 +96,10 @@ def test_an_option_this_build_does_not_know_survives_an_update(
     )
     assert _row(ch_client, org, ns)["version"] > row["version"]
     # The answer names only the options this build declares.
-    assert _shown(control_plane_url, named)[0] == ({"author_tags": None}, [])
+    assert _shown(control_plane_url, named)[0] == (
+        {"author_tags": None, "include_comments": False},
+        [],
+    )
 
     on = {**named, "kind_options": {"author_tags": False}}
     answer = _post(control_plane_url, "knowledge.source.update", on)

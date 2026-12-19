@@ -865,6 +865,20 @@ class TrackerSourceCheckInput(BaseModel):
     name: str = Field(..., description="The source name.")
 
 
+class DanglingEdges(BaseModel):
+    """Edges of a bounded sample whose end matches no item row the source holds."""
+
+    # Edge rows read: the first rows of `edges`, in no order.
+    sampled: int = 0
+    # Sampled edges with an end that matches nothing, each counted once.
+    dangling: int = 0
+    # Dangling edges by the type of their first unmatched end, the `to` end first:
+    # issue, change, restricted (an incident, case or thread) or unknown_type.
+    by_reason: dict[str, int] = Field(default_factory=dict)
+    # "unchecked: <error kind>" when the sample could not be read; "" otherwise.
+    note: str = ""
+
+
 class TrackerSourceCheckOutput(BaseModel):
     # The source checked, normalised.
     name: str
@@ -880,6 +894,14 @@ class TrackerSourceCheckOutput(BaseModel):
     audiences: list[AudienceCheck] = Field(default_factory=list)
     # Each tracker.answer template's readiness on the source; `unchecked` when unreachable.
     readiness: list[TemplateReadiness] = Field(default_factory=list)
+    # What item ids follow: upstream_id when the source holds the upstream's own id,
+    # else source_id; "" when unreachable.
+    id_basis: Literal["upstream_id", "source_id", ""] = ""
+    # What the basis means for moved items; "" for upstream_id.
+    id_note: str = ""
+    # Dangling edges in a sample, for an admin of one of the source's namespaces (any
+    # caller with auth off); null for anyone else and when unreachable.
+    dangling_edges: DanglingEdges | None = None
 
 
 class TrackerSourceSetAudienceInput(BaseModel):

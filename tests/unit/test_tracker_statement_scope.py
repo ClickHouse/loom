@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -15,6 +16,7 @@ from server.settings import settings
 from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.errors import AudienceRequired
+from server.tracker.domain.item_ids import id_forms, legacy_id
 from server.tracker.domain.scope import CONTAINER_TABLES
 from server.tracker.store.source import TrackerSource, base, reset_cache_for_tests
 from server.tracker.store.source import contract_reports as reports
@@ -153,52 +155,58 @@ async def test_a_restricted_namespace_without_an_audience_sends_nothing(
 @pytest.mark.parametrize(
     "reader", ["duplicates_of", "edges_from", "fix_prs_of_issue", "fix_prs_of_issues"]
 )
-async def test_a_graph_read_looks_up_its_own_ends_under_the_scope(monkeypatch, reader) -> None:
-    """A graph read derives the ids of the items it starts from, and reads them by key
-    under the scope before their edges: a row out of reach has none."""
+async def test_a_graph_read_reads_its_own_rows_under_the_scope(monkeypatch, reader) -> None:
+    """A graph read reads the rows of the items it starts from by key under the scope, and
+    binds only the ids those rows give: a ref with no row in reach has no edge read."""
     statements, _ = await capture(monkeypatch, PRIV, reader, restricted=RESTRICTED)
-    (s,) = [s for s in statements if ".edges" in s.sql]
-    lookup = "source_id IN {refs:Array(String)} AND id IN {ids:Array(UUID)}"
-    assert lookup in s.sql
-    # the derived ids are bound only where the scope reads them by key: no side of an
-    # edge is decided from an id the scope did not reach
-    assert s.sql.count("{ids:Array(UUID)}") == s.sql.count(lookup)
-    assert s.params["refs"] == [f"{REPO}#7"]
-    assert s.params["scope_containers"] == sorted([CONTAINER, INCIDENTS])
+    ours, edges = statements[0], next(s for s in statements if ".edges" in s.sql)
+    assert "source_id IN {refs:Array(String)}" in ours.sql and ".edges" not in ours.sql
+    assert ours.params["refs"] == [f"{REPO}#7"]
+    assert ours.params["scope_containers"] == sorted([CONTAINER, INCIDENTS])
+    # every form of the one row the harness answers, and nothing derived from a ref alone
+    (row,) = plausible_rows(ours.sql, ours.params)
+    forms = id_forms("issue", row_id=UUID(row["id"]), upstream_key="", source_id=row["source_id"])
+    assert edges.params["ids"] == sorted(str(f) for f in forms)
+    assert "{refs:" not in edges.sql
+    statements, _ = await capture(monkeypatch, PRIV, reader, restricted=RESTRICTED, respond=no_rows)
+    assert [s for s in statements if ".edges" in s.sql] == []
 
 
 async def test_an_edge_a_ref_out_of_scope_asserts_is_not_read_as_ours(monkeypatch) -> None:
-    """A graph read derives every ref it is asked for, those out of scope too. An edge from
-    one of those to a ref in scope is the in-scope ref's edge in, so its far end is the ref
-    out of scope, which resolves to nothing: no edge is answered."""
-    from server.tracker.domain.namespaces import doc_id
-
-    outside = doc_id("github_pr_private", "acme/billing#9")
-    inside = doc_id("github_issue_private", f"{REPO}#9")
+    """A ref out of scope has no row in reach, so no form of it is ours. An edge from it to
+    a ref in scope is the in-scope ref's edge in, so its far end is the ref out of scope,
+    which resolves to nothing: no edge is answered."""
+    outside = str(legacy_id("github_pr_private", "acme/billing#9"))
+    inside = str(legacy_id("github_issue_private", f"{REPO}#9"))
     edge = {
         "rel_type": "fixes",
         "from_type": "github_pr_private",
         "to_type": "github_issue_private",
         "from_id": outside,
         "to_id": inside,
-        "from_reached": 0,
         "created_at": T0,
     }
 
     def respond(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if ".edges" in sql:
             return [edge]
-        # only the ref in scope resolves
-        found = inside in params["ids"]
-        return [{"id": inside, "source_id": f"{REPO}#9", "kind": "github_issue"}] if found else []
+        if "{refs:" in sql:
+            # only the ref in scope has a row
+            return [{"id": inside, "source_id": f"{REPO}#9", "upstream_id": "", "family": "issue"}]
+        return []
 
     gate = RecordingGate(RESTRICTED, respond=respond)
     monkeypatch.setattr(base, "_gate", gate)
     source = TrackerSource(ORG, PRIV)
     refs = ["acme/billing#9", f"{REPO}#9"]
     assert await source.edges_from(ORG, PRIV, refs, ["fixes"]) == []
-    edges, resolve = gate.statements
-    assert "AS from_reached" in edges.sql and resolve.params["ids"] == [outside]
+    sent = gate.statements
+    (edges,) = [s for s in sent if ".edges" in s.sql]
+    (resolve,) = [s for s in sent if ".edges" not in s.sql and "{ids:Array(UUID)}" in s.sql]
+    (moved,) = [s for s in sent if "{far:Array(UUID)}" in s.sql]
+    assert outside not in edges.params["ids"] and inside in edges.params["ids"]
+    # neither by row id nor as an earlier form of a moved item
+    assert resolve.params["ids"] == moved.params["far"] == [outside]
 
 
 def _without_audience_column() -> None:
