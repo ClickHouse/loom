@@ -591,8 +591,8 @@ async def test_a_source_removed_during_the_pass_stops_the_turn(world: _World) ->
 
 
 def test_the_setting_allows_no_more_copies_than_a_pass_scans() -> None:
-    field = Settings.model_fields["knowledge_revalidate_items_per_pass"]
-    assert [m.le for m in field.metadata if hasattr(m, "le")] == [PAGE * SCAN_PAGES]
+    info = Settings.model_fields["knowledge_revalidate_items_per_pass"]
+    assert [m.le for m in info.metadata if hasattr(m, "le")] == [PAGE * SCAN_PAGES]
 
 
 async def test_a_second_revalidator_for_a_kind_is_refused(world: _World) -> None:
@@ -633,33 +633,59 @@ async def test_a_page_of_retired_addresses_moves_the_cursor_and_ends_nothing(
     assert entry["after"] == "" and entry["previous_rotation_ended_at"] == iso(world.clock[0])
 
 
-async def test_a_pass_reads_no_page_once_the_turns_bounds_are_reached(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The turn's document bound is reached after the first page read, of two copies
-    written within the age: the pass reads no other page and hands nothing, and the next
-    turn reads on past that page."""
-    monkeypatch.setattr(revalidation, "PAGE", 2)
-    for i in range(6):
-        world.pages.add(i, written=NOW - timedelta(days=1 if i < 2 else 30))
-    rv = _registered(world)
+def _cut_after_one_read(world: _World, monkeypatch: pytest.MonkeyPatch) -> source_sync.Pass:
+    """A turn's pass whose document bound is reached once the first page is read."""
     run = _pass()
-    read = world.pages.page
 
     async def read_then_cut(*a: Any, **kw: Any) -> tuple[list[dict[str, Any]], str]:
-        out = await read(*a, **kw)
+        out = await world.pages.page(*a, **kw)
         run.left = 0
         return out
 
     monkeypatch.setattr(revalidation.store, "revalidation_page", read_then_cut)
-    _, state = await _phase(run=run)
+    return run
+
+
+async def test_a_pass_reads_no_page_once_the_turns_bounds_are_reached(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn's document bound is reached after the first page read, of two copies
+    written within the age: the pass reads no other page, hands nothing and is recorded
+    partial, and the next turn reads on past that page."""
+    monkeypatch.setattr(revalidation, "PAGE", 2)
+    for i in range(6):
+        world.pages.add(i, written=NOW - timedelta(days=1 if i < 2 else 30))
+    rv = _registered(world)
+    _, state = await _phase(run=_cut_after_one_read(world, monkeypatch))
     entry = _entry(state)
     assert len(world.pages.reads) == 1 and rv.handed == []
     assert entry["after"] == _uri(1) and entry["previous_rotation_ended_at"] == ""
-    monkeypatch.setattr(revalidation.store, "revalidation_page", read)
+    assert entry["last"]["pass"] == "partial" and world.counter.added == {"partial": 1}
+    monkeypatch.setattr(revalidation.store, "revalidation_page", world.pages.page)
     world.at(NOW + timedelta(minutes=15))
     await _phase(state)
     assert _handed(rv) == [_uri(i) for i in range(2, 6)]
+
+
+async def test_a_pass_cut_after_a_page_of_due_copies_keeps_its_cursor(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn's document bound is reached after the first page read, of two due copies:
+    the pass reads no other page and hands them, the revalidator stops before the first,
+    the cursor stays and the pass is recorded partial, so the next turn hands them first."""
+    monkeypatch.setattr(revalidation, "PAGE", 2)
+    for i in range(4):
+        world.pages.add(i, written=NOW - timedelta(days=30))
+    rv = _registered(world)
+    _, state = await _phase(run=_cut_after_one_read(world, monkeypatch))
+    entry = _entry(state)
+    assert len(world.pages.reads) == 1 and _handed(rv) == [_uri(0), _uri(1)]
+    assert entry["after"] == "" and entry["last"]["checked"] == 0
+    assert entry["last"]["pass"] == "partial" and world.counter.added == {"partial": 1}
+    monkeypatch.setattr(revalidation.store, "revalidation_page", world.pages.page)
+    world.at(NOW + timedelta(minutes=15))
+    await _phase(state)
+    assert _handed(rv) == [_uri(i) for i in range(4)]
 
 
 async def test_a_state_without_revalidate_starts_a_rotation(world: _World) -> None:

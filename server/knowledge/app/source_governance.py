@@ -53,9 +53,9 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.domain import kinds, speaker_text
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain import speaker_text
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.removals import Removal, record_doc_id
@@ -780,6 +780,14 @@ async def _rewrite_threads(
     owed = {d.source_uri: d.row.revision + 1 for d, _ in cuts}
     await _owe(src, add=owed)
     for d, r in cuts:
+        # A starter whose messages all went takes `source_author` and its tag with them.
+        metadata, tags = kinds.author_kept(
+            slack_domain.kept_metadata(
+                json_object(d.row.metadata), d.row.title, r.text, r.turn_map
+            ),
+            d.row.tags,
+            r.turn_map,
+        )
         w = await speaker_documents.store_rewrite(
             src.org,
             src.namespace,
@@ -789,10 +797,9 @@ async def _rewrite_threads(
             run_id=visit.pass_id,
             actor=SYNC_WORKER_ACTOR,
             review_route="internal:retention",
-            metadata=slack_domain.kept_metadata(
-                json_object(d.row.metadata), d.row.title, r.text, r.turn_map
-            ),
+            metadata=metadata,
             description=d.row.description,
+            tags=tags,
         )
         uri = d.source_uri
         if not w.written:

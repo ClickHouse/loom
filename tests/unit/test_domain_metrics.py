@@ -881,3 +881,28 @@ def test_admission_sheds_are_exported_by_criticality_only() -> None:
     assert {p.attributes["criticality"]: p.value for p in points} == (
         admission.reading()["shed_total"]
     )
+
+
+def test_idempotency_outcomes_are_exported_by_op_and_result_only() -> None:
+    """One series per (op, result) the process counted, read with no store touched; no
+    key, caller or tenant reaches the series."""
+    from server.core import idempotency
+
+    gauges: dict[str, Any] = {}
+
+    class _Meter:
+        def __getattr__(self, kind: str) -> Any:
+            def create(*, name: str, callbacks: list[Any] | None = None, **_: Any) -> Any:
+                gauges[name] = callbacks
+                return _Recorder()
+
+            return create
+
+    idempotency.note("memory.update", "store_failed")
+    metrics_gauges._register_process_gauges(_Meter())
+    (callback,) = gauges["loom.idempotent.replays_total"]
+    points = list(callback(None))
+    assert {key for p in points for key in p.attributes} == {"loom.operation", "result"}
+    assert {
+        (p.attributes["loom.operation"], p.attributes["result"]): p.value for p in points
+    } == idempotency.outcomes()

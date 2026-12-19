@@ -304,6 +304,29 @@ def test_a_keys_claim_is_one_insert_released_after_the_answer(cluster: FakeClust
     asyncio.run(run())
 
 
+def test_a_check_whose_read_fails_refuses_and_gives_its_claim_up(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import BackendUnavailableError
+
+    a = cluster.replica("a")
+
+    async def _failed_read(key: str) -> Any:
+        await asyncio.sleep(0.05)  # the claim has landed
+        raise ConnectionError("replica down")
+
+    monkeypatch.setattr(idempotency, "_stored", _failed_read)
+
+    async def run() -> None:
+        with in_request(), cluster.on(a):
+            with pytest.raises(BackendUnavailableError):
+                await idempotency.check("k1", "h")
+            await asyncio.gather(*idempotency._releases)
+        assert cluster.locks == {}
+
+    asyncio.run(run())
+
+
 def test_a_check_cancelled_during_its_read_gives_its_claim_up(
     cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
 ) -> None:

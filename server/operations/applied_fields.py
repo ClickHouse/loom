@@ -66,6 +66,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "description": "card",
         "item_descriptions": "card",
         "item_tags": "card",
+        "kind_options": "",
         "tags": "card",
     },
     "knowledge.source.update": {
@@ -79,6 +80,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "description": "card",
         "item_descriptions": "card",
         "item_tags": "card",
+        "kind_options": "",
         "tags": "card",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add

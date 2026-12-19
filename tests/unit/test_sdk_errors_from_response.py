@@ -173,6 +173,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "UNKNOWN_BRANCH": NotFound,  # a 404 with no SDK class: mapped by status
     "NAMESPACE_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
     "PRECONDITION_FAILED": PreconditionFailed,
+    # a keyed memory update resent with another body, refused from the revision it wrote
+    "IDEMPOTENT_CONFLICT": IdempotentConflict,
     "LOCKED": Locked,
     # Document drafts: two 409s the SDK maps by code, told apart by `.code`.
     "DRAFT_LIMIT": PreconditionFailed,
@@ -295,7 +297,7 @@ def test_every_server_error_maps_to_its_documented_sdk_class() -> None:
 
 
 def test_a_key_still_running_is_retryable_after_its_retry_after() -> None:
-    """The transport's answers, which no server error class raises."""
+    """The transport's answers for a key still running or sent with another body."""
     e = from_response(
         {"detail": {"code": "IDEMPOTENT_IN_PROGRESS", "message": "m", "in_progress": True}},
         503,

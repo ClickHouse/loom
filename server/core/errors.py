@@ -466,6 +466,15 @@ class DraftOutdatedError(LoomServerError):
     status_code = 409
 
 
+class IdempotentConflictError(LoomServerError):
+    """409 — the idempotency key was sent before with another body: the write it keyed is
+    already recorded. Send a new key for a new write; the first body sent again with this
+    key replays that write's answer."""
+
+    code = "IDEMPOTENT_CONFLICT"
+    status_code = 409
+
+
 class PreconditionFailedError(LoomServerError):
     """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a
     `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or
@@ -1361,6 +1370,9 @@ class BackendUnavailableError(LoomServerError):
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
     call.
+    A call sent with an idempotency key answers it with `reason: "idempotency_unavailable"`
+    when the store of stored answers or of in-progress claims did not answer: nothing
+    ran, so resend the same call with the same key.
     With no router, every call in an org answers it while this process has not read the
     deployment's org directory within `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, and
     org.update answers it, with a 30 s wait, for a suspension while a live replica runs a

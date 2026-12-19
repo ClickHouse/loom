@@ -156,6 +156,32 @@ def test_with_retention_a_stored_thread_is_written_without_its_messages_past_it(
     assert docs.removals == [("optout", [_thread_uri(DESIGN, opted)])]
 
 
+def test_with_retention_a_cut_thread_keeps_its_start_and_a_starter_still_in_it(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a thread whose parent retention cut is stamped with its first kept
+    message's time or writer instead of its parent's, or names a starter with no message
+    left in it: the retention rewrite keeps the parent's time and drops such a starter."""
+    src = _added(world, backfill_days=200)
+    world.set_controls(src, retention_days=30)
+    start = world.now[0] - timedelta(days=100)
+    recent = world.now[0] - timedelta(days=2)
+    left = _thread(world, DESIGN, start, [recent])  # Ana's parent is cut, Ben's reply kept
+    stays = _thread(world, DESIGN, start + timedelta(hours=1), [recent, recent])
+    world.slack.threads[(DESIGN, stays)][2]["user"] = ANA  # Ana replies within retention
+    for ts in (left, stays):
+        docs.put(_thread_uri(DESIGN, ts), f"{DESIGN}/{ts}")
+        docs.rows[_thread_uri(DESIGN, ts)]["first_message_at"] = start.isoformat()
+    _turn(world, src, monkeypatch)
+    listed = {item.meta.address: (f, item) for f, item, _ in docs.items}
+    f, item = listed[_thread_uri(DESIGN, left)]
+    assert "the plan" not in item.text
+    assert (f["createdTime"], f["author"]) == (start.isoformat(), "")
+    f, _ = listed[_thread_uri(DESIGN, stays)]
+    assert f["createdTime"] == (start + timedelta(hours=1)).isoformat()
+    assert f["author"] == "Ana Lima"
+
+
 def test_with_retention_a_cut_whose_purge_cannot_be_owed_writes_nothing(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

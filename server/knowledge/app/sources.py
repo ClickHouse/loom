@@ -38,7 +38,7 @@ from collections.abc import AsyncIterator, Container, Iterator, Mapping, Sequenc
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.auth import authz, machines
+from server.auth import authz
 from server.auth.context import current_auth
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.sharing import is_collection
@@ -80,6 +80,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceExclusion,
     KnowledgeSourceInspectInput,
     KnowledgeSourceInspectOutput,
+    KnowledgeSourceKindOptions,
     KnowledgeSourceListInput,
     KnowledgeSourceListOutput,
     KnowledgeSourceParsedLink,
@@ -107,12 +108,14 @@ from server.knowledge.app import (
     legal_holds,
     source_access,
     source_draw,
+    source_gates,
     source_probes,
     source_publication,
     source_titles,
     sources_queue,
 )
 from server.knowledge.app.code_readers import readable_repo
+from server.knowledge.domain import kinds
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -167,9 +170,6 @@ log = logging.getLogger(__name__)
 _CREDENTIAL_PURPOSE = "knowledge_sources.credential"
 # The purpose of a credential in `secret_enc`, which a build without items never reads.
 _SECRET_PURPOSE = "knowledge_sources.secret"
-# The migration that adds `source_kind`, `items_json` and `secret_enc`: a source stored
-# with `kind` empty waits until every live process runs it.
-_ITEMS_MIGRATION = 96
 # Unreadable links a BAD_LINK message names, at most; the rest are counted.
 _LINKS_NAMED = 10  # not a setting: a bound on one message
 SOURCES_LEASE_WAIT_S = 5.0  # not a setting: how long a caller waits for a namespace's sources lease
@@ -178,6 +178,7 @@ _CARD_AFTER_ADD = (
     "description, tags, item_descriptions, item_tags and authority are set with "
     "knowledge.source.update once the source is added"
 )
+_NO_KIND_OPTIONS = "kind_options: only a shared source of a native kind takes them"
 
 
 def _iso(value: Any) -> str:
@@ -260,23 +261,21 @@ def _stored_options(kind: str, items: list[dict[str, Any]], include: list[str]) 
     return {"include": include}
 
 
-async def _require_fleet_for(kind: str, items: list[dict[str, Any]]) -> None:
-    """Refuse a source that would be stored with `kind` empty while a live process of
-    any deployment may run a build without items: it would list the source with no kind
-    (docs/architecture/rolling-upgrades.md). An unread fleet refuses too. A `slack`
-    source also waits for every live process to know its kind."""
-    if kind == "slack":
-        from server.knowledge.app.slack_sources import require_fleet
+def sent_options(given: KnowledgeSourceKindOptions | None) -> dict[str, Any]:
+    """The kind options a call sets: each one sent with a value (null keeps the stored one)."""
+    return given.model_dump(exclude_none=True) if given is not None else {}
 
-        await require_fleet()
-    if kind == "recording" or domain.fits_id_list(kind, items):
-        return
-    if not await machines.fleet_at(ch.get_client(), _ITEMS_MIGRATION):
-        raise OverloadedError(
-            "not every Loom process reads a source of these items yet; retry once the "
-            "rollout is done",
-            retry_after_s=30,
-        )
+
+def options_shown(src: KnowledgeSource, *, shown: bool = True) -> dict[str, Any]:
+    """An answer's `kind_options` and `author_tag_types`: None for a source that takes no
+    options and for a caller not `shown` the items."""
+    opts = kinds.entry_options(src) if shown else None
+    if opts is None:
+        return {"kind_options": None, "author_tag_types": None}
+    return {
+        "kind_options": KnowledgeSourceKindOptions(**opts),
+        "author_tag_types": sorted(kinds.author_types(src)),
+    }
 
 
 def _items_of(
@@ -1015,6 +1014,7 @@ async def handle_knowledge_source_list(
                 ),
                 mine_decisions=domain.mines(s),
                 repo=s.repo,
+                **options_shown(s, shown=details),
                 worker=registration.worker,
                 excluded=len(excluded or ()),
                 card=cards.get(s.name),
@@ -1199,6 +1199,7 @@ async def handle_knowledge_source_inspect(
             ),
             mine_decisions=domain.mines(src),
             repo=src.repo,
+            **options_shown(src, shown=details),
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[KnowledgeSourceExclusion(**e._asdict()) for e in excluded or ()],
@@ -1354,6 +1355,11 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         raise BadConfigError(_MIRRORED_REPO)
     if input.credential_mode != "shared" and catalog_admin.card_fields_sent(input):
         raise BadConfigError(_CARD_AFTER_ADD, reason="card_after_add")
+    options = sent_options(input.kind_options)
+    if options and not kinds.takes_options(kind, input.credential_mode):
+        raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")
+    # On an add each option set is one sent: the gate reads the same keys.
+    options = kinds.parse_kind_options(kind, options, prior={})
     if input.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import add as add_crawl
 
@@ -1379,6 +1385,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
             sent=sent,
             config=config,
             items=items,
+            options=options,
         )
 
 
@@ -1394,9 +1401,10 @@ async def _add_shared(
     sent: list[str],
     config: dict[str, Any],
     items: list[dict[str, Any]],
+    options: dict[str, Any],
 ) -> KnowledgeSourceAddOutput:
     """`knowledge.source.add` of a source holding its own credential, as `source_id`,
-    inside the scope its probes draw in."""
+    inside the scope its probes draw in; `options` are its parsed kind options."""
     from server.knowledge.app import slack_sources  # it imports this module
 
     await _require_source_admin(input.org, input.namespace)
@@ -1420,7 +1428,7 @@ async def _add_shared(
     if not input.dry_run:
         # The probe only turns a recursive folder into a drive, neither of which the
         # id-list form holds; a dry run stores nothing.
-        await _require_fleet_for(kind, items)
+        await source_gates.require_fleet(source_gates.gate_of(kind, items, options))
         await _require_governance_fleet(controls, rules)
     card_sent = catalog_admin.card_fields_sent(input)
     card = (
@@ -1439,6 +1447,7 @@ async def _add_shared(
         items=items,
         mine_decisions=input.mine_decisions,
         repo=repo,
+        kind_options=options,
         created_by=acting_subject(),
     )
     src = _with_credential(src, input.credential)
@@ -1457,6 +1466,7 @@ async def _add_shared(
         dry_run=input.dry_run,
         access_rule=_access_rule(src, items_shown=True),
         repo=src.repo,
+        **options_shown(src),
         recording_links=input.recording_links,
         card=card,
         **shown,
@@ -1960,6 +1970,11 @@ async def _update(
         from server.knowledge.app import slack_sources
 
         return await slack_sources.update(src, input)
+    sent = sent_options(input.kind_options)
+    options = kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
+    if sent:
+        # The items a change writes are gated in `_update_plan`, after it builds them.
+        await source_gates.require_fleet(source_gates.gate_of(src.kind, src.items, sent))
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     if repo not in (None, src.repo):
         # The sync retags the source's documents: an agent may not close marks on
@@ -1973,7 +1988,10 @@ async def _update(
     plan = None
     # A switch alone changes no item, so it is set on a source that has none.
     switches = (
-        input.mine_decisions is not None or repo is not None or input.recording_links is not None
+        input.mine_decisions is not None
+        or repo is not None
+        or input.recording_links is not None
+        or input.kind_options is not None
     )
     if not switches or _names_items(input):
         if src.kind not in domain.ITEM_FIELDS:
@@ -1985,9 +2003,10 @@ async def _update(
         and not links.write
         and input.mine_decisions in (None, src.mine_decisions)
         and repo in (None, src.repo)
+        and options == src.kind_options
     ):
         return KnowledgeSourceUpdateOutput(name=src.name, **_registration_answer(src, links.value))
-    updated, change = await _commit_update(src, input, plan, repo, links)
+    updated, change = await _commit_update(src, input, plan, repo, links, sent)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         added=change.added,
@@ -2004,6 +2023,7 @@ def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[st
         "include": _answered_include(src),
         "config": domain.id_list_config(src) or {},
         "repo": src.repo,
+        **options_shown(src),
         "recording_links": recording_links,
     }
 
@@ -2096,10 +2116,11 @@ async def _commit_update(
     plan: _UpdatePlan | None,
     repo: str | None,
     links: _LinksAsked,
+    sent: Mapping[str, Any],
 ) -> tuple[KnowledgeSource, _Change]:
     """Write an update under the namespace's sources lease, to the source as it is now:
-    its items as `plan` changes them, and its switches. Returns the source as written and
-    the items added and removed."""
+    its items as `plan` changes them, and its switches, the `sent` kind options among them.
+    Returns the source as written and the items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -2130,6 +2151,10 @@ async def _commit_update(
             updated = dataclasses.replace(updated, mine_decisions=input.mine_decisions)
         if repo is not None:
             updated = dataclasses.replace(updated, repo=repo)
+        if sent:
+            # Set on the options as they are now, as a switch is.
+            options = kinds.parse_kind_options(fresh.kind, sent, prior=fresh.kind_options)
+            updated = dataclasses.replace(updated, kind_options=options)
         # The probe can name an added folder as a drive the source already holds.
         if updated.items != fresh.items or (plan is not None and plan.include is not None):
             from server.knowledge.app.source_push import retire
@@ -2141,22 +2166,32 @@ async def _commit_update(
             state = await _read_state(updated)
             await _update_state(updated, state, _asked(full=True))
             await start_soon(updated, state)
-        elif (updated.mine_decisions, updated.repo) != (fresh.mine_decisions, fresh.repo):
+        elif _switches(updated) != _switches(fresh):
             # Only a switch changes: every other column is carried forward, and nothing is
             # listed again; the sync turns retag the documents of a changed repository.
             await store.insert_source(updated)
     return updated, change
 
 
+def _switches(src: KnowledgeSource) -> tuple[Any, ...]:
+    """The columns an update sets with no item change."""
+    return (src.mine_decisions, src.repo, src.kind_options)
+
+
 async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSource:
     """The source an update names, refused first when it is sent an option of another
-    kind, whatever else it asks."""
+    kind, or kind options it does not take, whatever else it asks."""
     src = await _source_or_404(input.org, input.namespace, input.name)
     slack_only = (input.members_notified, input.optout_reaction)
     if src.kind != "slack" and (any(v is not None for v in slack_only) or input.read_again):
         raise BadConfigError(
             "members_notified, read_again and optout_reaction: options of a slack source"
         )
+    worker = domain.is_worker_source(src)
+    if sent_options(input.kind_options) and not kinds.takes_options(
+        src.kind, src.credential_mode, worker=worker
+    ):
+        raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")
     return src
 
 
@@ -2291,7 +2326,9 @@ async def _update_plan(
     if not added and not removed and input.include is None:
         # Only a source this build serves takes the switch with no item change.
         if domain.served(src):
-            raise BadConfigError("name an item, a link, include or mine_decisions to change")
+            raise BadConfigError(
+                "name an item, a link, include, mine_decisions or a kind option to change"
+            )
         raise BadConfigError("name an item, a link or include to change")
     await _require_source_namespace(src.org, src.namespace)
     await _require_no_erasure(src.org, src.namespace)
@@ -2313,7 +2350,7 @@ async def _update_plan(
     pending, new = change.source, change.added
     if pending.items == src.items and include is None:
         return None  # every added item is held as it is, as a retried call sends them
-    await _require_fleet_for(pending.kind, pending.items)
+    await source_gates.require_fleet(source_gates.gate_of(pending.kind, pending.items, {}))
     probe = KnowledgeSourceProbe()
     options = {"include": include} if include is not None else src.config
     probed = new
@@ -3247,6 +3284,8 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         }
     if input.rules:
         subject["rules"] = [{"kind": r.kind} for r in input.rules]
+    if options := sent_options(input.kind_options):
+        subject["kind_options"] = options
     if response["kind"] == "recording":
         subject["recording_links"] = input.recording_links
     if response["kind"] == "slack":
@@ -3289,6 +3328,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         # The reaction the call stored, '' when cleared; none when it changed nothing. An
         # emoji name, never a person.
         attested["optout_reaction"] = optout
+    options = sent_options(input.kind_options)  # the options the call set, with their values
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -3298,6 +3338,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         "include": response["include"] if input.include is not None else None,
         "mine_decisions": input.mine_decisions,
         **({} if input.recording_links is None else {"recording_links": input.recording_links}),
+        **({"kind_options": options} if options else {}),
         **paused,
         **attested,
     }
@@ -3323,6 +3364,8 @@ __all__ = [
     "assigned_interval",
     "erasure_open",
     "slack_team_ids",
+    "options_shown",
+    "sent_options",
     "sources_lease",
     "start_soon",
     "handle_knowledge_source_add",

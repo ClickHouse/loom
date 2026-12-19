@@ -153,6 +153,11 @@ class OpCapability(BaseModel):
     # Additive: `held_budget_ms` for each of `shape_budgets_p99_ms`.
     held_shape_budgets_ms: dict[str, int] = Field(default_factory=dict)
     idempotent: bool
+    # Additive: whether a resend of a call sent with an idempotency key is answered with the
+    # first call's answer. False for a read-only op, whose resend reads again, and for a
+    # write that keeps no answer, whose resend runs again. None (absent: an older build): a
+    # key is honoured on an `idempotent` op only.
+    replays: bool | None = None
     audit: bool
     request_fields: list[str] = Field(default_factory=list)
     response_fields: list[str] = Field(default_factory=list)

@@ -14121,3 +14121,47 @@ def test_knowledge_source_import_archive_out_of_reach_answers_as_missing(
     assert viewed.status_code == 200 and viewed.json()["archive_imports"] == [], viewed.text[:300]
     kept = _post(control_plane_url, admin_a, "knowledge.source.inspect", at_a)
     assert kept.json()["archive_imports"][0]["state"] == "previewing", kept.text[:300]
+
+
+def test_a_keyed_write_replays_only_to_the_caller_that_sent_it(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """memory.update is not idempotent, and its key replays it: the caller that sent the
+    key gets its answer again (the positive control), while another principal of the
+    org resending the same body under the same key runs its own call and is never
+    served the first caller's answer, since the stored answer is keyed by the subject."""
+    tag = uuid.uuid4().hex[:6]
+    org, ns = unique_org("leak-idem"), f"team-{tag}"
+    ann, ben = (
+        mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=f"{name}-{tag}@example.com",
+            is_service_account=False,
+        )
+        for name in ("ann", "ben")
+    )
+    base = {"org": org, "namespace": ns, "agent": "a", "memory_key": "plan"}
+    made = _post(control_plane_url, ann, "memory.set", {**base, "value": "draft"})
+    assert made.status_code == 200, made.text[:300]
+    update, key = {**base, "value": f"ship {_canary()}"}, str(uuid.uuid4())
+
+    def send(token: str) -> httpx.Response:
+        headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": key}
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            return c.post("/v1/memory.update", json=update, headers=headers)
+
+    def replayed(r: httpx.Response) -> bool:
+        return r.headers.get("X-Idempotent-Replay") == "true"
+
+    first = send(ann)
+    assert first.status_code == 200 and first.json()["updated"], first.text[:300]
+    again = wait_until(
+        lambda: r if replayed(r := send(ann)) else None,
+        description="the sender's stored answer to replay",
+    )
+    assert again.json() == first.json()
+    other = send(ben)
+    assert other.status_code == 200, other.text[:300]
+    assert not replayed(other) and not other.json().get("idempotent_replay"), other.text[:300]
