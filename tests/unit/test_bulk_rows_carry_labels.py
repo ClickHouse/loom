@@ -514,7 +514,18 @@ async def test_the_audit_row_lists_a_confirmation_under_the_batchs_trace(monkeyp
     assert audited == [(state.confirmed_rows, "pipeline:extract")]
 
 
-async def test_a_stored_value_the_blacklist_now_refuses_is_not_confirmed(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("pattern_id", "note"),
+    [
+        ("p1", "the blacklist refuses 1 stored value(s)"),
+        # past the request's regex budget (`_over_budget`): a smaller batch checks it
+        ("", "1 stored value(s) too long to check against the blacklist here"),
+    ],
+    ids=["refused", "unchecked"],
+)
+async def test_a_stored_value_the_blacklist_now_refuses_is_not_confirmed(
+    monkeypatch, pattern_id: str, note: str
+) -> None:
     import server.memory.store as memory_repo
     from server.memory.app import blacklist_guard, bulk_set
     from server.observability import degradations
@@ -526,7 +537,7 @@ async def test_a_stored_value_the_blacklist_now_refuses_is_not_confirmed(monkeyp
     assert state.confirms == {"k": stored}
 
     async def refused(**_kw: Any) -> Any:
-        return NS(pattern_id="p1", scope="org")
+        return NS(pattern_id=pattern_id, scope="org")
 
     inserted: list[Any] = []
 
@@ -539,9 +550,10 @@ async def test_a_stored_value_the_blacklist_now_refuses_is_not_confirmed(monkeyp
     with degradations.scoped():
         await bulk_set._bulk_confirm(None, _input(entry), state)
         noted = degradations.current()
-    # A refused value is not written again, and the answer says the row stays due.
+    # A refused or unchecked value is not written again, and the answer says why the row
+    # stays due.
     assert (inserted, state.confirmed_rows) == ([], [])
-    assert noted == ["memory: recheck_unconfirmed (the blacklist refuses 1 stored value(s))"]
+    assert noted == [f"memory: recheck_unconfirmed ({note})"]
 
 
 async def test_a_busy_blacklist_matcher_leaves_the_repeat_due_and_the_batch_answers(

@@ -1255,7 +1255,7 @@ async def _bulk_audit(
         # With the versions an unchanged restatement's confirmation wrote (`_bulk_confirm`),
         # under the batch's own source trace.
         written = [*state.memory_rows, *state.confirmed_rows]
-        trace = str(input.entries[0].source_trace or "") if input.entries else ""
+        trace = str(input.entries[0].source_trace or "")
         if state.memory_rows:
             trace = str(state.memory_rows[0].get("source_trace") or "")
         if state.strict_append:
@@ -1845,12 +1845,12 @@ async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteSta
     carried, and the batch's audit row lists it; after the answer its vectors are
     re-emitted at the new version with every column kept, as memory.verify confirms. The
     batch's verdicts, projections and webhooks pass it by, as they pass any unchanged
-    restatement. A row whose value the blacklist now refuses is not confirmed, as
-    memory.set refuses its restatement. That refusal, a check of the stored value that
-    fails (a busy matcher) or a refusal of the copy (the head moved since the lookup, the
-    policy moved since the batch read it, the recheck rollout gate) leaves the time where
-    it was: the row stays due, and the answer says `recheck_unconfirmed` among its
-    degradations."""
+    restatement. A row whose value a blacklist pattern now refuses is not confirmed, as
+    memory.set refuses its restatement, nor is one the request's regex budget leaves
+    unchecked. Either, a check of the stored value that fails (a busy matcher) or a
+    refusal of the copy (the head moved since the lookup, the policy moved since the batch
+    read it, the recheck rollout gate) leaves the time where it was: the row stays due,
+    and the answer says `recheck_unconfirmed` among its degradations."""
     import server.memory.store as memory_repo
     from server.memory.store.rows import stored_value_text
 
@@ -1859,6 +1859,7 @@ async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteSta
     policy = pg_memory.policy_part(state.generations, input.org) or None
     heads: list[Any] = []
     rows: list[dict[str, Any]] = []
+    refused = unchecked = 0
     try:
         for head in state.confirms.values():
             value = stored_value_text(head)
@@ -1867,9 +1868,19 @@ async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteSta
             )
             if match is None:
                 heads.append(head)
-        if refused := len(state.confirms) - len(heads):
+            elif match.pattern_id:
+                refused += 1
+            else:  # past the request's regex budget: a smaller batch checks it
+                unchecked += 1
+        if refused:
             degradations.partial(
                 "memory", "recheck_unconfirmed", f"the blacklist refuses {refused} stored value(s)"
+            )
+        if unchecked:
+            degradations.partial(
+                "memory",
+                "recheck_unconfirmed",
+                f"{unchecked} stored value(s) too long to check against the blacklist here",
             )
         if not heads:
             return
@@ -2160,12 +2171,12 @@ async def _audit_bulk_write(
     plan: BulkVerdictPlan,
     *,
     operation: str = "memory.bulk_set",
-    source_trace: str | None = None,
+    source_trace: str,
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes
     (never text — set_from_messages carries raw conversation), the writer and
-    the verdict counts. `source_trace` is the batch's own, else the first row's.
-    Best-effort; never fails the write."""
+    the verdict counts, under the batch's `source_trace`. Best-effort; never fails the
+    write."""
     from server.observability import audit as _audit
 
     if not memory_rows and not plan.merged and not plan.rejected_pinned:
@@ -2181,13 +2192,7 @@ async def _audit_bulk_write(
                 "memory_keys": [str(r["memory_key"]) for r in memory_rows][:200],
                 "memory_ids": [str(r["memory_id"]) for r in memory_rows][:200],
                 "content_sha256": [str(r.get("content_sha256") or "") for r in memory_rows][:200],
-                "source_trace": (
-                    source_trace
-                    if source_trace is not None
-                    else str(memory_rows[0].get("source_trace") or "")
-                    if memory_rows
-                    else ""
-                ),
+                "source_trace": source_trace,
                 "merged": plan.merged[:50],
                 "rejected_pinned": plan.rejected_pinned[:50],
                 "duplicates": len(plan.duplicates),

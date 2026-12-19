@@ -610,9 +610,11 @@ other causes on any deployment: the row's head moved after the batch read it, th
 blacklist's matcher was too busy to check the stored value, the write policy changed
 after the batch read it (under the Postgres authority), or the confirmation's write
 failed. The row is then still due, unless the write landed and only its answer was lost:
-read the row back, and send the entry again to confirm it. A stored value the blacklist
-now refuses is not confirmed either, and says so the same way; as with `memory.set`,
-which refuses its restatement, sending it again confirms nothing until the value changes.
+read the row back, and send the entry again to confirm it. A stored value a blacklist
+pattern now refuses is not confirmed either, and says so the same way; as with
+`memory.set`, which refuses its restatement, sending it again confirms nothing until the
+value changes. One too long to check against the blacklist's regexes in the batch's
+budget is confirmed by a smaller batch or by `memory.verify`.
 `memory.update` answers that 503 as retryable only when its own revision was refused; one
 a later step of the call raised comes after the revision is in, so read the memory back
 before sending it again.
