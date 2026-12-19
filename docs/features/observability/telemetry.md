@@ -112,6 +112,10 @@ that setting under `settingsFile`. The installer prints a notice that telemetry 
 before a new install's server first starts and on every later run while it is on, and
 keeps `LOOM_ADOPTION_TELEMETRY_ENABLED=false` given to it in the install directory's `.env`.
 
+An [ephemeral Loom Lite](../../architecture/loom-lite.md#an-ephemeral-start), which
+serves a temporary directory for a test run, sends no report unless
+`LOOM_ADOPTION_TELEMETRY_ENABLED` is set for it.
+
 This switch stops all future adoption reports. Before upgrading, set it to
 `false` if your deployment must continue withholding contact domains or their
 activity.

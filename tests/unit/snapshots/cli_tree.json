@@ -58343,6 +58343,7 @@
         "open",
         "ephemeral",
         "ready_file",
+        "stop_on_stdin_close",
         "restore_cleanup",
         "apply"
        ]
@@ -58438,8 +58439,23 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Once Lite serves, write {\"pid\", \"server_pid\", \"port\", \"url\", \"path\"} to FILE, and remove it when Lite stops",
+       "help": "Once Lite serves, write {\"pid\", \"server_pid\", \"port\", \"url\", \"path\"} to FILE, and remove it when Lite stops. A FILE an earlier start left is removed first",
        "metavar": "FILE"
+      },
+      {
+       "option_strings": [
+        "--stop-on-stdin-close"
+       ],
+       "dest": "stop_on_stdin_close",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Stop Lite when its standard input closes, for a caller that holds a pipe to it: Lite then stops when the caller closes the pipe or exits",
+       "metavar": null
       },
       {
        "option_strings": [
@@ -58597,7 +58613,7 @@
                "nargs": null,
                "type": "builtins:int",
                "required": false,
-               "help": "Loopback port to serve on (default: 7777). 0 takes a free port, for a start in the foreground",
+               "help": "Loopback port to serve on (default: 7777)",
                "metavar": null
               },
               {
