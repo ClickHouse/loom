@@ -347,6 +347,9 @@ def test_a_csv_that_cannot_be_written_loses_no_verdict(
     assert "1/1 checks passed" in out and "wrote" not in out
 
 
+A_STAMP = 1_798_000_000_000_000_000
+
+
 def _scenario(stamps_b: list[int], monkeypatch: pytest.MonkeyPatch) -> e2e.Reader:
     """`write_scenario` against a fake server: ingestion A at one stamp, B at `stamps_b`."""
     monkeypatch.setattr("bench.temporal_adr_e2e.time.sleep", lambda s: None)
@@ -356,9 +359,6 @@ def _scenario(stamps_b: list[int], monkeypatch: pytest.MonkeyPatch) -> e2e.Reade
         return {"written": [{"version": v} for v in answers.pop(0)]}
 
     return e2e.write_scenario(post, {"org": "o", "namespace": "n", "agent": "a"})
-
-
-A_STAMP = 1_798_000_000_000_000_000
 
 
 def test_a_cutoff_inside_ingestion_b_is_refused_before_scoring(

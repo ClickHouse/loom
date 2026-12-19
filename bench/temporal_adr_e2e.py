@@ -21,8 +21,9 @@ reads them back across the memory plane (`memory.get`, `memory.search`,
 Record time is the server's clock, so the ingestion dates are modelled by the
 order of A and B. A `known_as_of` newer than the settle window answers
 `pending`; the harness polls until it settles, which takes about the window
-(`--settle-timeout-s`). It needs no LLM; each write calls the server's configured
-embedder, so run it with the fake embedder to avoid provider charges. It writes only
+(`--settle-timeout-s`). It needs no LLM. Run it with the fake LLM and embedder to avoid
+provider charges: each write and search calls the configured embedder, and a real LLM
+turns on the conflict resolver, which judges B's revision. It writes only
 to two namespaces it creates, named from one run id, and erases only those on exit: a
 name that already exists, or a registration that fails, stops the run before its first
 write.
@@ -38,9 +39,9 @@ Run (needs a live control plane + CH):
 
 Exit 0 when every check passes, 1 when one fails, 2 when the run cannot finish: the
 server is down or answers 5xx or 429, a namespace cannot be claimed, the scenario is not
-fully written, the two ingestions' record stamps leave no `known_as_of` between them, a
-past-time read is still `pending` at the settle timeout, any other error stops the
-run before the checks are scored, or the CSV cannot be written. A checked read refused
+fully written, ingestion B's first record stamp falls within a second of ingestion A's
+last, a past-time read is still `pending` at the settle timeout, any other error stops
+the run before the checks are scored, or the CSV cannot be written. A checked read refused
 with any other 4xx fails its check.
 """
 
@@ -345,8 +346,8 @@ def write_scenario(post: Post, identity: dict[str, str]) -> Reader:
     time.sleep(sc.INGESTION_GAP_S)
     stamps_b = ingest(post, identity, sc.ingestion_entries("B"))
     between = between_instant(max(stamps_a))
-    # Every entry of A and none of B, or the read would see part of B.
-    if not (holds(between, max(stamps_a)) and not holds(between, min(stamps_b))):
+    # The cutoff holds A by construction; it must hold none of B, or the read sees part of B.
+    if holds(between, min(stamps_b)):
         raise RuntimeError(
             f"known_as_of {iso(between)} does not fall between A={stamps_a} and B={stamps_b}"
         )
