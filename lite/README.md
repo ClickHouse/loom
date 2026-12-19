@@ -131,8 +131,8 @@ Run Ollama with `OLLAMA_CONTEXT_LENGTH=32768`, since extraction prompts are long
 its default window. Ask AI keeps `qwen3:8b`, so Ollama loads both models, about 18 GB
 of memory at that window; `LOOM_LLM_MODEL=qwen3:8b` in `loom.env` runs one model for
 both. With the user service running, run the command once with `--local-llm ollama`
-(and the service's `--path`, if it was installed with one), then `service restart`;
-with the service stopped, that command starts Lite in the foreground.
+and with `--path` set to the `Data:` directory that `service status` prints, then
+`service restart`; with the service stopped, that command starts Lite in the foreground.
 [Models and keys](https://github.com/ClickHouse/loom/blob/main/docs/getting-started/models-and-keys.md#on-loom-lite)
 says when Lite writes the preset and how its lines differ from the installer's.
 

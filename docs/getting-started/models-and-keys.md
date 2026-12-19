@@ -547,10 +547,10 @@ environment wins over `loom.env`, and on a directory Lite has served, a configur
 saved in Models & keys wins over both; Lite says so when it writes the preset.
 
 The user service reads `loom.env` when it starts. With the service running, run Lite
-once more with the `--local-llm ollama` option, and with the `--path` the service was
-installed with, if any (`service status` prints its directory): it writes the preset and
-says to restart the service with the `service restart` subcommand of the command that
-runs Lite (`loom lite`, `clickhouse-loom-lite` or `npx @clickhouse/loom-lite`). With
+once more with the `--local-llm ollama` option and with `--path` set to the `Data:`
+directory that `service status` prints: it writes the preset and says to restart the
+service with the `service restart` subcommand of the command that runs Lite
+(`loom lite`, `clickhouse-loom-lite` or `npx @clickhouse/loom-lite`). With
 the service stopped, the same command writes it and then starts Lite in the foreground:
 stop that with Ctrl-C before `service start`.
 
