@@ -13,15 +13,20 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from server.knowledge.domain.discussion import Participant, Turn, TurnMap
+from server.knowledge.domain.discussion import (
+    DOCUMENT_MAX_BYTES,
+    Participant,
+    Turn,
+    TurnMap,
+    block_spans,
+    fit_blocks,
+)
 
-# not a setting: a document's text stays under the document upload bound of 4,000,000 bytes.
-DOCUMENT_MAX_BYTES = 3_900_000
 # Why a comment is left out of the text, each counted in `ComposedIssue.dropped`.
 DROP_REASONS = ("ignored_author", "hidden", "empty")
 # Alt texts that name nothing, compared case-folded after stripping: an image or tag with
@@ -183,42 +188,6 @@ def compose_issue(
     return ComposedIssue("\n\n".join(text for text, _ in parts), turns, people, dropped, cut)
 
 
-def fit_blocks[T](
-    fixed: Sequence[tuple[str, T | None]],
-    blocks: Sequence[tuple[str, T]],
-    omitted: Callable[[int], str],
-    max_bytes: int,
-) -> tuple[list[tuple[str, T | None]], int]:
-    """A document's parts, which join with a blank line: `fixed`, then `blocks`, oldest
-    first, each with who wrote it. Past `max_bytes` the fixed parts stay, the oldest
-    blocks leave first and one line, `omitted(<count>)`, takes their place; no block is
-    cut. Also answers how many blocks left."""
-    parts = list(fixed)
-    # Each block costs its text and the blank line before it. The line that counts the
-    # blocks left out is paid for only when one is left out.
-    costs = [len(text.encode()) + 2 for text, _ in blocks]
-    room = max_bytes - len("\n\n".join(text for text, _ in parts).encode())
-    cut = 0
-    if costs and sum(costs) > room:
-        room -= len(omitted(len(costs)).encode()) + 2
-        while costs and room >= costs[-1]:
-            room -= costs.pop()
-        cut = len(costs)
-        parts.append((omitted(cut), None))
-    parts += blocks[cut:]
-    return parts, cut
-
-
-def block_spans[T](parts: Sequence[tuple[str, T | None]]) -> Iterator[tuple[int, int, T]]:
-    """(start, end, who wrote it) of each part that has a writer, in the text the parts
-    make joined with a blank line, in order; `end` is exclusive."""
-    at = 0
-    for text, by in parts:
-        if by is not None:
-            yield at, at + len(text), by
-        at += len(text) + 2
-
-
 # A fence opens at a line whose stripped start is a run of three or more backticks or
 # tildes; a backtick fence's info string holds no backtick (CommonMark).
 _FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)")
@@ -376,14 +345,11 @@ def _shown(alt: str) -> str:
 
 
 __all__ = [
-    "DOCUMENT_MAX_BYTES",
     "DROP_REASONS",
     "ComposedIssue",
     "IgnoreLists",
     "IssueComment",
     "IssueRecord",
-    "block_spans",
     "clean_markdown",
     "compose_issue",
-    "fit_blocks",
 ]

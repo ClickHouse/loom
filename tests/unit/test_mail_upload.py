@@ -7,12 +7,18 @@ import base64
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import NoReturn
 
 import pytest
 
 from server.knowledge.domain import mail_upload
 from server.knowledge.domain.kinds.mail import EmailAddress, compose_thread, thread_records
-from server.knowledge.domain.mail_upload import MailUploadInvalid, parse_eml, parse_mbox
+from server.knowledge.domain.mail_upload import (
+    MAX_MIME_CONTAINERS,
+    MailUploadInvalid,
+    parse_eml,
+    parse_mbox,
+)
 
 ATTACHED = b"\x00\x01attachment-bytes-never-read" * 100
 
@@ -159,20 +165,55 @@ def test_a_date_without_a_zone_is_utc_and_an_unreadable_one_is_refused() -> None
             parse_eml(_eml().replace(b"Date: Tue, 4 Mar 2025 10:30:00 +0100\r\n", date))
 
 
-def test_a_message_nested_past_the_recursion_limit_is_refused_by_its_place() -> None:
-    depth = sys.getrecursionlimit()
+def _nested(depth: int) -> bytes:
+    """An mbox message whose multipart parts nest `depth` deep."""
     opened = "".join(
-        f"--b{n}\nContent-Type: multipart/mixed; boundary=b{n + 1}\n\n" for n in range(depth)
+        f"--b{n}\nContent-Type: multipart/mixed; boundary=b{n + 1}\n\n" for n in range(1, depth)
     )
-    closed = "".join(f"--b{n}--\n" for n in reversed(range(depth)))
-    nested = _mbox_message(1, "", "MIME-Version: 1.0", "Content-Type: multipart/mixed; boundary=b0")
-    data = _mbox_message(0, "Fine.") + nested + f"{opened}--b{depth}--\n{closed}".encode()
-    with pytest.raises(MailUploadInvalid, match="^message 2: its parts or headers nest too deeply"):
-        parse_mbox(data)
-    # A header whose comments nest that deep is read as absent, as a malformed one is.
+    closed = "".join(f"--b{n}--\n" for n in reversed(range(1, depth)))
+    head = _mbox_message(1, "", "MIME-Version: 1.0", "Content-Type: multipart/mixed; boundary=b1")
+    return head + f"{opened}--b{depth}\n\nInnermost.\n--b{depth}--\n{closed}".encode()
+
+
+def test_a_message_of_too_many_multipart_or_message_parts_is_refused_unparsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fine = _mbox_message(0, "Fine.")
+    _, deepest = parse_mbox(fine + _nested(MAX_MIME_CONTAINERS))
+    assert deepest.body_text == "Innermost."
+    too_deep = _nested(MAX_MIME_CONTAINERS + 1)
+    refusal = f"more than {MAX_MIME_CONTAINERS} multipart or message parts"
+    with pytest.raises(MailUploadInvalid, match=f"^message 2: {refusal}"):
+        parse_mbox(fine + too_deep)
+
+    def unread(data: bytes, **_: object) -> NoReturn:
+        raise AssertionError("parsed")
+
+    # Refused before the parser reads it, whatever line break the parser splits on.
+    monkeypatch.setattr(mail_upload, "message_from_bytes", unread)
+    eml = too_deep.partition(b"\n")[2]
+    for data in (eml.replace(b"\n", b"\r\n"), eml.replace(b"\n", b"\r")):
+        with pytest.raises(MailUploadInvalid, match=f"^{refusal}"):
+            parse_eml(data)
+    # A folded header, a comment before the type, and attached messages count too.
+    for header in ("Content-Type:\n (x) Multipart/mixed", "content-type: message/rfc822"):
+        with pytest.raises(MailUploadInvalid, match=f"^{refusal}"):
+            parse_eml(_eml(*[header] * (MAX_MIME_CONTAINERS + 1)))
+
+
+def test_a_malformed_mime_header_refuses_its_message_by_place() -> None:
+    fine = _mbox_message(0, "Fine.")
+    for header in ("Content-Type: text/plain; Q*", "Content-Disposition: attachment; b*"):
+        with pytest.raises(MailUploadInvalid, match="^message 2: a MIME header cannot be read"):
+            parse_mbox(fine + _mbox_message(1, "Body.", "MIME-Version: 1.0", header))
+    depth = sys.getrecursionlimit()
     deep = "(" * depth + ")" * depth
-    m = parse_eml(_eml().replace(b"<Ana@Example.com>", f"<ana@example.com> {deep}".encode()))
-    assert m.sender == EmailAddress("", "")
+    with pytest.raises(MailUploadInvalid, match="^a MIME header nests too deeply to read"):
+        parse_eml(_eml(content_type=f"text/plain; {deep}"))
+    # A malformed address header, or one whose comments nest that deep, reads as absent.
+    for sender in ("utf-8)?=@\\'')QQaQ@?c,B?@[", f"<ana@example.com> {deep}"):
+        m = parse_eml(_eml().replace(b"Ana Ruiz <Ana@Example.com>", sender.encode()))
+        assert m.sender == EmailAddress("", "")
 
 
 def _mbox_message(n: int, body: str, *headers: str) -> bytes:
@@ -212,11 +253,24 @@ def test_an_mbox_file_past_the_message_bound_is_refused(monkeypatch: pytest.Monk
     assert len(parse_mbox(data[: data.index(b"From ana", 1 + data.index(b"From ana", 1))])) == 2
 
 
+def test_an_mbox_message_without_a_date_is_sent_at_its_from_line() -> None:
+    undated = _mbox_message(1, "No date.").replace(b"Date: Tue, 4 Mar 2025 10:31:00 +0000\n", b"")
+    _, second = parse_mbox(_mbox_message(0, "Fine.") + undated)
+    assert second.sent_at == datetime(2025, 3, 4, 10, 31, tzinfo=UTC)
+    zoned = undated.replace(b"10:31:00 2025", b"10:31:00 2025 +0200")
+    assert parse_mbox(zoned)[0].sent_at == datetime(2025, 3, 4, 8, 31, tzinfo=UTC)
+    # A Date that reads comes first.
+    dated = _mbox_message(1, "Dated.").replace(
+        b"Tue Mar  4 10:31:00 2025", b"Wed Mar  5 11:00:00 2025"
+    )
+    assert parse_mbox(dated)[0].sent_at == datetime(2025, 3, 4, 10, 31, tzinfo=UTC)
+
+
 def test_an_mbox_file_names_the_message_it_cannot_read() -> None:
     with pytest.raises(MailUploadInvalid, match="starts with a `From ` line"):
         parse_mbox(b"Subject: no separator\n\nbody\n")
     broken = _mbox_message(0, "Fine.") + _mbox_message(1, "No date.").replace(
         b"Date: Tue, 4 Mar 2025 10:31:00 +0000\n", b""
-    )
+    ).replace(b"Tue Mar  4 10:31:00 2025", b"yesterday")
     with pytest.raises(MailUploadInvalid, match="^message 2: Date"):
         parse_mbox(broken)

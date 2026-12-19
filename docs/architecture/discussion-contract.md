@@ -92,10 +92,12 @@ a text it does not recognize, which is then written with a `section` map.
 The mail composer (`server/knowledge/domain/kinds/mail.py`) groups messages into threads
 and composes each thread as one document with a turn map;
 `server/knowledge/domain/mail_upload.py` reads an `.eml` file as one message and an
-mboxrd `.mbox` file as its messages, at most 50,000 of them. A message's text is its
-plain-text body. A message sent only as HTML keeps that body as received, and the
-document extractor reads it as text before the thread is composed: the server parses no
-markup, and the composer refuses a message whose HTML body was not read.
+mboxrd `.mbox` file as its messages, at most 50,000 of them. A message's send time is
+its `Date`, or for an mbox message without a readable one, the date of its `From ` line,
+read as UTC when it names no zone. A message's text is its plain-text body. A message
+sent only as HTML keeps that body as received, and the document extractor reads it as
+text before the thread is composed: the server parses no markup, and the composer
+refuses a message whose HTML body was not read.
 
 - **Threads.** A message joins the upstream's conversation when it names one (thread key
   `c:<conversation id>`). Any other message joins the thread of the message it answers, by
@@ -126,18 +128,23 @@ markup, and the composer refuses a message whose HTML body was not read.
   with `Body not stored: the sender is outside the organization.` A part's item time is
   its last message's send time, as an issue thread's is its last update.
 - **Stripping.** A message's own text is its body without the history it quotes: the
-  copy of the message it answers that ends the body (words compared whole, so a rewrapped
-  copy matches), with the `From:` and `Sent:` lines above it; everything from a forwarded
-  or original-message separator, or from a reply header (`On <when>, <who> wrote:`) that
-  no inline answer follows, where text below a signature delimiter or a rule line (a
-  list's footer) is no answer; and trailing `>` lines. The last lines a body shares with
-  the message it answers, such as a footer or a disclaimer that a list or a gateway adds
-  to both, go with the history above them, and stay when there is none. Then everything
-  after the signature delimiter `-- ` goes. Only a body's first 200,000 characters are
-  read. A message left with nothing says `(no new text)`, and the lines of text left out
-  are counted as the thread's stripped quotes. A message is stripped against the one it
-  answers, in its part or an earlier one, else against the message before it, which for
-  a continuation's first message is the last of the part before.
+  copy of the message it answers that ends the body (words compared whole, so a
+  rewrapped copy matches), with the `From:` and `Sent:` lines above it; everything from
+  a forwarded or original-message separator, or from a reply header
+  (`On <when>, <who> wrote:`) that no inline answer follows, where text below a
+  signature delimiter or a rule line (a list's footer) is no answer; trailing `>` lines;
+  and in a bottom post, the reply header and the one quoted block under it, above the
+  answer. An inline reply, whose quotes and answers alternate more than once, keeps
+  both. A copy that no `From:` line names counts only when it holds every word of the
+  message it answers and stands below text of the message's own: a sign-off two messages
+  share is no copy, and neither is a `+1` that answers a `+1`. The last lines a body
+  shares with the message it answers, such as a footer or a disclaimer that a list or a
+  gateway adds to both, go with the history above them, and stay when there is none.
+  Then everything after the signature delimiter `-- ` goes. Only a body's first 200,000
+  characters are read. A message left with nothing says `(no new text)`, and the lines
+  of text left out are counted as the thread's stripped quotes. A message is stripped
+  against the one it answers, in its part or an earlier one, else against the message
+  before it, which for a continuation's first message is the last of the part before.
 - **Continuations.** A thread past `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX`
   messages, or whose messages span more than the window from a part's first, continues in
   a further part whose head names the part before it (`Continues: <thread key>#<part>`).

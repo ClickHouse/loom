@@ -268,6 +268,7 @@ _ARCHIVE_READER = "server/knowledge/app/archive_parts.py imports zipfile"
 _MAIL_READER = [
     "server/knowledge/domain/mail_upload.py imports email",
     "server/knowledge/domain/mail_upload.py imports email.message",
+    "server/knowledge/domain/mail_upload.py imports email.utils",
 ]
 
 

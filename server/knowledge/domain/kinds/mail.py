@@ -22,8 +22,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Final, Literal
 
 from server.knowledge.domain import source_fields
-from server.knowledge.domain.discussion import Participant, Turn, TurnMap, normalize_name
-from server.knowledge.domain.kinds.issues import DOCUMENT_MAX_BYTES, block_spans, fit_blocks
+from server.knowledge.domain.discussion import (
+    DOCUMENT_MAX_BYTES,
+    Participant,
+    Turn,
+    TurnMap,
+    block_spans,
+    fit_blocks,
+    normalize_name,
+)
 from server.settings import settings
 
 AutomatedSenders = Literal["exclude", "include"]
@@ -478,12 +485,15 @@ def strip_quotes(body: str, parent_body: str = "") -> tuple[str, int]:
     body, and what runs past them is left out as history. Then, in order:
     - with `parent_body`, the body of the message it answers, the longest run of last lines
       whose words end the parent's words goes, with the header lines (`From:`, `Sent:` and
-      the like) a client writes above such a copy;
+      the like) a client writes above such a copy, when a `From:` line names it or it
+      holds the parent's every word below text of the message's own;
     - a forwarded or original-message separator line drops itself and every line after it;
       so does a reply header (`On <when>, <who> wrote:`, on one line or wrapped over two)
-      unless an answer follows the lines it quotes above any signature or rule line, as in
-      an inline reply;
-    - the trailing lines that begin with `>` go.
+      unless an answer follows the lines it quotes above any signature or rule line;
+    - the trailing lines that begin with `>` go;
+    - a reply header with one quoted block right under it and one answer below, as in a
+      bottom post, goes with that block; an inline reply, whose quotes and answers
+      alternate, keeps both.
     The last lines the body shares with `parent_body`, such as a footer or a disclaimer a
     list or a gateway adds to both, may stand below that history: the steps also read the
     lines above them, and history found there takes them along. Blank lines are never
@@ -505,7 +515,12 @@ def strip_quotes(body: str, parent_body: str = "") -> tuple[str, int]:
         above = _own_end(lines[:shared], theirs)
         if _text_lines(lines[above:shared]):
             end = min(end, above)
-    return "\n".join(lines[:end]), dropped + _text_lines(lines[end:])
+    own = lines[:end]
+    dropped += _text_lines(lines[end:])
+    if (post := _bottom_post(own)) is not None:
+        dropped += _text_lines(own[post])
+        del own[post]
+    return "\n".join(own), dropped
 
 
 def _own_end(lines: Sequence[str], theirs: list[str]) -> int:
@@ -518,7 +533,7 @@ def _own_end(lines: Sequence[str], theirs: list[str]) -> int:
         end = end if copy is None else copy
     history = _history_start(lines[:end])
     end = end if history is None else history
-    while end and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith(">")):
+    while end and (not lines[end - 1].strip() or _quoted(lines[end - 1])):
         end -= 1
     return end
 
@@ -544,48 +559,86 @@ def _text_lines(lines: Iterable[str]) -> int:
     return sum(1 for line in lines if line.strip())
 
 
+def _quoted(line: str) -> bool:
+    return line.lstrip().startswith(">")
+
+
+def _reply_header(lines: Sequence[str], i: int) -> int:
+    """How many lines the reply header at `lines[i]` takes, on one line or wrapped over
+    two; 0 when none starts there."""
+    s = lines[i].strip()
+    if not s.startswith("On "):
+        return 0
+    if _REPLY_HEADER.fullmatch(s):
+        return 1
+    wrapped = i + 1 < len(lines) and _REPLY_HEADER.fullmatch(f"{s} {lines[i + 1].strip()}")
+    return 2 if wrapped else 0
+
+
 def _history_start(lines: Sequence[str]) -> int | None:
     """The first line that starts quoted history: a separator, or a reply header that no
     answer follows; None when there is none."""
-    answered: list[bool] | None = None
+    answers: list[int] | None = None
     for i, line in enumerate(lines):
-        s = line.strip()
-        if _SEPARATOR.fullmatch(s):
+        if _SEPARATOR.fullmatch(line.strip()):
             return i
-        if not s.startswith("On "):
-            continue
-        wrapped = i + 1 < len(lines) and _REPLY_HEADER.fullmatch(f"{s} {lines[i + 1].strip()}")
-        if _REPLY_HEADER.fullmatch(s) or wrapped:
-            if answered is None:
-                answered = _answers_below(lines)
-            if not answered[i + 1]:
+        if size := _reply_header(lines, i):
+            if answers is None:
+                answers = _answers_below(lines)
+            if not answers[i + size]:
                 return i
     return None
 
 
-def _answers_below(lines: Sequence[str]) -> list[bool]:
-    """For each place in `lines`, whether an answer stands below it: a line of text that
-    is not quoted after one that is, above any signature or rule line, so a signature, a
-    list's footer or a copy's header is no answer. One pass from the end."""
-    below = [False] * (len(lines) + 1)
-    text_after = False
+def _bottom_post(lines: Sequence[str]) -> slice | None:
+    """The first reply header of `lines` and the quoted block right under it when exactly
+    one answer stands below them, as in a bottom post, whose answer is the message's own
+    text. None when there is no such header, when text stands right under it, or when
+    more answers stand below it, as in an inline reply, whose quotes the answers need."""
+    for i in range(len(lines)):
+        if size := _reply_header(lines, i):
+            break
+    else:
+        return None
+    stop = i + size
+    while stop < len(lines) and not lines[stop].strip():
+        stop += 1
+    if stop == len(lines) or not _quoted(lines[stop]) or _answers_below(lines)[stop] != 1:
+        return None
+    while stop < len(lines) and (not lines[stop].strip() or _quoted(lines[stop])):
+        stop += 1
+    return slice(i, stop)
+
+
+def _answers_below(lines: Sequence[str]) -> list[int]:
+    """For each place in `lines`, how many answers stand below it: lines of text that are
+    not quoted right after one that is (blank lines aside), above any signature or rule
+    line, so a signature, a list's footer or a copy's header is no answer. One pass from
+    the end."""
+    below = [0] * (len(lines) + 1)
+    text_next = False  # the next line of text below is not quoted
     for i in range(len(lines) - 1, -1, -1):
         line = lines[i]
-        if line == SIGNATURE_DELIMITER or _RULE.fullmatch(line.strip()):
-            text_after = False
+        s = line.strip()
+        if line == SIGNATURE_DELIMITER or _RULE.fullmatch(s):
+            text_next = False
             continue
-        quoted = line.lstrip().startswith(">")
-        below[i] = below[i + 1] or (quoted and text_after)
-        text_after = text_after or (bool(line.strip()) and not quoted)
+        if not s:
+            below[i] = below[i + 1]
+            continue
+        quoted = _quoted(line)
+        below[i] = below[i + 1] + (quoted and text_next)
+        text_next = not quoted
     return below
 
 
 def _copy_start(lines: Sequence[str], theirs: list[str]) -> int | None:
     """Where the copy of the parent's words `theirs` that ends `lines` starts, with the
-    header lines a client writes above it when they name a sender. The copy counts when it
-    holds the parent's every word or such header lines name its sender, so a sign-off two
-    messages share is no copy; None when it does not. Words are compared whole, so a copy
-    wrapped differently still matches."""
+    header lines a client writes above it when they name a sender; None when there is no
+    such copy. A copy counts when such header lines name its sender, or when it holds the
+    parent's every word below a line of the message's own text: a sign-off two messages
+    share is no copy, nor is a short answer that says what the one it answers said. Words
+    are compared whole, so a copy wrapped differently still matches."""
     left = len(theirs)
     start = None
     for i in range(len(lines) - 1, -1, -1):
@@ -606,7 +659,8 @@ def _copy_start(lines: Sequence[str], theirs: list[str]) -> int | None:
         named = named or s.lower().startswith("from:")
     if named:
         return top
-    return start if left == 0 else None
+    # An unnamed copy that opens the body is the message's own text.
+    return start if left == 0 and top else None
 
 
 __all__ = [

@@ -69,15 +69,18 @@ def _quoted(parent: EmailMessage) -> str:
     return header + "\n" + "\n".join(f"> {line}" for line in parent.body_text.split("\n"))
 
 
-def _chain(count: int) -> list[EmailMessage]:
+def _chain(count: int, *, bottom: bool = False) -> list[EmailMessage]:
     """A reply chain of `count` messages, Ana and Ben by turns, each reply quoting all
-    before it under a reply header and signing off."""
+    before it under a reply header and signing off: above the quotes, or below them when
+    `bottom`."""
     first = _message(0, "Shall we launch on Monday?\n\n-- \nAna Ruiz\nAcme")
     chain = [first]
     for n in range(1, count):
         sender = BEN if n % 2 else ANA
         own = f"Answer {n}: agreed, with change {n}.\n\n-- \n{sender.name}"
-        chain.append(_reply(n, f"{own}\n\n{_quoted(chain[-1])}", chain[-1], sender=sender))
+        quoted = _quoted(chain[-1])
+        body = f"{quoted}\n\n{own}" if bottom else f"{own}\n\n{quoted}"
+        chain.append(_reply(n, body, chain[-1], sender=sender))
     return chain
 
 
@@ -120,20 +123,20 @@ def test_a_twelve_message_thread_is_one_document_of_twelve_turns() -> None:
     assert discussion_kind({"source_item_type": "email_thread"}) == "chat"
 
 
-def test_each_turn_holds_only_its_own_text() -> None:
-    chain = _chain(4)
+@pytest.mark.parametrize("bottom", [False, True], ids=["top-posted", "bottom-posted"])
+def test_each_turn_holds_only_its_own_text(bottom: bool) -> None:
+    chain = _chain(12, bottom=bottom)
     composed = compose_thread(_one(chain))
     bodies = [composed.text[t.char_start : t.char_end].split("\n", 1)[1] for t in composed.turns]
     assert bodies == [
         "Shall we launch on Monday?",
-        "Answer 1: agreed, with change 1.",
-        "Answer 2: agreed, with change 2.",
-        "Answer 3: agreed, with change 3.",
+        *(f"Answer {n}: agreed, with change {n}." for n in range(1, 12)),
     ]
     # Every reply quoted all the messages before it, each with its signature.
     assert "wrote:\n" not in composed.text.replace(" wrote at ", "")
     assert not any(line.startswith(">") for line in composed.text.split("\n"))
     assert "Acme" not in composed.text
+    assert composed.stripped_quotes > 0
 
 
 def test_a_copy_of_the_parent_without_markers_is_stripped_against_its_body() -> None:
@@ -157,6 +160,16 @@ def test_a_sign_off_two_messages_share_is_no_copy() -> None:
     assert strip_quotes(own, parent) == (own, 0)
 
 
+def test_an_answer_that_says_what_its_parent_said_is_no_copy() -> None:
+    for vote in ("+1", "Thanks!", "Agreed.\n\nBen"):
+        assert strip_quotes(vote, vote) == (vote, 0)
+    # A `From:` line above it still names a copy, whatever stands above that.
+    assert strip_quotes("From: Ana Ruiz\n\n+1", "+1") == ("", 2)
+    first = _message(0, "+1")
+    composed = compose_thread(_one([first, _reply(1, "+1", first, sender=BEN)]))
+    assert composed.text.endswith("Z:\n+1") and composed.stripped_quotes == 0
+
+
 def test_quote_markers_and_what_they_leave() -> None:
     header = "On Mon, Mar 3, 2025 at 9:00 AM Ana Ruiz <ana@example.com> wrote:"
     body = f"Yes.\n\n{header}\n> Is it on?\n>\n> Ana"
@@ -172,6 +185,20 @@ def test_quote_markers_and_what_they_leave() -> None:
     assert strip_quotes("FYI\n\nBegin forwarded message:\n\nOld text") == ("FYI", 2)
     # Trailing quoted lines without a header.
     assert strip_quotes("Agreed.\n> earlier\n\n> more\n") == ("Agreed.", 2)
+
+
+def test_a_bottom_post_keeps_only_the_answer_below_its_quotes() -> None:
+    header = "On Mon, Mar 3, 2025, Ana wrote:"
+    body = f"{header}\n> Can we ship Monday?\n> Docs too?\n\nYes, Monday works."
+    parent = "Can we ship Monday?\nDocs too?"
+    assert strip_quotes(body, parent) == ("Yes, Monday works.", 3)
+    assert strip_quotes(body) == ("Yes, Monday works.", 3)
+    # Text above the header stays, and the signature goes after.
+    above = f"Short note.\n\n{header}\n> Can we ship Monday?\n\nYes.\n\n-- \nBen"
+    assert strip_quotes(above) == ("Short note.\n\nYes.\n\n-- \nBen", 2)
+    # Text between the header and the quotes is no bottom post: nothing is dropped.
+    loose = f"{header}\nsee below\n> Can we ship Monday?\nYes."
+    assert strip_quotes(loose) == (loose, 0)
 
 
 def test_an_inline_reply_keeps_its_answers() -> None:

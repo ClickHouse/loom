@@ -10,11 +10,12 @@ attaches is one more attachment.
 
 This is the one mail parser in the server: the standard library's, over at most
 `MAX_MBOX_MESSAGES` messages a file, decoding no attachment
-(docs/architecture/document-extraction.md, "The service boundary"). Nothing bounds how
-deeply a message's parts nest but the recursion limit, past which the message is refused.
-The parser checks each line against the boundary of every part around it, so a message's
-parse time is its lines times its depth, and a bound on an upload's bytes alone does not
-bound its parse time.
+(docs/architecture/document-extraction.md, "The service boundary"). The parser checks
+each line against the boundary of every part around it, so a message's parse time is its
+lines times how deeply its parts nest, which a bound on an upload's bytes does not bound.
+A message that holds more than `MAX_MIME_CONTAINERS` multipart or message parts is
+refused before it is parsed, which bounds that depth whatever the interpreter's
+recursion limit, a process-wide value other work may raise.
 """
 
 from __future__ import annotations
@@ -26,12 +27,15 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from email import errors, message_from_bytes, policy
 from email.message import MIMEPart
+from email.utils import parsedate_to_datetime
 from itertools import islice
 from typing import Final
 
 from server.knowledge.domain.kinds.mail import AUTOMATED_HEADERS, EmailAddress, EmailMessage
 
 MAX_MBOX_MESSAGES: Final = 50_000  # not a setting: wire contract of the upload format
+# not a setting: parser safety bound, the multipart and message parts one message may hold.
+MAX_MIME_CONTAINERS: Final = 100
 # Parts whose body is ciphertext, or signed data wrapped as an opaque blob.
 _ENCRYPTED: Final = frozenset(
     {"application/pkcs7-mime", "application/x-pkcs7-mime", "multipart/encrypted"}
@@ -42,14 +46,23 @@ _MESSAGE_ID = re.compile(r"<([^<>\s]+)>")
 # begins with any number of `>` and then `From ` by one more `>`.
 _FROM_LINE = re.compile(rb"^From ", re.MULTILINE)
 _ESCAPED_FROM = re.compile(rb"^>(>*From )", re.MULTILINE)
-# What reading a malformed header can raise, comments nested past the recursion limit
-# included: it is then read as absent.
+# A Content-Type header with its folded lines, after any line break the parser splits on.
+_CONTENT_TYPE = re.compile(
+    rb"(?:\A|[\r\n])content-type:[^\r\n]*(?:(?:\r\n?|\n)[ \t][^\r\n]*)*", re.IGNORECASE
+)
+# The media types the parser reads parts within; a comment or a parameter that names one
+# counts too, so no Content-Type header that opens a part is missed.
+_CONTAINER = re.compile(rb"multipart|message", re.IGNORECASE)
+# What the standard library's header parser raises on a malformed header, comments nested
+# past the recursion limit included. An address, subject, id or date header that raises
+# one reads as absent; any other header refuses its message (`_message`).
 _HEADER_ERRORS = (
     errors.HeaderParseError,
     AttributeError,
     IndexError,
     RecursionError,
     TypeError,
+    UnboundLocalError,
     ValueError,
 )
 
@@ -67,8 +80,10 @@ def parse_eml(data: bytes) -> EmailMessage:
 
 
 def parse_mbox(data: bytes) -> list[EmailMessage]:
-    """Every message of an mboxrd file, in file order, each read as `parse_eml` reads one.
-    A file of more than `MAX_MBOX_MESSAGES` messages is refused before any is read."""
+    """Every message of an mboxrd file, in file order, each read as `parse_eml` reads one,
+    except that a message without a readable Date is sent at the date of its `From ` line,
+    read as UTC when it names no zone. A file of more than `MAX_MBOX_MESSAGES` messages is
+    refused before any is read."""
     data = data.lstrip(b"\r\n")
     starts = [m.start() for m in islice(_FROM_LINE.finditer(data), MAX_MBOX_MESSAGES + 1)]
     if not starts or starts[0] != 0:
@@ -77,22 +92,40 @@ def parse_mbox(data: bytes) -> list[EmailMessage]:
         raise MailUploadInvalid(f"more than {MAX_MBOX_MESSAGES:,} messages")
     out: list[EmailMessage] = []
     for n, (start, end) in enumerate(zip(starts, [*starts[1:], len(data)], strict=True), 1):
-        _, _, message = data[start:end].partition(b"\n")  # the message after its `From ` line
-        out.append(_message(_ESCAPED_FROM.sub(rb"\1", message), f"message {n}: "))
+        separator, _, message = data[start:end].partition(b"\n")
+        message = _ESCAPED_FROM.sub(rb"\1", message)
+        out.append(_message(message, f"message {n}: ", _separator_date(separator)))
     return out
 
 
-def _message(data: bytes, place: str) -> EmailMessage:
-    """One message's bytes read; `place` begins a refusal's text."""
+def _message(data: bytes, place: str, sent: datetime | None = None) -> EmailMessage:
+    """One message's bytes read; `place` begins a refusal's text, and `sent` is its send
+    time when its Date cannot be read. A message of more than `MAX_MIME_CONTAINERS`
+    multipart or message parts is refused unparsed, and so is one with a MIME header the
+    parser cannot read, whose body, attachments and encryption are then unknown."""
+    if _containers(data) > MAX_MIME_CONTAINERS:
+        raise MailUploadInvalid(
+            f"{place}more than {MAX_MIME_CONTAINERS} multipart or message parts"
+        )
     try:
-        return _read(data, place)
-    except RecursionError:  # the parser recurses once per nested part or header comment
-        raise MailUploadInvalid(f"{place}its parts or headers nest too deeply to read") from None
+        return _read(data, place, sent)
+    except MailUploadInvalid:
+        raise
+    except RecursionError:  # a MIME header's comments nest past the recursion limit
+        raise MailUploadInvalid(f"{place}a MIME header nests too deeply to read") from None
+    except _HEADER_ERRORS as e:
+        raise MailUploadInvalid(f"{place}a MIME header cannot be read") from e
 
 
-def _read(data: bytes, place: str) -> EmailMessage:
+def _containers(data: bytes) -> int:
+    """How many Content-Type headers of a message's bytes may open a multipart or message
+    part: never fewer than the parts that hold parts, so never less than their depth."""
+    return sum(1 for header in _CONTENT_TYPE.finditer(data) if _CONTAINER.search(header[0]))
+
+
+def _read(data: bytes, place: str, sent: datetime | None) -> EmailMessage:
     msg = message_from_bytes(data, policy=policy.default)
-    sent_at = _sent_at(msg)
+    sent_at = _sent_at(msg) or sent
     if sent_at is None:
         raise MailUploadInvalid(f"{place}Date: a readable send time is required")
     # The message itself or a part of its body: an attached `.p7m` file is listed, not read.
@@ -164,8 +197,21 @@ def _sent_at(msg: MIMEPart) -> datetime | None:
         header = msg["date"]
         when: datetime | None = header.datetime if header is not None else None
         if when is not None:
-            return when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
+            return _utc(when)
     return None
+
+
+def _separator_date(line: bytes) -> datetime | None:
+    """The date of an mbox `From <sender> <date>` line in UTC, as `_sent_at` reads a Date."""
+    fields = line.decode("ascii", "replace").split(None, 2)
+    if len(fields) == 3:
+        with suppress(*_HEADER_ERRORS, OverflowError):
+            return _utc(parsedate_to_datetime(fields[2]))
+    return None
+
+
+def _utc(when: datetime) -> datetime:
+    return when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
 
 
 def _body_text(part: MIMEPart) -> str:
@@ -215,4 +261,10 @@ def _encoded_size(part: MIMEPart) -> int:
     return max(0, chars * 3 // 4 - (len(trimmed) - len(trimmed.rstrip("="))))
 
 
-__all__ = ["MAX_MBOX_MESSAGES", "MailUploadInvalid", "parse_eml", "parse_mbox"]
+__all__ = [
+    "MAX_MBOX_MESSAGES",
+    "MAX_MIME_CONTAINERS",
+    "MailUploadInvalid",
+    "parse_eml",
+    "parse_mbox",
+]
