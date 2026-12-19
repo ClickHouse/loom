@@ -4402,7 +4402,7 @@ export interface ContextDiscussion {
 }
 
 export interface DiscussionHit {
-  /** meeting for a transcript; chat for a Slack thread or channel-day, or an issue with its comments. */
+  /** meeting for a transcript; chat for a Slack thread or channel-day, an issue with its comments, or an email thread. */
   kind: "meeting" | "chat";
   /** The document's title. */
   title?: string;
@@ -4530,6 +4530,11 @@ export interface Coverage {
   gaps?: Gap[];
   facet_counts_scope?: string | null;
   delegation?: string | null;
+  connect_to_read?: SourceNote[];
+  source_withheld?: SourceNote[];
+  rechecked?: number | null;
+  recheck_unavailable?: string[];
+  source_notes_more?: number | null;
   summary: string;
   clock?: "record" | "world" | "both" | null;
   known_as_of?: string | null;
@@ -4590,6 +4595,12 @@ export interface Gap {
   kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
   reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
   count?: number | null;
+}
+
+export interface SourceNote {
+  name: string;
+  namespace: string;
+  link?: string | null;
 }
 
 export interface KindCoverage {
@@ -8844,7 +8855,7 @@ export interface HiddenPassageOut {
 }
 
 export interface DiscussionDocument {
-  /** meeting for a transcript; chat for a Slack thread or channel-day, or an issue with its comments. */
+  /** meeting for a transcript; chat for a Slack thread or channel-day, an issue with its comments, or an email thread. */
   kind: "meeting" | "chat";
   /** The document's title. */
   title?: string;
@@ -13542,7 +13553,7 @@ export interface LiveLimits {
   max_points_per_series?: number;
   /** Most series one call may answer; default 500. */
   max_series?: number;
-  /** Legs of the source one server process runs at once, never divided among processes; default 4. */
+  /** Legs of the source one server process runs at once, never divided among processes, and objects one checklist run reads at once; default 4. */
   max_in_flight?: number;
   /** How long a cached answer may outlive a change of who may read it, in seconds (0 caches nothing, and each identical read calls the source itself); default 60. */
   permission_lag_s?: number;
