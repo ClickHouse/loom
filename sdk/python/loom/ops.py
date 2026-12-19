@@ -279,6 +279,7 @@ OpName = Literal[
     "knowledge.source.add",
     "knowledge.source.check",
     "knowledge.source.exclude",
+    "knowledge.source.import_archive",
     "knowledge.source.inspect",
     "knowledge.source.list",
     "knowledge.source.live",
@@ -831,6 +832,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.add",
     "knowledge.source.check",
     "knowledge.source.exclude",
+    "knowledge.source.import_archive",
     "knowledge.source.inspect",
     "knowledge.source.list",
     "knowledge.source.live",
@@ -3922,6 +3924,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         5000,
         True,
+        False,
+    ),
+    "knowledge.source.import_archive": OpSpec(
+        "knowledge.source.import_archive",
+        "KnowledgeSourceImportArchiveInput",
+        "KnowledgeSourceImportArchiveBody",
+        "KnowledgeSourceImportArchiveOutput",
+        False,
+        "admin",
+        "experimental",
+        3000,
+        False,
         False,
     ),
     "knowledge.source.inspect": OpSpec(
@@ -21139,6 +21153,86 @@ class KnowledgeSourceExcludeOutput(TypedDict, total=False):
     retired: NotRequired[list[str]]
 
 
+class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
+    "Preview or cancel a chat source's import of its platform's workspace export: one"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    upload_ids: NotRequired[list[str]]
+    channels: NotRequired[list[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    cancel_job: NotRequired[str]
+
+
+class KnowledgeSourceImportArchiveBody(TypedDict, total=False):
+    "Preview or cancel a chat source's import of its platform's workspace export: one"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    upload_ids: NotRequired[list[str]]
+    channels: NotRequired[list[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    cancel_job: NotRequired[str]
+
+
+class KnowledgeSourceImportArchiveOutput(TypedDict, total=False):
+    name: Required[str]
+    job: Required["KnowledgeSourceArchiveImport"]
+    starts_after: NotRequired[str]
+
+
+class KnowledgeSourceArchiveImport(TypedDict, total=False):
+    "One archive import job of a source."
+
+    job_id: Required[str]
+    state: Required[str]
+    error: NotRequired[str]
+    error_reason: NotRequired[str]
+    paused_reason: NotRequired[str]
+    requested_by: NotRequired[str]
+    cancelled_by: NotRequired[str]
+    created_at: NotRequired[str]
+    started_at: NotRequired[str]
+    ended_at: NotRequired[str]
+    preview: NotRequired[Optional["ArchiveCountsOut"]]
+    preview_sha256: NotRequired[str]
+    preview_expires_at: NotRequired[str]
+    counts: NotRequired["ArchiveCountsOut"]
+
+
+class ArchiveCountsOut(TypedDict, total=False):
+    channels_found: NotRequired[int]
+    channels_importable: NotRequired[int]
+    messages: NotRequired[int]
+    threads: NotRequired[int]
+    documents: NotRequired[int]
+    documents_held_live: NotRequired[int]
+    days_total: NotRequired[int]
+    days_read: NotRequired[int]
+    skipped: NotRequired[dict[str, int]]
+    not_read: NotRequired[dict[str, int]]
+    by_channel: NotRequired[list["ArchiveChannelCountOut"]]
+    channels_omitted: NotRequired[int]
+    oldest_at: NotRequired[str]
+    newest_at: NotRequired[str]
+
+
+class ArchiveChannelCountOut(TypedDict, total=False):
+    channel_id: Required[str]
+    name: NotRequired[str]
+    reason: NotRequired[str]
+    live_status: NotRequired[str]
+    messages: NotRequired[int]
+    documents: NotRequired[int]
+    days: NotRequired[int]
+
+
 class KnowledgeSourceInspectInput(TypedDict, total=False):
     "One document source: its items, sync state, documents and who reads its copies."
 
@@ -21210,6 +21304,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
     card: NotRequired[Optional["SourceCardSummary"]]
+    archive_imports: NotRequired[list["KnowledgeSourceArchiveImport"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):

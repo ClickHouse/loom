@@ -1312,6 +1312,10 @@
               "body",
               "options"
             ],
+            "source_import_archive": [
+              "body",
+              "options"
+            ],
             "source_inspect": [
               "body",
               "options"

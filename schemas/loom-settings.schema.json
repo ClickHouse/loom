@@ -4297,6 +4297,19 @@
           "type": "integer",
           "description": "Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody."
         },
+        "knowledge_source_archive_jobs_max_per_org": {
+          "default": 2,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Archive import jobs of one org that may be previewing, queued, running, waiting to undo or undoing at once; a dry run past it answers OVERLOADED (busy) and writes nothing."
+        },
+        "knowledge_source_archive_max_bytes": {
+          "default": 21474836480,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Bytes the upload parts of one chat archive import may hold together; a dry run past it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes."
+        },
         "knowledge_source_governance_behind_interval_seconds": {
           "default": 30,
           "minimum": 1,

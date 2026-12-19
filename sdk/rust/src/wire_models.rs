@@ -842,6 +842,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.source.import_archive",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.legal_hold.place",
         false,
         false,
@@ -48729,6 +48736,215 @@ impl KnowledgeSourceExcludeInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ArchiveChannelCountOut {
+    pub channel_id: String,
+    #[serde(default = "default_archive_channel_count_out_name")]
+    pub name: String,
+    #[serde(default = "default_archive_channel_count_out_reason")]
+    pub reason: String,
+    #[serde(default = "default_archive_channel_count_out_live_status")]
+    pub live_status: String,
+    #[serde(default = "default_archive_channel_count_out_messages")]
+    pub messages: Integer,
+    #[serde(default = "default_archive_channel_count_out_documents")]
+    pub documents: Integer,
+    #[serde(default = "default_archive_channel_count_out_days")]
+    pub days: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ArchiveCountsOut {
+    #[serde(default = "default_archive_counts_out_channels_found")]
+    pub channels_found: Integer,
+    #[serde(default = "default_archive_counts_out_channels_importable")]
+    pub channels_importable: Integer,
+    #[serde(default = "default_archive_counts_out_messages")]
+    pub messages: Integer,
+    #[serde(default = "default_archive_counts_out_threads")]
+    pub threads: Integer,
+    #[serde(default = "default_archive_counts_out_documents")]
+    pub documents: Integer,
+    #[serde(default = "default_archive_counts_out_documents_held_live")]
+    pub documents_held_live: Integer,
+    #[serde(default = "default_archive_counts_out_days_total")]
+    pub days_total: Integer,
+    #[serde(default = "default_archive_counts_out_days_read")]
+    pub days_read: Integer,
+    #[serde(default = "default_archive_counts_out_skipped")]
+    pub skipped: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_archive_counts_out_not_read")]
+    pub not_read: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_archive_counts_out_by_channel")]
+    pub by_channel: Vec<ArchiveChannelCountOut>,
+    #[serde(default = "default_archive_counts_out_channels_omitted")]
+    pub channels_omitted: Integer,
+    #[serde(default = "default_archive_counts_out_oldest_at")]
+    pub oldest_at: String,
+    #[serde(default = "default_archive_counts_out_newest_at")]
+    pub newest_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceArchiveImport {
+    pub job_id: String,
+    pub state: String,
+    #[serde(default = "default_knowledge_source_archive_import_error")]
+    pub error: String,
+    #[serde(default = "default_knowledge_source_archive_import_error_reason")]
+    pub error_reason: String,
+    #[serde(default = "default_knowledge_source_archive_import_paused_reason")]
+    pub paused_reason: String,
+    #[serde(default = "default_knowledge_source_archive_import_requested_by")]
+    pub requested_by: String,
+    #[serde(default = "default_knowledge_source_archive_import_cancelled_by")]
+    pub cancelled_by: String,
+    #[serde(default = "default_knowledge_source_archive_import_created_at")]
+    pub created_at: String,
+    #[serde(default = "default_knowledge_source_archive_import_started_at")]
+    pub started_at: String,
+    #[serde(default = "default_knowledge_source_archive_import_ended_at")]
+    pub ended_at: String,
+    #[serde(default = "default_knowledge_source_archive_import_preview")]
+    pub preview: Option<ArchiveCountsOut>,
+    #[serde(default = "default_knowledge_source_archive_import_preview_sha256")]
+    pub preview_sha256: String,
+    #[serde(default = "default_knowledge_source_archive_import_preview_expires_at")]
+    pub preview_expires_at: String,
+    #[serde(default = "default_knowledge_source_archive_import_counts")]
+    pub counts: ArchiveCountsOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceImportArchiveOutput {
+    pub name: String,
+    pub job: KnowledgeSourceArchiveImport,
+    #[serde(default = "default_knowledge_source_import_archive_output_starts_after")]
+    pub starts_after: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceImportArchiveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub upload_ids: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub channels: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cancel_job: Option<String>,
+}
+impl KnowledgeSourceImportArchiveInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            upload_ids: None,
+            channels: None,
+            since: None,
+            until: None,
+            dry_run: None,
+            cancel_job: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn upload_ids(mut self, upload_ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.upload_ids = Some(upload_ids.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn channels(mut self, channels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.channels = Some(channels.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn cancel_job(mut self, cancel_job: impl Into<String>) -> Self {
+        self.cancel_job = Some(cancel_job.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourceImportArchiveOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.import_archive", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceSync {
     #[serde(default = "default_knowledge_source_sync_requested_at")]
     pub requested_at: String,
@@ -49139,6 +49355,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub decisions: SourceDecisions,
     #[serde(default = "default_knowledge_source_inspect_output_card")]
     pub card: Option<SourceCardSummary>,
+    #[serde(default = "default_knowledge_source_inspect_output_archive_imports")]
+    pub archive_imports: Vec<KnowledgeSourceArchiveImport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110882,6 +111100,105 @@ fn default_knowledge_source_exclude_output_excluded() -> Integer {
 fn default_knowledge_source_exclude_output_retired() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_archive_import_error() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_error_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_paused_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_requested_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_cancelled_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_created_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_started_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_ended_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_archive_counts_out_channels_found() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_counts_out_channels_importable() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_counts_out_messages() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_counts_out_threads() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_counts_out_documents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_counts_out_documents_held_live() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_counts_out_days_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_counts_out_days_read() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_counts_out_skipped() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_archive_counts_out_not_read() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_archive_channel_count_out_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_archive_channel_count_out_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_archive_channel_count_out_live_status() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_archive_channel_count_out_messages() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_channel_count_out_documents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_channel_count_out_days() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_counts_out_by_channel() -> Vec<ArchiveChannelCountOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_archive_counts_out_channels_omitted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_archive_counts_out_oldest_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_archive_counts_out_newest_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_preview() -> Option<ArchiveCountsOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_archive_import_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_preview_expires_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_archive_import_counts() -> ArchiveCountsOut {
+    serde_json::from_str("{\"channels_found\":0,\"channels_importable\":0,\"messages\":0,\"threads\":0,\"documents\":0,\"documents_held_live\":0,\"days_total\":0,\"days_read\":0,\"skipped\":{},\"not_read\":{},\"by_channel\":[],\"channels_omitted\":0,\"oldest_at\":\"\",\"newest_at\":\"\"}").expect("schema default")
+}
+fn default_knowledge_source_import_archive_output_starts_after() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_credential_mode() -> String {
     serde_json::from_str("\"shared\"").expect("schema default")
 }
@@ -111300,6 +111617,9 @@ fn default_knowledge_source_inspect_output_decisions() -> SourceDecisions {
 }
 fn default_knowledge_source_inspect_output_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_archive_imports() -> Vec<KnowledgeSourceArchiveImport> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_entry_credential_mode() -> String {
     serde_json::from_str("\"shared\"").expect("schema default")

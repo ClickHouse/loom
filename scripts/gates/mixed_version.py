@@ -46,6 +46,10 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.schema_checks.set` as 404 (each skipped where N-1 carries the migration
   N waits for, and such an N-1 serves `knowledge.schema_checks.list`); N serves
   `knowledge.schema_checks.list` and `knowledge.schema_checks.get` beside either base;
+- while N-1 serves without the archive import job table, N answers
+  `knowledge.source.import_archive`, an empty dry run included, with a 503 and a
+  30-second retry, and N-1 answers it as 404; once N-1 has stopped, N answers the empty
+  dry run 422 `MODE_REQUIRED` with its limits (beside an N-1 with the table, at once);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -620,6 +624,7 @@ class Scenario:
         self.held_capture_across()
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
+        self.archive_import_waits_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
         self.workstream_briefs_across()
@@ -1403,6 +1408,46 @@ class Scenario:
             "N refuses a source for schema checks only with a 503 and a 30-second retry "
             "while N-1 serves",
         )
+
+    def archive_import_waits_for_the_fleet(self) -> None:
+        """N writes no archive import job while a replica of a base build without the job
+        table serves: that build's originals sweep would delete a job's upload parts. N
+        refuses every call, an empty dry run included, 503 with a 30-second retry before
+        it reads anything, and a base build without the op answers it 404. Once every
+        process runs the table's migration, N answers the empty dry run 422 MODE_REQUIRED
+        with the limits a client uploads within: beside a base build that carries it at
+        once, and otherwise after the base build stops."""
+        op = "knowledge.source.import_archive"
+        probe = {"org": self.org, "namespace": self.ident["namespace"], "name": "gate-chat"}
+        probe["dry_run"] = True
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_knowledge_source_archive_imports.sql")):
+            self.check(
+                self.refusal("N", op, probe)[0] == 422,
+                "N answers an empty archive import dry run with its limits beside an N-1 "
+                "that has the job table",
+            )
+            return
+        self.check(
+            self.refusal("N", op, probe) == (503, 30),
+            "N refuses an archive import with a 503 and a 30-second retry while N-1 serves",
+        )
+        self.check(
+            self.refusal("N-1", op, probe)[0] == 404,
+            "N-1 answers an archive import it does not have as 404",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while self.refusal("N", op, probe)[0] == 503 and time.monotonic() < deadline:
+                time.sleep(2)
+            self.check(
+                self.refusal("N", op, probe)[0] == 422,
+                "N answers an empty archive import dry run with its limits once N-1 has stopped",
+            )
+        finally:
+            base.start()
 
     def egress_enforce_waits_for_the_fleet(self) -> None:
         """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while

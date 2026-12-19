@@ -120,6 +120,29 @@ async def get(org: str, namespace: str, upload_id: str) -> dict[str, Any] | None
     }
 
 
+async def get_many(
+    org: str, namespace: str, upload_ids: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """The namespace's uploads among `upload_ids`, by id, as `get` answers each."""
+    if not upload_ids or pg.unstorable([org, namespace]):
+        return {}
+    rows = await pg.fetch(
+        "SELECT upload_id, sha256, size, actor, expires_at FROM loom.knowledge_uploads"
+        " WHERE org = $1 AND namespace = $2 AND upload_id = ANY($3::uuid[])",
+        org,
+        namespace,
+        [UUID(u) for u in upload_ids],
+    )
+    return {
+        str(r["upload_id"]): {
+            **dict(r),
+            "upload_id": str(r["upload_id"]),
+            "expires_at": to_naive_utc(r["expires_at"]),
+        }
+        for r in rows
+    }
+
+
 async def held_among(org: str, namespace: str, shas: Sequence[str]) -> set[str]:
     """Of `shas`, the originals the namespace's unexpired uploads hold."""
     if not shas or pg.unstorable([org, namespace]):

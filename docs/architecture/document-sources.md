@@ -3083,9 +3083,45 @@ it once the reaction was cleared, and keeps it waiting while the controls cannot
 ### Archive import
 
 An archive import loads a Slack workspace export, held as upload parts, into the
-addresses live sync writes. No op starts one. Loom holds what every live process must run
-before a job exists: the job table, the rule that reads a job's state, the hold on a job's
-upload parts and the guard that keeps live sync off an imported copy.
+addresses live sync writes. A namespace admin records one as a job with
+`knowledge.source.import_archive` and its dry run. No sync worker turn takes a job on
+yet: a recorded job stays `previewing`, or `cancelling` after a cancel, until it stalls
+after seven days, and holds its source's one open job until then. Every live process
+runs the job table, the rule that reads a job's state, the hold on a job's upload parts
+and the guard that keeps live sync off an imported copy before the op writes a job.
+
+**The op.** `server/knowledge/app/archive_import.py` serves two modes, `dry_run` with
+`upload_ids` and `cancel_job`; a call sends exactly one (`MODE_REQUIRED`,
+`MODES_CONFLICT`). It refuses before it writes anything, in this order:
+
+1. The fleet gate: 503 `rollout_incomplete` until every live process runs the job table's
+   migration.
+2. The mode. A dry run with no `upload_ids` is a probe: it answers 503 `busy` while the org
+   is at its job cap, else 422 `MODE_REQUIRED` with `max_bytes` and `max_parts`, so a
+   client learns both before it uploads.
+3. The source's kind: only a chat source imports (`ARCHIVE_KIND_UNSUPPORTED`).
+4. The upload parts, read in one batch: each must be the caller's own upload in the
+   source's namespace (else 404, with the same body for another writer's, another
+   namespace's or an unknown id) and unexpired (409), as an ingest checks its upload.
+5. The export's size against `knowledge_source_archive_max_bytes` (`ARCHIVE_TOO_LARGE`).
+6. Under the org's claim and then the namespace's sources lease, the order every writer of
+   a job takes them, with the source read again (`SOURCE_REPLACED`): the source's one open
+   job (409 `IMPORT_IN_PROGRESS`, naming it) and the org's active jobs against
+   `knowledge_source_archive_jobs_max_per_org` (503 `busy`, retry in 60 s). A state this
+   build does not know counts toward both. A claim held past 5 s answers `busy` too.
+
+A dry run then cancels the source's previewed jobs nobody confirmed (reason
+`superseded`), writes a `previewing` job and its `preview` decision, asks the source for a
+turn and audits `knowledge.source.archive_import.preview`. The job has no expiry until
+its preview ends; from its insert it holds its parts. A cancel writes a `cancel` decision
+on a previewing, previewed, queued or running job of the source, asks for a turn when the
+worker must stop it, and audits `knowledge.source.archive_import.cancel`; a job in any
+other state is answered as it is. A job of another source, an earlier source of the name
+or another namespace answers as an unknown id. `knowledge.source.inspect` lists a chat
+source's newest five jobs in `archive_imports` to the namespace's admins, and `[]` to
+anyone else. A source's removal writes a `cancel` with reason `source_removed` on each of
+its open and previewed jobs under the sources lease; a failure there is logged and the
+removal goes on, and such a job stalls after seven days.
 
 **Jobs.** `loom.knowledge_source_archive_imports`
 (`server/knowledge/store/archive_imports.py`) holds one `job` row per job, one row per
@@ -3258,6 +3294,9 @@ requests. That design has to answer what this page found:
   `copies_withheld_at`, `copies_delete_at` and `copies_withheld`; `list` answers
   `copy_counts.withheld_sources`
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
+  `knowledge.source.import_archive` previews or cancels a chat source's archive import,
+  for a namespace admin over HTTP or an SDK, and `inspect` lists the source's jobs to its
+  admins ([archive import](#archive-import)).
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`
@@ -3615,21 +3654,23 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 
 ## Settings
 
-| Setting                                              | Default | Meaning                                                                                                    |
-| ---------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------- |
-| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600    | a source's listing or group members row older than this admits nobody                                      |
-| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 500000  | a source's stored documents plus the new ones a turn writes; at it a turn tries no new file                |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected and worker sources in one namespace                                                   |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected and worker sources                                                                 |
-| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false   | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                |
-| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40      | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound |
-| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10    | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired    |
-| `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10      | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14               |
-| `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000    | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off           |
-| `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7       | days after its last check or write before the revalidation pass re-reads a copy                            |
-| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset   | the shared-folder store's OAuth client; unset, those connections are off                                   |
-| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset   | the page store's public integration                                                                        |
-| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset   | the project tracker's OAuth application                                                                    |
+| Setting                                              | Default     | Meaning                                                                                                    |
+| ---------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600        | a source's listing or group members row older than this admits nobody                                      |
+| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 500000      | a source's stored documents plus the new ones a turn writes; at it a turn tries no new file                |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_MAX_BYTES`            | 21474836480 | the upload parts of one archive import together; past it a dry run is refused                              |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_JOBS_MAX_PER_ORG`     | 2           | an org's archive import jobs previewing, queued, running, waiting to undo or undoing at once               |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8           | a person's connected and worker sources in one namespace                                                   |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64          | a namespace's connected and worker sources                                                                 |
+| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                |
+| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound |
+| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired    |
+| `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14               |
+| `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off           |
+| `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7           | days after its last check or write before the revalidation pass re-reads a copy                            |
+| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset       | the shared-folder store's OAuth client; unset, those connections are off                                   |
+| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset       | the page store's public integration                                                                        |
+| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset       | the project tracker's OAuth application                                                                    |
 
 The redirect URI to register with each store is
 `<LOOM_PUBLIC_BASE_URL>/v1/connect/<kind>/callback`.

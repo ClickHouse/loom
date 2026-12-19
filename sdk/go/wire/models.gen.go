@@ -313,6 +313,35 @@ type ApplyTarget struct {
 	Rows   Optional[[]ApplyRowRef] `json:"rows,omitempty"`
 }
 
+// ArchiveChannelCountOut is a model used by Loom operations.
+type ArchiveChannelCountOut struct {
+	ChannelID  string  `json:"channel_id"`
+	Name       *string `json:"name,omitempty"`
+	Reason     *string `json:"reason,omitempty"`
+	LiveStatus *string `json:"live_status,omitempty"`
+	Messages   *int64  `json:"messages,omitempty"`
+	Documents  *int64  `json:"documents,omitempty"`
+	Days       *int64  `json:"days,omitempty"`
+}
+
+// ArchiveCountsOut is a model used by Loom operations.
+type ArchiveCountsOut struct {
+	ChannelsFound      *int64                    `json:"channels_found,omitempty"`
+	ChannelsImportable *int64                    `json:"channels_importable,omitempty"`
+	Messages           *int64                    `json:"messages,omitempty"`
+	Threads            *int64                    `json:"threads,omitempty"`
+	Documents          *int64                    `json:"documents,omitempty"`
+	DocumentsHeldLive  *int64                    `json:"documents_held_live,omitempty"`
+	DaysTotal          *int64                    `json:"days_total,omitempty"`
+	DaysRead           *int64                    `json:"days_read,omitempty"`
+	Skipped            *map[string]int64         `json:"skipped,omitempty"`
+	NotRead            *map[string]int64         `json:"not_read,omitempty"`
+	ByChannel          *[]ArchiveChannelCountOut `json:"by_channel,omitempty"`
+	ChannelsOmitted    *int64                    `json:"channels_omitted,omitempty"`
+	OldestAt           *string                   `json:"oldest_at,omitempty"`
+	NewestAt           *string                   `json:"newest_at,omitempty"`
+}
+
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput struct {
 	Org       string              `json:"org"`
@@ -10386,6 +10415,24 @@ type KnowledgeSourceAddOutput struct {
 	Card           Optional[SourceCardSummary]         `json:"card,omitempty"`
 }
 
+// KnowledgeSourceArchiveImport is a model used by Loom operations.
+type KnowledgeSourceArchiveImport struct {
+	JobID            string                     `json:"job_id"`
+	State            string                     `json:"state"`
+	Error            *string                    `json:"error,omitempty"`
+	ErrorReason      *string                    `json:"error_reason,omitempty"`
+	PausedReason     *string                    `json:"paused_reason,omitempty"`
+	RequestedBy      *string                    `json:"requested_by,omitempty"`
+	CancelledBy      *string                    `json:"cancelled_by,omitempty"`
+	CreatedAt        *string                    `json:"created_at,omitempty"`
+	StartedAt        *string                    `json:"started_at,omitempty"`
+	EndedAt          *string                    `json:"ended_at,omitempty"`
+	Preview          Optional[ArchiveCountsOut] `json:"preview,omitempty"`
+	PreviewSHA256    *string                    `json:"preview_sha256,omitempty"`
+	PreviewExpiresAt *string                    `json:"preview_expires_at,omitempty"`
+	Counts           *ArchiveCountsOut          `json:"counts,omitempty"`
+}
+
 // KnowledgeSourceAssignedItem is a model used by Loom operations.
 type KnowledgeSourceAssignedItem struct {
 	ID string `json:"id"`
@@ -10555,6 +10602,30 @@ type KnowledgeSourceExclusion struct {
 	Title      *string `json:"title,omitempty"`
 }
 
+// KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
+type KnowledgeSourceImportArchiveInput struct {
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Name      string           `json:"name"`
+	UploadIds *[]string        `json:"upload_ids,omitempty"`
+	Channels  *[]string        `json:"channels,omitempty"`
+	Since     Optional[string] `json:"since,omitempty"`
+	Until     Optional[string] `json:"until,omitempty"`
+	DryRun    *bool            `json:"dry_run,omitempty"`
+	CancelJob *string          `json:"cancel_job,omitempty"`
+}
+
+// KnowledgeSourceImportArchiveOutput is the response from knowledge.source.import_archive.
+type KnowledgeSourceImportArchiveOutput struct {
+	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                        `json:"mirrored,omitempty"`
+	Degraded    *[]string                    `json:"degraded,omitempty"`
+	Name        string                       `json:"name"`
+	Job         KnowledgeSourceArchiveImport `json:"job"`
+	StartsAfter *string                      `json:"starts_after,omitempty"`
+}
+
 // KnowledgeSourceInspectInput is the request to knowledge.source.inspect.
 type KnowledgeSourceInspectInput struct {
 	Org       string `json:"org"`
@@ -10622,6 +10693,7 @@ type KnowledgeSourceInspectOutput struct {
 	Cascade              *CascadeCounts                      `json:"cascade,omitempty"`
 	Decisions            *SourceDecisions                    `json:"decisions,omitempty"`
 	Card                 Optional[SourceCardSummary]         `json:"card,omitempty"`
+	ArchiveImports       *[]KnowledgeSourceArchiveImport     `json:"archive_imports,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
