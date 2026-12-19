@@ -1112,7 +1112,9 @@ class ClickHouseSettings(BaseModel):
     # inherit first, under Loom's pins and caps, which win. Empty = none.
     ch_profile_analyst: OperatorProfile = ""
     # Host of a second compute, on the same storage and access entities, for every statement
-    # run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST.
+    # run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST. Under
+    # the Postgres authority its replicas share the SQL surface's connections from the next
+    # `loom migrate`, which a change in either compute's number of replicas also needs.
     ch_analyst_host: str = ""
 
     # --- traffic classes ---

@@ -222,15 +222,24 @@ async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> s
 
 
 @contextlib.asynccontextmanager
-async def _computes(ch: Any) -> AsyncIterator[list[Any]]:
+async def _computes(ch: Any, problems: list[str] | None = None) -> AsyncIterator[list[Any]]:
     """The serving ClickHouse, and the compute LOOM_CH_ANALYST_HOST names when it is set,
     connected for this run. SQL clients are sent to that compute, whose replicas build pools
     of their own from the shared tables: they count in the role's limit and are checked as
-    the serving replicas are."""
+    the serving replicas are. A compute that cannot be connected raises Unprovisioned; with
+    `problems` (`loom doctor`) its reason goes there and the serving ClickHouse is checked
+    alone."""
     if not settings.ch_analyst_host:
         yield [ch]
         return
-    analyst = await _analyst()
+    try:
+        analyst = await _analyst()
+    except Unprovisioned as e:
+        if problems is None:
+            raise
+        problems.append(e.reason)
+        yield [ch]
+        return
     try:
         yield [ch, analyst]
     finally:
@@ -238,8 +247,15 @@ async def _computes(ch: Any) -> AsyncIterator[list[Any]]:
 
 
 async def _analyst() -> Any:
-    client = AnalystCHClient(settings.ch_analyst_host)
-    await client.connect_once()  # a refusal names LOOM_CH_ANALYST_HOST
+    host = settings.ch_analyst_host
+    client = AnalystCHClient(host)
+    try:
+        await client.connect()
+    except Exception as e:  # re-raised with its cause, as nothing tries it again
+        raise Unprovisioned(
+            f"Loom could not connect to LOOM_CH_ANALYST_HOST ({host}): {error_line(e, 200)}; "
+            "run `loom migrate` once it answers"
+        ) from e
     return client
 
 
@@ -306,9 +322,9 @@ class Probe:
     skipped: str = ""
 
 
-async def probe(ch: Any, deployment: str) -> Probe:
+async def probe(ch: Any, deployment: str, *, analyst: bool = True) -> Probe:
     """Log in as the surface's probe user, which holds the six views and no scope row, and
-    read each: no error and no row passes, on the serving ClickHouse and at
+    read each: no error and no row passes, on the serving ClickHouse and, with `analyst`, at
     LOOM_CH_ANALYST_HOST when it is set. It is made as `loom sql-access` makes a user, and
     gets a new password each time, never stored or shown."""
     from server.insights.app.sql_access import surface_profiles
@@ -334,7 +350,7 @@ async def probe(ch: Any, deployment: str) -> Probe:
         if _no_operator_profile(e):
             return Probe(skipped=NO_OPERATOR_PROFILE)
         raise
-    hosts = ["", settings.ch_analyst_host] if settings.ch_analyst_host else [""]
+    hosts = ["", settings.ch_analyst_host] if analyst and settings.ch_analyst_host else [""]
     failed = await asyncio.gather(
         *(asyncio.to_thread(_read_views, user, password, host) for host in hosts)
     )
@@ -373,7 +389,8 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     the grants this ClickHouse user holds, each replica's read of both sources and its
     collection storage, a SQL user's read of the six views, and the link each replica opens
     (`sql_surface_link`), with the replicas of LOOM_CH_ANALYST_HOST's compute when it is
-    set. Empty under ClickHouse-only."""
+    set: one that cannot be connected or read is a problem, and the rest is checked on the
+    serving ClickHouse alone. Empty under ClickHouse-only."""
     if not pg.enabled() or settings.storage == "chdb":
         return []
     name = surface_pg.collection(database())
@@ -393,8 +410,14 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     problems: list[str] = []
     if lacking := await store.lacking_grants(ch, name):
         problems.append(f"this ClickHouse user lacks {', '.join(lacking)}")
-    async with _computes(ch) as computes:
-        replicated, storage = await _replicas(computes)
+    async with _computes(ch, problems) as computes:
+        replicated, storage = await store.replicas(ch)
+        if len(computes) > 1:
+            try:
+                storage |= (await store.replicas(computes[1]))[1]
+            except Exception as e:  # noqa: BLE001 — the failed read is the finding
+                problems.append(f"LOOM_CH_ANALYST_HOST's replicas were not read: {error_line(e)}")
+                computes = computes[:1]
         if replicated and (
             local := sorted(h for h, s in storage.items() if s not in surface_pg.SHARED_STORAGE)
         ):
@@ -409,14 +432,17 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
         except Exception as e:  # noqa: BLE001 — the failed read is the finding
             link = ("sql_surface_link", "FAIL", f"not read: {error_line(e, 300)}")
         else:
+            # Once per host: LOOM_CH_ANALYST_HOST may name a serving replica.
+            rows = list({str(r["host"]): r for r in rows}.values())
             link = link_check(rows, surface_pg.dsn_parts(settings.pg_dsn).get("sslmode", ""))
+        analyst = len(computes) > 1
     unprobed = ""
     async with store.locked(wait=False) as conn:
         if conn is None:
             problems.append("the probe did not run: a provisioning run holds the lock")
         else:
             deployment = await pg_profile.deployment_id()
-            result = await probe(ch, deployment)
+            result = await probe(ch, deployment, analyst=analyst)
             if result.failed:
                 problems.append(f"a SQL user could not read the views: {result.failed}")
             unprobed = result.skipped

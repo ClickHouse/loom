@@ -271,7 +271,7 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_CH_ANALYSIS_MAX_CONCURRENT_PER_ORG` | `int` | `2` |  | Statements one org runs at once on one replica; past it a call answers RATE_LIMITED. |
 | `LOOM_CH_ANALYSIS_PROBE_INTERVAL_S` | `float` | `60.0` | live | Seconds between two probes of the analyst user in each web process; a problem an admin fixes, or a repair a write makes, shows within one interval. |
 | `LOOM_CH_PROFILE_ANALYST` | `str` | `''` |  | The operator's settings profile that insights.query's and the SQL surface's profiles inherit first, under Loom's pins and caps, which win. Empty = none. |
-| `LOOM_CH_ANALYST_HOST` | `str` | `''` |  | Host of a second compute, on the same storage and access entities, for every statement run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST. |
+| `LOOM_CH_ANALYST_HOST` | `str` | `''` |  | Host of a second compute, on the same storage and access entities, for every statement run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST. Under the Postgres authority its replicas share the SQL surface's connections from the next `loom migrate`, which a change in either compute's number of replicas also needs. |
 
 ### Traffic classes
 

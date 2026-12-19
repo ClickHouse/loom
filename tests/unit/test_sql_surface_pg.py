@@ -570,18 +570,26 @@ async def test_the_analyst_compute_is_held_to_what_the_serving_one_is(
 async def test_an_analyst_compute_that_does_not_answer_closes_the_surface_by_its_setting(
     postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def refused(self: Any) -> None:
-        raise ConnectionRefusedError("analyst.internal:8443")
-
-    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.internal")
-    monkeypatch.setattr(core_ch.AnalystCHClient, "connect", refused)
+    """Nothing retries the setup, so the reason names the cause and the command to run."""
+    _refused(monkeypatch)
     ch = _fresh()
     reason = (await app.point(ch, rotate=True)).closed
-    assert (
-        reason == "the ClickHouse compute LOOM_CH_ANALYST_HOST names did not answer; retry shortly"
+    assert reason == (
+        "Loom could not connect to LOOM_CH_ANALYST_HOST (analyst.internal): Connection "
+        "refused; run `loom migrate` once it answers"
     )
     assert ch.executed() == surface_pg.closed_sql("loom")
     assert postgres["conn"].sent == []
+
+
+def _refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LOOM_CH_ANALYST_HOST names a host that refuses the connection."""
+
+    async def refused(self: Any) -> None:
+        raise ConnectionRefusedError("Connection refused")
+
+    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.internal")
+    monkeypatch.setattr(core_ch.AnalystCHClient, "connect", refused)
 
 
 async def test_without_access_management_the_probe_is_skipped_and_the_surface_opens(
@@ -906,6 +914,56 @@ async def test_the_doctor_reads_the_analyst_compute_too(
     assert "a source view failed: " in checks[0][2] and "pg.internal:5433" in checks[0][2]
     assert checks[1][:2] == ("sql_surface_link", "FAIL") and "an0: not TLS" in checks[1][2]
     assert sorted(postgres["hosts"]) == ["", "analyst.internal"] and analyst.disconnected
+
+
+async def test_the_doctor_checks_the_serving_compute_alone_past_an_analyst_it_cannot_reach(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The analyst compute's failure is a problem of its own, and the serving compute's
+    checks, its link line and its probe still run."""
+    _refused(monkeypatch)
+    ch = _doctored(granted=0)
+    [(name, grade, text), link] = await app.doctor_checks(ch)
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert "lacks CREATE NAMED COLLECTION" in text
+    assert "Loom could not connect to LOOM_CH_ANALYST_HOST (analyst.internal): " in text
+    assert link == ("sql_surface_link", "FAIL", "LOOM_PG_DSN's sslmode is unset, not verify-full")
+    assert ch.statements("count() AS n FROM loom.sql_surface_")
+    assert postgres["hosts"] == [""]
+
+    def unread(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise server_error("All connection tries failed", code=279)
+
+    analyst = _CH()
+    analyst.on("FROM system.databases", [{"engine": "Atomic"}])
+    analyst.on("named_collections_storage.type", unread)
+    analyst.on("FROM loom.sql_surface_link_pg", [_link(host="an0", ssl="false")])
+    _analyst_compute(monkeypatch, analyst)
+    postgres["hosts"].clear()
+    [(name, grade, text), link] = await app.doctor_checks(_doctored())
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert text.startswith("LOOM_CH_ANALYST_HOST's replicas were not read: ")
+    assert "All connection tries failed" in text and "an0" not in link[2]
+    assert not analyst.statements("count() AS n") and postgres["hosts"] == [""]
+    assert analyst.disconnected
+
+
+async def test_the_doctor_lists_a_replica_both_computes_reach_once(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LOOM_CH_ANALYST_HOST may name a replica of the serving compute."""
+    monkeypatch.setattr(settings, "pg_dsn", f"{settings.pg_dsn}?sslmode=verify-full")
+    analyst = _CH()
+    analyst.on("FROM system.databases", [{"engine": "Atomic"}])
+    analyst.on("named_collections_storage.type", [{"host": "ch1", "storage": "local"}])
+    analyst.on("count() AS n FROM loom.sql_surface_", [{"view": "v", "host": "ch1", "n": 0}])
+    analyst.on("FROM loom.sql_surface_link_pg", [_link()])
+    _analyst_compute(monkeypatch, analyst)
+    checks = await app.doctor_checks(_doctored())
+    assert checks == [
+        ("sql_surface", "PASS", "reads Postgres"),
+        ("sql_surface_link", "PASS", "1 replica(s): TLS, bounded"),
+    ]
 
 
 async def test_the_doctor_names_a_missing_operator_profile(

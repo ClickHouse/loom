@@ -418,7 +418,8 @@ budget](../operations/postgres.md#connection-budget) counts once for the cell. E
 replica's pools get an equal share of it, so a burst waits in ClickHouse instead of being
 refused by Postgres. Where `LOOM_CH_ANALYST_HOST` names a compute of its own, its replicas
 build pools of their own from the same tables: they share the limit, and every check below
-runs on them too.
+runs on them too. `loom migrate` makes the split from the replicas it counts: after setting
+`LOOM_CH_ANALYST_HOST` or changing either compute's number of replicas, run it again.
 
 Every boot checks this setup before it serves, and sets it up only when the views were never
 pointed at Postgres or a table they read is missing; `loom migrate` always sets it up:
