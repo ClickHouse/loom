@@ -74,7 +74,7 @@ from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import document_guidance
 from server.observability import degradations, metrics
-from server.settings import settings
+from server.settings import local_rerank_alias, settings
 
 log = logging.getLogger(__name__)
 
@@ -832,7 +832,9 @@ def _rerank_endpoint(input: KnowledgeSearchInput) -> str:
 
 
 def _rerank_pool(endpoint: str) -> int:
-    """The fused hits the reranker `endpoint` reorders; 0 with no reranker."""
+    """The fused hits handed to the reranker `endpoint`, which the legs fetch at least;
+    builtin:local scores the first 30 of them (`LOCAL_RERANK_TOP`), the rest following in
+    fused order. 0 with no reranker."""
     return settings.knowledge_search_rerank_top if endpoint else 0
 
 
@@ -867,10 +869,13 @@ async def _rerank(
                 similarity=h.similarity,
             )
         )
+    # builtin:local bounds its own slot wait and inference by the timeout (a cut here would end
+    # every slot wait as a timeout); `own_deadline` makes its cut inference no provider failure.
+    local = local_rerank_alias(endpoint) is not None
     try:
         # A slow provider costs the page its rerank, never the search its answer. The call
         # is judged by the namespace storing each candidate, a mirror's included.
-        async with asyncio.timeout(settings.knowledge_search_rerank_timeout_s):
+        async with asyncio.timeout(None if local else settings.knowledge_search_rerank_timeout_s):
             with endpoint_posture.carrying(hit_documents.stored_at(h)[0] for h in head):
                 ordered = await rerank(
                     endpoint=endpoint,
@@ -878,6 +883,8 @@ async def _rerank(
                     query=query,
                     candidates=candidates,
                     excerpt_chars=chars,
+                    timeout_s=settings.knowledge_search_rerank_timeout_s if local else None,
+                    own_deadline=local,
                 )
     except TimeoutError as e:
         # The search's own deadline, not the provider's failure: no health record.

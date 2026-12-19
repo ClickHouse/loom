@@ -396,7 +396,7 @@ async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any
     # Any account naming the email counts, a password one too: its owner may
     # be the person offboarded. A squatter's is released (`loom claim-release`
     # clears its email), not revoked, to free the address.
-    if await _any_revoked(accounts):
+    if await _any_revoked(org, accounts):
         # Offboarded: a fresh name would be a new subject past the revoke.
         log.info("an account of %r in %s is revoked; no new SSO account", ident, org)
         return True
@@ -448,12 +448,13 @@ async def admin_row_live(org: str, namespace: str) -> bool:
         return await org_admins.is_admin(org, namespace)
 
 
-async def _any_revoked(accounts: list[dict[str, Any]]) -> bool:
-    """Whether the subject of any of `accounts` is revoked outright."""
+async def _any_revoked(org: str, accounts: list[dict[str, Any]]) -> bool:
+    """Whether the subject of any of `accounts`, `org`'s registry rows, is revoked
+    outright."""
     from server.auth.revocation import subjects_revoked
 
     subjects = {a["namespace"] for a in accounts} | {a["owner"] for a in accounts}
-    return await subjects_revoked(sorted(subjects - {""}), issued_at=int(time.time()))
+    return await subjects_revoked(sorted(subjects - {""}), issued_at=int(time.time()), org=org)
 
 
 async def _resolve_as_written(

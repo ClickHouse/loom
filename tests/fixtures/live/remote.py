@@ -71,6 +71,8 @@ class FakeTarget:
     object_codes: dict[str, int] = field(default_factory=dict)
     # Objects the catalogue does not list.
     undescribed: set[str] = field(default_factory=set)
+    # The settings profiles the user has enabled, inherited ones included.
+    profiles: set[str] = field(default_factory=lambda: {"live_work"})
     # Codes a statement fails with, by its text: a statement the item never expects to fail.
     codes: dict[str, int] = field(default_factory=dict)
     # Seconds each object read takes.
@@ -121,6 +123,8 @@ class FakeTarget:
             return [{"explain": line} for line in self.processes_plan]
         if sql == remote.QUOTA_SQL:
             return list(self.quota)
+        if sql == remote.PROFILE_SQL:
+            return [{"held": int((params or {}).get("name") in self.profiles)}]
         if sql == remote.OBJECT_SQL:
             return await self._object(params or {})
         if sql == remote.TABLES_SQL:

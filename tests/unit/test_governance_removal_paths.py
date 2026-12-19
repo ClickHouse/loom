@@ -175,6 +175,8 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.pg_memory:sweep_staged": "pg.retention_sweep",
     "server.memory.store.pg_records:purge_decision_heads": "decision.purge",
     "server.memory.store.pg_records:purge_records": "memory.redact",
+    "server.memory.store.pg_records:restamp_heads": "store.superseded",
+    "server.memory.store.record_rewrites:delete_below": "store.superseded",
     "server.memory.store.pg_shared:commit": "memory.promote",
     "server.memory.store.pg_shared:delete_below": "pg.delivery",
     "server.memory.store.pg_shared:delete_off_heads": "shared.reconcile",

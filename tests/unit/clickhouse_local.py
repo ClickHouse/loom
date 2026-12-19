@@ -59,6 +59,12 @@ def run(
     return _output(setup, sql, params, path=path, fmt="JSONEachRow")
 
 
+def _args(bound: dict[str, str]) -> list[str]:
+    """The bound parameters as command-line flags. No argument can carry a NUL, and
+    ClickHouse reads `\\0` in a parameter's value as one."""
+    return [f"--{k}=" + v.replace("\x00", "\\0") for k, v in bound.items()]
+
+
 def _raw(sql: str, params: dict[str, Any] | None, *, path: Path) -> bytes:
     """What `sql` prints in the FORMAT it names, in the database kept under `path`."""
     _, bound = bind_query(sql, params or {}, UTC)
@@ -69,7 +75,7 @@ def _raw(sql: str, params: dict[str, Any] | None, *, path: Path) -> bytes:
             "--session_timezone=UTC",
             "--path",
             str(path),
-            *(f"--{k}={v}" for k, v in bound.items()),
+            *_args(bound),
         ],
         input=sql.encode(),
         capture_output=True,
@@ -94,7 +100,7 @@ def _output(
     # The server's own binder, which also keeps a DateTime64 value's fraction; the
     # session is in UTC, as the server's is, since a zone-less one is read in it.
     _, bound = bind_query(script, params or {}, UTC)
-    binds = [f"--{k}={v}" for k, v in bound.items()]
+    binds = _args(bound)
     binds += [f"--{k}={v}" for k, v in (settings or {}).items()]
     # Use private storage even when clickhouse-local defaults to a persistent path.
     storage = (

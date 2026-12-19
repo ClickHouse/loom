@@ -926,7 +926,7 @@ async def held_unpublished_heads(
     args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
     mine = ""
     if spellings:
-        mine = f" AND (lower(h.user_id) = ANY($6::text[]) OR {_pg_document_person('$6')})"
+        mine = f" AND (lower(h.user_id) = ANY($6::text[]) OR {pg_document_person('$6')})"
         args.append([s for s in spellings if not pg.unstorable(s)])
     rows = await pg.fetch(
         "SELECT h.namespace, h.source_uri, "
@@ -1697,9 +1697,15 @@ def _pg_names_user(key: str, param: str) -> str:
 _PG_DOCUMENT_TABLES = frozenset({"loom.knowledge_heads", "loom.knowledge_deliveries"})
 
 
-def _pg_document_person(param: str) -> str:
+def pg_document_person(param: str) -> str:
     """A document row naming the user in one of `PERSON_COLUMNS` (`DOCUMENT_PERSON`)."""
     return "(" + " OR ".join(_pg_names_user(k, param) for k in PERSON_COLUMNS) + ")"
+
+
+def pg_document_encoded_person() -> str:
+    """A document row holding in one of `PERSON_COLUMNS` a name Postgres cannot store, kept
+    in base64 (`pg.keep_text`), which `pg_document_person` matches under no spelling."""
+    return "(" + " OR ".join(f"row->'{k}' ? '{pg.ENCODED}'" for k in PERSON_COLUMNS) + ")"
 
 
 async def scrub_pg_document_people(
@@ -1725,7 +1731,7 @@ async def scrub_pg_document_people(
         # Locked in a commit's order: heads by key, then the deliveries.
         await conn.execute(
             "SELECT 1 FROM loom.knowledge_heads "
-            f"WHERE org = $1 AND {_pg_document_person('$2')}{locked} "
+            f"WHERE org = $1 AND {pg_document_person('$2')}{locked} "
             f"{_KNOWLEDGE_KEY_ORDER} FOR UPDATE",
             org,
             names,
@@ -2998,7 +3004,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.scim_users": (
         "the people the identity provider provisions (email, the emails list it sent, "
-        "userName, active) and the subjects a deactivation revoked; no memory content."
+        "userName, active) and the subjects a deactivation revoked, the cell's under org '' "
+        "and an org's own token's under the org; no memory content."
     ),
     "loom.sso_links": (
         "which accounts a person's single sign-on email is linked to, who linked each and "
@@ -3034,6 +3041,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "client secret, email domains, roles, admin group), which the org's admin writes "
         "with org.sso.set; no memory content; deleted with the org. Move class: fenced."
     ),
+    "loom.org_scim_tokens": (
+        "auth plane: the hashes of an org's own SCIM tokens and when each was issued or "
+        "revoked, which the org's admin writes with org.scim.issue and org.scim.revoke; no "
+        "memory content; deleted with the org. Move class: fenced."
+    ),
     "loom.org_token_issuers": (
         "auth plane: an org's own end-user token issuers (issuer, the URL of its keys, "
         "audiences, required claim conditions: claim names and expected values, no person "
@@ -3059,8 +3071,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.control_state": (
         "versioned control state of a feature, one JSON document per key (names and ids): no "
-        "memory content; the owning feature tombstones its subject's key (the key name stays as a "
-        "tombstone row)."
+        "memory content; the owning feature deletes its subject's key."
     ),
     "loom.cell_readers": (
         "each process's last read of the cell state and the org change it had applied; "
@@ -3670,8 +3681,7 @@ async def pg_residue(
             elif scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
                 in_scope = await conn.fetchval(
                     f"SELECT count(*) FROM {table} WHERE org = $1"
-                    f" AND ({pred} OR {_pg_document_person('$3')})"
-                    + (_not_held(4) if kept else ""),
+                    f" AND ({pred} OR {pg_document_person('$3')})" + (_not_held(4) if kept else ""),
                     org,
                     arg,
                     names,

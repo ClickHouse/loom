@@ -1687,6 +1687,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.model_calls", true, false, &["org"], &[]),
     ("org.set_retention", true, false, &["org"], &[]),
     ("org.retention", true, false, &["org"], &[]),
+    ("org.scim.issue", false, false, &["org"], &[]),
+    ("org.scim.revoke", true, false, &["org"], &[]),
     ("org.sso.set", true, false, &["org"], &[]),
     ("org.sso.get", true, false, &["org"], &[]),
     ("org.sso.delete", true, false, &["org"], &[]),
@@ -3111,6 +3113,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "namespace.list",
     "org.create",
     "org.delete",
+    "org.scim.issue",
     "org.sso.set",
     "org.update",
     "question.ask",
@@ -48196,6 +48199,14 @@ pub struct KnowledgeSourceChannel {
     pub oldest_seen: String,
     #[serde(default = "default_knowledge_source_channel_beyond_api_window")]
     pub beyond_api_window: Integer,
+    #[serde(default = "default_knowledge_source_channel_follow")]
+    pub follow: String,
+    #[serde(default = "default_knowledge_source_channel_followed_since")]
+    pub followed_since: String,
+    #[serde(default = "default_knowledge_source_channel_pending_since")]
+    pub pending_since: String,
+    #[serde(default = "default_knowledge_source_channel_confirmed_at")]
+    pub confirmed_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49509,6 +49520,29 @@ pub struct KnowledgeSourceExclusion {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceFollow {
+    #[serde(default = "default_knowledge_source_follow_include")]
+    pub include: Vec<String>,
+    #[serde(default = "default_knowledge_source_follow_exclude")]
+    pub exclude: Vec<String>,
+    #[serde(default = "default_knowledge_source_follow_resolved_at")]
+    pub resolved_at: String,
+    #[serde(default = "default_knowledge_source_follow_read")]
+    pub read: String,
+    #[serde(default = "default_knowledge_source_follow_pending")]
+    pub pending: Integer,
+    #[serde(default = "default_knowledge_source_follow_oldest_pending_since")]
+    pub oldest_pending_since: String,
+    #[serde(default = "default_knowledge_source_follow_skipped_count")]
+    pub skipped_count: Integer,
+    #[serde(default = "default_knowledge_source_follow_skipped")]
+    pub skipped: Vec<String>,
+    #[serde(default = "default_knowledge_source_follow_overlap")]
+    pub overlap: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RetirementCount {
     pub mechanism: String,
     pub cause: String,
@@ -49742,6 +49776,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub read_floor_days: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_notice")]
     pub notice: String,
+    #[serde(default = "default_knowledge_source_inspect_output_follow")]
+    pub follow: Option<KnowledgeSourceFollow>,
     #[serde(default = "default_knowledge_source_inspect_output_on_hold")]
     pub on_hold: Option<bool>,
     #[serde(default = "default_knowledge_source_inspect_output_hold_ids")]
@@ -49914,6 +49950,8 @@ pub struct KnowledgeSourceEntry {
     pub read_floor_days: Option<Integer>,
     #[serde(default = "default_knowledge_source_entry_notice")]
     pub notice: String,
+    #[serde(default = "default_knowledge_source_entry_follow")]
+    pub follow: Option<KnowledgeSourceFollow>,
     #[serde(default = "default_knowledge_source_entry_on_hold")]
     pub on_hold: Option<bool>,
     #[serde(default = "default_knowledge_source_entry_hold_ids")]
@@ -51148,6 +51186,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub added: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_source_update_output_removed")]
     pub removed: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_knowledge_source_update_output_confirmed")]
+    pub confirmed: Vec<String>,
     #[serde(default = "default_knowledge_source_update_output_repo")]
     pub repo: String,
     #[serde(default = "default_knowledge_source_update_output_kind_options")]
@@ -51334,6 +51374,18 @@ pub struct KnowledgeSourceUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub confirm_channels: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub expected_notice_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub optout_reaction: Option<Option<String>>,
@@ -51399,6 +51451,8 @@ impl KnowledgeSourceUpdateInput {
             members_notified: None,
             backfill_days: None,
             read_again: None,
+            confirm_channels: None,
+            expected_notice_sha256: None,
             optout_reaction: None,
             recording_links: None,
             confirm: None,
@@ -51508,6 +51562,17 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn read_again(mut self, read_again: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.read_again = Some(read_again.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn confirm_channels(
+        mut self,
+        confirm_channels: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.confirm_channels = Some(confirm_channels.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn expected_notice_sha256(mut self, expected_notice_sha256: impl Into<String>) -> Self {
+        self.expected_notice_sha256 = Some(expected_notice_sha256.into());
         self
     }
     pub fn optout_reaction(mut self, optout_reaction: impl Into<String>) -> Self {
@@ -87014,6 +87079,107 @@ impl OrgRetentionInput {
     }
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimIssueOutput {
+    pub org: String,
+    pub token: String,
+    pub token_id: String,
+    pub scim_url: String,
+}
+impl std::fmt::Debug for OrgScimIssueOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrgScimIssueOutput")
+            .field("org", &self.org)
+            .field("token_id", &self.token_id)
+            .field("scim_url", &self.scim_url)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimIssueInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for OrgScimIssueInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgScimIssueInput {
+    pub fn new() -> Self {
+        Self { org: None }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgScimIssueOutput>, crate::CallFailure> {
+        client.call("org.scim.issue", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimRevokeOutput {
+    pub revoked: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimRevokeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub token_id: Option<String>,
+}
+impl Default for OrgScimRevokeInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgScimRevokeInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            token_id: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn token_id(mut self, token_id: impl Into<String>) -> Self {
+        self.token_id = Some(token_id.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgScimRevokeOutput>, crate::CallFailure> {
+        client.call("org.scim.revoke", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OrgSetModelCallsInput {
@@ -113097,6 +113263,18 @@ fn default_knowledge_source_channel_oldest_seen() -> String {
 fn default_knowledge_source_channel_beyond_api_window() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_channel_follow() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_followed_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_pending_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_confirmed_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_probe_channels() -> Vec<KnowledgeSourceChannel> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -113590,6 +113768,36 @@ fn default_knowledge_source_inspect_output_read_floor_days() -> Option<Integer> 
 fn default_knowledge_source_inspect_output_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_follow_include() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_follow_exclude() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_follow_resolved_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_follow_read() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_follow_pending() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_follow_oldest_pending_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_follow_skipped_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_follow_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_follow_overlap() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_follow() -> Option<KnowledgeSourceFollow> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_on_hold() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -113838,6 +114046,9 @@ fn default_knowledge_source_entry_read_floor_days() -> Option<Integer> {
 }
 fn default_knowledge_source_entry_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_entry_follow() -> Option<KnowledgeSourceFollow> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_on_hold() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
@@ -114135,6 +114346,9 @@ fn default_knowledge_source_update_output_added() -> Vec<std::collections::HashM
 }
 fn default_knowledge_source_update_output_removed() -> Vec<std::collections::HashMap<String, Value>>
 {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_update_output_confirmed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_update_output_repo() -> String {

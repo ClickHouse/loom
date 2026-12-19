@@ -25,7 +25,6 @@ from datetime import UTC, datetime
 from types import FrameType
 from typing import Any, Final, cast
 
-import aiohttp
 import clickhouse_connect
 from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
@@ -59,7 +58,7 @@ from server.core.errors import BackendUnavailableError, OverloadedError, Validat
 from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
-from server.core.tenant_pool import TenantPool, current_key, share_reserve
+from server.core.tenant_pool import TenantPool, current_key, no_reserve, share_reserve
 from server.core.traffic_context import traffic_class_var
 from server.settings import settings
 
@@ -610,42 +609,17 @@ def statement_timeout(seconds: float) -> Iterator[None]:
         statement_timeout_var.reset(token)
 
 
-# The check a `checked_attempts` block runs for the statements it sends. It runs in two places:
-# `_check_attempt()` before an attempt is built (chDB has no HTTP layer, so a refusal there happens
-# before any work), and at the HTTP session before every send the driver makes
-# (`_install_send_fence`), the resend the driver makes on its own after a connection timeout or a
-# dropped connection, which no call of ours sees; a redirect of a fenced write is refused there
-# too (`WriteRedirectRefused`), so none is followed. A send
-# already on the wire when a lease ends is not recalled. A lease that ends while the connection is
-# being opened (a pool wait, a connect) is seen at the next send only: aiohttp's connection hooks
-# cannot refuse without leaking the connection they have already taken from its pool.
+# The check each attempt of an insert or statement in a `checked_attempts` block runs
+# before it is sent: the client retries inside one call, so a check made before the call
+# does not cover a retry sent later.
 _attempt_check: ContextVar[Callable[[], None] | None] = ContextVar("ch_attempt_check", default=None)
-# Set only around a driver call that sends a fenced write (`_wire_fence`), so a read in the same
-# block (a read-back after a refused write) is never refused by the HTTP hook.
-_wire_check: ContextVar[Callable[[], None] | None] = ContextVar("ch_wire_check", default=None)
 
 
 @contextmanager
 def checked_attempts(check: Callable[[], None]) -> Iterator[None]:
-    """Run `check` before every attempt of each insert and statement the block sends, and at
-    the HTTP session before every send the driver makes for it, its own resends included; what
-    it raises comes out of the call unchanged and sends nothing more. `check` runs more than
-    once per send, so it must be repeatable, quick and synchronous. Nested blocks COMPOSE: a
-    block inside another `checked_attempts` block (a write-deadline fence inside a seeder's
-    entry-lease fence) runs the outer check first on every attempt, so an inner fence
-    never drops the outer one: a retry that passes the deadline check still refuses to
-    send once the caller's lease has moved. Where the driver's session cannot be hooked
-    (`_install_send_fence`), a fenced write refuses with `SendFenceUnavailable`."""
-    outer = _attempt_check.get()
-    if outer is not None:
-
-        def composed() -> None:
-            outer()
-            check()
-
-    else:
-        composed = check
-    token = _attempt_check.set(composed)
+    """Run `check` before every attempt of each insert and statement the block sends; what
+    it raises ends the call without sending that attempt."""
+    token = _attempt_check.set(check)
     try:
         yield
     finally:
@@ -655,112 +629,6 @@ def checked_attempts(check: Callable[[], None]) -> Iterator[None]:
 def _check_attempt() -> None:
     if (check := _attempt_check.get()) is not None:
         check()
-
-
-class SendFenceUnavailable(BackendUnavailableError):
-    """A fenced write on a driver that cannot run the check at each HTTP send: refused
-    rather than sent unfenced."""
-
-
-class WriteRedirectRefused(BackendUnavailableError):
-    """A fenced write was answered with a redirect, and it follows none. aiohttp follows 301,
-    302 and 303 with a GET and no body, and a 307 or 308 repeats the request to a Location
-    that may have lost the query that carries the statement (the form of a document sent as a
-    table): either way the target can answer 200 for a write nobody ran. The write is refused
-    as not done."""
-
-
-_SEND_FENCE_MISSING = "_loom_send_fence_missing"
-
-
-def _driver_version() -> str:
-    return str(getattr(clickhouse_connect, "__version__", "unknown"))
-
-
-def _wire_trace_config() -> aiohttp.TraceConfig:
-    async def before_send(*_: Any) -> None:
-        # Runs in the sending task, so the ContextVar is the caller's. At a request's start it
-        # fires before the connection is taken, so a refusal leaves aiohttp's pool and the
-        # driver's session lease as they were.
-        if (check := _wire_check.get()) is not None:
-            check()
-
-    async def before_redirect(
-        _session: Any, _ctx: Any, params: aiohttp.TraceRequestRedirectParams
-    ) -> None:
-        # Fires on any redirect's answer, before aiohttp follows it. A fenced write follows none:
-        # 301, 302 and 303 turn the POST into a GET without the statement, and a 307 or 308 can
-        # point at a Location that dropped the query, so the target answers 200 for a statement
-        # it never saw. aiohttp closes the answer when this raises. A read follows redirects.
-        if _wire_check.get() is not None:
-            raise WriteRedirectRefused(
-                f"ClickHouse answered a write with a redirect (HTTP {params.response.status}), "
-                "which a write does not follow; the write was not done"
-            )
-
-    trace = aiohttp.TraceConfig()
-    trace.on_request_start.append(before_send)
-    trace.on_request_redirect.append(before_redirect)
-    trace.freeze()
-    return trace
-
-
-def _install_send_fence(driver: Any) -> None:
-    """Make the HTTP driver run the `checked_attempts` check before every send it makes.
-
-    clickhouse-connect resends a request inside one call (after a connection timeout, a
-    dropped connection, a retryable status or an auth refresh) whatever `query_retries` says,
-    and takes no session, connector or trace argument, so a check made before the call never
-    sees the resend. The one seam is the aiohttp session the driver builds: this adds a trace
-    config to the session the driver holds and wraps the backend's `_new_session`, which the
-    driver calls again on each connection rotation and reopen. `_backend` and `_new_session`
-    are private names of clickhouse-connect (present in 1.7 to 1.14). If either is gone or the
-    driver holds no session, the driver is marked and `_wire_fence` refuses each fenced write
-    on it with `SendFenceUnavailable` naming the driver version; reads and ordinary writes
-    are unaffected. Called once per driver, from `_make_driver`."""
-    try:
-        backend = driver._backend
-        session = backend.session
-        new_session = backend._new_session
-        if session is None or not callable(new_session):
-            raise AttributeError("no session")
-        session.trace_configs  # noqa: B018 - must exist
-    except AttributeError:
-        setattr(driver, _SEND_FENCE_MISSING, _driver_version())
-        log.warning(
-            "clickhouse-connect %s: its session cannot be hooked; fenced writes are refused",
-            _driver_version(),
-        )
-        return
-    trace = _wire_trace_config()
-    session.trace_configs.append(trace)
-
-    def hooked_session() -> Any:
-        fresh = new_session()
-        fresh.trace_configs.append(trace)
-        return fresh
-
-    backend._new_session = hooked_session
-
-
-@contextmanager
-def _wire_fence(client: Any) -> Iterator[None]:
-    """Around a driver call that sends a statement: inside a `checked_attempts` block the
-    HTTP hook runs the check before each send of it. Refuses when the driver is not hooked."""
-    check = _attempt_check.get()
-    if check is None:
-        yield
-        return
-    if (version := getattr(client, _SEND_FENCE_MISSING, None)) is not None:
-        raise SendFenceUnavailable(
-            f"clickhouse-connect {version} cannot run the write fence at each send; "
-            "this fenced write was not sent"
-        )
-    token = _wire_check.set(check)
-    try:
-        yield
-    finally:
-        _wire_check.reset(token)
 
 
 def _leading_keyword(sql: str) -> str:
@@ -881,9 +749,11 @@ class _Waiting:
             self.count -= 1
 
 
-# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline;
+# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline; no slot
+# of the analyst client (`AnalystCHClient`), kept out of the serving pool's gauges;
 # ClickHouse short of the server's or the user's memory.
 _POOL_REFUSALS = _Refusals()
+_ANALYST_REFUSALS = _Refusals()
 _SHORT_OF_MEMORY = _Refusals()
 # Statements waiting for a pool slot, and for a share slot.
 _POOL_WAITING = _Waiting()
@@ -1484,14 +1354,17 @@ def driver_params(params: dict[str, Any] | None) -> dict[str, Any]:
     return sent
 
 
-def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
-    """The 503 for a statement refused before it was sent, counted in `overloaded_total` and
-    on the request, with a log line when one is due."""
-    since = _POOL_REFUSALS.count()
+def _refusal(
+    op_name: str, why: str, message: str, refusals: _Refusals = _POOL_REFUSALS
+) -> OverloadedError:
+    """The 503 for a statement refused before it was sent, counted in `refusals` (the serving
+    pool's `overloaded_total` unless named) and on the request, with a log line when one is
+    due."""
+    since = refusals.count()
     request_work.note_ch_refused()
     if since is not None:
         log.warning(
-            "ch %s: %s; %d refused by the pool or its share since the last line — 503 OVERLOADED",
+            "ch %s: %s; %d refused by this gate since the last line — 503 OVERLOADED",
             op_name,
             why,
             since,
@@ -1550,7 +1423,6 @@ async def _make_driver(
         settings=client_settings,
     )
     try:
-        _install_send_fence(driver)
         client = cast(AsyncClient, NamedClient(driver))
         # The configured database aliases and bare DateTimes retain their normal meaning.
         client.server_tz = UTC
@@ -2250,14 +2122,12 @@ class CHClient:
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
-            driver = self._statement_client()
-            with _wire_fence(driver):
-                res = await driver.command(
-                    sql,
-                    parameters=bound,
-                    settings=statement_settings(sql, extra, cls=cls),
-                    **payload,
-                )
+            res = await self._statement_client().command(
+                sql,
+                parameters=bound,
+                settings=statement_settings(sql, extra, cls=cls),
+                **payload,
+            )
             note_result_summary(res)
 
         await self._guard_schema("execute", sql, cls)
@@ -2458,7 +2328,7 @@ class CHClient:
             # deployment. Measure its receiver before the send holds a slot.
             send_clock = await rmt_carry.measure_send_clock(self)
 
-        async def _send() -> None:
+        async def _q() -> None:
             from server.core import retention_stamps
 
             # Every attempt, a retry's included: a plain insert has no start fence.
@@ -2526,12 +2396,6 @@ class CHClient:
                         f"rmt carry: {table} changed under this write; retry"
                     ) from None
             note_result_summary(res)
-
-        async def _q() -> None:
-            # Inside a `checked_attempts` block every send the driver makes for this attempt
-            # runs the block's check at the HTTP session.
-            with _wire_fence(self.client):
-                await _send()
 
         async def _run() -> None:
             nonlocal settings
@@ -2741,9 +2605,88 @@ class ExternalCHClient(CHClient):
             connector_limit_per_host=2,
             settings={"session_timezone": "UTC", "async_insert": 0, "wait_for_async_insert": 1},
         )
-        _install_send_fence(client)
         client.server_tz = UTC
         self._client = client
+
+
+def _analyst_slots() -> int:
+    """The analyst client's slots and connections: the users' statements, which
+    insights.query holds each process to `ch_analysis_max_concurrent`, and one for the
+    probe's statement."""
+    return int(settings.ch_analysis_max_concurrent) + 1
+
+
+_ANALYST_UNREACHABLE = (
+    "the ClickHouse compute LOOM_CH_ANALYST_HOST names did not answer; retry shortly"
+)
+
+
+class AnalystCHClient(CHClient):
+    """The client of the compute insights.query runs on when LOOM_CH_ANALYST_HOST names
+    one: the deployment's database and access entities on other replicas. Statements run
+    as the analyst (`as_analyst`); the connection's own user only opens the driver."""
+
+    def __init__(self, host: str) -> None:
+        super().__init__()
+        serving = connection_kwargs()
+        # The serving client's name with a suffix: system.query_log tells the two apart.
+        self._analyst_connection = {
+            **serving,
+            "host": host,
+            "client_name": f"{serving['client_name']} analyst",
+        }
+        # No tenant reserve: insights.query holds each org to its own cap before a
+        # statement takes a slot, and the pool holds every statement it admits.
+        self._slots = TenantPool(_analyst_slots, reserve=no_reserve)
+        self._share_slots = None
+        self._failed_connects = 0
+
+    async def connect(self) -> None:
+        # No schema or vector probe: the serving client ran them against the same storage.
+        self._client = await _make_driver(
+            self._analyst_connection, connector_limit=_analyst_slots()
+        )
+        self._connection_config = self._analyst_connection
+        self._disconnecting = False
+
+    async def _acquire_slot(self, op_name: str, key: str, *, retry: bool = False) -> bool:
+        """One of this client's slots, waited for up to `ch_pool_wait_ms` as a serving one
+        is, or 503 OVERLOADED. Its statements run on the other compute, so they stay out
+        of the serving pool's counts: its room (`pool_has_room`), its gauges and its
+        refusals, which `_ANALYST_REFUSALS` counts and logs."""
+        del retry  # no bulk share: the analyst client has none
+        pool = self._slots
+        wait_ms = int(settings.ch_pool_wait_ms)
+        if pool is None or wait_ms <= 0:
+            return False
+        if not await pool.enter(wait_ms / 1000.0, key):
+            raise _refusal(
+                op_name,
+                f"no analyst slot within {wait_ms} ms (limit {pool.size()}, in use {pool.in_use})",
+                f"all {pool.size()} of this process's connections to the analyst compute "
+                "(LOOM_CH_ANALYST_HOST) are busy; retry shortly",
+                _ANALYST_REFUSALS,
+            )
+        return True
+
+    def _release_slot(self, key: str) -> None:
+        if self._slots is not None:
+            self._slots.give(key)
+
+    async def connect_once(self) -> None:
+        """Connect unless connected. A failed connect answers 503, and so does every caller
+        queued behind it, at once, instead of each trying the host again in turn."""
+        failed = self._failed_connects
+        async with self._reconnect_lock:
+            if self.connected:
+                return
+            if self._failed_connects != failed:
+                raise BackendUnavailableError(_ANALYST_UNREACHABLE)
+            try:
+                await self.connect()
+            except Exception as e:
+                self._failed_connects += 1
+                raise BackendUnavailableError(_ANALYST_UNREACHABLE) from e
 
 
 def describe_cache_clear() -> None:
@@ -2760,3 +2703,26 @@ _ch = CHClient()
 
 def get_client() -> CHClient:
     return _ch
+
+
+_analyst: AnalystCHClient | None = None
+
+
+async def analyst_client() -> CHClient:
+    """The analyst compute's client, connected on first use; the serving client when
+    LOOM_CH_ANALYST_HOST is empty. A failed connect answers 503: insights.query never
+    falls back to the serving compute, whose load the separate compute keeps off."""
+    global _analyst
+    if not settings.ch_analyst_host:
+        return _ch
+    if _analyst is None:
+        _analyst = AnalystCHClient(settings.ch_analyst_host)
+    if not _analyst.connected:
+        await _analyst.connect_once()
+    return _analyst
+
+
+async def disconnect_analyst_client() -> None:
+    """Close the analyst compute's client at shutdown, when one was connected."""
+    if _analyst is not None and _analyst.connected:
+        await _analyst.disconnect()

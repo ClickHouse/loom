@@ -102,9 +102,15 @@ logged.
 | 8 `quota`         | A quota interval bounds the user's statements, and one bounds what they read.                                                                                                                                                                                                              | `CREATE QUOTA` as above                                              |
 | 9 `sent_settings` | The user may change every setting Loom sends, and one statement sending them at Loom's values runs.                                                                                                                                                                                        | `CHANGEABLE_IN_READONLY` on each named setting                       |
 | 10 `objects`      | Each table or view in `objects` answers a read of no rows and is listed in `system.tables` or `system.columns`.                                                                                                                                                                            | `GRANT SELECT ON <db>.<table> TO <login>`                            |
+| 11 `profile`      | Only when `LOOM_CH_PROFILE_LIVE` names a settings profile: the user has it enabled, directly or inherited (`enabledProfiles()`).                                                                                                                                                           | `INHERIT '<profile>'` in the user's settings profile                 |
 
-Item 11, `golden`, runs when an operation is approved: each approved operation returns its
+Item 12, `golden`, runs when an operation is approved: each approved operation returns its
 declared columns.
+
+`LOOM_CH_PROFILE_LIVE` holds the operator's own profile for live reads, created on each
+target, for instance one that sets a workload or a priority
+(`CREATE SETTINGS PROFILE live_work SETTINGS workload = 'live', priority = 5`). Live reads
+run on the registration's host, never on Loom's own ClickHouse.
 
 A failing check answers 422 with `reason` `checklist` and `checks`, one entry for each
 item that ran, and stores nothing. The whole run is bounded at 40 seconds (`reason`
@@ -115,7 +121,7 @@ A passing source reads `check_state: pending` until an operation is approved for
 
 ### Checks on a schedule
 
-The `live_registration_check` worker runs items 1 to 10 again for each source whose last
+The `live_registration_check` worker runs items 1 to 11 again for each source whose last
 run is `live_registration_recheck_s` old (an hour by default), with the stored password;
 the `golden` item keeps what approval found. A failing run sets `check_state: refused`,
 keeps the time and the stored objects of the last passing run, and posts a notice into the

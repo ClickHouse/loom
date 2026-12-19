@@ -271,8 +271,8 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
                 },
             ]
         return [
-            {"id": "id-100", "source_id": f"{REPO}#100"},
-            {"id": "id-300", "source_id": f"{REPO}#300"},
+            {"id": "id-100", "end_id": "id-100", "source_id": f"{REPO}#100"},
+            {"id": "id-300", "end_id": "id-300", "source_id": f"{REPO}#300"},
         ]
 
     monkeypatch.setattr(qi, "query_rows", _q)
@@ -292,11 +292,13 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
     # our own rows are read by key under the scope before their edges
     assert "FROM qa_intelligence.github_issues FINAL WHERE is_private = 0" in calls[0]
     assert "source_id IN {refs:Array(String)}" in calls[0]
-    # the other ends resolve in the tables their types name, with the privacy predicate
+    # the other ends resolve in the tables their types name, with the privacy predicate,
+    # under the row's id and its source_id form, which an edge end names it by
     assert (
         "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} "
-        "AND id IN {ids:Array(UUID)}"
+        "AND f IN {ids:Array(UUID)}"
     ) in calls[2]
+    assert "ARRAY JOIN arrayDistinct([id, " in calls[2]
     # every other end here is typed github_issue: one table read, not five
     assert calls[2].count("UNION ALL") == 0 and "github_prs" not in calls[2]
     assert "item_aliases" in calls[0] and "item_aliases" in calls[3]
@@ -323,7 +325,9 @@ async def test_other_ids_resolving_to_one_ref_answer_one_edge_the_newest(monkeyp
             # the newest is neither the first row nor the last
             return [_fixes("id-a", 3), _fixes("id-b", 7), _fixes("id-c", 5)]
         # one issue held under three ids, such as a public and a private one
-        return [{"id": i, "source_id": f"{REPO}#100"} for i in ("id-a", "id-b", "id-c")]
+        return [
+            {"id": i, "end_id": i, "source_id": f"{REPO}#100"} for i in ("id-a", "id-b", "id-c")
+        ]
 
     monkeypatch.setattr(qi, "query_rows", _q)
     edges = await src.TrackerSource(ORG, PUB).edges_from(ORG, PUB, [f"{REPO}#200"], [REL_FIXES])
@@ -452,14 +456,14 @@ async def test_graph_read_runs_under_the_scan_budget(monkeypatch) -> None:
                     "created_at": datetime(2026, 9, 3),
                 }
             ]
-        return [{"id": "id-100", "source_id": f"{REPO}#100"}]
+        return [{"id": "id-100", "end_id": "id-100", "source_id": f"{REPO}#100"}]
 
     monkeypatch.setattr(qi, "query_rows", _q)
     edges = await src.TrackerSource(ORG, PUB).edges_from(ORG, PUB, [f"{REPO}#200"], ["fixes"])
     assert [(e["rel_type"], e["dst_ref"]) for e in edges] == [("fixes", f"{REPO}#100")]
     assert len(seen) == 3 and all(budget == 0.9 for _, budget in seen)
     assert "item_aliases" in seen[0][0] and "FROM qa_intelligence.edges" in seen[1][0]
-    assert "id IN {ids:Array(UUID)}" in seen[2][0]
+    assert "f IN {ids:Array(UUID)}" in seen[2][0]
     # the point reads keep the point budget: a number lookup is not a scan
     src.reset_cache_for_tests()
     seen.clear()
@@ -471,6 +475,35 @@ async def test_graph_read_runs_under_the_scan_budget(monkeypatch) -> None:
     monkeypatch.setattr(settings, "tracker_live_text_budget_ms", 50)
     with pytest.raises(TrackerUnavailable, match="our_ids exceeded 50 ms"):
         await src.TrackerSource(ORG, PUB).edges_from(ORG, PUB, [f"{REPO}#200"], ["fixes"])
+
+
+@pytest.mark.asyncio
+async def test_duplicates_of_reads_the_graph_under_the_scan_budget(monkeypatch) -> None:
+    """The `duplicates` statement reads the edge graph and the issues it names, a scan as
+    in `edges_from`: it carries the scan budget, and a read slower than the point budget
+    but inside the scan budget is served. Our item's row by its ref stays a point read."""
+    monkeypatch.setattr(settings, "tracker_live_budget_ms", 100)
+    monkeypatch.setattr(settings, "tracker_live_text_budget_ms", 900)
+    me = str(legacy_id("github_issue", f"{REPO}#1"))
+    seen: list[tuple[str, float | None]] = []
+
+    async def _q(sql, params=None, *, credential="qa", max_execution_s=None, **kw):
+        if "WITH linked AS" not in sql:
+            seen.append(("our_ids", max_execution_s))
+            row = {"id": me, "source_id": f"{REPO}#1", "upstream_id": "", "family": "issue"}
+            return [{**row, "earlier": []}]
+        seen.append(("duplicates", max_execution_s))
+        await asyncio.sleep(0.15)  # past the point budget, inside the scan budget
+        return [{"rel_type": "duplicate_of", "direction": "in", "source_id": f"{REPO}#2"}]
+
+    monkeypatch.setattr(qi, "query_rows", _q)
+    (dup,) = await src.TrackerSource(ORG, PUB).duplicates_of(ORG, PUB, number=1)
+    assert (dup["source_id"], dup["rel_type"], dup["direction"]) == (
+        f"{REPO}#2",
+        "duplicate_of",
+        "in",
+    )
+    assert seen == [("our_ids", None), ("duplicates", 0.9)]
 
 
 @pytest.mark.asyncio

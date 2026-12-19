@@ -425,8 +425,6 @@ class AsyncChdbClient:
         be set back."""
         from clickhouse_connect.driver.binding import quote_identifier
 
-        from server.core.ch import _check_attempt
-
         client = self._client()
         settings = {k: v for k, v in kwargs["settings"].items() if k != "readonly"}
         made: list[str] = []
@@ -441,10 +439,6 @@ class AsyncChdbClient:
                 made.append(table)
                 insert = f"INSERT INTO {table} FORMAT {file.fmt or 'TabSeparated'}"
                 client.command(insert, data=file.data, settings=settings)
-            if name == "command":
-                # The block's fence is judged again now that staging is done: a lease or
-                # deadline that ended while the tables were made refuses the durable statement.
-                _check_attempt()
             return getattr(client, name)(*args, **kwargs)
         finally:
             self._release(client, made)
@@ -496,8 +490,6 @@ class AsyncChdbClient:
     ) -> Any:
         from clickhouse_connect.driver.binding import quote_identifier
 
-        from server.core.ch import _check_attempt
-
         staged = "_loom_fenced_rows"
         cols = ", ".join(quote_identifier(c) for c in column_names)
         structure = ", ".join(
@@ -520,7 +512,6 @@ class AsyncChdbClient:
             )
             if statement.cancelled:
                 return None
-            _check_attempt()  # the fence again after staging, before the durable statement
             return client.command(
                 f"INSERT INTO {table} ({cols}) SELECT {cols} FROM {staged} WHERE {condition}",
                 settings=settings,

@@ -900,7 +900,7 @@ module ClickHouse
       CODE = "ORG_REGISTRY_REQUIRED"
     end
 
-    # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its `remove_org_admin`.
+    # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), an org's own cell for its `remove_org_admin`, and…
     class OrgRegistryUnavailable < Error
       CODE = "ORG_REGISTRY_UNAVAILABLE"
     end
