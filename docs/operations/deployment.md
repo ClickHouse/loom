@@ -987,10 +987,10 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   not used; a script that only reads the settings, run from a clone with no extras, still
   loads them. A namespace row stored before its alias left the list, or naming
   `builtin:local` without fastembed, searches as with no reranker (no wider pool, no
-  unmatched rows) and says so in `degraded`, with no model loaded. The image
-  carries `jina-v1-tiny` (134 MB of files), beside `bge-small`: it reranks with no
-  network, under the chart's read-only root filesystem and behind a gateway with no
-  egress. `jina-v1-turbo` (153 MB) is fetched at its pinned revision into
+  unmatched rows) and says so in `degraded`, with no model loaded. The image carries
+  `jina-v1-tiny` (134 MB of files), beside `bge-small`: it reranks with no network,
+  under the chart's read-only root filesystem and behind a gateway with no egress. The
+  larger alias, `jina-v1-turbo` (153 MB), is fetched at its pinned revision into
   `LOOM_LOCAL_EMBEDDING_MODEL_DIR/rerank/jina-v1-turbo/` when a search first names it,
   which needs network and a directory the server can write. To serve it under the chart,
   add it to `LOOM_LOCAL_RERANKERS` and either build an image from Loom's that runs
@@ -1019,8 +1019,8 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   process keeping their fused order as `busy`. A `code.search`
   `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
   `partial_reason`. Text dense in tokens costs more than prose: hashes and symbols run to
-  a token every character or two, and code is denser than prose too. Both aliases'
-  tokenizer reads a run of dashes in a few tokens (27 for a table rule of 190), so docs
+  a token every character or two, and code is denser than prose too. The aliases share a
+  tokenizer that reads about seven dashes a token (27 for a table rule of 190), so docs
   with tables cost less than prose. On one thread, as in a pod of two CPUs and two web
   workers, `jina-v1-tiny` took 1.0 s for 30 excerpts of 300 characters of prose and 0.8 s
   for docs with tables, 2.4 s and 1.8 s for knowledge.search's 30 of 800, and 6.3 s with
