@@ -282,13 +282,19 @@ def test_a_pass_another_builder_recorded_is_run_from_its_start(
 
 
 def _python(
-    monkeypatch: pytest.MonkeyPatch, repo: _Repo, paths: list[str], below: Any
+    monkeypatch: pytest.MonkeyPatch,
+    repo: _Repo,
+    paths: list[str],
+    below: Any,
+    on_live: Any = lambda: None,
 ) -> list[int]:
     """`paths` are the live Python files; `below(call number)` answers which are below a
-    rewritten class. Returns the version each read asked from."""
+    rewritten class, and `on_live()` runs when the live paths are read. Returns the
+    version each read asked from."""
     asked: list[int] = []
 
     async def live(*_a: Any) -> list[str]:
+        on_live()
         return paths
 
     async def read(_repo: Any, _o: str, _n: str, python: set[str], since: int) -> list[str]:
@@ -508,12 +514,7 @@ def test_a_discovery_that_spends_the_budget_still_resolves_a_round_each_slice(
         owed = repo.state[edge_pass.EDGES_OWED_KEY].split(":")
         return ["b.py", "c.py"] if owed[3] == "0" else []
 
-    async def live(*_a: Any) -> list[str]:
-        spend("live paths")
-        return paths
-
-    asked = _python(monkeypatch, repo, paths, below)
-    monkeypatch.setattr(repo, "live_paths_for_lang", live)
+    asked = _python(monkeypatch, repo, paths, below, on_live=lambda: spend("live paths"))
     for _ in range(3):
         clock[0] = 0.0  # the next pass
         asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=5.0))

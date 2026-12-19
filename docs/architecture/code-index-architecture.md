@@ -513,12 +513,11 @@ one run and the ingest worker in slices, whose position is in `code_index_state`
 their edges, reads one commit (`backfill_head:index`), which becomes the watermark; the
 commit walk then takes what the branch gained meanwhile. A commit a force-push dropped is
 replaced by the new tip, and the first index starts over from its first file, as it does
-from a cursor no pinned commit names. Rows of
-files only the dropped tree had stay live through that index's edge pass, which can bind
-to their symbols, until content reconciliation retires them and resolves their dependents
-again. The Python files below a class whose bases the pass rewrote are found again in
-every slice; a slice whose search used up the budget it started with still resolves one
-round of them, so the pass ends.
+from a cursor no pinned commit names. Rows of files only the dropped tree had stay live
+through that index's edge pass, which can bind to their symbols, until content
+reconciliation retires them and resolves their dependents again. The Python files below a
+class whose bases the pass rewrote are found again in every slice; a slice whose search
+used up the budget it started with still resolves one round of them, so the pass ends.
 
 ### Contract facets
 
