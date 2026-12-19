@@ -791,13 +791,13 @@ class _Cut:
 
 
 class _RerankingSection:
-    """A search.query `memory` section whose run reranks `cands` with builtin:local under
-    a rerank timeout past the section's deadline, as memory.search's does."""
+    """A search.query section (`memory` unless named) whose run reranks `cands` with
+    builtin:local under a rerank timeout past the section's deadline, as memory.search's
+    and knowledge.search's do."""
 
-    name = "memory"
-
-    def __init__(self, cands: list[R.RerankCandidate]) -> None:
+    def __init__(self, cands: list[R.RerankCandidate], name: str = "memory") -> None:
         self.cands = cands
+        self.name = name
 
     def applies(self, plan: Any) -> LegCoverage | None:
         return None
@@ -838,6 +838,37 @@ async def test_a_search_query_section_waiting_for_the_slot_answers_busy_before_i
     assert len(stub_model.calls) == 1
     assert local_rerank._turns().waiting == 0
     assert [c.content_excerpt for c in await holder] == ["b 2", "a 1"]
+
+
+@pytest.mark.asyncio
+async def test_search_querys_memory_and_knowledge_sections_both_rerank(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """search.query runs its memory and knowledge sections at once, and both may rerank
+    with builtin:local: the one that reaches the slot second waits for the first's
+    inference and runs its own, which is why a search may wait at all."""
+    await _loaded()
+    memory, knowledge = _cands("a 1", "b 2"), _cands("c 3", "d 4")
+    monkeypatch.setattr(sections, "_SECTIONS", {})
+    sections.register_section(_RerankingSection(memory, "memory"))
+    sections.register_section(_RerankingSection(knowledge, "knowledge"))
+    stub_model.hold = threading.Event()
+    degradations.begin()
+    plan: Any = SimpleNamespace(sections=frozenset({"memory", "knowledge"}))
+    run = asyncio.create_task(sections.run_sections(plan, _Cut(5)))
+    try:
+        # one section's inference holds the slot and the other waits for it
+        await _until(lambda: len(stub_model.calls) == 1 and local_rerank._turns().waiting == 1)
+    finally:
+        stub_model.hold.set()
+    results = {r.name: r for r in await run}
+    assert {n: r.leg.state for n, r in results.items()} == {
+        "memory": "searched",
+        "knowledge": "searched",
+    }
+    assert [c.content_excerpt for c in results["memory"].value] == ["b 2", "a 1"]
+    assert [c.content_excerpt for c in results["knowledge"].value] == ["d 4", "c 3"]
+    assert len(stub_model.calls) == 2 and degradations.current() == []
 
 
 @pytest.mark.asyncio

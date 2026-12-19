@@ -18,13 +18,15 @@ import hashlib
 import json
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from server.core import hosts
+from server.core import gcra, hosts
 from server.core.errors import EgressRefused
 from server.settings import settings
 from server.settings.catalog import LOCAL_EMBEDDING_MODELS, LOCAL_RERANK_MODELS, url_host
@@ -184,6 +186,10 @@ FAMILIES = (EMBEDDERS, RERANKERS)
 
 
 _DOWNLOAD_TIMEOUT_S = 120  # not a setting: bounds one read of a stalled download
+# not a setting: the requests for one file a busy host may answer 429 or 503 (image builds
+# share addresses), and the longest pause before the next
+_FETCH_ATTEMPTS = 3
+_RETRY_PAUSE_MAX_S = 10.0
 
 
 class _EgressChecked(urllib.request.BaseHandler):
@@ -199,6 +205,24 @@ class _EgressChecked(urllib.request.BaseHandler):
 
 
 _OPENER = urllib.request.build_opener(_EgressChecked)
+
+
+def _open(url: str) -> Any:
+    """`url`'s response, asked for again after a 429 or 503, `_FETCH_ATTEMPTS` requests in
+    all: after its Retry-After (`gcra.parse_headers`), at most `_RETRY_PAUSE_MAX_S`, else 1 s
+    and then 2 s. Any other error is raised at once."""
+    attempt = 1
+    while True:
+        try:
+            return _OPENER.open(url, timeout=_DOWNLOAD_TIMEOUT_S)
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 503) or attempt >= _FETCH_ATTEMPTS:
+                raise
+            headers = dict(e.headers.items()) if e.headers is not None else {}
+            told = gcra.parse_headers(e.code, headers, now=time.time()).retry_after_s
+            e.close()
+        time.sleep(min(_RETRY_PAUSE_MAX_S, told if told is not None else 2.0 ** (attempt - 1)))
+        attempt += 1
 
 
 class ModelFileMismatch(RuntimeError):
@@ -244,7 +268,8 @@ def check_listing() -> None:
 def _fetch(repo: str, model: PinnedModel, name: str, dest: Path, staging: Path | None) -> None:
     """Download one file at the pinned revision; it lands only once its hash matches. A
     name may hold a directory (`onnx/model.onnx`), made as needed. Its URL and each
-    redirect's pass the outbound host check first (`_EgressChecked`)."""
+    redirect's pass the outbound host check first (`_EgressChecked`); a busy host's 429 or
+    503 is asked again (`_open`)."""
     url = f"https://huggingface.co/{repo}/resolve/{model.revision}/{name}"
     digest = hashlib.sha256()
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -254,7 +279,7 @@ def _fetch(repo: str, model: PinnedModel, name: str, dest: Path, staging: Path |
     )
     partial = Path(tmp.name)
     try:
-        with tmp, _OPENER.open(url, timeout=_DOWNLOAD_TIMEOUT_S) as resp:
+        with tmp, _open(url) as resp:
             for block in iter(lambda: resp.read(1 << 20), b""):
                 digest.update(block)
                 tmp.write(block)

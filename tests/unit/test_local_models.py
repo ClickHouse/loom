@@ -4,9 +4,11 @@ fetched at the pin, and refused when what is on disk is not the pinned file."""
 from __future__ import annotations
 
 import dataclasses
+import email.message
 import hashlib
 import io
 import json
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -21,6 +23,7 @@ from server.embedding.local_models import (
 )
 from server.settings import settings
 from server.settings.catalog import LOCAL_EMBEDDING_MODELS, LOCAL_RERANK_MODELS
+from tests.unit.clock_fake import ManualClock
 
 _BODY = {"model.onnx": b"weights", "tokenizer.json": b"{}"}
 _TOY = PinnedModel(
@@ -124,6 +127,67 @@ def test_a_download_cut_off_leaves_nothing_behind(
     with pytest.raises(ConnectionResetError):
         local_models.model_dir("toy")
     assert list((tmp_path / "toy" / "r1").iterdir()) == []
+
+
+def _status(code: int, retry_after: str | None = None) -> urllib.error.HTTPError:
+    headers = email.message.Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return urllib.error.HTTPError("https://huggingface.co/", code, "status", headers, None)
+
+
+# The answers queued for each file before its body, and the pauses between them.
+_Answers = tuple[dict[str, list[urllib.error.HTTPError]], ManualClock]
+
+
+@pytest.fixture
+def answers(toy: list[str], monkeypatch: pytest.MonkeyPatch) -> _Answers:
+    """`model.onnx`'s answers before its file, an error each (raised in order), the
+    requests in `toy`, and the pauses between them on a manual clock."""
+    queued: dict[str, list[urllib.error.HTTPError]] = {"model.onnx": []}
+    clock = ManualClock()
+
+    def urlopen(url: str, timeout: float) -> io.BytesIO:
+        toy.append(url)
+        name = url.rsplit("/", 1)[1]
+        if queued.get(name):
+            raise queued[name].pop(0)
+        return io.BytesIO(_BODY[name])
+
+    monkeypatch.setattr(local_models._OPENER, "open", urlopen)
+    monkeypatch.setattr(local_models.time, "sleep", clock.sleep)
+    return queued, clock
+
+
+def test_a_busy_host_is_asked_again_after_its_retry_after(
+    toy: list[str], answers: _Answers
+) -> None:
+    queued, clock = answers
+    queued["model.onnx"] = [_status(429, "3"), _status(503)]
+    where = local_models.model_dir("toy")
+    assert (where / "model.onnx").read_bytes() == b"weights"  # checked by its sha256
+    assert sum(u.endswith("/model.onnx") for u in toy) == 3
+    assert clock.sleeps == [3.0, 2.0]  # its Retry-After, then the backoff's second pause
+
+
+def test_a_host_busy_every_time_is_asked_a_bounded_number_of_times(
+    toy: list[str], answers: _Answers, tmp_path: Path
+) -> None:
+    queued, clock = answers
+    queued["model.onnx"] = [_status(429, "600") for _ in range(5)]
+    with pytest.raises(urllib.error.HTTPError, match="429"):
+        local_models.model_dir("toy")
+    assert sum(u.endswith("/model.onnx") for u in toy) == local_models._FETCH_ATTEMPTS
+    assert clock.sleeps == [local_models._RETRY_PAUSE_MAX_S] * 2  # the Retry-After, capped
+    assert not (tmp_path / "toy" / "r1" / "model.onnx").exists()
+
+
+def test_any_other_status_is_raised_at_once(toy: list[str], answers: _Answers) -> None:
+    queued, clock = answers
+    queued["model.onnx"] = [_status(404), _status(404)]
+    with pytest.raises(urllib.error.HTTPError, match="404"):
+        local_models.model_dir("toy")
+    assert sum(u.endswith("/model.onnx") for u in toy) == 1 and clock.sleeps == []
 
 
 def test_a_changed_file_on_disk_is_refused(toy: list[str], tmp_path: Path) -> None:

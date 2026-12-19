@@ -62,10 +62,8 @@ class Unready(Exception):
 
 
 class Busy(Exception):
-    """An inference runs and another search already waits for the slot, a search's
-    deadline passed or its caller's cut came within CUT_RESERVE_S while it waited, or the
-    time it has left once it holds the slot would not cover an inference: contention in
-    this process, not a failed call."""
+    """Contention for the slot in this process (`LocalReranker.scores` says when): a kept
+    order, not a failed call."""
 
     def __init__(self, alias: str) -> None:
         super().__init__(f"builtin:local:{alias} is busy")
@@ -74,8 +72,11 @@ class Busy(Exception):
 class _Turns:
     """One inference at a time per process (per event loop: a server process runs one),
     since an inference holds every thread the process has (`onnx_threads`), and one search
-    waiting for it: a queue would hold each search behind every earlier one. `rate` holds
-    each alias's seconds per character of text in its last inference here."""
+    waiting for it: a queue would hold each search behind every earlier one. One waiter,
+    not none, because search.query runs its memory and knowledge sections at once and both
+    rerank (the namespace's `rerank_endpoint`, `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`): the
+    second to reach the slot would usually find the first's inference running. `rate`
+    holds each alias's seconds per character of text in its last inference here."""
 
     def __init__(self) -> None:
         self.slot = asyncio.Semaphore(1)
@@ -145,21 +146,13 @@ class LocalReranker:
         raise Unready(self.alias)
 
     async def scores(self, query: str, passages: list[str], budget_s: float) -> list[float]:
-        """One relevance score per passage, in input order (higher answers better), within
-        `budget_s` for the wait for the slot and the inference together. The query is cut
-        to QUERY_CHARS. Raises Unready at once while the model is not loaded; Busy at once
-        while an inference runs and another search waits, when the budget ends during the
-        wait for the slot or CUT_RESERVE_S before the caller cuts the search
-        (`cut_deadline`), and when a search that waited has less time left than the
-        alias's last inference here took for as much text (it starts none, so it holds the
-        slot from no one); TimeoutError when the budget ends during the inference. A
-        search that finds the slot free starts whatever the estimate, so a model slower
-        than the budget fails as such and the estimate stays current. The inference holds
-        the loop's one inference slot until it ends, past the caller's deadline too, and an
-        error it ends with then is logged: a caller cut while it waits for the slot never
-        starts one. Only the inference is a provider wait; the wait for the slot is Loom
-        time, so contention shows against op budgets, and a caller's cut that counts Loom
-        time (search.query's sections) comes after the wait ends."""
+        """One score per passage, in input order, within `budget_s` for the wait for the slot
+        and the inference; only the inference is a provider wait. Raises Unready while the
+        model is not loaded; Busy while an inference runs and another search waits, when the
+        budget or the caller's cut less CUT_RESERVE_S (`cut_deadline`) ends during the wait,
+        or when the search waited and has less time left than its alias's last inference
+        here took for as much text; TimeoutError when the budget ends during the inference,
+        which keeps the slot until it ends."""
         model = self.model()
         query = query[:QUERY_CHARS]
 
@@ -186,8 +179,10 @@ class LocalReranker:
             turns.waiting -= 1
         rate = turns.rate.get(self.alias)
         if waited and rate is not None and deadline - loop.time() < rate * chars:
-            # It would end past its caller's deadline, hold the slot from the next search
-            # meanwhile, and leave that one the same short time.
+            # Started, it would end past its deadline and hold the slot from the next search,
+            # leaving that one the same short time. One that found the slot free starts
+            # anyway, so a model slower than the budget fails as such and the estimate
+            # stays current.
             turns.slot.release()
             raise Busy(self.alias)
         started = loop.time()
