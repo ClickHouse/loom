@@ -53,13 +53,12 @@ CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
 
 def repo_slug(value: str) -> str:
     """The key `code.repos` matches a candidate and a configured entry by: the last two
-    parts of `remote_parts` of a repository name or URL, which is lower-cased and drops
-    the scheme, the login of `user@host:path`, the port and `.git`. For a reference with
-    a repository identity (`identity_parts`) the key holds no `@` and is the owner/name
+    parts of `remote_parts` of a repository name or URL. For a reference with a
+    repository identity (`identity_parts`) the key holds no `@` and is the owner/name
     the Python client names a checkout by (`owner_name` in loom/_checkout.py); a value
     with no identity, which a registry entry can hold, is keyed by the same two parts.
     '' when the value has fewer than two parts: a bare name, or a URL with a host alone."""
-    parts = remote_parts(str(value or ""))
+    parts = remote_parts(value)
     return "/".join(parts[-2:]) if len(parts) >= 2 else ""
 
 

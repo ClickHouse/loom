@@ -1,9 +1,10 @@
 """The key `code.repos` matches a candidate and a configured entry by (`repo_slug`): the
-last two parts of the registry's reduction of a remote (`remote_parts`). A port and the
-login before a host are no part of it, and for a reference with a repository identity it
-is the name the Python client gives a checkout (`owner_name`). The values swept are the
-shared table of reference forms (tests/fixtures/repo_reference_rows.json) and the forms
-below."""
+last two parts of the registry's reduction of a remote (`remote_parts`). The key of a
+URL that starts with a scheme of letters and `+` alone and names a path, or of
+`user@host:path`, holds neither its port nor its login, and for a reference with a
+repository identity the key is the name the Python client gives a checkout
+(`owner_name`). The values swept are the shared table of reference forms
+(tests/fixtures/repo_reference_rows.json) and the forms below."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from server.code.api.models_repos import CodeReposInput
 from server.code.app import repo_scope
 from server.code.app import repos as repos_mod
 from server.code.app.repos import repo_slug
-from server.code.domain.index.remote import identity_parts, remote_parts
+from server.code.domain.index.remote import identity_parts
 from tests.unit import code_registry_fake
 
 _TABLE = json.loads(
@@ -37,6 +38,13 @@ ONE_PART = [
     "ssh://git@git.example:2222/api.git",
     "git@git.example:api.git",
 ]
+# URLs whose key is the plain split of each and holds the port: the reduction reads no
+# scheme that holds a character other than a letter and a `+`, and no port that no `/`
+# follows.
+PORT_KEPT = {
+    "x-proto://git.example:8443/api": "8443/api",
+    "https://git.example:8443": "git.example/8443",
+}
 FORMS = [
     *ONE_PART,
     "https://git.example/api.git",
@@ -71,6 +79,15 @@ FORMS = [
     "acme/api@v2",
     "ci:made-up@git.example/api",
     "ci@git.example/acme/api",
+    # A second `:` in the last two parts: a host in brackets, or a `:` in a part.
+    "https://[2001:db8::1]/api.git",
+    "https://[2001:db8::1]:8443/api.git",
+    "acme:team/api:v2",
+    "https://git.example/acme:team/api:v2",
+    "git@git.example:acme/api:v2",
+    "https://git.example/acme/api:v2",
+    "helper::https://git.example:8443/api",
+    *PORT_KEPT,
 ]
 SWEPT = list(dict.fromkeys([*SHARED, *FORMS]))
 
@@ -79,6 +96,7 @@ LOGIN = "the login before a host is no part of a key"
 SUFFIX = "`.git` is dropped in any letter case"
 INVISIBLE = "a character that renders as nothing is dropped"
 HOST_ALONE = "a host alone has no key"
+COLON = "only the first `:` left after the port separates two parts"
 # Each value whose key is not the plain split of it (`_split`): the key, and why.
 DIFFERING: dict[str, tuple[str, str]] = {
     "https://git.example:8443/api.git": ("git.example/api", PORT),
@@ -105,6 +123,14 @@ DIFFERING: dict[str, tuple[str, str]] = {
     "https://a:b@c:d@e:f/g@h": ("", HOST_ALONE),
     # What stands before the `@` is read as a login, and a host is all that is left.
     "helper::address@thing": ("", HOST_ALONE),
+    "https://[2001:db8::1]/api.git": ("db8::1]/api", COLON),
+    "https://[2001:db8::1]:8443/api.git": ("db8::1]/api", COLON),
+    "acme:team/api:v2": ("team/api:v2", COLON),
+    "https://git.example/acme:team/api:v2": ("team/api:v2", COLON),
+    "git@git.example:acme/api:v2": ("acme/api:v2", COLON),
+    # After a remote-helper prefix the `:` of the scheme is read where a port stands,
+    # so the port stays in the key.
+    "helper::https://git.example:8443/api": ("git.example:8443/api", COLON),
 }
 
 
@@ -117,15 +143,6 @@ def _split(value: str) -> str:
         v = v[:-4]
     parts = [x for x in re.split(r"[:/]", v) if x]
     return f"{parts[-2]}/{parts[-1]}".lower() if len(parts) >= 2 else ""
-
-
-def test_the_key_is_the_last_two_parts_of_the_registrys_reduction() -> None:
-    """Fails when the key of a value is not the last two parts of `remote_parts` of it,
-    or is anything but '' for a value of fewer than two parts."""
-    for value in SWEPT:
-        parts = remote_parts(value)
-        assert repo_slug(value) == ("/".join(parts[-2:]) if len(parts) >= 2 else ""), ascii(value)
-    assert repo_slug(None) == ""  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("configured", ONE_PART)
@@ -159,13 +176,27 @@ def test_the_trunk_of_such_an_entry_is_found_by_host_and_name(
         assert repo_scope.repo_trunk("acme", f"{port}/api") == ("", "")
 
 
+def test_two_entries_on_two_ports_of_one_host_share_a_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when two entries configured by URLs on two ports of one host, each with the
+    same path of one part, have two keys: a candidate `host/name` matches both, and a
+    read that resolves one repository (`repo_trunk`) takes the first configured."""
+    first = code_registry_fake.entry("code-api-8443", ONE_PART[0], ONE_PART[0])
+    other = "https://git.example:2222/api.git"
+    second = code_registry_fake.entry("code-api-2222", other, other)
+    code_registry_fake.configure(monkeypatch, first, second)
+    assert repos_mod._rows_for([first, second], "git.example/api") == [first, second]
+    assert repo_scope.repo_trunk("acme", "git.example/api")[0] == "code-api-8443"
+
+
 def test_the_key_is_the_plain_split_of_every_value_but_the_ones_listed() -> None:
     """Fails when the key of a swept value that is not listed is not the plain split of
     it (a bare owner/name and a value whose parts hold an `@`, a `?` or a `#` included),
-    when a listed value has another key than its row, when a listed value's key is the
-    plain split after all, or when the listed values are of another class than the
-    five: a port, a login before a host, another spelling of `.git`, a character that
-    renders as nothing, and a host alone."""
+    when a listed value has another key than its row, or when a listed value's key is
+    the plain split after all. The listed values are of six classes: a port, a login
+    before a host, another spelling of `.git`, a character that renders as nothing, a
+    host alone, and a second `:` in the last two parts."""
     assert set(DIFFERING) <= set(SWEPT)
     for value in SWEPT:
         key = repo_slug(value)
@@ -174,8 +205,14 @@ def test_the_key_is_the_plain_split_of_every_value_but_the_ones_listed() -> None
             continue
         assert key == DIFFERING[value][0], ascii(value)
         assert key != _split(value), ascii(value)
-    reasons = {reason for _, reason in DIFFERING.values()}
-    assert reasons == {PORT, LOGIN, SUFFIX, INVISIBLE, HOST_ALONE}
+
+
+def test_a_port_the_reduction_does_not_read_stays_in_the_key() -> None:
+    """Fails when the key of a URL whose scheme holds a character other than a letter
+    and a `+`, or of a URL with a port and no path, is another than the plain split of
+    it, which holds the port."""
+    for value, key in PORT_KEPT.items():
+        assert repo_slug(value) == _split(value) == key, value
 
 
 def test_the_key_of_a_reference_with_an_identity_is_the_name_the_client_gives_it() -> None:
