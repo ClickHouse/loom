@@ -188,8 +188,9 @@ async def get_upload(
 async def get_uploads(
     org: str, namespace: str, upload_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]]:
-    """The namespace's uploads among `upload_ids`, by id: what an archive import checks of
-    each part before it records a job, in one read."""
+    """The namespace's uploads among `upload_ids`, by id, in one read: upload_id, sha256,
+    size, actor and expires_at, what an archive import checks of each part before it
+    records a job."""
     if not upload_ids:
         return {}
     ch = ch or _default_client()

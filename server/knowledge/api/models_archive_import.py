@@ -47,8 +47,8 @@ class KnowledgeSourceImportArchiveInput(BaseModel):
     )
     dry_run: bool = Field(
         False,
-        description="Record a preview job: counts per channel and reason, a preview_sha256 "
-        "and its expiry. Writes no document.",
+        description="Record a previewing job for the export; its counts, preview_sha256 and "
+        "expiry appear once a sync turn has read the export. Writes no document.",
     )
     cancel_job: str = Field(
         "",
@@ -173,7 +173,9 @@ class KnowledgeSourceArchiveImport(BaseModel):
     preview_expires_at: str = Field(
         "", description="When the preview stops taking a confirm, ISO UTC; '' before it is done."
     )
-    # ArchiveCountsOut's defaults are keywords, so a type checker takes it as a factory.
+    # Every ArchiveCountsOut field passes default= by keyword: mypy reads no positional
+    # default of Field, so only then does it accept the class as a zero-argument
+    # default_factory.
     counts: ArchiveCountsOut = Field(
         default_factory=ArchiveCountsOut, description="The job's counts so far."
     )

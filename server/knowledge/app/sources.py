@@ -118,7 +118,6 @@ from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain import store_check as check_domain
-from server.knowledge.domain.archive_jobs import SOURCE_REMOVED
 from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -2534,7 +2533,7 @@ async def _end_import_jobs(src: KnowledgeSource) -> None:
     from server.knowledge.app import archive_import  # it imports this module
 
     try:
-        await archive_import.end_jobs(src, reason=SOURCE_REMOVED)
+        await archive_import.end_jobs(src)
     # A job left open stalls after a week, and then frees its parts.
     except Exception as e:  # noqa: BLE001 — a removal must not wait on its import jobs
         log.warning("source %s: archive import jobs not ended: %s", src.source_id, type(e).__name__)

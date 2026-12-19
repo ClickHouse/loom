@@ -123,7 +123,8 @@ async def get(org: str, namespace: str, upload_id: str) -> dict[str, Any] | None
 async def get_many(
     org: str, namespace: str, upload_ids: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
-    """The namespace's uploads among `upload_ids`, by id, as `get` answers each."""
+    """The namespace's uploads among `upload_ids`, by id, as `ingestions.get_uploads`
+    answers them: upload_id, sha256, size, actor and a naive UTC expires_at."""
     if not upload_ids or pg.unstorable([org, namespace]):
         return {}
     rows = await pg.fetch(

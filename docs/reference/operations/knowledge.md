@@ -1449,7 +1449,7 @@ Preview or cancel a chat source's import of its platform's workspace export: one
 | `channels` | `list[str]` | *(computed)* | Channel ids to import; default every channel the source reads live. |
 | `since` | `AwareDatetime \| None` | `None` | Import messages (of a thread, its root) at or after this time; default the export's start. |
 | `until` | `AwareDatetime \| None` | `None` | Import messages (of a thread, its root) before this time; default the source's read floor. |
-| `dry_run` | `bool` | `False` | Record a preview job: counts per channel and reason, a preview_sha256 and its expiry. |
+| `dry_run` | `bool` | `False` | Record a previewing job for the export; its counts, preview_sha256 and expiry appear once a sync turn has read the export. |
 | `cancel_job` | `str` | `''` | The id of the source's job to stop; what it wrote stays. |
 
 | Output field | Type | Meaning |

@@ -39,8 +39,8 @@ from server.knowledge.api.models_archive_import import (
 )
 from server.knowledge.app import document_rules, sources
 from server.knowledge.domain.archive_jobs import (
-    ACTIVE,
     ARCHIVE_IMPORT_MIGRATION,
+    SOURCE_REMOVED,
     DecisionRow,
     JobRow,
     JobView,
@@ -73,10 +73,9 @@ _MODE_TEXT = (
     "an archive import has no default mode: send dry_run with upload_ids to preview one, or "
     "cancel_job to stop one"
 )
-# The org's claim, which serializes the cap check and the insert of a new job across the
-# org's namespaces.
-# not a setting: the bound of a few reads and three inserts
-ORG_CLAIM_TTL_S: Final = 30.0
+# The org's claim, which serializes the cap check and a new job's insert across the org's
+# namespaces.
+ORG_CLAIM_TTL_S: Final = 30.0  # not a setting: a bound on a few reads and three inserts
 # not a setting: a dry run waits for the org's claim as long as for the sources lease
 ORG_CLAIM_WAIT_S: Final = 5.0
 BUSY_RETRY_S: Final = 60  # not a setting: a hint, and an import job runs for minutes to hours
@@ -247,10 +246,10 @@ async def _cancel(
         actor = writer_actor()
         cancel = _decision(found.job, "cancel", actor, now, reason="cancelled")
         await archive_imports.insert_decision(cancel)
-        # A previewed job reads cancelled at once; a job the worker runs stops at its next
-        # member, in the turn asked for here.
+        # A previewed or queued job reads cancelled at once; a previewing or running job
+        # stops at its next member, in the turn asked for here.
         starts_after = ""
-        if state in ACTIVE:
+        if state in ("previewing", "running"):
             starts_after = await sources.ask_turn(fresh, await sources._read_state(fresh))
     await audit.emit(
         "knowledge.source.archive_import.cancel",
@@ -391,22 +390,20 @@ def _decision(
     )
 
 
-async def end_jobs(src: KnowledgeSource, *, reason: str) -> int:
-    """End every open or previewed job of a removed source with a `cancel` decision of
-    `reason`; how many. No turn of a removed source runs again, so such a cancel ends the
-    job at once (`archive_jobs.live_state`): it leaves the caps and frees its parts. The
-    caller holds the sources lease."""
+async def end_jobs(src: KnowledgeSource) -> None:
+    """Write a `source_removed` cancel on every open or previewed job of a removed source.
+    No turn of a removed source runs again, so the cancel ends a job in a state this build
+    knows at once (`archive_jobs.live_state`): it leaves the caps and frees its parts. A
+    job in a later build's state is ended by that build, or stalls. The caller holds the
+    sources lease."""
     now = utc_instant(utc_now())
     actor = writer_actor()
-    ended = 0
     for found in await _jobs_of(src):
         state = effective_state(found, now)
         if state == "previewed" or is_open(state):
             await archive_imports.insert_decision(
-                _decision(found.job, "cancel", actor, now, reason=reason)
+                _decision(found.job, "cancel", actor, now, reason=SOURCE_REMOVED)
             )
-            ended += 1
-    return ended
 
 
 async def jobs_for_inspect(src: KnowledgeSource) -> list[KnowledgeSourceArchiveImport]:
@@ -428,12 +425,12 @@ def view(found: JobView, now: datetime) -> KnowledgeSourceArchiveImport:
         paused_reason=job.paused_reason,
         requested_by=_decided_by(decisions, "preview"),
         cancelled_by=_decided_by(decisions, "cancel"),
-        created_at=_iso(job.created_at),
-        started_at=_iso(job.started_at),
-        ended_at=_iso(job.ended_at),
+        created_at=sources._iso(job.created_at),
+        started_at=sources._iso(job.started_at),
+        ended_at=sources._iso(job.ended_at),
         preview=_counts_out(ArchiveCounts.from_json(job.preview)) if previewed else None,
         preview_sha256=job.preview_sha256,
-        preview_expires_at=_iso(job.expires_at) if previewed else "",
+        preview_expires_at=sources._iso(job.expires_at) if previewed else "",
         counts=_counts_out(counts),
     )
 
@@ -441,10 +438,6 @@ def view(found: JobView, now: datetime) -> KnowledgeSourceArchiveImport:
 def _decided_by(decisions: Mapping[str, DecisionRow], kind: str) -> str:
     found = decisions.get(kind)
     return found.decided_by if found is not None else ""
-
-
-def _iso(at: datetime | None) -> str:
-    return at.isoformat(timespec="seconds") if at is not None else ""
 
 
 def _counts_out(counts: ArchiveCounts) -> ArchiveCountsOut:

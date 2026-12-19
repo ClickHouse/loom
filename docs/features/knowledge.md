@@ -221,10 +221,10 @@ operation.
   in the dashboard, a source's Privacy and retention… → Exclusion rules; `loom sources rules add`;
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 - `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
-  a namespace admin previews a chat source's import of its workspace export, or cancels one,
-  with `loom call knowledge.source.import_archive`; `knowledge.source.inspect` shows the
-  source's jobs to its namespace's admins. Not served over MCP: a person decides what history
-  a source takes in.
+  a namespace admin records a chat source's import of its workspace export as a dry run job,
+  or cancels one, with `loom call knowledge.source.import_archive`; `knowledge.source.inspect`
+  shows the source's jobs to its namespace's admins. Not served over MCP: a person decides
+  what history a source takes in.
 
 ## Document sources
 

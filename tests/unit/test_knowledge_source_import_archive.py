@@ -3,7 +3,8 @@ job, its preview decision and a sync turn under the org's claim and the sources 
 cancel stops a job the worker has not finished; and every refusal comes before anything is
 written, in the order the fleet gate, the mode, the source's kind, the upload parts, the
 export's size, the source's open job and the org's job cap. A source's removal ends its
-open jobs, and inspect lists the newest jobs to the namespace's admins alone."""
+open jobs, and inspect lists the newest jobs to the namespace's admins alone. The sync
+worker's fleet gate reads the fleet at most once per 30 s."""
 
 from __future__ import annotations
 
@@ -14,13 +15,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pydantic
 import pytest
 
 from server.auth import authz, machines
-from server.core import ch, leases, pg
+from server.core import ch, leases, pg, ttl_cache
 from server.core.errors import (
     ImportInProgressError,
     LoomServerError,
@@ -34,14 +36,16 @@ from server.knowledge.api.models_archive_import import (
     KnowledgeSourceImportArchiveInput,
     KnowledgeSourceImportArchiveOutput,
 )
+from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
 from server.knowledge.api.ops_archive_import import OPERATIONS
-from server.knowledge.app import archive_import, document_rules, sources
+from server.knowledge.app import archive_import, document_rules, source_push, sources
 from server.knowledge.domain.archive_jobs import (
     SOURCE_REMOVED,
     DecisionRow,
     JobRow,
     JobView,
     effective_state,
+    holds_parts,
     new_job_id,
 )
 from server.knowledge.domain.slack_archive import (
@@ -525,8 +529,11 @@ async def test_an_unreadable_job_table_refuses_and_writes_nothing(w: World) -> N
     assert not w.jobs.inserts and not w.audits and not w.turns()
 
 
-async def test_a_cancel_of_a_previewed_job_ends_it_without_a_turn(w: World) -> None:
-    job = w.jobs.seed(_previewed())
+@pytest.mark.parametrize("state", ["previewed", "queued"])
+async def test_a_cancel_of_a_job_no_worker_runs_ends_it_without_a_turn(
+    w: World, state: str
+) -> None:
+    job = w.jobs.seed(_previewed()) if state == "previewed" else _seed(w, state)
 
     out = await _call(cancel_job=job.job_id)
 
@@ -537,12 +544,15 @@ async def test_a_cancel_of_a_previewed_job_ends_it_without_a_turn(w: World) -> N
     assert out.starts_after == "" and not w.turns()
     ((event, kw),) = w.audits
     assert event == "knowledge.source.archive_import.cancel"
-    assert kw["subject"] == {"source_name": NAME, "job_id": job.job_id, "state": "previewed"}
+    assert kw["subject"] == {"source_name": NAME, "job_id": job.job_id, "state": state}
     assert "claim" not in " ".join(w.order)  # a cancel takes the sources lease alone
 
 
-async def test_a_cancel_of_a_running_job_asks_for_the_turn_that_stops_it(w: World) -> None:
-    job = w.jobs.seed(_job("running"))
+@pytest.mark.parametrize("state", ["previewing", "running"])
+async def test_a_cancel_of_a_job_the_worker_runs_asks_for_the_turn_that_stops_it(
+    w: World, state: str
+) -> None:
+    job = _seed(w, state)
 
     out = await _call(cancel_job=job.job_id)
 
@@ -580,32 +590,119 @@ async def test_a_job_out_of_the_source_reads_as_an_unknown_one(w: World) -> None
 
 
 async def test_a_source_s_removal_ends_its_open_and_previewed_jobs(w: World) -> None:
-    ending = [_seed(w, s) for s in ("previewing", "running", "cancelling", "verifying")]
+    ending = [
+        _seed(w, s) for s in ("previewing", "running", "cancelling", "undo_queued", "verifying")
+    ]
     ending.append(w.jobs.seed(_previewed()))
     done = w.jobs.seed(_job("done"))
     other = w.jobs.seed(_job("running", name="ops-chat"))
 
-    assert await archive_import.end_jobs(w.src, reason=SOURCE_REMOVED) == 5
+    await archive_import.end_jobs(w.src)
 
     assert sorted(j for _, j in w.jobs.inserts) == sorted(j.job_id for j in ending)
+    states = {}
     for job in ending:
-        assert w.jobs.of(job.job_id).decisions["cancel"].reason == SOURCE_REMOVED
-    # Each reads cancelled at once, but a state a later build writes, which that build ends.
-    known = [j for j in ending if j.state != "verifying"]
-    assert {effective_state(w.jobs.of(j.job_id), NOW) for j in known} == {"cancelled"}
+        ended = w.jobs.of(job.job_id)
+        assert ended.decisions["cancel"].reason == SOURCE_REMOVED
+        states[job.job_id] = state = effective_state(ended, NOW)
+        # A state a later build writes keeps its parts until that build ends the job.
+        assert holds_parts(state) is (job.state == "verifying")
+    # Each reads cancelled at once, a pending undo the ended state under it.
+    assert [states[j.job_id] for j in ending] == [
+        "cancelled",
+        "cancelled",
+        "cancelled",
+        "done",
+        "verifying",
+        "cancelled",
+    ]
     assert "cancel" not in w.jobs.of(done.job_id).decisions
     assert "cancel" not in w.jobs.of(other.job_id).decisions
 
 
-async def test_a_removal_goes_on_when_its_jobs_cannot_be_ended(
-    w: World, caplog: pytest.LogCaptureFixture
+async def test_a_removed_source_s_pending_undo_leaves_the_org_s_cap(w: World) -> None:
+    _seed(w, "undo_queued")
+    w.jobs.seed(_job("running", ns="ops", name="ops-chat"))
+    removed, w.src = w.src, replace(w.src, name="eng-announce", source_id=str(uuid.uuid4()))
+    e = await _refused(name="eng-announce", dry_run=True, upload_ids=[w.put()])
+    assert isinstance(e, OverloadedError) and e.extra["reason"] == "busy"
+
+    await archive_import.end_jobs(removed)
+
+    out = await _call(name="eng-announce", dry_run=True, upload_ids=[w.put()])
+    assert out.job.state == "previewing"
+
+
+async def _remove(w: World, monkeypatch: pytest.MonkeyPatch) -> list[KnowledgeSource]:
+    """`knowledge.source.remove` of `w.src` over stubbed stores; the inactive rows it
+    wrote."""
+    written: list[KnowledgeSource] = []
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        return w.src if (org, namespace, name) == (ORG, NS, w.src.name) else None
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def write_removed(row: KnowledgeSource, queued: Any) -> None:
+        written.append(row)
+
+    async def drop_governance(*_: Any) -> dict[str, list[str]]:
+        return {}
+
+    @asynccontextmanager
+    async def removal(*_: Any, **__: Any) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(sources.store, "get_source", get_source)
+    monkeypatch.setattr(sources, "require_manager", nothing)
+    monkeypatch.setattr(sources.governance_journal, "removal", removal)
+    monkeypatch.setattr(source_push, "retire", nothing)
+    monkeypatch.setattr(sources, "_write_removed", write_removed)
+    monkeypatch.setattr(sources, "_drop_exclusions", nothing)
+    monkeypatch.setattr(sources, "_drop_governance", drop_governance)
+    body = KnowledgeSourceRemoveInput(org=ORG, namespace=NS, name=w.src.name, confirm=w.src.name)
+    await sources.handle_knowledge_source_remove(body)
+    return written
+
+
+async def test_removing_a_chat_source_ends_its_running_job(
+    w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    job = _seed(w, "running")
+
+    (row,) = await _remove(w, monkeypatch)
+
+    assert not row.active and row.source_id == SID
+    assert w.jobs.inserts == [("cancel", job.job_id)]
+    ended = w.jobs.of(job.job_id)
+    assert ended.decisions["cancel"].reason == SOURCE_REMOVED
+    assert effective_state(ended, NOW) == "cancelled"
+
+
+async def test_a_removal_goes_on_when_its_jobs_cannot_be_ended(
+    w: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _seed(w, "running")
     w.jobs.unreadable = True
 
     with caplog.at_level(logging.WARNING):
-        await sources._end_import_jobs(w.src)
+        (row,) = await _remove(w, monkeypatch)
 
+    assert not row.active and not w.jobs.inserts
     assert "archive import jobs not ended: ConnectionError" in caplog.text
+
+
+async def test_removing_a_source_of_another_kind_reads_no_job(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w.src = replace(w.src, kind="gdrive")
+    _seed(w, "running")
+    w.jobs.unreadable = True  # a read would raise and log
+
+    (row,) = await _remove(w, monkeypatch)
+
+    assert not row.active and not w.jobs.inserts
 
 
 async def test_inspect_lists_the_newest_jobs_to_the_namespace_s_admins_alone(
@@ -649,3 +746,21 @@ def test_a_job_s_counts_list_the_busiest_channels_first() -> None:
     assert [c.messages for c in listed] == sorted((c.messages for c in listed), reverse=True)
     assert out.preview is not None and out.preview.channels_found == 0
     assert json.loads(job.counts)["messages"] == out.counts.messages
+
+
+async def test_the_worker_s_fleet_gate_reads_the_fleet_once_per_30_s(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    archive_import._fleet.clear()
+    w.fleet = False
+
+    # A refusal is kept for 30 s, an unread fleet's as well: the leg stays shut.
+    assert [await archive_import.leg_open() for _ in range(2)] == [False, False]
+    w.fleet = True
+    clock[0] += 29
+    assert not await archive_import.leg_open()
+    clock[0] += 1
+    assert [await archive_import.leg_open() for _ in range(2)] == [True, True]
+    assert w.order == ["fleet", "fleet"]

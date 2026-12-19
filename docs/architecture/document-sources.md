@@ -3086,9 +3086,10 @@ An archive import loads a Slack workspace export, held as upload parts, into the
 addresses live sync writes. A namespace admin records one as a job with
 `knowledge.source.import_archive` and its dry run. No sync worker turn takes a job on
 yet: a recorded job stays `previewing`, or `cancelling` after a cancel, until it stalls
-after seven days, and holds its source's one open job until then. Every live process
-runs the job table, the rule that reads a job's state, the hold on a job's upload parts
-and the guard that keeps live sync off an imported copy before the op writes a job.
+after seven days, and holds its source's one open job until then. The op writes a job
+only once every live process runs the migration that brings the job table, the rule that
+reads a job's state, the hold on a job's upload parts and the guard that keeps live sync
+off an imported copy.
 
 **The op.** `server/knowledge/app/archive_import.py` serves two modes, `dry_run` with
 `upload_ids` and `cancel_job`; a call sends exactly one (`MODE_REQUIRED`,
@@ -3115,13 +3116,16 @@ A dry run then cancels the source's previewed jobs nobody confirmed (reason
 turn and audits `knowledge.source.archive_import.preview`. The job has no expiry until
 its preview ends; from its insert it holds its parts. A cancel writes a `cancel` decision
 on a previewing, previewed, queued or running job of the source, asks for a turn when the
-worker must stop it, and audits `knowledge.source.archive_import.cancel`; a job in any
-other state is answered as it is. A job of another source, an earlier source of the name
-or another namespace answers as an unknown id. `knowledge.source.inspect` lists a chat
-source's newest five jobs in `archive_imports` to the namespace's admins, and `[]` to
-anyone else. A source's removal writes a `cancel` with reason `source_removed` on each of
-its open and previewed jobs under the sources lease; a failure there is logged and the
-removal goes on, and such a job stalls after seven days.
+worker must stop it (a previewing or running job), and audits
+`knowledge.source.archive_import.cancel`; a job in any other state is answered as it is.
+A job of another source, an earlier source of the name or another namespace answers as an
+unknown id. `knowledge.source.inspect` lists a chat source's newest five jobs in
+`archive_imports` to the namespace's admins, and `[]` to anyone else. A source's removal
+writes a `cancel` with reason `source_removed` on each of its open and previewed jobs
+under the sources lease. A job in a state this build knows then reads ended at once and
+frees its parts (a job whose undo waits or runs reads the ended state under the undo); a
+job in a later build's state is ended by that build. A failure there is logged and the
+removal goes on, and a job it left open stalls after seven days.
 
 **Jobs.** `loom.knowledge_source_archive_imports`
 (`server/knowledge/store/archive_imports.py`) holds one `job` row per job, one row per
@@ -3294,9 +3298,9 @@ requests. That design has to answer what this page found:
   `copies_withheld_at`, `copies_delete_at` and `copies_withheld`; `list` answers
   `copy_counts.withheld_sources`
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
-  `knowledge.source.import_archive` previews or cancels a chat source's archive import,
-  for a namespace admin over HTTP or an SDK, and `inspect` lists the source's jobs to its
-  admins ([archive import](#archive-import)).
+  `knowledge.source.import_archive` records a chat source's archive import as a dry run
+  job, or cancels one, for a namespace admin over HTTP or an SDK, and `inspect` lists the
+  source's jobs to its admins ([archive import](#archive-import)).
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`

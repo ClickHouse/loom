@@ -1418,8 +1418,12 @@ class Scenario:
         with the limits a client uploads within: beside a base build that carries it at
         once, and otherwise after the base build stops."""
         op = "knowledge.source.import_archive"
-        probe = {"org": self.org, "namespace": self.ident["namespace"], "name": "gate-chat"}
-        probe["dry_run"] = True
+        probe = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "name": "gate-chat",
+            "dry_run": True,
+        }
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_knowledge_source_archive_imports.sql")):
             self.check(
