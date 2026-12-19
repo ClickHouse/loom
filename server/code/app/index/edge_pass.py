@@ -277,14 +277,15 @@ async def _rebind_slice(files: _Resolver, at: _Position, paths: list[str], limit
     """Resolve again the Python files below a class whose `inherits` rows the pass wrote,
     as the backfill does (`_rebind_subclasses`), within what the slice has left of `limit`
     and of its budget; True once no round is left. The walk that finds them reads from
-    its first page in every slice: one that used up a budget it started with still takes
-    a round of files, so every slice gets further than the last."""
+    its first page in every slice: one whose discovery (the live paths, then the walk)
+    used up a budget it started with still takes a round of files, so every slice gets
+    further than the last."""
     from server.code.app.index.round_reads import round_size
     from server.code.store.index import version_now
 
     repo, org, ns = files.repo, files.cfg.org, files.cfg.namespace
+    owed_round = not files.expired()  # read before any discovery query spends the budget
     python = set(paths) & set(await repo.live_paths_for_lang(org, ns, "python"))
-    owed_round = not files.expired()
     while python and at.round < REBIND_ROUNDS:
         stamp = at.stamp or version_now()
         found = await below_rewritten_classes(repo, org, ns, python, at.since)

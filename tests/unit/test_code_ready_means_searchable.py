@@ -484,12 +484,13 @@ def test_a_cursor_an_older_build_left_starts_the_first_index_over(
     assert repo.state["git_head"] == "f" * 40
 
 
+@pytest.mark.parametrize("slow", ["live paths", "walk"])
 def test_a_walk_that_spends_the_budget_still_resolves_a_round_each_slice(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
     """Finding the files below rewritten classes reads from the first page in every
-    slice; a walk that alone outlasts the budget must not stop every slice before its
-    first file."""
+    slice; a discovery query that alone outlasts the budget must not stop every slice
+    before its first file."""
     paths = ["a.py", "b.py", "c.py"]
     calls = _wire(monkeypatch, paths, _Real())
     monkeypatch.setattr(settings, "code_ingest_round_files", 1)
@@ -498,12 +499,21 @@ def test_a_walk_that_spends_the_budget_still_resolves_a_round_each_slice(
     repo = _Repo()
     repo.state |= {bs.CURSOR_KEY: "3", edge_pass.EDGES_OWED_KEY: "first-index:3:5:0:0:"}
 
+    def spend(step: str) -> None:
+        if step == slow:
+            clock[0] = 6.0  # six seconds of a five-second budget
+
     def below(_n: int) -> list[str]:
-        clock[0] = 6.0  # the walk takes six seconds of a five-second budget
+        spend("walk")
         owed = repo.state[edge_pass.EDGES_OWED_KEY].split(":")
         return ["b.py", "c.py"] if owed[3] == "0" else []
 
+    async def live(*_a: Any) -> list[str]:
+        spend("live paths")
+        return paths
+
     asked = _python(monkeypatch, repo, paths, below)
+    monkeypatch.setattr(repo, "live_paths_for_lang", live)
     for _ in range(3):
         clock[0] = 0.0  # the next pass
         asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, stop_after=5.0))
