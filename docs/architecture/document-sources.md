@@ -1898,6 +1898,10 @@ same code for any cause. The exceptions are these:
      only, and the error-rate and model metrics leave marked requests out.
      The stored argument map keeps only numeric statement/read/injection work fields.
      Result identifiers, document tags, argument digests and error prose are omitted.
+   - Its live legs ([live broker](live-broker.md#private-work)) go further: a leg's
+     `live.leg` audit row names its registration and operation alone, with no state,
+     reason, count or duration for any reader, and its breaker's transitions leave no
+     row.
 3. A connected source's per-item and per-file codes and `too_many_documents`, to its
    owner, and a source's listing state, as a code, which
    `knowledge.source.inspect` answers in `permission_evidence`: `fresh` (the read check

@@ -7993,7 +7993,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
-    "search.query": {"include_turns": "", "since": "", "until": ""},
+    "search.query": {"include_turns": "", "live_deadline_ms": "", "since": "", "until": ""},
     "session.brief_list": {
         "branch": "",
         "key_prefixes": "",
@@ -34149,6 +34149,7 @@ class SearchQueryInput(TypedDict, total=False):
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
     include_scoped: NotRequired[bool]
     page: NotRequired[str]
@@ -34181,6 +34182,7 @@ class SearchQueryBody(TypedDict, total=False):
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
     include_scoped: NotRequired[bool]
     page: NotRequired[str]
@@ -34197,6 +34199,7 @@ class SearchQueryOutput(TypedDict, total=False):
     coverage: NotRequired[Optional["Coverage"]]
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
+    applied: NotRequired[list["Applied"]]
     memory: NotRequired["SearchSection"]
     knowledge: NotRequired["SearchSection"]
     profile: NotRequired[dict[str, Any]]
@@ -34219,6 +34222,16 @@ class LiveSearchHit(TypedDict, total=False):
     provider: Required[Literal["gdrive", "notion", "linear"]]
     content: NotRequired[str]
     live: NotRequired[Literal[True]]
+
+
+class Applied(TypedDict, total=False):
+    "A request option the read served differently from how it was asked."
+
+    field: Required[str]
+    requested: Required[Any]
+    served: Required[Any]
+    setting: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
 
 
 SearchSection = dict[str, Any]

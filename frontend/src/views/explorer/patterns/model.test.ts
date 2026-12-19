@@ -337,13 +337,13 @@ describe("trackerGraphFrom: the selected issue's typed, directed neighbourhood",
         rel_type: "duplicate_of",
         direction: "out",
       }),
-      // 119601 → 116490 is `related_to`
+      // a `references` row is a linked issue, never a duplicate
       duplicateFrom({
         source_id: "ClickHouse/ClickHouse#4",
         title: "rel",
         severity: "low",
         url: "",
-        rel_type: "related_to",
+        rel_type: "references",
         direction: "out",
       }),
       duplicateFrom({
@@ -364,7 +364,7 @@ describe("trackerGraphFrom: the selected issue's typed, directed neighbourhood",
     expect(g.edges.map((e) => [e.from, e.to, e.rel, e.label])).toEqual([
       ["2", "1", "duplicate_of", "duplicate of"],
       ["1", "3", "duplicate_of", "duplicate of"],
-      ["1", "4", "related_to", "related to"],
+      ["1", "4", "references", "references"],
     ]);
   });
 

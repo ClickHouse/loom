@@ -119,7 +119,7 @@ Does this draft already exist?
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `verdict` | `str` | duplicate_of \| related \| none — `none` carries no items (file it) |
-| `items` | `list[dict[str, Any]]` | [{kind, number, repo, url, title, state, state_reason, component, created_at, score, confidence (null when uncalibrated), relation: duplicate \| related, relation_recorded: duplicate_of \| related_to \| fixed_by \| none (the QA graph's edge to… |
+| `items` | `list[dict[str, Any]]` | [{kind, number, repo, url, title, state, state_reason, component, created_at, score, confidence (null when uncalibrated), relation: duplicate \| related, relation_recorded: duplicate_of \| references \| fixed_by \| none (the QA graph's edge to… |
 | `undecided` | `bool` | the top candidate sits in [related, duplicate) AND shares the component: route the list to a human |
 | `epistemic` | `str` | calibrated (a stored fit scored the items) \| uncalibrated (no fit: `related` at most, confidence null) \| degraded (a leg, or one of several trackers, did not answer: a `none` is not clearance) \| unavailable (nobody read the record) |
 | `thresholds` | `dict[str, float]` | {duplicate, related} — the served thresholds on the probability scale |
@@ -248,7 +248,7 @@ The reports that already say it: duplicate and related issues / PRs for a pasted
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `items` | `list[dict[str, Any]]` | [{kind, number, title, state, state_reason, score, why: [lexical\|frames\| mentions\|vector, component, version, error_code, duplicate_of\| related_to\|fixed_by], relation: duplicate_of\|related_to\|fixed_by\|none (what the tracker graph records… |
+| `items` | `list[dict[str, Any]]` | [{kind, number, title, state, state_reason, score, why: [lexical\|frames\| mentions\|vector, component, version, error_code, duplicate_of\| references\|fixed_by], relation: duplicate_of\|references\|fixed_by\|none (what the tracker graph records… |
 | `query` | `dict[str, Any]` | what was searched: the query item (number, kind, known), the selected terms, the frames and where they came from (caller \| body), the wall; with the vector leg: `fresh_items` (items changed upstream since the pass's cursor, embedded on… |
 | `legs` | `dict[str, str]` | per leg: served \| empty \| skipped \| restricted_required \| zero_embedding \| not_computed \| tracker_unavailable — a leg that did not run is named, never silent (not_computed: the vector table holds no row for the namespace — the… |
 | `epistemic` | `str` | Always `lower_bound`: a miss does not prove no similar report exists. |

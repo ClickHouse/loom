@@ -3016,9 +3016,11 @@ The answer gains a `live` section. Its `results` are the sources' hits (`id`, `t
 Loom stores none of them. Its `sources` hold one outcome per named source, in the
 request's order: `searched` with its count of `hits`, `skipped`, `cut_off`,
 `unavailable` or `not_found`, with a `reason` where one applies. A source that had
-nothing reads `searched` with `hits: 0`, and one that was never reached reads
-`cut_off`. A source's namespace must be one the request reads, so name it in
-`namespaces` when it is not the addressed one. The filters on stored chunks (`tags`,
+nothing reads `searched` with `hits: 0`, one that ran out of time reads `cut_off` with
+`time`, and one that got no slot among the org's live legs in time reads `skipped` with
+`limit` ([live broker](../architecture/live-broker.md#in-flight-shares)). A source's
+namespace must be one the request reads, so name it in `namespaces` when it is not the
+addressed one. The filters on stored chunks (`tags`,
 the date and time fields, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
 `block_types`, `match: "all"`, `contains`) are refused beside `live_sources` (422). Without `live_sources` the
 answer has no `live` key. The statuses, their reasons and what a caller may learn about

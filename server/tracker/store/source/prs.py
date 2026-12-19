@@ -9,6 +9,7 @@ import asyncio
 from datetime import datetime
 from typing import Any
 
+from server.tracker.domain.contract import REL_FIXES
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import doc_row, split_source, str_list, upstream_dt
 from server.tracker.store.source.sql import ORIGINAL_PR_PRED, all_tokens, text_tokens
@@ -280,6 +281,9 @@ class PrReads(SourceBase):
         n = int(number)
         if n <= 0 or not repos:
             return []
+        fixes = await self._spellings(REL_FIXES)
+        if not fixes:
+            return []
         assert self.cfg is not None
         issue_kind = item_kinds(bool(self.cfg.is_private))[0]
         refs = [ref_of(repo, n) for repo in repos]
@@ -290,7 +294,8 @@ class PrReads(SourceBase):
             FROM {self.db}.github_prs FINAL
             WHERE {self._item_scope()}id IN (
                 SELECT from_id FROM {self.db}.edges
-                WHERE rel_type = 'fixes' AND to_id IN ({self._reached_ids("github_issues")})
+                WHERE rel_type IN {{fixes:Array(String)}}
+                  AND to_id IN ({self._reached_ids("github_issues")})
             )
             ORDER BY is_merged DESC, is_backport_pr, pr_number DESC
             LIMIT 32
@@ -298,8 +303,8 @@ class PrReads(SourceBase):
         rows = await self._rows(
             "issue_fixes",
             sql,
-            {"ids": ids, "refs": refs},
-            cache_key=ids,
+            {"ids": ids, "refs": refs, "fixes": fixes},
+            cache_key=[ids, fixes],
             budget_ms=self._text_budget(),
         )
         out: list[dict[str, Any]] = []
@@ -341,10 +346,16 @@ class PrReads(SourceBase):
                 by_id[doc_id(issue_kind, ref_of(repo, int(n)))] = (repo, int(n))
         if not by_id:
             return {}
+        fixes = await self._spellings(REL_FIXES)
+        if not fixes:
+            return {}
         ids = sorted(by_id)
-        # the join's issue side, and the keys of the PR read
-        fixes = (
-            f"SELECT from_id, to_id FROM {self.db}.edges WHERE rel_type = 'fixes'"
+        # the join's issue side, and the keys of the PR read: one row per
+        # (issue, PR) edge whatever spellings and copies the view holds, so the
+        # limit counts changes once
+        fix_edges = (
+            f"SELECT DISTINCT from_id, to_id FROM {self.db}.edges"
+            " WHERE rel_type IN {fixes:Array(String)}"
             f" AND to_id IN ({self._reached_ids('github_issues')})"
         )
         sql = f"""
@@ -352,12 +363,12 @@ class PrReads(SourceBase):
                    p.state AS state, p.base_branch AS base_branch,
                    p.minor_version AS minor_version, p.is_merged AS is_merged,
                    p.is_backport_pr AS is_backport_pr, p.closed_at AS merged_at
-            FROM ({fixes}) AS e
+            FROM ({fix_edges}) AS e
             INNER JOIN (
                 SELECT id, pr_number, title, state, base_branch, minor_version, is_merged,
                        is_backport_pr, closed_at
                 FROM {self.db}.github_prs FINAL
-                WHERE {self._item_scope()}id IN (SELECT from_id FROM ({fixes}))
+                WHERE {self._item_scope()}id IN (SELECT from_id FROM ({fix_edges}))
             ) AS p ON p.id = e.from_id
             ORDER BY p.is_merged DESC, p.is_backport_pr, p.pr_number DESC
             LIMIT 256
@@ -365,8 +376,12 @@ class PrReads(SourceBase):
         rows = await self._rows(
             "issues_fixes",
             sql,
-            {"ids": ids, "refs": sorted(ref_of(repo, n) for repo, n in by_id.values())},
-            cache_key=ids,
+            {
+                "ids": ids,
+                "refs": sorted(ref_of(repo, n) for repo, n in by_id.values()),
+                "fixes": fixes,
+            },
+            cache_key=[ids, fixes],
             budget_ms=self._text_budget(),
         )
         out: dict[tuple[str, int], list[dict[str, Any]]] = {}

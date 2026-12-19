@@ -389,7 +389,7 @@ class TrackerSimilarInput(_TrackerIdentity):
 class TrackerSimilarOutput(BaseModel):
     # [{kind, number, title, state, state_reason, score, why: [lexical|frames|
     #   mentions|vector, component, version, error_code, duplicate_of|
-    #   related_to|fixed_by], relation: duplicate_of|related_to|fixed_by|none
+    #   references|fixed_by], relation: duplicate_of|references|fixed_by|none
     #   (what the tracker graph records between the query item and this one;
     #   the verdict is the caller's), distance (the vector
     #   leg's cosine distance when it saw the item, else null), url, created_at}]
@@ -428,7 +428,7 @@ class TrackerDuplicateCheckInput(_TrackerIdentity):
     (then `related` with a null confidence). `issue_number` names the item
     already filed for this draft (triage): it is left out, the tracker graph's
     recorded relation to each candidate is read (`relation_recorded`), and
-    a candidate the record links as `related_to` is never `duplicate`.
+    a candidate the record links as `references` is never `duplicate`.
     `as_of` walls the candidates at a past moment (a replay). `none` means
     "no calibrated evidence of a duplicate", never clearance: the duplicate
     band is carried by citations (a draft that cites no issue numbers is
@@ -506,7 +506,7 @@ class TrackerDuplicateCheckOutput(BaseModel):
     verdict: str = "none"
     # [{kind, number, repo, url, title, state, state_reason, component, created_at,
     #   score, confidence (null when uncalibrated), relation: duplicate | related,
-    #   relation_recorded: duplicate_of | related_to | fixed_by | none (the QA
+    #   relation_recorded: duplicate_of | references | fixed_by | none (the QA
     #   graph's edge to the filed `issue_number`),
     #   why: [lexical|frames|mentions|vector, component, version, error_code, fix_path],
     #   evidence: [human-readable lines], features {legs, inv_rank, gap, bm25_share,

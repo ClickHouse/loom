@@ -2987,7 +2987,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("run.active", &[("my_repos", ""), ("pr_number", "")]),
     (
         "search.query",
-        &[("include_turns", ""), ("since", ""), ("until", "")],
+        &[
+            ("include_turns", ""),
+            ("live_deadline_ms", ""),
+            ("since", ""),
+            ("until", ""),
+        ],
     ),
     (
         "session.brief_list",
@@ -93154,6 +93159,18 @@ pub struct LiveSearchResults {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct Applied {
+    pub field: String,
+    pub requested: Value,
+    pub served: Value,
+    #[serde(default = "default_applied_setting")]
+    pub setting: Option<String>,
+    #[serde(default = "default_applied_reason")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SearchOutput {
     #[serde(default = "default_search_output_coverage")]
     pub coverage: Option<Coverage>,
@@ -93161,6 +93178,8 @@ pub struct SearchOutput {
     pub tracker: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_search_output_live")]
     pub live: Option<LiveSearchResults>,
+    #[serde(default = "default_search_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_search_output_memory")]
     pub memory: std::collections::HashMap<String, Value>,
     #[serde(default = "default_search_output_knowledge")]
@@ -93341,6 +93360,12 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub live_deadline_ms: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub reviewed_only: Option<bool>,
@@ -93395,6 +93420,7 @@ impl SearchInput {
             bodies: None,
             explain: None,
             live: None,
+            live_deadline_ms: None,
             reviewed_only: None,
             include_scoped: None,
             page: None,
@@ -93489,6 +93515,14 @@ impl SearchInput {
     }
     pub fn live(mut self, live: bool) -> Self {
         self.live = Some(live);
+        self
+    }
+    pub fn live_deadline_ms(mut self, live_deadline_ms: impl Into<Integer>) -> Self {
+        self.live_deadline_ms = Some(Some(live_deadline_ms.into()));
+        self
+    }
+    pub fn live_deadline_ms_null(mut self) -> Self {
+        self.live_deadline_ms = Some(None);
         self
     }
     pub fn reviewed_only(mut self, reviewed_only: bool) -> Self {
@@ -118361,6 +118395,15 @@ fn default_live_search_results_results() -> Vec<LiveSearchHit> {
 }
 fn default_search_output_live() -> Option<LiveSearchResults> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_applied_setting() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_applied_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_search_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_search_output_memory() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")

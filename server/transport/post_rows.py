@@ -155,7 +155,8 @@ async def post_handler_rows(
     except Exception as e:  # noqa: BLE001 — the budget lookup never fails a call
         log.warning("%s budget lookup failed for %s (non-fatal): %s", transport, op.name, e)
         budget = None
-    # The budget judges Loom time: the call's time less its waits on model providers.
+    # The budget judges Loom time: the call's time less its waits on model providers and
+    # live sources.
     loom = loom_ms(elapsed_ms)
     if budget is not None and loom > budget:
         rows.append(

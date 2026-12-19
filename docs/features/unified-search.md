@@ -40,13 +40,13 @@ flowchart LR
 Each corpus is a section, and every section the request selects runs at once under one deadline: what is left
 of the op's latency budget (`ops.capabilities` publishes it) less 300 ms for assembling the answer, and never less
 than 500 ms after the request's preparation (the namespaces, the tracker discovery and the knowledge scope). The
-budget leaves out waits on model providers, a call still in flight included, so a slow embedder or reranker moves
-the deadline out. A section still running at the deadline is cancelled, its ClickHouse statements stop, and it
-answers `{"results": [], "cut_off": "deadline"}`; the sections that finished are served, and the answer leaves
-within 250 ms of the deadline. The knowledge section's last check of its mirrored items, which runs once every
-section answered, keeps to the same deadline: cut there, none of its hits is served. On such a read the sections
-stop 250 ms before the deadline, so that the check keeps its time, and 250 ms after the preparation at the least. A
-call with no request budget waits for every section.
+budget leaves out waits on model providers and live sources, a call still in flight included, so a slow embedder,
+reranker or connected source moves the deadline out. A section still running at the deadline is cancelled, its
+ClickHouse statements stop, and it answers `{"results": [], "cut_off": "deadline"}`; the sections that finished
+are served, and the answer leaves within 250 ms of the deadline. The knowledge section's last check of its
+mirrored items, which runs once every section answered, keeps to the same deadline: cut there, none of its hits is
+served. On such a read the sections stop 250 ms before the deadline, so that the check keeps its time, and 250 ms
+after the preparation at the least. A call with no request budget waits for every section.
 
 `sections` names the corpora to search: `memory`, `knowledge`, `profile`, `conversations` and `tracker`, every one
 when unset. A corpus left out is not searched, answers `{"results": [], "skipped": "sections"}` (the tracker section
@@ -57,9 +57,9 @@ is absent) and is not listed in `coverage`. `live` is asked for by its own argum
 | State         | When                                                                                                                                                                                                                                                                                                                                                            |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                                                                                         |
-| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. `timeout` on the live leg when its own bound left sources unasked after others answered, whose hits are served.                                                                                         |
-| `cut_off`     | `deadline` when the search's deadline cancelled the section; `timeout` when its own bound did, such as the tracker search's or the live search's.                                                                                                                                                                                                               |
-| `unavailable` | The section failed, or the live hits failed their check before the answer; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`.                                                                                                                                                                                                       |
+| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. The live leg when some of its sources served hits and others did not; each source's own leg says why.                                                                                                   |
+| `cut_off`     | `deadline` when the search's deadline cancelled the section, or a live source's leg missed the live deadline; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                                                   |
+| `unavailable` | The section failed, or a live source failed or its hits failed their check before the answer; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`, or the live source's reason.                                                                                                                                                       |
 | `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only`, `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `phrase`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected. |
 
 The answer is `complete` when every leg it lists was searched or skipped for a reason the request gave. The
@@ -75,20 +75,21 @@ lists these notes. In a general search over several tracker namespaces, one that
 `loom_search: tracker_dropped` entry, which names no namespace; the `tracker` section's `namespaces` lists the ones
 that answered, and their matches stay.
 
-| Argument        | Meaning                                                                                                                                                                     |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `query`         | Required.                                                                                                                                                                   |
-| `phrase`        | Exact text every past-session turn must hold (an error string, a flag), listed newest first; a leading home fact withholds none. Other sections ignore it.                  |
-| `top_k`         | Default 5, 1–100.                                                                                                                                                           |
-| `sections`      | The corpora to search ([above](#sections-the-deadline-and-coverage)); unset searches every one.                                                                             |
-| `coverage`      | `summary` (default) keeps the coverage block within 1,000 characters, counting cut names in `namespaces_more`; `full` lists every leg, source and namespace.                |
-| `tags`          | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`. |
-| `recipe`        | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                     |
-| `bodies`        | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
-| `page`          | A `memory.next_page` handle from an earlier response. Send the first page's `tags` or none: other `tags` leave the memory section `unavailable`.                            |
-| `explain`       | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
-| `live`          | Default false. Add ephemeral hits from the asker's connected sources on an untagged, undated first-page search.                                                             |
-| `reviewed_only` | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                     |
+| Argument           | Meaning                                                                                                                                                                     |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `query`            | Required.                                                                                                                                                                   |
+| `phrase`           | Exact text every past-session turn must hold (an error string, a flag), listed newest first; a leading home fact withholds none. Other sections ignore it.                  |
+| `top_k`            | Default 5, 1–100.                                                                                                                                                           |
+| `sections`         | The corpora to search ([above](#sections-the-deadline-and-coverage)); unset searches every one.                                                                             |
+| `coverage`         | `summary` (default) keeps the coverage block within 1,000 characters, counting cut names in `namespaces_more`; `full` lists every leg, source and namespace.                |
+| `tags`             | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`. |
+| `recipe`           | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                     |
+| `bodies`           | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
+| `page`             | A `memory.next_page` handle from an earlier response. Send the first page's `tags` or none: other `tags` leave the memory section `unavailable`.                            |
+| `explain`          | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
+| `live`             | Default false. Add ephemeral hits from the asker's connected sources on an untagged, undated first-page search.                                                             |
+| `live_deadline_ms` | Milliseconds the live section may take, 1–600,000; unset uses `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` ([below](#live-connected-sources)).                                    |
+| `reviewed_only`    | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                     |
 
 ### Live connected sources
 
@@ -98,16 +99,22 @@ projects. It requires the existing session-protection contract and mirrored-sour
 configuration. Another person's registration or a shared ingestion credential is
 never used for this leg.
 
-The optional `live` section contains at most ten hits marked `live=true`, with
-their provider, identifier, title and URL. Results are returned to the caller and
-never ingested or stored. It has one five-second budget across at most three
-registrations (`LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S`), and as a section of the search
-it also ends at the search's deadline, which comes first under the default
-`search.query` budget; queries over 1,000 characters, tags, `since` or `until`, and later
-pages do not run it.
-Timeout or unavailability leaves the indexed sections unchanged and sets the live leg's
-state ([above](#sections-the-deadline-and-coverage)). An attempted private read still
-marks the whole response for protected-client handling.
+The optional `live` section contains hits marked `live=true`, with their provider,
+identifier, title and URL, at most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS`. Results are
+returned to the caller and never ingested or stored. Every registration searched, at
+most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES`, runs at once as its own leg under one
+deadline (`LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S`); `live_deadline_ms` asks for a
+different one, clamped to `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S` and reported in
+`applied` when clamped, with `setting` `knowledge_live_search_timeout_max_s`. As a section
+of the search it also ends at the search's deadline, whichever comes first. Queries over
+1,000 characters, tags, `since` or `until`, and later pages do not run it.
+`coverage` lists each source as a `live:<name>` leg after the `live` leg, with its
+state, reason, hits and time ([live broker](../architecture/live-broker.md)); the
+`summary` view lists only the sources that were not searched, and the `live` leg's state
+and hits stand for the rest. A source that fails, misses the deadline or loses its hits
+in the check cuts only its own hits: the other sources' hits and the indexed sections are
+served unchanged. An attempted private read still marks the whole response for
+protected-client handling.
 
 Coverage is bounded: Drive folders contribute direct children, and explicit file
 items do not widen to an account search. Notion checks each page's registered

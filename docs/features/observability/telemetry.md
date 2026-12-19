@@ -335,17 +335,18 @@ A request's `latency_ms` is its end-to-end time: it runs from the outermost ASGI
 where the server first holds the request, to the handler's return, and past the
 restricted-access audit row a handler's check left to write: middleware, the body read, the
 gates and the handler all count. Its budget judges its Loom time: `latency_ms`
-less its waits on model providers (embedders, LLMs, rerankers and a namespace's classifier):
-the time at least one of its model calls was in flight, so calls that overlap count once.
+less its waits on model providers (embedders, LLMs, rerankers and a namespace's classifier)
+and on live sources (a live leg's call and its wait for a slot, the renewal of its hits):
+the time at least one of those calls was in flight, so calls that overlap count once.
 The local embedder runs in Loom's own process, so its inference is Loom time. An assistant
 answer's provider waits include those of its tool calls, each a request of its own. The
 ledger row carries the wait as `out_provider_wait_ms`, absent when the request waited on no
-provider. A gate's wait that depends on the caller or the namespace rather than on the op is
-added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,
-the restricted-access audit row, the first-write namespace registration, the history
-policy's reads and, for a call that sends an idempotency key, the claim, the replay read
-and the checks a stored answer records: each role its handler was admitted at on a
-namespace and, for a call by a row's id, the namespace that held the row.
+provider or live source. A gate's wait that depends on the caller or the namespace rather
+than on the op is added to its budget, so it does not count against the op: the MCP rate
+tier's retry sleep, the restricted-access audit row, the first-write namespace
+registration, the history policy's reads and, for a call that sends an idempotency key, the
+claim, the replay read and the checks a stored answer records: each role its handler was
+admitted at on a namespace and, for a call by a row's id, the namespace that held the row.
 A `budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom time
 `loom_ms`, the `budget_ms` its Loom time was judged by (its gates' waits added) and
 `overage_ratio`, `loom_ms / budget_ms`. In an MCP batch the first `tools/call` or
@@ -805,6 +806,22 @@ extraction that fails outright is not a drop: `set_from_messages` answers 502
 | `loom.run.links.resolved`  | counter | the pending run commits the `code_pr_history` worker resolved, by `source` (`explicit`, `trailer`, `branch`, `sha`, `direct`); none while runs report commits means the resolver is failing                                                                                                                         |
 | `loom.code_why.verdict`    | counter | the `code.why` answers, by `verdict` (`found`, `no_readable_run`, `unknown`) and `hidden_linked` (`true` when a run linked to the lines was left out for the caller; never in the answer); a high share of `no_readable_run` with `hidden_linked` means runs sit in namespaces their readers' teammates cannot read |
 | `loom.question.events`     | counter | question events, by `event` (`asked`, `settled`, `answered`, `dismissed`, `expired_read`, `poll_inbox_miss`) and `answered_via` on `answered`; a rising `poll_inbox_miss` means clients poll without the `inbox` the ask answered, and each such poll reads every task of the org                                   |
+
+### Live legs
+
+Each web process counts the live legs it ran outside private work: a read of a registered
+upstream at request time ([live broker](../../architecture/live-broker.md)). A leg run
+under private work, as every connected source's native search is, records none of these,
+no span and no log line; its `live.leg` audit row, which names the source with no
+outcome, is its only record ([private work](../../architecture/live-broker.md#private-work)).
+Every attribute is a closed set; no metric names a registration, which the `live.leg` and
+`live.breaker` audit rows do.
+
+| Metric                          | Type      | Meaning                                                                                                                                                                                                                                                    |
+| ------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.live.legs`                | counter   | live legs, by `kind` (the registration's engine), `state` (`searched`, `partial`, `cut_off`, `rate_limited`, `unavailable`, `skipped`, `refused`, `not_found`) and `reason` (a coverage reason or a refusal reason, empty for none, `other` for any other) |
+| `loom.live.leg_duration`        | histogram | seconds from the start of a broker run to the leg's end, by `kind` and `state`                                                                                                                                                                             |
+| `loom.live.breaker_transitions` | counter   | a live registration's breaker changing state in one process, by `kind` and the `state` it moved to (`open`, `half_open`, `closed`); openings past a few in 15 minutes raise `LoomLiveBreakerOpen`                                                          |
 
 ### Backlogs and process state
 
