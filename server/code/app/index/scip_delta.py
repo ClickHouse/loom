@@ -320,16 +320,20 @@ async def apply_delta(
     later build up to `late` wrote, its rows and marks (`_written_past`), and marks it
     stale at its commit: its move takes the watermark back to its commit, which vouches for
     none of that build's rows. The mark ends when a delta of the tier applies the file, as
-    the next build from there does for a file its window lists. `tier` is the compiler tier
-    the delta comes from: its skipped files are marked stale under it, and so is each file
-    it applies whose row nothing here ties to the delta's commit (`_mark_stale`,
-    `uncovered_of`), but for a tier dated by indexed_at (`INDEXED_AT_TIERS`). A native
-    pass's first apply claims the tier's rows of the entry first, and applies nothing when a
-    batch moved the tier's watermark while the pass built (`claim_tier_rows`), and names its
-    apply under the tier's `applying_key` before its first row, which its move gives up
-    (`name_pass_apply`). Each write phase (a round, the stale marks, each constructor-call
-    record) runs in `leased()`: a caller that holds a job renews it there and bounds the
-    phase's inserts by the renewed lease."""
+    the next build from there does for a file its window lists. It also marks each file it
+    writes that no later build wrote whose bytes, or a build input that can reach it, the
+    window from its commit to `late` changed (`_late_unbuilt`, `mark_window_unbuilt`): the
+    later build, which did not list the file, vouched for its own rows of it, and the move
+    back would vouch for these. `tier` is the compiler tier the delta comes from: its
+    skipped files are marked stale under it, and so is each file it applies whose row
+    nothing here ties to the delta's commit (`_mark_stale`, `uncovered_of`), but for a tier
+    dated by indexed_at (`INDEXED_AT_TIERS`). A native pass's first apply claims the tier's
+    rows of the entry first, and applies nothing when a batch moved the tier's watermark
+    while the pass built (`claim_tier_rows`), and names its apply under the tier's
+    `applying_key` before its first row, which its move gives up (`name_pass_apply`). Each
+    write phase (a round, the stale marks, each constructor-call record) runs in
+    `leased()`: a caller that holds a job renews it there and bounds the phase's inserts by
+    the renewed lease."""
     await claim_tier_rows(repo, org, ns)
     await name_pass_apply(repo, org, ns, delta.commit)
     stats = ScipApplyStats()
@@ -377,7 +381,7 @@ async def apply_delta(
             await _record_ctor_calls(repo, org, ns, delta.commit, "0")
         stats.ctor_calls_withdrawn = True
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
-    refreshed, applied, marked, restored, left, dropped = await _apply_rounds(
+    refreshed, applied, marked, restored, left, dropped, wrote = await _apply_rounds(
         repo,
         org,
         ns,
@@ -403,6 +407,7 @@ async def apply_delta(
     skipped = {p for p in skipped_paths if not out_of_scope(p) and not refused(p)}
     skipped |= left
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
+    unbuilt = await _late_unbuilt(repo, org, ns, tier, delta.commit, late, wrote) if late else None
     async with leased():
         await end_window_marks(repo, org, ns, tier, delta)
         await _mark_stale(
@@ -419,6 +424,8 @@ async def apply_delta(
             late=bool(late),
             dropped=dropped,
         )
+        if unbuilt is not None:  # after `_mark_stale`, which empties those of what it applied
+            await mark_window_unbuilt(repo, org, ns, tier, unbuilt)
     if claims:
         async with leased():
             await _record_ctor_calls(repo, org, ns, delta.commit, "1")
@@ -545,19 +552,21 @@ async def _apply_rounds(
     leased: Callable[[], AbstractAsyncContextManager[Any]],
     *,
     late: str,
-) -> tuple[set[str], set[str], set[str], set[str], set[str], set[str]]:
+) -> tuple[set[str], set[str], set[str], set[str], set[str], set[str], set[str]]:
     """Apply `rounds`, each read off the event loop and written in `leased()`: the paths
     the rounds refreshed, those they applied, the tier's marks read before them, the
     deleted files whose rows they kept (`_restored`), those a `late` delta's rounds left
-    first, as a later build wrote them (`_written_past`), and the deleted files with no
+    first, as a later build wrote them (`_written_past`), the deleted files with no
     compiler row to record (`SCIP_DROPPED_PREFIX`), for a late delta those no later build
-    recorded."""
+    recorded, and the files whose rows they wrote, for a late delta those no later build
+    wrote (`_late_unbuilt`)."""
     reading = False
     refreshed: set[str] = set()
     applied: set[str] = set()
     restored: set[str] = set()
     left: set[str] = set()
     dropped: set[str] = set()
+    wrote: set[str] = set()
     try:
         # The tier's marks, read before the rounds: `_mark_stale` empties those of the files
         # this delta applied. A read that fails here aborts the apply with the rounds' file
@@ -608,6 +617,7 @@ async def _apply_rounds(
                 # reads this one's as a build after it (`_written_past`).
                 if fresh := [f for f in batch if f.path not in agreed]:
                     await _apply_files(repo, org, ns, delta.commit, fresh, stats)
+                    wrote.update(f.path for f in fresh if not f.deleted)
                 if same := [f for f in batch if f.path in agreed]:
                     await _apply_files(repo, org, ns, delta.commit, same, stats, restamp=False)
             del batch, fresh, same  # freed before the next round is read
@@ -616,7 +626,7 @@ async def _apply_rounds(
         # its thread keeps it until that read returns and the rounds are collected
         if not reading:
             rounds.close()
-    return refreshed, applied, marked, restored, left, dropped
+    return refreshed, applied, marked, restored, left, dropped, wrote
 
 
 async def _record_ctor_calls(repo: Any, org: str, ns: str, commit: str, value: str) -> None:
@@ -786,10 +796,11 @@ async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
 
 
 class Unbuilt(NamedTuple):
-    """What `window_unbuilt` finds of a batch's window: the files whose bytes the window
-    between changed, marked at the batch's commit (`commit`), and, by path, the files a
-    build input that window changed can reach, each marked with `WINDOW_MARK` and the window
-    no build covered for it (`reached`)."""
+    """What `window_unbuilt` finds of a batch's window, or `_late_unbuilt` of the window
+    past a late delta's commit: the files whose bytes the window between changed, marked at
+    the batch's commit (`commit`), and, by path, the files a build input that window changed
+    can reach, each marked with `WINDOW_MARK` and the window no build covered for it
+    (`reached`)."""
 
     paths: tuple[str, ...] = ()
     commit: str = ""
@@ -966,6 +977,52 @@ async def _window_reached(
     return tuple(reached)
 
 
+async def _late_unbuilt(
+    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, later: str, written: set[str]
+) -> Unbuilt:
+    """What a late delta of `commit` leaves unbuilt of the files whose rows it wrote and no
+    later build up to `later` wrote (`written`): the later build, which did not list them,
+    vouched for its own rows of each at `later`, and the late move takes the watermark back
+    to `commit`, which vouches for these, though the window from `commit` to `later` can
+    have moved them. Of those holding compiler rows, the files whose bytes that window
+    changed, and for the TypeScript tier each file of a name a file it added or deleted has
+    beside it (`_with_same_names`), are marked at `commit`; each other one that a build
+    input the window changed can reach (`_reach`) is marked with `WINDOW_MARK` and that
+    window, the mark the next batch from `later` gives a file the late batch wrote at the
+    watermark's commit (`_window_reached`), so that batch keeps it, and the batch of exactly
+    that window ends it where it does not name the file, but for the Go tier
+    (`end_window_marks`). Empty for a tier dated by indexed_at. `OrderUnread` when a read of
+    the mirror fails, and the batch waits; raises where no mirror here holds `commit`,
+    which `watermark_past` read: the batch fails, its files marked, as `_written_past`
+    does."""
+    from server.code.app.index import gitrepo
+
+    if not written or tier in INDEXED_AT_TIERS:
+        return Unbuilt()
+    changed: set[str] = set()
+    try:
+        git_dir = await _mirror_here(org, ns, commit)
+        if git_dir:
+            changed = set(await gitrepo.diff_name_only(git_dir, commit, later, limit=sys.maxsize))
+            if tier == "typescript" and changed:
+                moved = await gitrepo.diff_name_only(
+                    git_dir, commit, later, limit=sys.maxsize, added_or_deleted=True
+                )
+                changed |= _with_same_names(tier, set(moved))
+    except _unread_mirror() as e:
+        raise OrderUnread(
+            f"no read of the window {commit[:12]}..{later[:12]}: {caller_text(e)}"
+        ) from e
+    if not git_dir:
+        raise RuntimeError(f"no mirror here holds {commit[:12]}, which the watermark follows")
+    with own_write_reads():
+        rowed = await repo.scip_rowed_paths(org, ns, sorted(written))
+    reach = _reach(tier, changed)
+    window = f"{WINDOW_MARK}{commit}..{later}"
+    reached = tuple((p, window) for p in sorted(rowed - changed) if _under(p, reach))
+    return Unbuilt(tuple(sorted(rowed & changed)), commit, reached)
+
+
 def _reach(tier: str, changed: set[str]) -> set[str]:
     """The directories whose files a window's change of `tier`'s build inputs
     (`build_input`) can move the rows of, its bytes kept, as the tier's harness rebuilds
@@ -989,18 +1046,18 @@ def _under(path: str, directories: set[str]) -> bool:
 async def mark_window_unbuilt(
     repo: CodeRepo, org: str, ns: str, tier: str, unbuilt: Unbuilt
 ) -> None:
-    """Mark stale each file `window_unbuilt` found, `MARKS_PAGE` at a time: a file whose
-    bytes the window changed, if it holds compiler rows, at the batch's commit, and a file a
-    build input reached with its window. A file with a mark in force keeps it, but for one
-    holding another window's `WINDOW_MARK`, which this batch marks at its commit: the batch
-    of that window would end it, though this window is still unbuilt. A `REVISION_MARK`
-    gives way too, as a move whose read ties the file's row to the mark's commit ends it
-    (`end_tied_marks`): to the mark this batch gives the file where the row ties already
-    (`_tied`), else to one at the batch's commit. A delta of the tier
-    that applies or deletes the file ends the mark, as the late batch of the window does,
-    and the batch of that window ends a window's mark of a file it does not name but for
-    the Go tier (`end_window_marks`). The marks in force are read in lists that each fit
-    one HTTP form field (`chunks`)."""
+    """Mark stale each file `window_unbuilt` or `_late_unbuilt` found, `MARKS_PAGE` at a
+    time: a file whose bytes the window changed, if it holds compiler rows, at the batch's
+    commit, and a file a build input reached with its window. A file with a mark in force
+    keeps it, but for one holding another window's `WINDOW_MARK`, which this batch marks at
+    its commit: the batch of that window would end it, though this window is still unbuilt.
+    A `REVISION_MARK` gives way too, as a move whose read ties the file's row to the mark's
+    commit ends it (`end_tied_marks`): to the mark this batch gives the file where the row
+    ties already (`_tied`), else to one at the batch's commit. A delta of the tier that
+    applies or deletes the file ends the mark, as the late batch of the window does, and the
+    batch of that window ends a window's mark of a file it does not name but for the Go tier
+    (`end_window_marks`). The marks in force are read in lists that each fit one HTTP form
+    field (`chunks`)."""
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     marks = dict(unbuilt.reached)  # each read as rowed already
     paths = list(unbuilt.paths)

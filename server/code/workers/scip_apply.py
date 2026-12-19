@@ -570,10 +570,11 @@ async def _apply_held(
     of a commit its tier's watermark follows, or the later commit a late batch's move
     kept in it, by the entry's mirror
     (`watermark_past`), is late: its apply leaves the files a later build wrote, marked
-    stale (`apply_delta`'s `late`), and its move takes the watermark back to its commit,
-    from which the tier's next build applies them again, keeping that later commit
-    (`moved_detail`), so another batch of its commit, or a run of this one whose move
-    landed, is late too.
+    stale, and marks those it writes that the window from its commit to the later one can
+    move, in place of a window before its base (`apply_delta`'s `late`), and its move takes
+    the watermark back to its commit, from which the tier's next build applies them again,
+    keeping that later commit (`moved_detail`), so another batch of its commit, or a run of
+    this one whose move landed, is late too.
     Before its first row the batch names itself under `applying_key`: a native pass that
     claims the rows while it is still pending, its apply cut or its move held, builds
     nothing past its rows (`entry_lock.BatchPending`); the key holds its commit and its
@@ -604,6 +605,7 @@ async def _apply_held(
             # the record may name the commit by a prefix the delta spells out (`_decode`)
             commit = delta.commit
             later = await watermark_past(repo, org, ns, tier, commit)
+            # a late batch's apply marks the window past its commit (`apply_delta`'s `late`)
             unbuilt = Unbuilt() if later else await window_unbuilt(repo, org, ns, tier, delta)
             if later:
                 logger.info(

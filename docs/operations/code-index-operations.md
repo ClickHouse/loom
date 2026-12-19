@@ -2828,7 +2828,15 @@ its commit, or of one that later commit follows, is late as well. The files it l
 stale until a delta of the tier applies them: the tier's next build, from there, applies
 those its window lists, and a file whose bytes did not change after the batch's commit,
 whose rows the later build wrote, reads stale until it changes again or a full run of the
-tier applies it. A batch's move writes the watermark's detail as a JSON object of the
+tier applies it. Of the files the batch writes that no later build wrote, it marks stale
+at its commit each one whose bytes the window from its commit to the later one changed
+(for TypeScript, also each file of a name a file that window added or deleted has beside
+it), and with `window:` and that window each other one that a change in that window of a
+file the tier's build reads beside its sources can reach (below): the later build, which
+did not list the file, vouched for its own rows of it, as when that window put back a
+configuration the batch's commit changed. The batch built from the later commit keeps that
+mark, and the batch of exactly that window ends it where it does not name the file, but
+for a Go window. A batch's move writes the watermark's detail as a JSON object of the
 batch's ID (`batch`), the digest of the parts it applied (`digest`) and, for a late batch,
 that later commit (`past`). Where no mirror here holds both commits,
 nothing orders them, and batches apply in upload order; where a read of the mirror fails,

@@ -11327,7 +11327,10 @@ in ClickHouse as before.
      files that build added, and moves the watermark back to its commit, keeping the later
      commit, where N-1 applies every file and ends those marks, and writes
      the ID alone, so a batch of that commit that applies after an N-1 move reads as not
-     late. N writes a retired compiler row at the commit of the build that retired it, where
+     late. Of the files such an N batch writes that no later build wrote, it marks stale at
+     its commit each one whose bytes the window from its commit to the later one changed,
+     and with `window:` and that window each other one a change of a `build_input` file in
+     it can reach, where N-1 marks none. N writes a retired compiler row at the commit of the build that retired it, where
      N-1 keeps the row's own commit, so a late N batch does not see an edge only an N-1
      build retired and can restore it. N's apply of a file whose rows it finds unchanged
      writes one of them again at its commit, which N-1 reads as the row it was, and an N late

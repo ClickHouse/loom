@@ -2824,6 +2824,192 @@ async def test_a_batch_after_a_late_move_back_marks_the_files_the_late_batch_bui
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("producer", "x", "z", "config"),
+    [
+        ("scip-typescript", "web/x.ts", "web/z.ts", "web/tsconfig.json"),
+        ("go", "m/x.go", "m/z.go", "m/go.mod"),
+        ("scip-python", "pkg/x.py", "pkg/z.py", "pyrightconfig.json"),
+        ("scip-clang", "src/x.cc", "src/z.cc", "CMakeLists.txt"),
+    ],
+    ids=["typescript", "go", "python", "clang"],
+)
+async def test_a_late_batch_marks_a_file_it_built_past_a_config_its_later_commit_put_back(
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    producer: str,
+    x: str,
+    z: str,
+    config: str,
+) -> None:
+    """`a` changes only the tier's build config, which resolves `x`'s import to `lib.g`, and
+    `b` puts the config back and changes `z`. The batch of `b`, built from `base`, applies
+    first and omits `x`, whose rows its build found unchanged; the late batch of `a` then
+    writes `x`'s call to `lib.g`, which no later build wrote, and moves the watermark back
+    to `a`, keeping `b`. The fast tier holds `b`, whose bytes of `x` are `a`'s too, but the
+    window from `a` to `b` changed the config, which can move the file's rows: the late
+    batch marks `x` with that window, as the batch built from `b` would, and the file
+    reads stale before any batch past `a` applies. A Go batch's move also marks `z`, the
+    module's file it does not list, as the window to its commit changed the module's
+    `go.mod` (`_mark_unbuilt_modules`)."""
+    root = tmp_path / "mirror"
+    remapped = {
+        "web/tsconfig.json": '{"compilerOptions": {"paths": {"lib": ["lib"]}}}\n',
+        "m/go.mod": "module m\n\nreplace lib => ./lib\n",
+        "pyrightconfig.json": '{"extraPaths": ["lib"]}\n',
+        "CMakeLists.txt": "include_directories(lib)\n",
+    }[config]
+    plain = {"m/go.mod": "module m\n"}.get(config, "{}\n")
+    c = _commits(
+        root,
+        [
+            ("base", {x: "f()\n", z: "// base\n", config: plain}),
+            ("a", {config: remapped}),
+            ("b", {config: plain, z: "// b\n"}),
+        ],
+    )
+    tier = scip_apply.tier_for(producer)
+    key = scip_apply.watermark_key_for(producer)
+    org, ns = unique_org(f"scip-{tier}-late-config"), f"code-{tier}-late-config"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [x, z]
+    blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
+
+    async def apply(delta: ScipDelta, ago: int) -> None:
+        await _stage(repo, org, ns, delta, producer=producer)
+        await _apply_uploads(org, monkeypatch, _ago(ago))
+
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(x, "x.f"), _symbol_file(z, "z")])
+    await apply(seeded, 170)
+    await apply(ScipDelta(commit=c["b"], base=c["base"], files=[_symbol_file(z, "z.b")]), 150)
+    assert await repo.scip_stale_paths(org, ns, paths) == set()
+    call = ScipEdge(from_qualified_name="x.f", to_qualified_name="lib.g", line=1)
+    caller = ScipFile(path=x, symbols=_symbol_file(x, "x.f").symbols, edges=[call])
+    await apply(ScipDelta(commit=c["a"], base=c["base"], files=[caller]), 120)
+    assert await repo.get_state(org, ns, key) == c["a"]
+    assert len(await repo.live_edges_for_path(org, ns, x, "scip")) == 1
+    assert await repo.scip_stale_paths(org, ns, paths) == ({x, z} if tier == "go" else {x})
+    window = f"window:{c['a']}..{c['b']}"
+    assert await repo.scip_stale_marks(org, ns, tier, value=window) == {x}
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_marks_a_file_it_built_whose_bytes_its_later_commit_put_back(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` adds an import of `lib.g` to `web/x.ts` and `b` takes it out again, so the build
+    of `b`, from `base`, applies first and omits the file. The fast tier went from `base` to
+    `b` and holds `base`'s row of the file, whose commit `a` contains: nothing ties the row
+    to a commit past `a`. The late batch of `a` writes the call, which no later build
+    wrote, and marks the file stale at `a`, as the window from `a` to `b` changed its
+    bytes."""
+    x, z = "web/x.ts", "web/z.ts"
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            ("base", {x: "f()\n", z: "// base\n"}),
+            ("a", {x: "import { g } from 'lib'\ng()\n"}),
+            ("b", {x: "f()\n", z: "// b\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-late-bytes"), "code-ts-late-bytes"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    for name, path in (("base", x), ("b", z)):
+        blob = {path: _git(root, "rev-parse", f"{c[name]}:{path}")}
+        _fast_tier_writes(ch_client, org, ns, [path], _ago(180), c[name], blob)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(x, "x.f"), _symbol_file(z, "z")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    later = ScipDelta(commit=c["b"], base=c["base"], files=[_symbol_file(z, "z.b")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, later, 150)
+    assert await repo.scip_stale_paths(org, ns, [x, z]) == set()
+    call = ScipEdge(from_qualified_name="x.f", to_qualified_name="lib.g", line=1)
+    caller = ScipFile(path=x, symbols=_symbol_file(x, "x.f").symbols, edges=[call])
+    built = ScipDelta(commit=c["a"], base=c["base"], files=[caller])
+    await _stage_and_apply(repo, org, ns, monkeypatch, built, 120)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    assert len(await repo.live_edges_for_path(org, ns, x, "scip")) == 1
+    assert await repo.scip_stale_paths(org, ns, [x, z]) == {x}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {x}
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_whose_read_of_the_window_past_its_commit_fails_waits(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As in the config case, the late batch of `a` writes `web/x.ts`'s call, which no later
+    build wrote. Where its read of the window from `a` to `b` times out, it marks the file
+    stale at `a` and stays pending, its move not made; the next pass, whose read works,
+    applies it and marks the file with the window. Where no mirror here holds `a`, the read
+    raises, as the read of the rows a later build wrote does, so the batch fails with its
+    files marked; a JVM delta, or one that wrote no file, reads no window."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index import scip_delta as scip_delta_module
+
+    x, z, config = "web/x.ts", "web/z.ts", "web/tsconfig.json"
+    root = tmp_path / "mirror"
+    remapped = '{"compilerOptions": {"paths": {"lib": ["lib"]}}}\n'
+    c = _commits(
+        root,
+        [
+            ("base", {x: "f()\n", z: "// base\n", config: "{}\n"}),
+            ("a", {config: remapped}),
+            ("b", {config: "{}\n", z: "// b\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-late-window-unread"), "code-ts-late-window-unread"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in (x, z)}
+    _fast_tier_writes(ch_client, org, ns, [x, z], _ago(180), c["b"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(x, "x.f"), _symbol_file(z, "z")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    later = ScipDelta(commit=c["b"], base=c["base"], files=[_symbol_file(z, "z.b")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, later, 150)
+    call = ScipEdge(from_qualified_name="x.f", to_qualified_name="lib.g", line=1)
+    caller = ScipFile(path=x, symbols=_symbol_file(x, "x.f").symbols, edges=[call])
+    batch = await _stage(
+        repo,
+        org,
+        ns,
+        ScipDelta(commit=c["a"], base=c["base"], files=[caller]),
+        producer="scip-typescript",
+    )
+
+    async def timed_out(*_args: Any, **_kw: Any) -> list[str]:
+        raise gitrepo.GitTimedOut("git diff timed out")
+
+    result = scip_apply.CodeScipApplyResult()
+    with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+        patch.setattr(gitrepo, "diff_name_only", timed_out)
+        patch.setattr(store_base, "_now", lambda: _ago(120))
+        patch.setattr(scip_apply, "naive_utc_now_seconds", lambda: _ago(120))
+        await scip_apply._run(result)
+    assert (result.batches_held, result.batches_failed) == (1, 0)
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "pending"
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {x}
+    assert await repo.scip_stale_paths(org, ns, [x, z]) == {x}
+    await _apply_uploads(org, monkeypatch, _ago(90))
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    window = f"window:{c['a']}..{c['b']}"
+    assert await repo.scip_stale_marks(org, ns, "typescript") == {x}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=window) == {x}
+    late_unbuilt = scip_delta_module._late_unbuilt
+    for tier, written in (("jvm", {JAVA}), ("typescript", set())):
+        unbuilt = await late_unbuilt(repo, org, ns, tier, c["a"], c["b"], written)
+        assert unbuilt == scip_delta_module.Unbuilt()
+    _entry(monkeypatch, org, ns, str(tmp_path / "no-mirror-here"))
+    with pytest.raises(RuntimeError, match="no mirror here holds"):
+        await late_unbuilt(repo, org, ns, "typescript", c["a"], c["b"], {x})
+
+
+@pytest.mark.asyncio
 async def test_a_batch_past_a_window_that_changed_a_package_json_marks_its_importers_anywhere(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
