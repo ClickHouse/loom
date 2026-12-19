@@ -14,7 +14,7 @@ import types
 import weakref
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -1543,3 +1543,39 @@ async def test_an_identifier_pin_keeps_its_slot_and_is_not_scored(
     await ranking._run_external_rerank(ctx)
     assert [h.memory_key for h in ctx.all_hits] == ["b", "ERR_4012", "c", "a"]
     assert stub_model.calls == [("q", ["a 0.1", "b 0.9", "c 0.5"])]
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "fetched"),
+    [("builtin:local", 30), ("builtin:local:minilm-l12", 30), ("ops-reranker", 100)],
+)
+@pytest.mark.asyncio
+async def test_builtin_local_fetches_no_more_unmatched_rows_than_it_scores(
+    endpoint: str, fetched: int
+) -> None:
+    """The planner asks for up to 100 unmatched rows, there for a reranker to promote.
+    builtin:local scores only the pool's first 30, so a search on it fetches at most
+    that many; an HTTP reranker reads the whole pool and gets them all."""
+    from server.memory.app.search import plan
+    from server.memory.app.search.scope import _SearchRun
+    from server.memory.domain.query_planner import MemorySearchPlan
+
+    planned = MemorySearchPlan(
+        search_mode="bm25_hybrid",
+        hyde=False,
+        include_top_n_unmatched=100,
+        rerank="",
+        planes=["fact", "lexical", "unmatched"],
+        reason="aggregational",
+    )
+    run = _SearchRun(
+        rerank_override=endpoint,
+        rerank_cfg_task=None,
+        calibration_task=cast(Any, None),  # not read here
+        fanout_task=None,
+    )
+    asked = MemorySearchInput(**_MEMORY_IDENT, include_top_n_unmatched=100)
+    sent, replanned, used, _ = await plan._resolve_rerank_endpoint(asked, planned, run, {})
+    assert used == endpoint
+    assert replanned.include_top_n_unmatched == sent.include_top_n_unmatched == fetched
+    assert "unmatched" in replanned.planes
