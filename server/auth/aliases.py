@@ -134,14 +134,14 @@ async def _rows_in_clickhouse(
 
 async def _rows_in_postgres(org: str, subject: str, *, verified: bool) -> list[dict[str, Any]]:
     from server.core import pg, pg_grants
-    from server.core.pg_registry import folded
+    from server.core.pg_registry import equals, folded
 
     only_verified = f"AND {pg_grants.VERIFIED_EMAIL}" if verified else ""
     return await pg.fetch_rows(
         "SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n"
         f" WHERE n.org = $1 AND n.active AND n.contact_email <> '' {only_verified}"
-        f" AND ({folded('n.owner_email')} = {folded('$2::text')}"
-        f" OR {folded('n.contact_email')} = {folded('$2::text')}) LIMIT 8",
+        f" AND ({equals(folded('n.owner_email'), folded('$2::text'))}"
+        f" OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT 8",
         org,
         subject,
     )

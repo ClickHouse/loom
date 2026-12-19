@@ -9515,8 +9515,8 @@ export interface SourceRetentionInput {
 
 export interface RuleInput {
   /** What the rule matches; each source kind takes some kinds. */
-  kind: "title_contains" | "participant" | "meeting" | "occurrence" | "thread" | "document";
-  /** The kind's typed value: {text}, {email} | {slack_user_id} | {speaker_name}, {meeting_id}, {meeting_id, date, timezone}, {permalink} | {channel_id, thread_ts}, o */
+  kind: "title_contains" | "participant" | "meeting" | "occurrence" | "thread" | "document" | "author" | "label" | "container" | "path_prefix" | "min_length";
+  /** The kind's typed value: {text}, {email} | {slack_user_id} | {speaker_name}, {meeting_id}, {meeting_id, date, timezone}, {permalink} | {channel_id, thread_ts}, { */
   value: Record<string, string>;
   /** Why the rule exists, for namespace admins; default none, and a mirrored source's rule keeps none. */
   note?: string;
@@ -10515,7 +10515,7 @@ export interface RuleSample {
   first_line?: string;
   /** The item's own time, UTC. */
   item_time?: string | null;
-  /** What matched: topic, title, first_line, participant, meeting_id, starts_at, thread or address. */
+  /** What matched: topic, title, first_line, participant, meeting_id, starts_at, thread, address, author, label, container, path or length. */
   matched_field: string;
   /** The matched field's value, at most 200 characters. */
   matched_text: string;
@@ -10524,7 +10524,7 @@ export interface RuleSample {
 export interface RuleUnchecked {
   /** Stored items the rule cannot be decided on. */
   count?: number;
-  /** Why: no_participant_data, no_participant_emails, no_slack_ids, no_topic or text_not_read; '' with count 0. */
+  /** Why: no_participant_data, no_participant_emails, no_slack_ids, no_topic, text_not_read, no_author, no_labels, no_container, no_path or no_chars; '' with count 0 */
   reason?: string;
 }
 
@@ -17423,6 +17423,7 @@ export interface WorklistKind {
   capped?: boolean;
   groups_total?: number | null;
   open_conflicts?: number | null;
+  paused_reason?: string | null;
 }
 
 export interface WorklistItem {

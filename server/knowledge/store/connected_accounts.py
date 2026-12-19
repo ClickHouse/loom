@@ -8,6 +8,7 @@ from typing import Any
 from server.core import pg, pg_mirrors
 from server.core.ch import own_write_reads
 from server.core.grant_sql import LIVE_GRANT
+from server.core.pg_registry import equals_any, folded
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.connected_accounts import ConnectedAccount
@@ -147,7 +148,7 @@ _PG_STANDING = f"""
     FROM (
         SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
         FROM loom.namespaces
-        WHERE org = $1 AND lower(owner_email COLLATE "C") = ANY($2::text[])
+        WHERE org = $1 AND {equals_any(folded("owner_email"), "$2::text[]")}
     ) AS o CROSS JOIN (
         SELECT count(*) FILTER (WHERE status = 'active') AS granted,
                count(*) FILTER (WHERE {LIVE_GRANT}) AS granted_live

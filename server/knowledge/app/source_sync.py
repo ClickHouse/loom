@@ -190,7 +190,7 @@ from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.source_controls import RULES_UNREADABLE, Change, merge_blocked
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
-from server.knowledge.domain.source_rules import RulesUnreadable
+from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
     CHECKS_HELD_RECORDED,
@@ -2065,7 +2065,9 @@ async def _rechecked(
         return False
     if not reason or (gate := source_gate.current()) is None:
         return None
-    gate.kept(reason, meta or source_gate.meta_of(src, f, uri), prior=_stale_copy(f, prior))
+    gate.kept(
+        reason, meta or source_gate.meta_of(src, f, uri), prior=source_gate.stale_copy(f, prior)
+    )
     file_id = str(f["id"])
     turn.waits.pop(file_id, None)
     turn.skipped += 1
@@ -2093,17 +2095,10 @@ def _gate_keeps(
     final = src.kind not in source_gate.DESCRIBED_LATER and not unchanged
     if not (reason := gate.check(item, final=final)):
         return False
-    gate.kept(reason, item, prior=_stale_copy(f, prior))
+    gate.kept(reason, item, prior=source_gate.stale_copy(f, prior))
     turn.waits.pop(str(f["id"]), None)
     _forget_held(turn, str(f["id"]))
     return True
-
-
-def _stale_copy(f: dict[str, Any], prior: dict[str, str] | None) -> dict[str, str] | None:
-    """The stored copy of `f` when it is at another revision: a rule that keeps the item
-    out notes it for governance (`rule_stale`), since no write replaces it."""
-    revision = str(f.get("modifiedTime") or "")
-    return prior if prior and prior["source_revision"] != revision else None
 
 
 async def sync_file(
@@ -2636,6 +2631,7 @@ async def write_document(
     source_date: str | None = None,
     description: str | None = None,
     item_meta: ItemMeta | None = None,
+    kind_tags: Sequence[str] = (),
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
     `mimeType`, and what the upstream says of it: `createdTime`, `author` and
@@ -2656,10 +2652,15 @@ async def write_document(
     (`discussion_writes.write_item`). `source_date`: the item's time, stored as the source
     date instead of `modifiedTime`. `description`: stored as given instead of one taken
     from the text (a chat's would hold its first message and author). In a gated turn an
-    exclusion rule saved during the fetch refuses the write (False): `item_meta` is what
-    the item said of itself (a described meeting, a parsed export, a chat item), else
-    `source_gate.meta_of`. ExclusionsUnreadable as `_may_write`; RulesUnreadable when the
-    rules cannot be read."""
+    exclusion rule refuses the write (False, recorded in kept_out by `source_gate.recheck`)
+    when it is saved during the fetch, or when it is decided on what the fetch read (the
+    text's length, the labels its kind's `label:<name>` tags in `kind_tags` name):
+    `item_meta` is what the item said of itself (a described meeting, a parsed export, a
+    chat item with its starter), else `source_gate.meta_of`. Its container, labels and
+    path are recorded in the metadata for the rules that judge the stored copy
+    (`recorded_fields`), and a stored copy drops the governance note at `uri`
+    (`Gate.wrote`). ExclusionsUnreadable as `_may_write`; RulesUnreadable when the rules
+    cannot be read."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
@@ -2683,9 +2684,13 @@ async def write_document(
         ),
         **(extra_metadata or {}),
     }
+    seen = Fetched.of(src.kind, content, kind_tags).onto(
+        item_meta or source_gate.meta_of(src, f, uri)
+    )
+    metadata |= recorded_fields(seen)
     with sequential_reads():  # a replica behind the person's write would say free
         free = await _may_write(src, uri)
-    if not free or await source_gate.recheck(src, f, uri, item_meta):
+    if not free or await source_gate.recheck(src, f, uri, seen, fetched=True):
         return False
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
     request = KnowledgeUpsertInput(
@@ -2725,6 +2730,8 @@ async def write_document(
             turn_map=turn_map,
             embed_path="discussion" if turn_map is not None else "sync",
         )
+    if (gate := source_gate.current()) is not None:
+        gate.wrote(uri)
     return True
 
 

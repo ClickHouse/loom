@@ -5,6 +5,7 @@ do not go together, and `show`'s lines for an admin and a viewer."""
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 from typing import Any
@@ -979,6 +980,147 @@ def test_rules_add_sends_one_typed_rule(
     if rule["kind"] == "document":
         (apply,) = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("loom ")]
         assert "https://drive.google.com/file/d/1AbC/view" in apply
+
+
+@pytest.mark.parametrize(
+    ("flags", "rule", "label"),
+    [
+        (
+            ["--author", "U0123ABCD"],
+            {"kind": "author", "value": {"author_id": "U0123ABCD"}},
+            "Written by U0123ABCD",
+        ),
+        (
+            ["--non-human"],
+            {"kind": "author", "value": {"non_human": "true"}},
+            "Written by a bot or integration",
+        ),
+        (
+            ["--label", "security"],
+            {"kind": "label", "value": {"label": "security"}},
+            "Labelled 'security'",
+        ),
+        (
+            ["--container", "C0123ABCD"],
+            {"kind": "container", "value": {"container_id": "C0123ABCD"}},
+            "In C0123ABCD",
+        ),
+        (
+            ["--path-prefix", "/eng/runbooks"],
+            {"kind": "path_prefix", "value": {"path": "/eng/runbooks"}},
+            "Under /eng/runbooks",
+        ),
+        (
+            ["--min-length", "500"],
+            {"kind": "min_length", "value": {"chars": "500"}},
+            "Shorter than 500 characters",
+        ),
+    ],
+    ids=["author", "non_human", "label", "container", "path_prefix", "min_length"],
+)
+def test_rules_add_sends_a_field_rule_and_prints_a_command_that_reads_back(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    rule: dict[str, Any],
+    label: str,
+) -> None:
+    preview = {"index": 0, "kind": rule["kind"], "matches": 2, "sample": []}
+    server = wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect(kind="slack")],
+            knowledge_source_set_rules=[_rules_answer(previews=[preview], would_delete=_would(2))],
+        )
+    )
+    code, out, _ = _run(capsys, "rules", "add", *flags, "--dry-run")
+    assert code == 0 and server.sent(RULES)[0]["add"] == [rule]
+    assert f"Exclusion rule for board-calls: {label}" in out
+    (apply,) = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("loom ")]
+    assert _rule_body(apply) == {
+        "name": NAME,
+        "add": [rule],
+        "confirm": NAME,
+        "preview_sha256": HASH,
+    }
+
+
+def test_the_author_flag_names_the_participant_flags_that_match_a_person_anywhere() -> None:
+    helps = _rules_add_helps()
+    assert (
+        "--slack-user-id (chat)" in helps["--author"] and "--email (meetings)" in helps["--author"]
+    )
+    assert "--speaker-name" not in helps["--author"]
+    assert (
+        helps["--min-length"] == "items shorter than N characters, checked once Loom has read them"
+    )
+    # The participant flags keep their help.
+    assert helps["--slack-user-id"] == "threads this Slack user wrote in"
+    assert helps["--email"] == "meetings an attendee with this email joined"
+
+
+def _rules_add_helps() -> dict[str, str]:
+    """Each option of `loom sources rules add` with its help."""
+    from loom.cli import build_parser
+
+    parser = build_parser()
+    for word in ("sources", "rules", "add"):
+        subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+        parser = subs[0].choices[word]
+    return {o: str(a.help or "") for a in parser._actions for o in a.option_strings}
+
+
+@pytest.mark.parametrize(
+    ("reason", "words"),
+    [
+        (
+            "no_author",
+            "2 stored threads have no author Loom can read, so this rule can't match them; they stay in Loom.",
+        ),
+        (
+            "no_labels",
+            "2 stored threads have no labels Loom recorded, so this rule can't match them; they stay in Loom.",
+        ),
+        (
+            "no_container",
+            "2 stored threads have no container Loom recorded, so this rule can't match them; they stay in Loom.",
+        ),
+        (
+            "no_path",
+            "2 stored threads have no path Loom recorded, so this rule can't match them; they stay in Loom.",
+        ),
+        ("no_chars", "2 stored threads have no length Loom can read; they stay in Loom."),
+    ],
+)
+def test_each_field_rule_s_unchecked_reason_reads_as_a_sentence(
+    wired: Wire, capsys: pytest.CaptureFixture[str], reason: str, words: str
+) -> None:
+    preview = {"index": 0, "matches": 0, "unchecked": {"count": 2, "reason": reason}}
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect(kind="slack")],
+            knowledge_source_set_rules=[_rules_answer(previews=[preview])],
+        )
+    )
+    code, out, _ = _run(capsys, "rules", "add", "--container", "C0123ABCD", "--dry-run")
+    assert code == 0 and f"  Not checked: {words}" in out
+
+
+def test_an_added_length_rule_says_loom_never_stores_what_it_matches(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    preview = {"index": 0, "rule_id": "r_3", "kind": "min_length", "matches": 0}
+    wired(
+        ScriptedServer(
+            knowledge_source_inspect=[_inspect()],
+            knowledge_source_set_rules=[_rules_answer(previews=[preview], changed=True)],
+        )
+    )
+    code, out, _ = _run(capsys, "rules", "add", "--min-length", "200", "--preview-sha256", HASH)
+    assert code == 0
+    assert (
+        "Added rule r_3: Shorter than 200 characters. It matches no stored transcript; Loom never "
+        "stores one it matches." in out
+    )
 
 
 def test_an_unknown_document_prints_the_servers_message(

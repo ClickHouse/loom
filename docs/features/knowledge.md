@@ -288,7 +288,9 @@ operation.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a document's Exclude from its source… → Delete for good now on the
   Documents page, or a source's Privacy and retention… → Exclusion rules;
-  `loom sources rules add --name <source> --document <address> --reason privacy`;
+  `loom sources rules add --name <source> --document <address> --reason privacy`, or one of
+  `--author`, `--non-human`, `--label`, `--container`, `--path-prefix` and `--min-length`
+  for a rule on who wrote an item, its labels, where it lives, its path or its length;
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 - `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
   a namespace admin records a chat source's import of its workspace export as a dry run job,
@@ -1893,6 +1895,12 @@ the source never fetches an item it matches. A rule matches by kind:
   adds one from the Documents page's **Exclude from its source…**, with the document's
   title as the note, the reason and the requester, and on a Zoom transcript offers a
   `meeting` rule for its series from the dry run's `meeting_id`.
+- `author`, `label`, `container`, `path_prefix` and `min_length`: field rules, each
+  compared with one field an item carries where the source's kind first carries it:
+  before the fetch when the listing holds the field, otherwise after the fetch and
+  before the write. So a `min_length` rule, whose text comes only with the fetch, keeps
+  an item from being stored, not from being read ([the rule
+  kinds](../architecture/source-governance.md#exclusion-rules)).
 
 ```bash
 loom sources rules add --namespace legal --name board-calls --title-contains "[privileged]" --dry-run

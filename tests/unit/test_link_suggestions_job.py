@@ -471,6 +471,43 @@ def test_a_decision_whose_key_holds_another_is_not_suggested_replaced(world: Wor
     assert world.key_reads == []
 
 
+def test_a_decision_under_a_plain_key_may_replace_but_is_never_replaced(world: World) -> None:
+    """A memory adopted as a decision through a kind suggestion keeps its own key, where
+    `decision.record(supersedes=...)`, and so an accept, retires nothing: a link saying a
+    new decision replaces it is left out, while one saying it replaces a decision under a
+    decision key is kept. Fails when the pass suggests a replacement no accept can take."""
+    tags = ["decision", "source:claude-code", "source_role:user"]
+    stream = "Export from the event stream. This replaces the nightly ledger dump."
+    dump = "Export from a nightly dump of the ledger."
+    adopted = row("d1", "export/nightly-dump", dump, memory_type="decision", tags=tags)
+    new = row("m8", "decision:7c1e0f9a2b4d6e83", stream, memory_type="decision", tags=tags)
+    recorded = row("d2", "decision:3f9a1c7e5b2d8046", dump, memory_type="decision", tags=tags)
+    newer = row(
+        "m9", "export/stream", f"{stream} Run it hourly.", memory_type="decision", tags=tags
+    )
+    world.rows += [adopted, new]
+    world.near = {new.value: [(adopted.memory_key, 0.1)]}
+    replaces = {
+        "from": "N1",
+        "to": "S1",
+        "quote": "replaces the nightly ledger dump",
+        "reason": "The new decision says the nightly dump is no longer run.",
+        "relation": "supersedes",
+    }
+    world.llm.replies = [(reply(links=[replaces]), ""), (reply(links=[replaces]), "")]
+    run(job("m8"))
+    assert "[S1] (decision" in prompt(world)
+    assert world.written == [] and ("not_decision_key", 1) in world.drops
+    # Its key is never read for the other live decisions an accept would leave whole.
+    assert world.key_reads == []
+    world.rows = [newer, recorded]
+    world.near = {newer.value: [(recorded.memory_key, 0.1)]}
+    run(job("m9"))
+    assert [(r["memory_id"], r["target_memory_id"], r["relation"]) for r in world.written] == [
+        ("m9", "d2", "supersedes")
+    ]
+
+
 def test_one_search_per_new_row(world: World) -> None:
     """Fails when the new rows are embedded in more than one call, or a job runs more than
     one search a row plus the workstream's, or a search is not held to the kind types."""

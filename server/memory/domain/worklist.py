@@ -55,6 +55,9 @@ DUPLICATE = "duplicate"
 # The kind of the candidates a seeder proposed for promotion, but the curator's drafted
 # answers, which are a kind of their own.
 LEARNING = "learning"
+# The kind of the pending link and kind suggestions the suggestion pass made
+# (`server.memory.app.link_suggestions`).
+LINK_SUGGESTION = "link_suggestion"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -212,6 +215,18 @@ KINDS: tuple[Kind, ...] = (
         settle_role="admin",
         # 2: another writer's session memory outside the caller's own namespace is left out.
         rule_version=2,
+    ),
+    Kind(
+        kind=LINK_SUGGESTION,
+        reason=(
+            "Loom suggested a kind or a link for a memory a coding session wrote. A writer "
+            "accepts it, which writes the edge or kind, or rejects it, which stops it coming "
+            "back."
+        ),
+        settle_op="memory.suggestion_decide",
+        settle_role="writer",
+        row=False,
+        listing_role="viewer",
     ),
     Kind(
         kind=DUPLICATE,

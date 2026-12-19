@@ -140,9 +140,10 @@ class StepOpen(RuntimeError):
 
     def __init__(self, step: str) -> None:
         self.step = step
+        # `loom migrate` (without --target) runs every one-time step; a server start would
+        # too, but a restore keeps every server stopped, so the text names the command alone.
         super().__init__(
-            f"the first Postgres-mode boot has not passed its one-time step {step}: start a "
-            "server of this build or run `loom migrate`, then try again"
+            f"the upgrade's one-time step {step} has not passed: run `loom migrate`, then try again"
         )
 
 

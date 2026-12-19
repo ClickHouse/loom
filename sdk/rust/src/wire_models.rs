@@ -48425,6 +48425,16 @@ pub enum RuleInputKind {
     Thread,
     #[serde(rename = "document")]
     Document,
+    #[serde(rename = "author")]
+    Author,
+    #[serde(rename = "label")]
+    Label,
+    #[serde(rename = "container")]
+    Container,
+    #[serde(rename = "path_prefix")]
+    PathPrefix,
+    #[serde(rename = "min_length")]
+    MinLength,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84972,6 +84982,8 @@ pub struct WorklistKind {
     pub groups_total: Option<Integer>,
     #[serde(default = "default_worklist_kind_open_conflicts")]
     pub open_conflicts: Option<Integer>,
+    #[serde(default = "default_worklist_kind_paused_reason")]
+    pub paused_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118806,6 +118818,9 @@ fn default_worklist_kind_groups_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_kind_open_conflicts() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_kind_paused_reason() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_item_kind_state() -> Option<KindState> {

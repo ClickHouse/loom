@@ -261,8 +261,8 @@ const BUDGET: Record<
   },
   // The page and the sidebar's badge share one count of every queue (`namespace.worklist`).
   // The first queue reads its rows and counts them; the restate flags are one audit read.
-  // The pending suggestions, which the worklist does not count, are one more count, read
-  // by the page alone.
+  // The pending suggestions, which that read leaves out, are one more count, read by the
+  // page alone.
   "Review queue + Sidebar": {
     render: () => (
       <>

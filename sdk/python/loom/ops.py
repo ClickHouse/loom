@@ -21109,7 +21109,19 @@ class RuleInput(TypedDict, total=False):
     "One exclusion rule to add."
 
     kind: Required[
-        Literal["title_contains", "participant", "meeting", "occurrence", "thread", "document"]
+        Literal[
+            "title_contains",
+            "participant",
+            "meeting",
+            "occurrence",
+            "thread",
+            "document",
+            "author",
+            "label",
+            "container",
+            "path_prefix",
+            "min_length",
+        ]
     ]
     value: Required[dict[str, str]]
     note: NotRequired[str]
@@ -31720,6 +31732,7 @@ class WorklistKind(TypedDict, total=False):
     capped: NotRequired[bool]
     groups_total: NotRequired[Optional[int]]
     open_conflicts: NotRequired[Optional[int]]
+    paused_reason: NotRequired[Optional[str]]
 
 
 class WorklistItem(TypedDict, total=False):

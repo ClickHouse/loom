@@ -24244,16 +24244,17 @@ type WorklistItem struct {
 
 // WorklistKind is a model used by Loom operations.
 type WorklistKind struct {
-	Kind          string          `json:"kind"`
-	Total         int64           `json:"total"`
-	Truncated     bool            `json:"truncated"`
-	Reason        string          `json:"reason"`
-	SettleOp      string          `json:"settle_op"`
-	SettleRole    string          `json:"settle_role"`
-	ListingRole   *string         `json:"listing_role,omitempty"`
-	Capped        *bool           `json:"capped,omitempty"`
-	GroupsTotal   Optional[int64] `json:"groups_total,omitempty"`
-	OpenConflicts Optional[int64] `json:"open_conflicts,omitempty"`
+	Kind          string           `json:"kind"`
+	Total         int64            `json:"total"`
+	Truncated     bool             `json:"truncated"`
+	Reason        string           `json:"reason"`
+	SettleOp      string           `json:"settle_op"`
+	SettleRole    string           `json:"settle_role"`
+	ListingRole   *string          `json:"listing_role,omitempty"`
+	Capped        *bool            `json:"capped,omitempty"`
+	GroupsTotal   Optional[int64]  `json:"groups_total,omitempty"`
+	OpenConflicts Optional[int64]  `json:"open_conflicts,omitempty"`
+	PausedReason  Optional[string] `json:"paused_reason,omitempty"`
 }
 
 // WorklistNotListed is a model used by Loom operations.

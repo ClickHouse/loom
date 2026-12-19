@@ -176,7 +176,8 @@ async def _verified_elsewhere(org: str, namespace: str, email: str) -> bool:
     if pg.enabled():
         rows = await pg.fetch_rows(
             "SELECT 1 AS held FROM loom.namespaces AS n WHERE n.org = $1 AND n.namespace <> $2"
-            f" AND n.active AND n.contact_email = $3 AND {pg_grants.VERIFIED_EMAIL} LIMIT 1",
+            f" AND n.active AND {pg_registry.exactly('n.contact_email', '$3')}"
+            f" AND {pg_grants.VERIFIED_EMAIL} LIMIT 1",
             org,
             namespace,
             email,
@@ -202,7 +203,10 @@ async def _account_naming(email: str) -> dict[str, Any] | None:
 
     if pg.enabled():
         rows = await pg_registry.select(
-            ("org", "namespace"), "contact_email = $1 AND active", email, limit=1
+            ("org", "namespace"),
+            f"{pg_registry.equals('contact_email', '$1')} AND active",
+            email,
+            limit=1,
         )
         return rows[0] if rows else None
     return await get_client().query_one(

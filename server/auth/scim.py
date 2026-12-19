@@ -47,6 +47,7 @@ from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import LIVE_GRANT
 from server.core.logging_config import log_value
+from server.core.pg_registry import equals
 from server.core.scim_tokens import tokens as tokens
 from server.core.versions import next_version
 from server.observability import audit
@@ -683,7 +684,7 @@ async def _orgs_beyond(subject: str, orgs: set[str]) -> list[str]:
 # `namespace_grants_by_subject`.
 _PG_ORGS_BEYOND = f"""
 SELECT DISTINCT org FROM (
-    SELECT org FROM loom.namespaces WHERE owner_email = $1 AND active
+    SELECT org FROM loom.namespaces WHERE {equals("owner_email", "$1")} AND active
     UNION ALL
     SELECT org FROM loom.namespace_grants
     WHERE lower(subject) = lower($1::text COLLATE "C") AND {LIVE_GRANT}
