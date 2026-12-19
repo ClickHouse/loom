@@ -1624,7 +1624,9 @@ as today.
 So a file that two `namespace` sources reach is written once and read through one
 document. Between the owner's retirement and the other source's next listing of the
 file, the document is missing; that gap is the cost of keeping one owner per address
-there. A mirror pays duplicate chunks for a file two mirrored sources reach instead.
+there. A mirror stores duplicate chunks for a file two mirrored sources reach instead,
+and a later copy reuses the vectors an earlier copy of the same file already stored
+([vector cost](failure-and-recovery.md#vector-cost)).
 
 A mirrored predecessor never makes `add` of its name answer `SOURCE_DELETE_PENDING`,
 since mirror ownership goes by source id, and it counts toward no source quota while it

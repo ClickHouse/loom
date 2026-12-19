@@ -760,8 +760,8 @@ async def _vectors(
     """A vector per embedding input by `embedder`, the one that counted its windows, and
     how many were reused: an input the namespace's live chunks hold under that model keeps
     its stored vector (`vector_reuse.embed_reusing`), read at the source's address when it
-    holds a `live` document. Each window fits the embedder's limit by its own count, so
-    none is cut."""
+    holds a `live` document and, in a mirror, at the other sources' copies of the item.
+    Each window fits the embedder's limit by its own count, so none is cut."""
     from server.core.vectors import codes_state
 
     await codes_state.refuse_width("chunks", embedder.dim)
@@ -771,6 +771,7 @@ async def _vectors(
         embedder,
         inputs,
         source_uris=[job["source_uri"]] if live else [],
+        copies_of=[job["source_uri"]],
         path="ingest",
     )
     return got.vectors, got.reused

@@ -9,7 +9,9 @@ window. Another model, namespace or org reuses nothing, and neither does a delet
 or held chunk. The lookup's cost is read from `system.query_log`: a first write of many
 new documents sends no lookup, a re-send reads its own addresses' granules, an edit's or a
 moved text's namespace-wide probe reads what the bloom filter keeps, and a probe past its
-row bound stops before reading a granule.
+row bound stops before reading a granule. In a mirror, a source's first copy of an item
+reuses every vector another source's copy of it holds, read in the same one statement, and
+no copy is read across a namespace, a mirror or an org.
 
 Skips without LOOM_CH_HOST; the worker put and erasure cases also need LOOM_BASE_URL."""
 
@@ -562,7 +564,7 @@ def _lookups(ch_client: Any, tag: str) -> list[tuple[bool, int, int]]:
 
 @pytest.fixture
 async def seeded_org(ch: Any) -> AsyncIterator[str]:
-    """The org `test_lookup_rows_read` seeds other addresses' rows into (theirs end in
+    """The org a rows-read case seeds other addresses' rows into (`_seed`; theirs end in
     `/a`). They leave both tables when the case ends: about 600 MB of vectors that every
     later merge of their parts would otherwise read on this server."""
     org = unique_org("vector-reuse-rows")
@@ -580,29 +582,11 @@ async def seeded_org(ch: Any) -> AsyncIterator[str]:
         assert left["n"] == 0, table
 
 
-async def test_lookup_rows_read(
-    ch: Any,
-    ch_client: Any,
-    embedder: TokenEmbedder,
-    reuse: _Outcomes,
-    seeded_org: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the lookup reads the namespace instead of the write's addresses: a first
-    write of new documents that sends a lookup, a re-send whose statement reads more than
-    its own addresses' granules or probes the namespace, an edit's probe that reads past
-    the granules the bloom filter keeps, a moved text the probe does not find, or a probe
-    past its row bound that reads a granule or fails the write.
-
-    The namespace holds 100,000 other chunk rows under the model, one an address, each
-    written address sorting between two of them, over three months of parts, and
+async def _seed(ch: Any, org: str, ns: str, embedder: TokenEmbedder) -> None:
+    """100,000 chunk rows of other addresses under the embedder's model, one an address
+    (`doc/<n>/a`, so `_uri(i)` sorts between two of them), over three months of parts, and
     1,000,000 retired ingestions of those addresses."""
-    from server.core.ch_errors import TOO_MANY_ROWS_CODE
-    from server.knowledge.app.vector_reuse import PROBE_MAX
-    from server.knowledge.store import chunks as chunks_repo
-
-    org = seeded_org
-    params = {"org": org, "ns": NS, "em": embedder.model_name, "dim": embedder.dim}
+    params = {"org": org, "ns": ns, "em": embedder.model_name, "dim": embedder.dim}
     await ch.execute(
         "INSERT INTO loom.chunks (org, namespace, embedding_model, embedding_dim, source_uri,"
         " chunk_idx, doc_version, content, embed_input_sha256, embedding, created_at)"
@@ -627,6 +611,31 @@ async def test_lookup_rows_read(
         " number % 10 + 2, now() FROM numbers(1000000)",
         params=params,
     )
+
+
+async def test_lookup_rows_read(
+    ch: Any,
+    ch_client: Any,
+    embedder: TokenEmbedder,
+    reuse: _Outcomes,
+    seeded_org: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the lookup reads the namespace instead of the write's addresses: a first
+    write of new documents that sends a lookup, a re-send whose statement reads more than
+    its own addresses' granules or probes the namespace, an edit's probe that reads past
+    the granules the bloom filter keeps, a moved text the probe does not find, or a probe
+    past its row bound that reads a granule or fails the write.
+
+    The namespace holds 100,000 other chunk rows under the model, one an address, each
+    written address sorting between two of them, over three months of parts, and
+    1,000,000 retired ingestions of those addresses."""
+    from server.core.ch_errors import TOO_MANY_ROWS_CODE
+    from server.knowledge.app.vector_reuse import PROBE_MAX
+    from server.knowledge.store import chunks as chunks_repo
+
+    org = seeded_org
+    await _seed(ch, org, NS, embedder)
     docs = _docs(DOCS)
     assert 2 * DOCS > PROBE_MAX
     with _tagged(f"reuse-first-{org}") as first:
@@ -670,3 +679,204 @@ async def test_lookup_rows_read(
         await _bulk_add(org, NS, [("doc/moved/c", _text(6))])
     assert sum(map(len, embedder.calls)) == 2 and reuse.added == {("bulk_add", "miss"): 2}
     assert _lookups(ch_client, bound) == [(False, 0, TOO_MANY_ROWS_CODE)]
+
+
+# An item of more windows than the namespace-wide probe takes, its address sorting
+# between two of `_seed`'s, and the title and description every source gives it.
+ITEM_WINDOWS = 40
+ADDRESS = _uri(500)
+TITLE, DESCRIPTION = "Returns handbook", "How orders are refunded."
+
+
+def _item(n: int = 0) -> str:
+    """Item `n`: `ITEM_WINDOWS` headed sections, each its own window."""
+    return "\n\n".join(
+        f"# Rule {k} of {n}\n\nOrders of class {k} in group {n} are refunded within {k} days."
+        for k in range(ITEM_WINDOWS)
+    )
+
+
+async def _mirror(org: str, ns: str, mirror: str = "") -> str:
+    """A mirror of `ns` (`mirror`, else a new name), in the registry where the storage
+    authority keeps it."""
+    from server.core.naming import new_mirror_name
+    from server.knowledge.store import mirrors
+
+    mirror = mirror or new_mirror_name()
+    await mirrors.add_mirror(org, ns, mirror)
+    return mirror
+
+
+async def _registered(org: str, ns: str, mirror: str, name: str) -> Any:
+    """An active mirrored source `name` of `ns` whose copies live in `mirror`, in the
+    registry where the storage authority keeps it."""
+    from datetime import UTC, datetime
+
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources
+
+    src = KnowledgeSource(
+        org=org,
+        namespace=ns,
+        name=name,
+        kind="gdrive",
+        source_id=str(uuid.uuid4()),
+        created_at=datetime.now(UTC).replace(microsecond=0),
+        items=[{"type": "file", "id": "synthetic-file"}],
+        access="mirrored",
+        active=True,
+        mirror=mirror,
+    )
+    await sources.insert_source(src)
+    return src
+
+
+async def _write_copy(src: Any, address: str, text: str) -> None:
+    """The item at `address` as `src`'s sync writes its copy into the mirror, titled and
+    described as every source gives it."""
+    from server.knowledge.app import source_sync
+    from server.knowledge.domain.access_list import AccessList
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, mirror_uri
+    from server.memory.domain.provenance import pipeline_actor
+
+    f = {"id": address, "name": TITLE, "modifiedTime": "2026-01-01T00:00:00Z"}
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        assert await source_sync.write_document(
+            src,
+            f,
+            mirror_uri(address, src.source_id),
+            text,
+            ingested_format="markdown",
+            permissions=AccessList(emails=(PERSON,)),
+            description=DESCRIPTION,
+        )
+
+
+async def _copy_chunks(ch: Any, org: str, mirror: str, uri: str) -> list[tuple[str, Any]]:
+    """The copy's live chunks at `uri`, in order: each embedding input's digest and its
+    vector."""
+    from server.core.ch import own_write_reads
+    from server.knowledge.domain.live_chunks import live_chunk_sql
+
+    with own_write_reads():
+        rows = await ch.query_all(
+            "SELECT embed_input_sha256 AS sha, embedding FROM loom.chunks"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+            f" AND {live_chunk_sql(namespace='ns')} ORDER BY chunk_idx",
+            params={"org": org, "ns": mirror, "uri": uri},
+        )
+    return [(r["sha"], list(r["embedding"])) for r in rows]
+
+
+async def test_mirror_copies_share_vectors(
+    ch: Any, ch_client: Any, embedder: TokenEmbedder, reuse: _Outcomes
+) -> None:
+    """Fails when a source's first copy of an item another source of the mirror already
+    stored embeds a window, however many it misses, stores another vector than the other
+    copy's, or is read in more than one by-address statement or by a namespace-wide probe;
+    or when a bulk write's new entries miss the copies the other source keeps. Named in the
+    Postgres job too: the registry is read where the storage authority keeps it."""
+    from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
+    from server.knowledge.app import writes
+    from server.knowledge.app.vector_reuse import PROBE_MAX
+    from server.knowledge.domain.sources import mirror_uri
+
+    org = unique_org("vector-reuse-mirror")
+    mirror = await _mirror(org, NS)
+    first = await _registered(org, NS, mirror, "drive-a")
+    await _write_copy(first, ADDRESS, _item())
+    assert sum(map(len, embedder.calls)) == ITEM_WINDOWS > PROBE_MAX
+    # Added after the first source's write, as a second source that reaches the item is.
+    second = await _registered(org, NS, mirror, "drive-b")
+    await _another_replica(ch, embedder, reuse)
+    with _tagged(f"reuse-copy-{org}") as tag:
+        await _write_copy(second, ADDRESS, _item())
+    assert embedder.calls == [] and reuse.added == {("sync", "hit"): ITEM_WINDOWS}
+    copied = await _copy_chunks(ch, org, mirror, mirror_uri(ADDRESS, second.source_id))
+    assert len(copied) == ITEM_WINDOWS
+    assert copied == await _copy_chunks(ch, org, mirror, mirror_uri(ADDRESS, first.source_id))
+    assert [(listed, code) for listed, _, code in _lookups(ch_client, tag)] == [(True, 0)]
+
+    # The bulk path: three items the first source holds, none of them the second's yet.
+    items = [(_uri(600 + n), _item(n)) for n in range(1, 4)]
+    for address, text in items:
+        await _write_copy(first, address, text)
+    await _another_replica(ch, embedder, reuse)
+    entries = [
+        {
+            "source_uri": mirror_uri(address, second.source_id),
+            "content": text,
+            "title": TITLE,
+            "description": DESCRIPTION,
+        }
+        for address, text in items
+    ]
+    with as_person(PERSON, org, mirror), _tagged(f"reuse-copy-bulk-{org}") as bulk:
+        out = await writes.handle_knowledge_bulk_add(
+            KnowledgeBulkAddInput(org=org, namespace=mirror, entries=entries)
+        )
+    assert len(out.written) == len(items), out
+    assert embedder.calls == [] and reuse.added == {("bulk_add", "hit"): 3 * ITEM_WINDOWS}
+    assert [(listed, code) for listed, _, code in _lookups(ch_client, bulk)] == [(True, 0)]
+
+
+async def test_mirror_copy_rows_read(
+    ch: Any, ch_client: Any, embedder: TokenEmbedder, reuse: _Outcomes, seeded_org: str
+) -> None:
+    """Fails when the read of a mirror's copies reads past their own range: in a mirror
+    whose other addresses hold `_seed`'s rows, sorted around the item's copies, a second
+    source's first copy reads more than the first copy's rows and two granules of each
+    table."""
+    org = seeded_org
+    mirror = await _mirror(org, NS)
+    await _seed(ch, org, mirror, embedder)
+    first = await _registered(org, NS, mirror, "drive-a")
+    await _write_copy(first, ADDRESS, _item())
+    second = await _registered(org, NS, mirror, "drive-b")
+    await _another_replica(ch, embedder, reuse)
+    with _tagged(f"reuse-copy-rows-{org}") as tag:
+        await _write_copy(second, ADDRESS, _item())
+    assert embedder.calls == []
+    [(listed, read, code)] = _lookups(ch_client, tag)
+    # A read that skipped the address term would take the 100,000 seeded chunk rows.
+    assert listed and code == 0 and read <= ITEM_WINDOWS + 2 * 2 * 8192, read
+
+
+async def test_vectors_stay_in_their_namespace(
+    ch: Any, embedder: TokenEmbedder, reuse: _Outcomes
+) -> None:
+    """Fails when a copy reuses a vector across a namespace, a mirror or an org: the same
+    item, titled and described alike, written in a namespace that is no mirror, in another
+    namespace's mirror and in another org of the same names embeds every window; and when
+    a mirror's registry read names another namespace's or org's sources."""
+    from server.knowledge.app import vector_reuse
+    from server.knowledge.domain.sources import mirror_uri
+
+    org = unique_org("vector-reuse-apart")
+    mirror = await _mirror(org, NS)
+    first = await _registered(org, NS, mirror, "drive-a")
+    await _write_copy(first, ADDRESS, _item())
+
+    # A namespace that is no mirror, at the first copy's own address.
+    await _another_replica(ch, embedder, reuse)
+    plain = [(mirror_uri(ADDRESS, first.source_id), _item())]
+    await _upsert(org, "handbook-b", plain, title=TITLE, description=DESCRIPTION)
+    assert reuse.added == {("upsert", "miss"): ITEM_WINDOWS}
+
+    # Another namespace's mirror.
+    other = await _mirror(org, "handbook-c")
+    apart = await _registered(org, "handbook-c", other, "drive-c")
+    await _another_replica(ch, embedder, reuse)
+    await _write_copy(apart, ADDRESS, _item())
+    assert reuse.added == {("sync", "miss"): ITEM_WINDOWS}
+    assert await vector_reuse._registrations(org, other) == [apart.source_id]
+
+    # Another org with the same namespace and mirror names.
+    elsewhere = unique_org("vector-reuse-apart")
+    await _mirror(elsewhere, NS, mirror)
+    stranger = await _registered(elsewhere, NS, mirror, "drive-a")
+    await _another_replica(ch, embedder, reuse)
+    await _write_copy(stranger, ADDRESS, _item())
+    assert reuse.added == {("sync", "miss"): ITEM_WINDOWS}
+    assert await vector_reuse._registrations(elsewhere, mirror) == [stranger.source_id]
+    assert await vector_reuse._registrations(org, mirror) == [first.source_id]

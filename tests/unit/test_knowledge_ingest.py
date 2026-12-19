@@ -699,14 +699,16 @@ def test_an_ingest_reads_stored_vectors_at_its_own_address_once_it_holds_a_docum
     reusing = vector_reuse.embed_reusing
 
     async def recorded(*args: Any, **kwargs: Any) -> Any:
-        seen.append((*args[:2], kwargs["source_uris"], kwargs["path"]))
+        seen.append((*args[:2], kwargs["source_uris"], kwargs["copies_of"], kwargs["path"]))
         return await reusing(*args, **kwargs)
 
     monkeypatch.setattr(vector_reuse, "embed_reusing", recorded)
     _run(world, _ingest(world, _upload(world)))
     _run(world, _ingest(world, _upload(world)))
-    # A new source's address holds no live chunk, so the first ingest reads none.
-    assert seen == [("o", "ns", [], "ingest"), ("o", "ns", ["repo://retention.sql"], "ingest")]
+    # A new source's address holds no live chunk, so the first ingest reads none; both
+    # name it as the address whose copies a mirror would read.
+    uri = "repo://retention.sql"
+    assert seen == [("o", "ns", [], [uri], "ingest"), ("o", "ns", [uri], [uri], "ingest")]
 
 
 def test_an_extractor_that_cannot_be_reached_leaves_the_job_to_retry(

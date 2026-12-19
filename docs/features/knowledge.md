@@ -5189,7 +5189,8 @@ stored. A `knowledge.update_metadata` with nothing to change and no `reindex` an
 `unchanged` too. Without `expected_revision`, a write that sends the text the document
 holds is stored again, so a reindex still runs. A window whose embedding input (its
 context and text) is unchanged keeps its stored vector under the same embedding model, so
-an unchanged re-send costs no embedding call.
+an unchanged re-send costs no embedding call. Copies of one unchanged file that several
+sources keep in a mirror reuse each other's stored vectors.
 
 The check runs under the source's claim, on the document read there, so once every replica
 runs this build, of any number of text writes that name one revision at most one is
