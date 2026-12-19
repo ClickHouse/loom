@@ -13,7 +13,8 @@ directory finds it through the file it keeps there while it runs, and `loom lite
 terminal finds it too.
 
 A test, or a run that keeps nothing, takes `ephemeral()` instead: a Loom Lite on a new
-temporary directory and a free port, stopped and removed when the block ends.
+temporary directory and a free port, stopped and removed when the block ends, or when
+the application ends any other way.
 
     @pytest.fixture(scope="session")
     def loom_url():
@@ -26,9 +27,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import signal
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.error
@@ -48,7 +47,6 @@ LOG_FILE = "lite.log"
 # The interpreters Lite's pinned wheels are built and tested for.
 PYTHON = ">=3.12,<3.14"
 _POLL_S = 0.25
-_WINDOWS = sys.platform == "win32"
 # Lite gives its server and extractor 30 s to stop, then removes an ephemeral directory.
 _STOP_S = 60.0
 
@@ -170,54 +168,61 @@ def _ready(file: Path) -> dict[str, Any]:
 def _tail(log: Path, lines: int = 20) -> str:
     """The end of Lite's output, for an error raised after its directory is gone."""
     try:
-        return "\n".join(log.read_text(errors="replace").splitlines()[-lines:])
+        text = log.read_text(encoding="utf-8", errors="replace")  # Lite writes UTF-8
+        return "\n".join(text.splitlines()[-lines:])
     except OSError:
         return ""
 
 
-def _stop(proc: subprocess.Popen[bytes], known: dict[str, Any]) -> None:
-    """Ask the Loom Lite `proc` started to stop, and wait until it has: its supervisor
-    drains the server and extractor, then removes an ephemeral directory."""
-    if proc.poll() is None:
-        try:
-            if _WINDOWS and known.get("path"):
-                # Terminating the supervisor on Windows would leave its children running.
-                Path(known["path"], "lite.stop").touch()
-            elif not _WINDOWS and isinstance(known.get("pid"), int):
-                # The supervisor itself, whatever launcher (uvx) stands before it.
-                os.kill(known["pid"], signal.SIGTERM)
-            else:
-                proc.terminate()
-        except OSError:
-            pass  # it stopped on its own meanwhile
+def _stop(proc: subprocess.Popen[bytes]) -> None:
+    """Stop the Loom Lite `ephemeral` started, and wait until it has. Closing its pipe
+    asks its supervisor, whatever launcher (uvx) stands before it, to drain the server
+    and extractor and remove the directory. A Lite still running `_STOP_S` later has
+    not seen the pipe close: it looks while it waits and serves, not during a model
+    download, and a process forked from this one holds the pipe open too. It is sent a
+    termination signal, which stops it the same way, and killed `_STOP_S` after that."""
+    if proc.stdin is not None:
+        proc.stdin.close()
     try:
         proc.wait(_STOP_S)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+        proc.terminate()
+        try:
+            proc.wait(_STOP_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
 
 @contextmanager
 def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
     """The URL of a Loom Lite that keeps nothing, for a test or a one-off run: it serves
     a new temporary directory on a free port (or `port`), and leaving the block stops
-    it, which removes the directory. Two of them run side by side.
+    it, which removes the directory. It stops the same way when this process ends
+    without leaving the block (a kill, a crash): Lite holds a pipe from it. Two of them
+    run side by side.
 
-    It reads no `loom.env`: its settings come from the environment. The local embedding
+    It reads no `loom.env`: its settings come from the environment, and it sends no
+    adoption report unless `LOOM_ADOPTION_TELEMETRY_ENABLED` is set. The local embedding
     model stays in the directory every Lite shares (`LOOM_LOCAL_EMBEDDING_MODEL_DIR`,
     by default `~/.loom/models`), so only the first start on a machine downloads it.
     Raises RuntimeError when Lite exits instead of serving and TimeoutError past
     `timeout_s`, each with the end of Lite's output."""
     with tempfile.TemporaryDirectory(prefix="loom-lite-sdk-") as scratch:
         ready, log = Path(scratch, "ready.json"), Path(scratch, LOG_FILE)
-        argv = [*command(), "--ephemeral", "--port", str(port), "--ready-file", str(ready)]
+        argv = [*command(), "--ephemeral", "--stop-on-stdin-close"]
+        argv += ["--port", str(port), "--ready-file", str(ready)]
         with log.open("ab") as out:
-            # In the application's session, unlike `start`: a Ctrl-C stops it too.
             proc = subprocess.Popen(
                 argv,
-                stdin=subprocess.DEVNULL,
+                # Lite stops when this pipe closes: `_stop` closes it, and so does the
+                # end of this process, however it comes.
+                stdin=subprocess.PIPE,
                 stdout=out,
                 stderr=out,
+                # The pipe is its one stop request: a terminal's Ctrl-C reaches it as the
+                # block ends, after the code in the block has used it for the last time.
+                start_new_session=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         try:
@@ -234,4 +239,4 @@ def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
                 time.sleep(_POLL_S)
             yield url
         finally:
-            _stop(proc, _ready(ready))
+            _stop(proc)

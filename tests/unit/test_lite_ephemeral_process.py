@@ -1,0 +1,227 @@
+"""`loom lite --ephemeral` as real processes: this tree's supervisor, with a stand-in
+for the server it starts, is stopped by its pipe closing, by a termination signal, and
+by the death of the application that started it through `loom.lite.ephemeral`. Each
+time it leaves no directory, no ready file and no server."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals and sessions")
+
+ROOT = Path(__file__).resolve().parents[2]
+_WAIT_S = 60.0
+
+# In place of `loom serve --port N`: it answers the health probes as the server does,
+# is ready unless told not to be, and dies on SIGTERM.
+_SERVER = """
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Probes(BaseHTTPRequestHandler):
+    def do_GET(self):
+        ready = self.path != "/v1/health/ready" or os.environ["STAND_IN_READY"] == "1"
+        body = {"status": "ok", "instance": f"stand-in:{os.getpid()}", "failing": []}
+        self.send_response(200 if ready else 503)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+    def log_message(self, *args):
+        pass
+
+
+server = HTTPServer(("127.0.0.1", int(sys.argv[1])), Probes)
+print("stand-in up", flush=True)
+server.serve_forever()
+"""
+
+# `clickhouse-loom-lite <flags>` from this tree, its server child replaced by the stand-in.
+_LITE = """
+import subprocess, sys
+from server.cli import app, lite
+
+
+def child(module, args, env, **kwargs):
+    assert module == "server.cli", module
+    port = args[args.index("--port") + 1]
+    return subprocess.Popen(
+        [sys.executable, sys.argv[1], port], env=env, start_new_session=True, **kwargs
+    )
+
+
+lite._child = child
+raise SystemExit(app.main(["lite", *sys.argv[2:]]))
+"""
+
+# An application that holds an ephemeral Lite and never leaves the block.
+_APPLICATION = """
+import sys, time
+from loom import lite
+
+lite.command = lambda: [sys.executable, *sys.argv[1:3]]
+with lite.ephemeral() as url:
+    time.sleep(600)
+"""
+
+
+class _Run:
+    """One test's scripts, home directory and temporary directory."""
+
+    def __init__(self, tmp_path: Path, *, ready: bool = True) -> None:
+        self.home, self.tmp = tmp_path / "home", tmp_path / "tmp"
+        self.home.mkdir()
+        self.tmp.mkdir()
+        self.log = tmp_path / "lite.log"
+        # Named apart from the packages they import: a script's directory is searched first.
+        self.lite = [str(tmp_path / "stand_in_lite.py"), str(tmp_path / "stand_in_server.py")]
+        Path(self.lite[0]).write_text(_LITE)
+        Path(self.lite[1]).write_text(_SERVER)
+        # None of the session's Loom settings, and no network: a fake embedder, no
+        # bundled extractor, no local model server to ask about.
+        kept = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
+        self.env = kept | {
+            "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "sdk" / "python")]),
+            "HOME": str(self.home),
+            "TMPDIR": str(self.tmp),
+            "LOOM_ENV_FILE": "",
+            "LOOM_EMBEDDING_MODEL": "fake-ngram-1024",
+            "LOOM_DOCUMENT_EXTRACTOR_URL": "http://127.0.0.1:9",
+            "LOOM_ASSISTANT_ENABLED": "false",
+            "OTEL_SDK_DISABLED": "true",
+            "STAND_IN_READY": "1" if ready else "0",
+        }
+
+    def start(self, script: list[str], *flags: str) -> subprocess.Popen[bytes]:
+        with self.log.open("ab") as out:
+            return subprocess.Popen(
+                [sys.executable, *script, *flags],
+                stdin=subprocess.PIPE,
+                stdout=out,
+                stderr=out,
+                env=self.env,
+                cwd=self.home,
+                start_new_session=True,
+            )
+
+    def until(self, what: str, done: Any, proc: subprocess.Popen[bytes] | None = None) -> Any:
+        """`done()` once it is truthy, within `_WAIT_S` and while `proc` runs."""
+        deadline = time.monotonic() + _WAIT_S
+        while not (found := done()):
+            alive = proc is None or proc.poll() is None
+            assert alive and time.monotonic() < deadline, f"{what}:\n{self.said()}"
+            time.sleep(0.05)
+        return found
+
+    def said(self) -> str:
+        return self.log.read_text(errors="replace") if self.log.exists() else ""
+
+    def directories(self) -> list[Path]:
+        """The directories ephemeral starts hold under this run's temporary directory."""
+        return [p for p in self.tmp.glob("loom-lite-*") if not p.name.startswith("loom-lite-sdk-")]
+
+
+def _serving(file: Path) -> dict[str, Any]:
+    """What a ready file names, {} until it is written."""
+    try:
+        return dict(json.loads(file.read_text()))
+    except (OSError, ValueError):
+        return {}
+
+
+def _answers(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(f"{url}/v1/health", timeout=2) as answer:
+            return bool(json.load(answer)["status"] == "ok")
+    except OSError:
+        return False
+
+
+def _kill(*procs: subprocess.Popen[bytes]) -> None:
+    for proc in procs:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+@pytest.mark.parametrize("stop", ["its pipe closes", "a termination signal"])
+def test_a_real_ephemeral_start_serves_and_leaves_nothing_once_stopped(
+    tmp_path: Path, stop: str
+) -> None:
+    run = _Run(tmp_path)
+    ready = tmp_path / "ready.json"
+    flags = ["--ephemeral", "--ready-file", str(ready)]
+    lite = run.start(run.lite, *flags, *(["--stop-on-stdin-close"] if "pipe" in stop else []))
+    try:
+        known = run.until("Lite did not serve", lambda: _serving(ready), lite)
+        data = Path(known["path"])
+        assert run.directories() == [data] and data.stat().st_mode & 0o777 == 0o700
+        assert (data / "loom.key").exists() and known["pid"] == lite.pid
+        assert _answers(known["url"])
+        assert lite.stdin is not None
+        if "pipe" in stop:
+            lite.stdin.close()
+        else:
+            lite.send_signal(signal.SIGTERM)
+        assert lite.wait(_WAIT_S) == 0, run.said()
+        assert run.directories() == [] and list(run.home.iterdir()) == []
+        assert not ready.exists() and not _answers(known["url"])
+        with pytest.raises(ProcessLookupError):
+            os.kill(known["server_pid"], 0)
+        assert ("Standard input closed" in run.said()) == ("pipe" in stop)
+    finally:
+        _kill(lite)
+
+
+def test_a_real_ephemeral_start_stops_by_its_pipe_before_it_serves(tmp_path: Path) -> None:
+    run = _Run(tmp_path, ready=False)
+    ready = tmp_path / "ready.json"
+    lite = run.start(run.lite, "--ephemeral", "--stop-on-stdin-close", "--ready-file", str(ready))
+    try:
+        # Its server is up and never ready: the supervisor waits, its directory made.
+        run.until("the server did not start", lambda: "stand-in up" in run.said(), lite)
+        (data,) = run.directories()
+        assert (data / "loom.key").exists() and not ready.exists()
+        assert lite.stdin is not None
+        lite.stdin.close()
+        assert lite.wait(_WAIT_S) == 0, run.said()
+        assert run.directories() == [] and list(run.home.iterdir()) == []
+        assert not ready.exists() and "Standard input closed" in run.said()
+    finally:
+        _kill(lite)
+
+
+def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
+    tmp_path: Path,
+) -> None:
+    run = _Run(tmp_path)
+    application = tmp_path / "stand_in_application.py"
+    application.write_text(_APPLICATION)
+    holder = run.start([str(application), *run.lite])
+    try:
+        ready = run.until("the SDK started no Lite", lambda: list(run.tmp.glob("*/ready.json")))
+        known = run.until("Lite did not serve", lambda: _serving(ready[0]), holder)
+        (data,) = run.directories()
+        assert data == Path(known["path"]) and _answers(known["url"])
+        holder.kill()  # no `finally` of the application runs
+        holder.wait()
+        run.until("Lite outlived the application", lambda: not run.directories())
+        assert not ready[0].exists() and not _answers(known["url"])
+        assert list(run.home.iterdir()) == []
+    finally:
+        _kill(holder)
+        for left in run.tmp.glob("*/ready.json"):  # a Lite the application left behind
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(_serving(left).get("pid", os.getpid()), signal.SIGTERM)

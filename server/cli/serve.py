@@ -72,9 +72,10 @@ def _cmd_lite_service(args: argparse.Namespace) -> int:
 
     from server.cli import lite, lite_service
 
-    if args.ephemeral or args.ready_file:
+    if args.ephemeral or args.ready_file or args.stop_on_stdin_close:
         print(
-            "loom lite service: --ephemeral and --ready-file go with a start in the foreground",
+            "loom lite service: --ephemeral, --ready-file and --stop-on-stdin-close go with "
+            "a start in the foreground",
             file=sys.stderr,
         )
         return 2
@@ -82,12 +83,9 @@ def _cmd_lite_service(args: argparse.Namespace) -> int:
     return lite_service.run(args)
 
 
-def _lite_location(parser: argparse.ArgumentParser) -> None:
+def _lite_location(parser: argparse.ArgumentParser, *, free_port: str = "") -> None:
     parser.add_argument(
-        "--port",
-        type=int,
-        help="Loopback port to serve on (default: 7777). 0 takes a free port, for a start "
-        "in the foreground",
+        "--port", type=int, help=f"Loopback port to serve on (default: 7777){free_port}"
     )
     parser.add_argument("--path", help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)")
 
@@ -222,7 +220,7 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "lite",
         help="Run Loom Lite: the server on embedded chDB, for one user on this machine.",
     )
-    _lite_location(p_lite)
+    _lite_location(p_lite, free_port=". 0 takes a free port, for a start in the foreground")
     p_lite.add_argument(
         "--open", action="store_true", help="Open the dashboard in a browser once it is up"
     )
@@ -236,7 +234,13 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "--ready-file",
         metavar="FILE",
         help='Once Lite serves, write {"pid", "server_pid", "port", "url", "path"} to FILE, '
-        "and remove it when Lite stops",
+        "and remove it when Lite stops. A FILE an earlier start left is removed first",
+    )
+    p_lite.add_argument(
+        "--stop-on-stdin-close",
+        action="store_true",
+        help="Stop Lite when its standard input closes, for a caller that holds a pipe to "
+        "it: Lite then stops when the caller closes the pipe or exits",
     )
     p_lite.add_argument(
         "--restore-cleanup",

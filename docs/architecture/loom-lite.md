@@ -147,9 +147,23 @@ can stop both when it receives Ctrl-C.
   the server, and `lite.json` and the banner name it. A service takes a fixed port.
 - `--ready-file FILE` is for a caller that does not know the data directory or the
   port. Once the server is ready the supervisor writes `lite.json`'s content and the
-  directory (`path`) to FILE (`0600`, replaced whole), and removes it on the way out. It
-  removes a FILE that a killed start left before any child starts, so FILE names this
-  start or none. A start that finds Lite already serving its directory leaves FILE alone.
+  directory (`path`) to FILE (`0600`, replaced whole). On the way out it removes FILE
+  while FILE still names it. Each start takes a FILE of its own.
+  - Once the start holds its directory, and before any child starts, it removes a FILE
+    an earlier start left and checks that FILE's directory takes a file. From then on
+    FILE names this start or none.
+  - Until then a FILE that a killed start left still names that start. A caller removes
+    it before the start, or names a path that does not exist.
+  - A start that finds Lite already serving its directory leaves FILE alone.
+- `--stop-on-stdin-close` ties a start in the foreground to the caller that holds a
+  pipe to its standard input. Once the pipe is at its end, because the caller closed it
+  or exited in any way, a kill included, the supervisor stops as on Ctrl-C.
+  - It looks at the pipe wherever it waits: for another start on the directory, for
+    the server to become ready, and while it serves.
+  - It does not look during a model download, which finishes first, or while it stops
+    its children, so a pipe that closes after another stop request does not cut the
+    stop short.
+  - A start given no pipe (a null device, a closed descriptor) stops at once.
 - On Windows the server writes its process ID to `lite.pid`. A virtual environment
   can start an intermediary whose process ID differs from the one in the health response.
   Creating `lite.stop` in the data directory requests a clean stop without a console,
@@ -180,11 +194,16 @@ directory (`TMPDIR`), serves it on a free port unless `--port` names one, and re
 when it stops. Each start has its own directory, lock, key and port, so any number run
 side by side and none meets the Lite on `~/.loom/lite`.
 
-- The directory is removed on every way out the supervisor controls: Ctrl-C, a
-  termination signal at any point of the start (the model fetch included), a server that
-  exits, a start that fails. A signal that arrives during the removal is ignored, so a
-  repeated stop request leaves no half of it. A supervisor that is killed removes
-  nothing and stops no child.
+- The supervisor removes the directory when it stops: on Ctrl-C, on a termination
+  signal (during the model download and the server's start too), when the server exits
+  and when the start fails. A stop signal that arrives as the removal begins or during
+  it is ignored, so a repeated stop request leaves no half of the directory.
+- A termination signal during the model download ends the download, which can leave
+  its unfinished `.partial` file in the model directory. A supervisor that is killed
+  removes nothing and stops no child.
+- It sends no [adoption report](../features/observability/telemetry.md) unless
+  `LOOM_ADOPTION_TELEMETRY_ENABLED` is set, in the environment or in the file
+  `LOOM_ENV_FILE` names: every new directory would count as one more installation.
 - The start reads the environment and no `loom.env`: a new directory has none.
   `LOOM_ENV_FILE` names one to read. `LOOM_CHDB_PATH` is not read.
 - `--ephemeral` goes without `--path` and `--restore-cleanup`, so it removes only a
@@ -196,9 +215,18 @@ side by side and none meets the Lite on `~/.loom/lite`.
 - The caller reads the URL from `--ready-file`, or from the banner.
 
 `loom.lite.ephemeral()` in the Python SDK is the same start as a context manager. It
-yields the URL once Lite serves, and on the way out asks the supervisor to stop (SIGTERM
-to the `pid` in the ready file; on Windows `lite.stop` in the directory) and waits until
-it has. Lite runs in the application's session, so a Ctrl-C in the terminal stops both.
+yields the URL once Lite serves. Lite runs with `--stop-on-stdin-close`, on a pipe the
+application holds and in a session of its own:
+
+- Leaving the block closes the pipe, and the block waits until Lite has stopped and
+  removed its directory.
+- An application that ends without leaving the block (a kill, a crash) closes the
+  pipe too, so Lite stops then as well.
+- A terminal's Ctrl-C reaches Lite as the block ends, so code in the block can use
+  Lite until then.
+- A Lite still running 60 s after the pipe closed (it downloads the model, or a
+  process forked from the application holds the pipe open) is sent a termination
+  signal, and is killed 60 s after that.
 
 ```python
 import pytest
