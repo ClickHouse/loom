@@ -47,9 +47,10 @@ GENERATION = 2**60 + 1
 
 @pytest.fixture(autouse=True)
 def _no_card_or_retirements_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The card and retirements reads ask the admin grant for their own answers, tested in
-    # test_catalog_admin.py, test_connected_source_operations.py and
-    # test_knowledge_sources.py, so the grants these tests count are the worker entry's.
+    # The card read asks the admin grant, and the retirements read asks it or, for a
+    # mirrored source, the platform admin role, tested in test_catalog_admin.py,
+    # test_connected_source_operations.py and test_knowledge_sources.py, so the grants
+    # these tests count are the worker entry's.
     monkeypatch.setattr(source_ops.catalog_admin, "cards_of", AsyncMock(return_value={}))
     monkeypatch.setattr(source_ops, "_fill_retirements", AsyncMock())
 

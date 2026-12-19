@@ -247,9 +247,10 @@ def test_only_the_op_and_live_broker_audit_rows_are_unawaited() -> None:
     """The "audit" window above lets audit.py send `unawaited_insert_settings()`; only the
     op's audit row (`_insert_unawaited`) and the live broker's rows (`emit_many` with a
     `wait` other than True) may. The broker's leg outcomes and breaker changes are read by
-    the leg states summary (`broker.leg_states`) and its service runs by nothing, never
-    by the request that writes them. `emit` and every other `emit_many` write their rows
-    before the call answers, and some are read right after it."""
+    the leg states summary (`broker.leg_states`), and its service runs only by audit.list
+    and the audit verifier; none is read by the request that writes it. `emit` and every
+    other `emit_many` write their rows before the call answers, and some are read right
+    after it."""
     tree = ast.parse((ROOT / "server/observability/audit.py").read_text())
     users = [
         fn.name

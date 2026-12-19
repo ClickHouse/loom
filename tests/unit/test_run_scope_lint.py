@@ -15,15 +15,17 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+APP = ROOT / "server" / "memory" / "app"
 MODULES = (
-    *sorted((ROOT / "server" / "memory" / "app" / "retrieval").glob("*.py")),
-    *sorted((ROOT / "server" / "memory" / "app" / "search").glob("*.py")),
-    ROOT / "server" / "memory" / "app" / "search_tag_filter.py",
+    *sorted((APP / "retrieval").glob("*.py")),
+    *sorted((APP / "search").glob("*.py")),
+    APP / "search_tag_filter.py",
 )
 _READ = re.compile(r"FROM\s+loom\.(memory_embeddings|memory_chunks|session_summaries)\b")
 
 # Functions that read a memory-plane table and may legitimately carry no run
-# predicate, by name, or as `module.py:name` for a name another module could reuse.
+# predicate, by name, or as `path:name` (the path under server/memory/app) for a name
+# another module could reuse.
 # Every entry needs a reason; a removed function fails the test so the list cannot rot.
 ALLOW: dict[str, str] = {
     # Receive the fact leg's already-built clauses (run_id included by
@@ -48,7 +50,7 @@ ALLOW: dict[str, str] = {
     "_apply_mention_boost": "re-reads keys already in the scoped pool to count mentions; serves no new row",
     "read_row_tags": "re-reads pooled / served keys for their `tags` — include_tags and the hard tag belt; serves no new row",
     "_chunk_parent_pred": "builds the chunk leg's parent semi-join predicate — narrows the leg that already carries `c.run_id`; serves no row itself",
-    "chunks.py:parents": "the tag filter's parent read inside _chunk_parent_pred: its WHERE joins the bounds `read_bounds` built there (run included)",
+    "retrieval/chunks.py:parents": "the tag filter's parent read inside _chunk_parent_pred: its WHERE joins the bounds `read_bounds` built there (run included)",
     "_unserved_parent_pred": "builds the chunk leg's unserved-parent exclusion for _chunk_parent_pred — narrows the leg that already carries `c.run_id`; serves no row itself",
     # Statement builders: the predicates arrive as `where_sql`
     # from `_anchor_pool_where` / `_digest_descent_where`, which carry the run.
@@ -73,7 +75,7 @@ def _all_reads() -> dict[str, tuple[Path, str]]:
     found: dict[str, tuple[Path, str]] = {}
     for m in MODULES:
         for name, seg in _functions_with_reads(m).items():
-            found[f"{m.name}:{name}"] = (m, seg)
+            found[f"{m.relative_to(APP).as_posix()}:{name}"] = (m, seg)
     return found
 
 
