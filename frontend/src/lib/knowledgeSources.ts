@@ -158,6 +158,9 @@ export interface KnowledgeSourceChannel {
   oldest_seen?: string;
   /** Stored copies older than what Slack still returns, kept, as that walk counted them. */
   beyond_api_window?: number;
+  /** A channel the follow item found: pending_notice, reading, stopped, follow_capped or
+   *  overlap; "" or absent for a channel the source names. */
+  follow?: string;
 }
 
 /** Documents by item type, as a retention preview and a pending change count them. */
@@ -1641,9 +1644,12 @@ export function noticeChangedLead(names: readonly string[]): string {
   return `The notice changed. Post the new text in ${where || "each channel"}:`;
 }
 
-/** The ok channels of a slack source by name, as a notice's lead names them. */
+/** The ok channels a slack source reads, by name, as a notice's lead names them: not a
+ *  followed channel it does not read. */
 export function okChannelNames(channels: readonly KnowledgeSourceChannel[] | undefined): string[] {
-  return (channels ?? []).filter((c) => !c.status || c.status === "ok").map((c) => c.name || c.id);
+  return (channels ?? [])
+    .filter((c) => (!c.status || c.status === "ok") && (!c.follow || c.follow === "reading"))
+    .map((c) => c.name || c.id);
 }
 
 /** A Slack source's opt-out row in Source details' Excluded list. */
@@ -2630,21 +2636,24 @@ export function missingScopeLine(probe: Pick<KnowledgeSourceProbe, "participants
   return "";
 }
 
-/** A slack source's channels as the list answered them; from its items, with no name
- *  and status `ok`, when the answer carries none. */
+/** A slack source's channel items as the list answered them; from its items, with no
+ *  name and status `ok`, when the answer carries none. The channels its follow item found
+ *  are left out: Remove and Read again do not apply to them. */
 export function slackChannelsOf(source: Pick<KnowledgeSource, "channels" | "items">): KnowledgeSourceChannel[] {
-  if (source.channels?.length) return source.channels;
-  return (source.items ?? []).map((item) => ({
-    id: String(item.id ?? ""),
-    name: "",
-    status: "ok",
-    read_from: String(item.read_from ?? ""),
-  }));
+  if (source.channels?.length) return source.channels.filter((c) => !c.follow);
+  return (source.items ?? [])
+    .filter((item) => item.type === "channel")
+    .map((item) => ({
+      id: String(item.id ?? ""),
+      name: "",
+      status: "ok",
+      read_from: String(item.read_from ?? ""),
+    }));
 }
 
-/** A slack source's row: how many channels it reads. */
+/** A slack source's row: how many channel items it reads. */
 export function slackRowLine(source: Pick<KnowledgeSource, "channels" | "items">): string {
-  const n = source.channels?.length ?? source.items?.length ?? 0;
+  const n = slackChannelsOf(source).length;
   return n === 1 ? "1 channel" : `${n} channels`;
 }
 

@@ -19,6 +19,7 @@ import {
   missingScopeLine,
   noticeWithContact,
   slackChannelIds,
+  slackChannelsOf,
   slackFormChange,
   slackRefusalLines,
   slackRowLine,
@@ -234,6 +235,24 @@ describe("a slack source's scopes and row", () => {
         ],
       }),
     ).toBe("2 channels");
+  });
+
+  // Fails when a channel the follow item found is offered as one the source names.
+  it("leaves the follow item's channels out of the channels it names", () => {
+    const at = "2026-12-01T00:00:00Z";
+    const channels = [
+      { id: "C1", name: "design", status: "ok", read_from: at },
+      { id: "C0000ENG1", name: "eng-api", status: "ok", read_from: at, follow: "reading" },
+      { id: "C0000ENG2", name: "eng-web", status: "ok", read_from: "", follow: "pending_notice" },
+    ];
+    expect(slackChannelsOf({ channels }).map((c) => c.id)).toEqual(["C1"]);
+    expect(slackRowLine({ channels })).toBe("1 channel");
+    const items = [
+      { type: "follow", include: ["eng-*"] },
+      { type: "channel", id: "C1" },
+    ];
+    expect(slackChannelsOf({ items }).map((c) => c.id)).toEqual(["C1"]);
+    expect(slackRowLine({ items: [{ type: "follow" }] })).toBe("0 channels");
   });
 });
 
