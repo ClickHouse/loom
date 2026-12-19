@@ -181,6 +181,40 @@ def test_the_decisions_mined_from_the_source_print_as_their_blocks(
     assert lines[-5:] == ["cascade:", "  retired: 3", "  kept: 1", "decisions:", "  unfrozen: 5"]
 
 
+def test_an_admin_s_retirements_print_as_their_block(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the retirements print as one JSON object, a count is not named by its
+    mechanism and its cause in words, a record of no mechanism is not marked, a digest
+    prints whole, or an answer with no retirement prints none."""
+    at = "2026-12-01T09:30:00+00:00"
+    retirements = {
+        "days": 30,
+        "counts": [
+            {"mechanism": "", "cause": "retention", "count": 1, "last_at": at},
+            {"mechanism": "listing", "cause": "store_retired", "count": 3, "last_at": at},
+        ],
+        "last_listing": {
+            "at": at,
+            "pass_id": "p_1",
+            "listing_count": 40,
+            "listing_digest": "cd" * 32,
+            "profile_digest": "",
+            "retired": 3,
+        },
+    }
+    lines = _shown(monkeypatch, capsys, _plain(retirements=retirements))
+    assert lines[-4:] == [
+        "retirements (30 days):",
+        f"  -\tretention passed\t1\tlast {at}",
+        f"  listing\tgone from Google Drive\t3\tlast {at}",
+        f"last listing: {at}, 40 items listed, digest cdcdcdcd, profile -, 3 retired",
+    ]
+    quiet = _shown(monkeypatch, capsys, _plain(retirements={"days": 30}))
+    assert quiet[-2:] == ["retirements (30 days):", "  none"]
+    assert not any("retirements" in line for line in _shown(monkeypatch, capsys, _plain()))
+
+
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -652,17 +686,29 @@ def test_a_slack_source_prints_its_channels_and_its_window(
 
     read_from = "2026-12-13T10:00:00+00:00"
     channels = [
-        KnowledgeSourceChannel(id="C0123ABCD", name="design", read_from=read_from),
         KnowledgeSourceChannel(
-            id="C0123ABCE", name="", status="channel_private", read_from=read_from
+            id="C0123ABCD",
+            name="design",
+            read_from=read_from,
+            read_floor="2016-12-15",
+            oldest_seen="2025-12-13",
+            beyond_api_window=25,
+        ),
+        KnowledgeSourceChannel(
+            id="C0123ABCE",
+            name="",
+            status="channel_private",
+            read_from=read_from,
+            read_floor="2016-12-15",
         ),
     ]
-    lines = _shown(monkeypatch, capsys, _plain(kind="slack", channels=channels, backfill_days=30))
-    assert "backfill_days: 30" in lines
+    entry = _plain(kind="slack", channels=channels, backfill_days=3650, read_floor_days=3650)
+    lines = _shown(monkeypatch, capsys, entry)
+    assert "backfill_days: 3650" in lines and "read_floor_days: 3650" in lines
     at = lines.index("channels: 2")
     assert lines[at + 1 : at + 3] == [
-        f"  C0123ABCD\tdesign\tok\t{read_from}",
-        f"  C0123ABCE\t\tchannel_private\t{read_from}",
+        f"  C0123ABCD\tdesign\tok\t{read_from}\t2016-12-15\t2025-12-13\t25",
+        f"  C0123ABCE\t\tchannel_private\t{read_from}\t2016-12-15",
     ]
     assert not any(line.startswith("channels:") for line in _shown(monkeypatch, capsys, _plain()))
 

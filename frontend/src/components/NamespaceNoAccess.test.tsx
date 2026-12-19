@@ -93,6 +93,49 @@ describe("NamespaceNoAccess", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // A token of org `*` reads every org's namespaces over the API, but the page opens its
+  // own space `*`, where a link to an org's namespace finds nothing: the page names the
+  // next step, even when the membership read failed, where a retry would change nothing.
+  it.each([
+    ["answered", [] as MyNamespaceEntry[]],
+    ["failed", null],
+  ])("tells a token of org * which org to open when its membership read %s", async (_read, mine) => {
+    useStore.setState({
+      identity: { ...team, org: "*", namespace: "personal-star" },
+      myNamespaces: mine,
+      whoami: { authenticated: true, subject: "star", org: "*", roles: ["ADMIN"], namespaces: ["*"] },
+    });
+    const { container } = render(<NamespaceNoAccess namespace="group-b-shared" />);
+    expect(screen.getByRole("heading", { level: 1, name: "No access to group-b-shared" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 2, name: "This token is of org *, not of one org" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "It works across orgs over the API, but the dashboard opens one org at a time. To open group-b-shared, sign in, or use a token, of the org that holds it. Until then you can keep working in personal-star.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open Orgs" })).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("sends a platform admin of org * to Admin → Orgs to open the org", async () => {
+    useStore.setState({
+      identity: { ...team, org: "*", namespace: "" },
+      whoami: { authenticated: true, subject: "ops", org: "*", roles: ["PLATFORM_ADMIN"], namespaces: ["*"] },
+    });
+    render(<NamespaceNoAccess namespace="group-b-shared" />);
+    expect(
+      screen.getByText(
+        "It works across orgs over the API, but the dashboard opens one org at a time. Open the org that holds group-b-shared from Admin → Orgs, with Open in dashboard.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Find public namespaces to join" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Open Orgs" }));
+    expect(useStore.getState().view).toBe("admin:orgs");
+  });
+
   it("opens the namespace picker from its link", async () => {
     render(<NamespaceNoAccess namespace="group-b-shared" />);
     await userEvent.click(screen.getByRole("button", { name: "namespace picker" }));

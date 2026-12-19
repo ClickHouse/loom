@@ -19,7 +19,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import namespace_write_marks
+from server.core import governance_journal, namespace_write_marks
 from server.core.ch import CHClient, get_client
 from server.core.cursors import (
     decode_bound_cursor,
@@ -88,7 +88,7 @@ from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import Identity, MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -334,18 +334,19 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         "AND has(derived_from, {k:String}) ORDER BY d DESC LIMIT {lim:UInt32}",
         {**base, "lim": lim},
     )
+    # Each link once, at its newest live author row's write.
     links_in = await ch.query_all(
-        "SELECT from_key AS memory_key, relation, toString(created_at) AS created_at "
+        "SELECT from_key AS memory_key, relation, toString(max(created_at)) AS created_at "
         "FROM loom.operator_edges FINAL WHERE org = {o:String} AND namespace = {n:String} "
         "AND to_key = {k:String} AND tombstoned_at IS NULL "
-        "ORDER BY created_at DESC LIMIT {lim:UInt32}",
+        "GROUP BY from_key, relation ORDER BY created_at DESC LIMIT {lim:UInt32}",
         {**base, "lim": lim},
     )
     links_out = await ch.query_all(
-        "SELECT to_key AS memory_key, relation, toString(created_at) AS created_at "
+        "SELECT to_key AS memory_key, relation, toString(max(created_at)) AS created_at "
         "FROM loom.operator_edges FINAL WHERE org = {o:String} AND namespace = {n:String} "
         "AND from_key = {k:String} AND tombstoned_at IS NULL "
-        "ORDER BY created_at DESC LIMIT {lim:UInt32}",
+        "GROUP BY to_key, relation ORDER BY created_at DESC LIMIT {lim:UInt32}",
         {**base, "lim": lim},
     )
     # Both link tables are ReplacingMergeTree(created_at): a tombstone is a newer
@@ -887,6 +888,46 @@ async def redact_version(
     from server.code.domain.index.repos import require_registry_read
 
     require_registry_read()
+
+    async with governance_journal.removal(
+        "memory.redact",
+        org=org,
+        namespace=target.namespace,
+        body={"ids": [memory_id], "version": version},
+        actor=writer_actor(),
+        agent=target.agent,
+        user_id=target.user_id,
+        session_id=target.session_id,
+    ):
+        return await _scrub_version(
+            org,
+            target,
+            version,
+            memory_id=memory_id,
+            identity=identity,
+            head=head,
+            profiles=profiles,
+            through=through,
+            reason=reason,
+            redacted_by=redacted_by,
+        )
+
+
+async def _scrub_version(
+    org: str,
+    target: HistoryTarget,
+    version: int,
+    *,
+    memory_id: str,
+    identity: Identity,
+    head: MemoryRow | None,
+    profiles: list[_ProfileScrub],
+    through: int,
+    reason: str,
+    redacted_by: str,
+) -> MemoryRedactOutput:
+    """`redact_version`'s writes, once nothing refuses it."""
+    import server.memory.store as memory_repo
 
     now = naive_utc_now()
     reason_blob = reason[:512]

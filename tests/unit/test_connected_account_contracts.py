@@ -13,7 +13,11 @@ import pytest
 
 from server.auth import account_lifecycle
 from server.auth.context import current_auth_var
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    GovernanceOutboxUnavailable,
+    ValidationError,
+)
 from server.core.secrets_at_rest import unseal
 from server.erasure.store import census
 from server.knowledge.api.models_connections import ConnectionListInput
@@ -400,6 +404,44 @@ async def test_account_lease_forwards_configured_ttl_and_wait_and_stop_bound(
     assert world.keeper == {
         "connected-account-generation:" + prefix: (ended.connection_id, accounts._FENCE_EXPIRY)
     }
+
+
+async def test_a_stop_records_its_removal_before_the_account_row_stops(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a stop moves the account's fence or writes its row before its
+    governance record: a refused record must leave the account as it was."""
+    from server.core.store import governance_outbox
+
+    key = ("team", "person", "gdrive")
+    live = ConnectedAccount(*key, accounts._next_connection(), active=True)
+    await world.put(live)
+    await accounts._move_fence(None, live.connection_id)
+    order: list[str] = []
+    put = world.put
+
+    async def tracked_put(account: ConnectedAccount, **kw: Any) -> None:
+        order.append("row")
+        await put(account, **kw)
+
+    async def refused(rows: list[dict[str, Any]], **_: Any) -> None:
+        raise OSError("down")
+
+    async def written(rows: list[dict[str, Any]], **_: Any) -> None:
+        order.extend(r["kind"] for r in rows)
+
+    monkeypatch.setattr(accounts.settings, "document_object_store", "s3")  # a journal store
+    monkeypatch.setattr(accounts.store, "put", tracked_put)
+    monkeypatch.setattr(governance_outbox, "insert_ch", refused)
+    fenced = dict(world.keeper)
+    with pytest.raises(GovernanceOutboxUnavailable):
+        await accounts.disconnect(*key)
+    assert order == [] and world.rows[key].active and world.keeper == fenced
+    monkeypatch.setattr(governance_outbox, "insert_ch", written)
+    await accounts.disconnect(*key)
+    assert order[:2] == ["connected_account.remove", "row"]
+    assert not world.rows[key].active
 
 
 async def test_provider_revoke_uses_its_own_bound_after_local_stop(

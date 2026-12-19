@@ -26,9 +26,23 @@ field, with the past-time ones optional.
 `complete`, the summary sentence and the summary view are computed in one place,
 `finish_coverage`, from the legs, sources and counts. A read adds what it learned through
 `coverage_add_leg`, `coverage_withhold` and `coverage_trim`, then finishes the block once.
-The summary sentence reads codes through two word maps, `LEG_WORDS` and `REASON_WORDS`, so
-a person reads words while an agent reads the codes in `legs`. A new leg reason needs its
-words in the same change; `tests/unit/test_read_envelope.py` fails otherwise.
+The summary sentence reads codes through three word maps, `LEG_WORDS`, `STATE_WORDS` and
+`REASON_WORDS`, so a person reads words while an agent reads the codes in `legs`. A leg
+that was not searched reads `<leg words> (<state words>[: <reason words>])`; a partly
+searched leg, or one the request skipped, reads `<leg words> (<reason words>)`. A state or
+a reason with no words adds nothing, and with neither the parenthesis is left out
+(`leg_phrase`). A new leg reason needs its words in the same change;
+`tests/unit/test_read_envelope.py` fails otherwise.
+
+The words live only in `read_envelope.py`. The dashboard bundle cannot import the module,
+so `scripts/codegen/coverage_words.py` writes the word maps, `LIVE_LEG_WORDS`,
+`NARROWING_REASONS`, `ABSENCE_SENTENCE` and the ports of `leg_words` and `leg_phrase` to
+`frontend/src/lib/coverageWords.ts`, and writes `tests/fixtures/coverage_phrases.json`,
+`leg_phrase` over every leg, state and reason, which each port is tested against
+(`frontend/src/lib/coverageWords.test.ts`). A dashboard page that names a leg, a state or
+a reason imports that module rather than keeping a table of its own. A change that adds or
+rewords a leg, a state or a reason reruns the generator; its `--check` in `make lint` and
+CI fails on a stale module.
 
 ## Coverage counts only what the caller may read
 
@@ -40,8 +54,27 @@ Coverage is computed after the per-row access check, from what the caller may re
 - An item whose access list excludes the caller is counted nowhere: not in `withheld`,
   not in `trimmed`, not in a leg's `hits`. A count of content the caller cannot see would
   tell them it exists.
+- A source note (`connect_to_read`, `source_withheld`) names a source in a collection the
+  caller reads, never an item of it or a count: `SourceNote` holds a name, a namespace
+  and a link, and refuses any other field. Who gets a note is the rule of the read that
+  adds it.
+- `recheck_unavailable` names only hits the answer serves; a hit a recheck drops leaves
+  no trace. No view cuts the list, so an agent can tell each served hit that was not
+  rechecked.
 - The summary sentence is built from those counts and from readable names, so it can
   reveal no more than the structured block.
+
+A read hands its notes to the builder in one `CoverageNotes` slot per answer:
+`SectionResult.notes` for a `search.query` section, `KnowledgeSearchOutput._coverage_notes`
+for a knowledge search. Several reads can note one answer, so each extends the slot with
+`CoverageNotes.add` and none assigns it. A copy of an output shares its slot, so an
+answer built from several searches takes a new slot that joins theirs
+(`CoverageNotes.joined`). A code scope's merged answer joins the repository search's
+notes whenever that search answered, even when none of its hits is served, so a
+repository source the caller must connect to read is still named; the glossary's pass
+joins its notes only once one of its passages is served, and otherwise discards them
+with its proofs. The notes' words (`NOTE_WORDS`, `recheck_words`)
+are in `read_envelope.py` with no port: every view renders them inside `summary`.
 
 ## Why the module is pure
 
@@ -101,14 +134,18 @@ declarations, when it serves it.
   past-time key.
 - Coverage never names an unread namespace and never counts content the caller cannot read.
 - The summary sentence carries no code: every leg reason has words.
+- Leg, state and reason words are declared once, in `read_envelope.py`; every copy outside
+  the server is generated from it (`tests/unit/test_coverage_words.py`).
 - A field of a read answer that repeats an envelope meaning under another name is listed
   with its reason in `tests/unit/test_read_envelope_ops.py`.
 
 ## Source entry points
 
 - `server/core/read_envelope.py`: `Coverage`, `LegCoverage`, `SourceCoverage`, `Envelope`,
-  `Applied`, `Cut`, `NextCall`, `finish_coverage`, `summary_sentence`,
+  `Applied`, `Cut`, `NextCall`, `finish_coverage`, `summary_sentence`, `leg_phrase`,
   `principal_set_digest`.
+- `scripts/codegen/coverage_words.py`: the dashboard's `coverageWords.ts` and the phrase
+  fixture.
 - `server/core/past_time.py`: `build_coverage`, the past-time fields.
 - `server/transport/next_render.py`: `Listing`, `render_next`.
 - `server/auth/context.py`: `principal_of`.

@@ -194,6 +194,36 @@ async def test_an_insert_into_a_stamped_table_without_a_stamper_refuses(
     await retention_stamps.stamp_rows(None, "loom.audit_log", [{"org": "o"}])  # not stamped
 
 
+async def test_inserts_inside_read_ahead_take_its_stamps_and_send_by(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A block that holds a pooled Postgres connection through its inserts reads their
+    stamps first: an insert of a namespace it read reads nothing, and its attempts start
+    by that read plus the cap. Another namespace is read as before."""
+    reads: list[list[tuple[str, str]]] = []
+
+    async def stamper(_ch: Any, _table: str, rows: list[dict[str, Any]]) -> float:
+        reads.append([(r["org"], r["namespace"]) for r in rows])
+        for r in rows:
+            r.update(retention_days=7, org_retention_days=30, warm_days=len(reads))
+        return 100.0 * len(reads)
+
+    monkeypatch.setattr(retention_stamps, "_stamper", stamper)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    cap = retention_stamps.cache_cap_s()
+    async with retention_stamps.read_ahead(None, [{"org": "o", "namespace": "n"}] * 2):
+        rows = [{"org": "o", "namespace": "n", "memory_key": k} for k in "ab"]
+        assert await retention_stamps.stamp_rows(None, "loom.memory_embeddings", rows) == 100 + cap
+        other = [{"org": "o", "namespace": "m"}]
+        assert await retention_stamps.stamp_rows(None, "loom.memory", other) == 200 + cap
+    assert reads == [[("o", "n")], [("o", "m")]]
+    stamps = {"retention_days": 7, "org_retention_days": 30, "warm_days": 1}
+    assert rows == [{"org": "o", "namespace": "n", "memory_key": k, **stamps} for k in "ab"]
+    assert other == [{"org": "o", "namespace": "m", **stamps, "warm_days": 2}]
+    after = [{"org": "o", "namespace": "n"}]
+    assert await retention_stamps.stamp_rows(None, "loom.memory", after) == 300 + cap
+
+
 def test_the_stamped_tables_are_the_managed_tables_but_the_audit_log() -> None:
     managed = {t.table for t in retention_overrides.TARGETS if t.per_namespace}
     assert retention_stamps.STAMPED_TABLES == managed - {"loom.audit_log"}

@@ -20,9 +20,9 @@ The [Go SDK guide](https://loom.clickhouse.com/docs/reference/go-sdk) covers
 configuration, team access, and error handling.
 
 Requests use up to three ordinary attempts by default, with separate
-15-second budgets for backoff and HTTP 429 waiting. Replayable writes reuse
-their idempotency key across attempts. An append whose outcome is unknown
-is not automatically resent. See the guide for retry options and deadlines.
+15-second budgets for backoff and HTTP 429 waiting. Idempotent operations that
+are not read-only reuse their idempotency key across attempts. An append whose
+outcome is unknown is not automatically resent. See the guide for retry options and deadlines.
 
 ## Example
 
@@ -143,6 +143,34 @@ go run ./examples/runbook
 ```
 
 ## Label calls with a run
+
+Use `StartRun` to open a run, use its labelled client, and report what the
+run relied on when it finishes:
+
+```go
+run, err := client.StartRun(ctx, "triage a support request")
+if err != nil {
+	return err
+}
+if _, err := run.Client().Search(ctx, "deploy window", nil); err != nil {
+	_, finishErr := run.Finish(ctx, "failed")
+	return errors.Join(err, finishErr)
+}
+run.Delivered("deploy-policy") // Only after showing this memory to the model.
+run.Used("deploy-policy")      // Only after relying on it.
+_, err = run.Finish(ctx, "completed", loom.WithInput(loom.RunCompleteInput{
+	FinalResponse: loom.Ptr("Use the published deploy window."),
+}))
+return err
+```
+
+Search does not mark its hits as used. Call `UsedVersion` when the exact
+revision matters. If you call `Delivered`, only used keys also delivered
+can earn credit; `Delivered()` with no keys records that none were shown.
+Report references before calling `Finish`. Finish is explicit and accepts
+`completed`, `failed` or `cancelled`. An error leaves the references on
+the handle, but a lost response does not prove the server left the run
+open. Check `Run.Get` before deciding whether to retry an uncertain close.
 
 `client.WithRun(runID)` returns a client that sends the `X-Loom-Run-Id` header
 on every call it makes, each attempt of a retried call included, so Loom lists

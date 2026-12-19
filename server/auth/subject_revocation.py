@@ -127,7 +127,8 @@ async def finish(subject: str, row: dict[str, Any], kept: bool, *, by: str, org:
     subject = subject.strip()
     outright, in_force, sessions, tokens = False, None, 0, 0
     try:
-        revoked = await revocation.cutoffs([subject])  # its own row, the cutoff's, SCIM's
+        # Its own row, the cutoff's and SCIM's: an operator's revocation names no one org.
+        revoked = await revocation.cutoffs([subject], org="")
         await stop_connections([subject], respect_cutoff=True)
         if subject in revoked:
             at = revoked[subject]

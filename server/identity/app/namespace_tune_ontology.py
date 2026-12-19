@@ -161,7 +161,9 @@ async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TunePr
     listed = await run.guarded(
         "ontology",
         lambda: handle_namespace_list_ontology(
-            NamespaceListOntologyInput(org=i.org, namespace=i.namespace, status=None)
+            NamespaceListOntologyInput(
+                org=i.org, namespace=i.namespace, status=None, origin="namespace"
+            )
         ),
         None,
     )

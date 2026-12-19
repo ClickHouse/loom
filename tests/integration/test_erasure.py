@@ -860,6 +860,7 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
     named = (
         "pg_cell_jobs.delete",
         "pg_threads.delete",
+        "pg_conversation_states.delete",
         "conversations.tombstone",
         "raw_evidence.delete",
         "link_suggestions.delete",

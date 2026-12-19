@@ -14,7 +14,8 @@ import pytest
 from server.auth import sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, TokenError
-from server.core import pg, readiness, ttl_cache
+from server.code.app.index import repo_registry
+from server.core import org_quota, pg, readiness, ttl_cache
 from server.core.errors import BackendUnavailableError, WrongCellError
 from server.core.principals import personal_name
 from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
@@ -67,10 +68,15 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
         "server.auth.context.restricted_hidden", AsyncMock(return_value=([], False))
     )
     monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=[]))
+    # The org's limits' usage: none counted, no repository.
+    monkeypatch.setattr(org_quota, "counted_usages", AsyncMock(return_value={}))
+    monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={}))
+    org_quota.reset()
     provider_health.reset()
     degradations.begin()
     yield
     provider_health.reset()
+    org_quota.reset()
 
 
 def _calls(slo_class: str, total: int, failed: int, **windows: int) -> dict[str, Any]:
@@ -668,6 +674,115 @@ async def test_each_org_reads_its_own_sources_once_per_ttl(monkeypatch) -> None:
 
     assert [s.params["org"] for s in ch.statements("loom.code_index_state")] == ["acme", "other"]
     assert other.sources.failing == 7  # the route answers every org alike here
+
+
+def _usage(monkeypatch: pytest.MonkeyPatch, documents: int, repos: int = 0) -> AsyncMock:
+    """The org's counted documents and its repository indexes; the counts read."""
+    counts = AsyncMock(return_value={("acme", "documents"): documents})
+    monkeypatch.setattr(org_quota, "counted_usages", counts)
+    monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={"acme": repos}))
+    return counts
+
+
+@pytest.mark.asyncio
+async def test_an_org_near_a_limit_lists_a_quota_warning_with_its_share_and_no_count(
+    monkeypatch, mode
+) -> None:
+    """Under the Postgres authority, 85% of the documents limit is a warning any viewer of
+    the org reads; its detail names the share, never the count or the limit. A
+    ClickHouse-only deployment holds no org to that limit and lists nothing."""
+    _ch(monkeypatch)
+    _usage(monkeypatch, 850)
+    org_quota.set_limit("acme", "documents", 1000)
+
+    out = await _incidents(auth=_token())
+
+    quota = [i for i in out.incidents if i.kind == "quota"]
+    if mode == "clickhouse":
+        assert quota == [] and out.status == "ok"
+        return
+    assert [(i.subject, i.severity, i.detail) for i in quota] == [
+        ("documents", "warn", "85% of the org's documents limit")
+    ]
+    assert out.status == "degraded"
+    assert "850" not in quota[0].detail and "1000" not in quota[0].detail
+    assert degradations.current() == []
+
+
+@pytest.mark.asyncio
+async def test_an_org_at_a_limit_lists_a_quota_error_and_the_repository_limit_holds_in_both_modes(
+    monkeypatch, mode
+) -> None:
+    _ch(monkeypatch)
+    _usage(monkeypatch, 1000, repos=17)
+    org_quota.set_limit("acme", "documents", 1000)
+    org_quota.set_limit("acme", "code_repos", 20)
+
+    out = await _incidents()
+
+    quota = [(i.subject, i.severity, i.detail) for i in out.incidents if i.kind == "quota"]
+    repos = ("code_repos", "warn", "85% of the org's code_repos limit")
+    if mode == "clickhouse":
+        assert quota == [repos]
+    else:
+        assert quota == [("documents", "error", "100% of the org's documents limit"), repos]
+
+
+@pytest.mark.asyncio
+async def test_another_orgs_call_reads_its_own_usage_and_lists_no_quota(monkeypatch) -> None:
+    """The read is cached per org: a call of another org within the TTL reads that org's
+    usage and is never served the first org's incident."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "org_default_max_documents", 1000)
+    _ch(monkeypatch)
+    counts = _usage(monkeypatch, 900)
+
+    acme = await _incidents()
+    other = await _incidents(org="other", auth=_token(org="other"))
+    again = await _incidents()
+
+    assert [i.kind for i in acme.incidents] == ["quota"] == [i.kind for i in again.incidents]
+    assert other.incidents == []
+    assert [c.args for c in counts.await_args_list] == [(["acme"],), (["other"],)]
+
+
+@pytest.mark.asyncio
+async def test_a_unit_whose_limit_is_0_is_not_read(monkeypatch) -> None:
+    """No memories or documents limit and a repository limit of 0: neither count is read
+    (an empty list of orgs sends no statement)."""
+    monkeypatch.setattr(settings, "code_self_service_max_repos", 0)
+    _ch(monkeypatch)
+    counts = _usage(monkeypatch, 900, repos=5)
+
+    out = await _incidents()
+
+    assert out.incidents == []
+    counts.assert_awaited_once_with([])
+    repo_registry.active_counts.assert_awaited_once_with([])
+
+
+@pytest.mark.asyncio
+async def test_an_unread_usage_lists_no_quota_and_is_named_in_degraded(monkeypatch) -> None:
+    _ch(monkeypatch)
+    org_quota.set_limit("acme", "documents", 1000)
+    monkeypatch.setattr(
+        org_quota, "counted_usages", AsyncMock(side_effect=BackendUnavailableError("down"))
+    )
+
+    out = await _incidents()
+
+    assert out.incidents == []
+    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: quota_unread"]
+
+
+@pytest.mark.asyncio
+async def test_an_org_wide_token_naming_no_org_reads_no_usage(monkeypatch) -> None:
+    _ch(monkeypatch)
+    counts = _usage(monkeypatch, 900)
+
+    await _incidents(org="*")
+
+    counts.assert_not_awaited()
 
 
 @pytest.mark.asyncio

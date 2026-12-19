@@ -127,11 +127,7 @@ describe("Report a problem in the document preview", () => {
   it("the preview hands the report the document, its place, its name and the revision it read", async () => {
     render(<Documents />);
     const dialog = await openPreview();
-    await within(dialog).findByRole(
-      "button",
-      { name: "Extracted text (what your agents search)", expanded: true },
-      WAIT,
-    );
+    await within(dialog).findByRole("button", { name: "Text (what your agents search)", expanded: true }, WAIT);
     expect(reportButton(dialog)).toBeVisible();
     expect(lastHanded()).toEqual({
       place: PLACE,
@@ -149,11 +145,7 @@ describe("Report a problem in the document preview", () => {
     const user = userEvent.setup();
     render(<Documents />);
     const dialog = await openPreview();
-    await within(dialog).findByRole(
-      "button",
-      { name: "Extracted text (what your agents search)", expanded: true },
-      WAIT,
-    );
+    await within(dialog).findByRole("button", { name: "Text (what your agents search)", expanded: true }, WAIT);
     const button = within(dialog).getByRole("button", { name: BUTTON });
     const title = "Report a problem · Billing notes";
     await user.click(button);

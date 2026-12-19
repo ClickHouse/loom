@@ -37,7 +37,7 @@ from server.core.errors import (
     RunNotYoursError,
     ValidationError,
 )
-from server.core.naming import SENTINEL
+from server.core.naming import SENTINEL, WILDCARD_REFUSED
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_decision import (
     DecisionPrecedentsInput,
@@ -89,6 +89,7 @@ from server.tasks.app.common import (
     _next_row,
     _readable,
     _record,
+    _refuse_wildcard_owner,
     _wake,
 )
 from server.tasks.app.run_resolve import ResolvedRun, resolve_run, run_person
@@ -190,7 +191,9 @@ def _cleaned(input: QuestionAskInput) -> _Texts:
 def _validate(input: QuestionAskInput, texts: _Texts) -> None:
     """The ask's cross-field rules, each a 422 naming its field. The question is judged as
     it is stored (`texts`), and must hold a letter or digit, which the decision an answer
-    records is keyed on."""
+    records is keyed on. A new question, and the default inbox, never start under `*`."""
+    if input.namespace == "*":
+        raise ValidationError(WILDCARD_REFUSED)
     if not texts.question:
         raise ValidationError("question: say what you are asking", field="question")
     if fields_without_key_text(CATEGORY, texts.question):
@@ -372,9 +375,11 @@ async def _passes_early(input: QuestionAskInput, owner: str, joined: str) -> tup
 
 
 async def _accepts_question(inbox: InboxRow, subject: str, agent: str) -> None:
-    """Refuse a poster the inbox does not take a question from."""
+    """Refuse a poster the inbox does not take a question from, and a question that would
+    land under `*`."""
     name = str(inbox["inbox"])
     await _require_poster(inbox, subject, agent)
+    _refuse_wildcard_owner(inbox)
     mode, _ = await _decide_mode(inbox, subject=subject, agent=agent, kind=QUESTION_KIND, brief={})
     # A question waits for a person of the owner namespace in every mode but `deny`: it is
     # never claimed by an agent, so review and auto both post it blocked on a human.

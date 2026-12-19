@@ -25,7 +25,8 @@ supports or refutes nothing.
 row at a key that the caller may change (`may_write`): a team row or one of the caller's
 own user. The row stays served with its status; only the set-aside family of its tags
 changes. Setting a row aside settles its upstream notes, which the answer lists, unless it
-is already set aside or a refuted hypothesis (refuted wins); a restore brings them back.
+is already set aside or a refuted hypothesis (refuted wins); a restore brings them back and
+ends the `reinstated` notes of a row set aside for its premise, which its answer lists.
 
 An accepted kind suggestion retypes its row in one write for every row (`adopt_kinds`):
 the kind, and an experiment's status tag. It writes no record and states no status, so a
@@ -41,7 +42,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 
@@ -94,6 +95,7 @@ from server.memory.domain.record_kinds import (
     OUTCOME_RELATIONS,
     PLANNED_HAS_OUTCOME,
     SCHEMA_FIELDS,
+    SET_ASIDE,
     STATED_FIELDS,
     STATUS,
     STATUS_BY,
@@ -179,7 +181,7 @@ async def ensure_kind_schema(org: str, namespace: str, spec: KindSpec) -> None:
         sid = str(existing["schema_id"])
         if _COMPLETE.get((org, namespace, sid)):
             return
-        stored = {str(f["field_name"]) for f in await _schema_fields(org, namespace, sid)}
+        stored = {str(f["field_name"]) for f in await _schema_fields(org, namespace, existing)}
         # Optional fields only: a schema that lacks a required one was registered by hand
         # under the name, and the record write refuses its records as it always has.
         missing = [
@@ -188,7 +190,7 @@ async def ensure_kind_schema(org: str, namespace: str, spec: KindSpec) -> None:
             if f["name"] not in stored and not (f.get("required") or f.get("identity"))
         ]
         if missing:
-            await add_schema_fields(org, namespace, sid, missing)
+            await add_schema_fields(org, namespace, existing, missing)
         _COMPLETE.put((org, namespace, sid), True)
         return
     registered = await handle_memory_schema_register(
@@ -234,10 +236,13 @@ async def checked_text(
     blacklist over `blacklist_text`, the level of `labels` and the statement unless
     `declared` names one, and the attribute labels of each of `labels` beside `tags`.
     Returns (sensitivity, attribute labels to add). A blacklisted record raises."""
-    from server.memory.app.blacklist_guard import enforce_on_insert
+    from server.memory.app.blacklist_guard import capture_policy, enforce_on_insert
 
     try:
-        await enforce_on_insert(org=org, namespace=namespace, value=blacklist_text)
+        # Under Postgres the policy generations, not the timed watermark read, say whether
+        # the patterns moved, as for memory.set's own check.
+        policy = await capture_policy(org)
+        await enforce_on_insert(org=org, namespace=namespace, value=blacklist_text, policy=policy)
     except HTTPException:
         count_write("blacklisted")
         raise
@@ -553,7 +558,8 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
     blacklisted or reads as high sensitivity; a key with no row the caller can read
     answers as missing, one with no kind row `not_a_kind`, and one whose kind rows are all
     another person's `not_permitted`. The answer lists the upstream notes it settled: those
-    on the rows it set aside that were neither set aside nor refuted before."""
+    on the rows it set aside that were neither set aside nor refuted before, or with
+    `restore` the `reinstated` ones on the rows it restored."""
     await require_kinds_open()
     org, namespace, key = input.org, input.namespace, input.memory_key
     reason, note = await _set_aside_reason(input)
@@ -577,19 +583,28 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
         raise AuthInsufficientError(
             f"{key} belongs to another person; ask them to set it aside", reason="not_permitted"
         )
-    # Read before the write, which settles them: a row's new state run starts after each. A
-    # restore starts none, nor does a row already set aside or refuted (refuted wins).
+    # Read before the write, which settles them: a row's new state run starts after each,
+    # unless it is already set aside or refuted (refuted wins). A restore ends only the
+    # `reinstated` notes, which only a row set aside for its premise hears.
+    reads = (
+        any(
+            state_value(h.memory_type, h.tags) == "set_aside"
+            and tag_value(h.tags, SET_ASIDE) == "premise"
+            for h in permitted
+        )
+        if input.restore
+        else not all(state_value(h.memory_type, h.tags) for h in permitted)
+    )
     notes = (
-        {}
-        if input.restore or all(state_value(h.memory_type, h.tags) for h in permitted)
-        else await key_notes(org, namespace, key, scope=scope, op="memory.set_aside")
+        await key_notes(org, namespace, key, scope=scope, op="memory.set_aside") if reads else {}
     )
     actor, today = writer_actor(), utc_now().date()
     # Each row the write re-read, by memory id: its type and the tags asked of it.
     asked: dict[str, tuple[str, list[str]]] = {}
     written: set[str] = set()
-    # The rows whose write starts a state run (set aside, and neither so nor refuted before).
-    started: set[str] = set()
+    # The rows whose write starts a state run (set aside, and neither so nor refuted before),
+    # or with `restore` ends one (set aside before, and not refuted).
+    moved: set[str] = set()
 
     def skip(row: MemoryRow) -> bool:
         if row.memory_type not in KIND_TYPES:  # retyped since the read
@@ -601,9 +616,8 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
         )
         mid = str(row.memory_id)
         asked[mid] = (row.memory_type, tags)
-        state = state_value(row.memory_type, tags)
-        if state and state != state_value(row.memory_type, row.tags):
-            started.add(mid)
+        if state_value(row.memory_type, tags) != state_value(row.memory_type, row.tags):
+            moved.add(mid)
         return set(tags) == set(row.tags)
 
     def update(row: MemoryRow) -> dict[str, Any]:
@@ -618,7 +632,7 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
     for tried in range(1, CONTENDED_TRIES + 1):
         asked.clear()
         written.clear()
-        started.clear()
+        moved.clear()
         try:
             await write_versions_by_ids(
                 org,
@@ -659,10 +673,14 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
         ],
         kind_state=KindState.of(state),
         notes_settled=upstream_settle.settled_notes(
-            n
+            # A restore settles only the reinstated notes, which end with the set-aside; the
+            # notes the set-aside settled show again.
+            replace(n, changes=tuple(c for c in n.changes if c.kind == "reinstated"))
+            if input.restore
+            else n
             for row_notes in notes.values()
             for n in row_notes.notes
-            if n.dependent.memory_id in started & written
+            if n.dependent.memory_id in moved & written
         ),
     )
 
@@ -931,16 +949,20 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
     # The experiment's live evidence edges by hypothesis and relation, with what each
     # asserts, before anything is written: what the tests change, and for a planned record
     # the outcomes that would stand. Read sequentially, as every read that decides a write:
-    # a lagging replica could miss the edge a resend replaces.
+    # a lagging replica could miss the edge a resend replaces. A changed outcome removes
+    # every author's row of the one it replaces (`holders`).
     held: dict[str, dict[str, list[str]]] = {}
+    holders: dict[tuple[str, str], list[str]] = {}
     if input.tests or input.status == "planned":
         with own_write_reads():
-            stored = await operator_edges.edge_rows_out(
+            stored = await operator_edges.author_rows_out(
                 org, namespace, [key], relations=EVIDENCE_RELATIONS
             )
-        for r in stored:
-            if r["tombstoned_at"] is None:
-                held.setdefault(str(r["to_key"]), {})[str(r["relation"])] = list(r["evidence"])
+        standing = [r for r in stored if r["tombstoned_at"] is None]
+        for r in operator_edges.collapse(standing):
+            held.setdefault(str(r["to_key"]), {})[str(r["relation"])] = list(r["evidence"])
+        for r in standing:
+            holders.setdefault((str(r["to_key"]), str(r["relation"])), []).append(r["author"])
     if input.status == "planned" and any(
         rel in OUTCOME_RELATIONS for rels in held.values() for rel in rels
     ):
@@ -1001,7 +1023,11 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
                 run_id=run_id,
                 tombstone=rel != want,
             )
-            rows.append(edge_row(link, key, t.key, rel, author))
+            row = edge_row(link, key, t.key, rel, author)
+            if rel == want:
+                rows.append(row)
+            else:
+                rows += [row | {"author": a} for a in holders[(t.key, rel)]]
         written.append(t.key)
     if rows:
         # One insert: each outcome removed lands with the edge that replaces it.

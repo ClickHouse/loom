@@ -958,7 +958,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.118" },
     { name = "fastembed", marker = "extra == 'local-embedder'", specifier = ">=0.9.1" },
     { name = "google-auth", extras = ["requests"], specifier = ">=2.40,<3" },
-    { name = "google-re2", specifier = ">=1.1" },
+    { name = "google-re2", specifier = ">=1.1.20251105,<1.2" },
     { name = "httpx", extras = ["http2"], specifier = ">=0.27" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.170.17,<7" },
     { name = "idna", specifier = ">=3.7" },

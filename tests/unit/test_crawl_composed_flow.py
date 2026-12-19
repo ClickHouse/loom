@@ -37,7 +37,7 @@ from tests.unit.test_crawl_signing_authority import key_view as key_view
 from tests.unit.test_crawl_worker_observation import _file
 from tests.unit.test_google_workspace import account as account
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.claim_cap]
+pytestmark = [pytest.mark.asyncio, pytest.mark.claim_cap, pytest.mark.usefixtures("draw_scope")]
 
 
 class _World(_CrawlWorld, _PublicationWorld):

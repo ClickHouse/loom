@@ -31,7 +31,7 @@ from server.memory.api.models_bulk import (
     refused_facts,
 )
 from server.memory.api.models_crud import MemoryDeleteInput
-from server.memory.app import capture_review, user_corrections
+from server.memory.app import capture_review, link_suggestions, user_corrections
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.extract import line_isolation
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
@@ -1431,6 +1431,18 @@ def _stand_in_start(
 
 
 async def _step_bulk_write(
+    state: WorkflowState,
+    config: dict[str, Any],
+) -> WorkflowState:
+    """Write the batch (`_bulk_write`), then the job the suggestion pass owes a coding
+    capture that wrote or adopted rows: after the write's every return, an adopt-only
+    capture's included."""
+    state = await _bulk_write(state, config)
+    await link_suggestions.enqueue_after_capture(state)
+    return state
+
+
+async def _bulk_write(
     state: WorkflowState,
     config: dict[str, Any],
 ) -> WorkflowState:

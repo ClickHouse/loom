@@ -12,7 +12,7 @@ from typing import Any
 from server.core import pg, pg_registry
 from server.core.ch_names import SCHEMA, database, logical, telemetry_database
 from server.core.ch_params import none_of
-from server.core.event_source import ALL_EVENTS
+from server.core.event_source import ALL_EVENTS, not_egress_sql
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.store.event_reads import MASKED_EVENTS
@@ -483,6 +483,7 @@ async def fleet_cost(
             {namespaces_select}
         FROM {ALL_EVENTS if operator else MASKED_EVENTS}
         WHERE ts >= now() - INTERVAL {{since:UInt32}} SECOND AND {not_reserved_sql()}
+          AND {not_egress_sql()}
           {"" if operator else "AND mirror_marked = 0"}
           {extra_where}
         GROUP BY {group_by}

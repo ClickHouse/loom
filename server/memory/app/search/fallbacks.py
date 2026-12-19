@@ -11,6 +11,7 @@ import logging
 from typing import Any
 
 from server.core.errors import VectorInputTooLargeError
+from server.llm import endpoint_posture
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import keep_one_hint
 from server.memory.app.search.scoring import drop_rerank_trail
@@ -94,11 +95,13 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
 
     ctx.actual_work["llm_iterative_judge_calls"] = 1
     ctx.search_budget.note_llm_call(1)
-    excerpts = [h.content_excerpt for h in final_hits[:6]]
-    answered, suggested = await judge_results_iteratively(
-        input.query,
-        excerpts,
-    )
+    shown = final_hits[:6]
+    # Judged by every namespace the excerpts come from, not the request's alone.
+    with endpoint_posture.carrying(h.namespace for h in shown):
+        answered, suggested = await judge_results_iteratively(
+            input.query,
+            [h.content_excerpt for h in shown],
+        )
     if (
         not answered
         and suggested

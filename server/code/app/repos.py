@@ -745,17 +745,7 @@ async def _repo_directory_state(
             if str(r["classification"]) == "restricted":
                 restricted_rows.add(key)
         if subs or own_subs:
-            grants = await ch.query_all(
-                """
-                SELECT org, namespace, status, toString(role) AS role,
-                       lower(subject) AS spelling
-                FROM loom.namespace_grants FINAL
-                WHERE (org, lower(subject)) IN {subs:Array(Tuple(String, String))}
-                  AND revoked_at IS NULL
-                  AND (org, namespace) IN {keys:Array(Tuple(String, String))}
-                """,
-                params={"subs": list(dict.fromkeys(subs + own_subs)), "keys": keys},
-            )
+            grants = await _keyed_grants(ch, list(dict.fromkeys(subs + own_subs)), keys)
             # A delegated token's gate reads its creator's rows; a row under both spellings
             # counts for both (a token minted for its creator's own subject).
             theirs, mine = set(subs), set(own_subs)
@@ -909,12 +899,54 @@ async def _policy_rows(ch: Any, keys: list[tuple[str, str]]) -> list[dict[str, A
     return rows
 
 
+async def _keyed_grants(
+    ch: Any, subs: list[tuple[str, str]], keys: list[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The rows not revoked on `keys` under any of `subs`, (org, lowered spelling) pairs."""
+    if pg.enabled():
+        return await pg.fetch_rows(
+            """
+            SELECT org, namespace, status, role, lower(subject) AS spelling
+            FROM loom.namespace_grants
+            WHERE (org, lower(subject)) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+              AND revoked_at IS NULL
+              AND (org, namespace) IN (SELECT * FROM unnest($3::text[], $4::text[]))
+            """,
+            [o for o, _ in subs],
+            [s for _, s in subs],
+            [o for o, _ in keys],
+            [n for _, n in keys],
+        )
+    return list(
+        await ch.query_all(
+            """
+                SELECT org, namespace, status, toString(role) AS role,
+                       lower(subject) AS spelling
+                FROM loom.namespace_grants FINAL
+                WHERE (org, lower(subject)) IN {subs:Array(Tuple(String, String))}
+                  AND revoked_at IS NULL
+                  AND (org, namespace) IN {keys:Array(Tuple(String, String))}
+                """,
+            params={"subs": subs, "keys": keys},
+        )
+    )
+
+
 async def _maintained_entries(ch: Any, keys: list[tuple[str, str]]) -> _KeySet:
     """The configured entries on which ANY subject holds an
     active admin grant — one grouped statement over the grants table for all
     keys, the same predicate `grant_role_for` applies to one subject. Not
     the caller's grants: the question is "does anyone maintain it", so the
     page offers adopt only on a truly ownerless entry."""
+    if pg.enabled():
+        found = await pg.fetch_rows(
+            "SELECT DISTINCT org, namespace FROM loom.namespace_grants"
+            f" WHERE role = 'admin' AND {LIVE_GRANT}"
+            " AND (org, namespace) IN (SELECT * FROM unnest($1::text[], $2::text[]))",
+            [o for o, _ in keys],
+            [n for _, n in keys],
+        )
+        return {(str(r["org"]), str(r["namespace"])) for r in found}
     rows = await ch.query_all(
         """
         SELECT org, namespace

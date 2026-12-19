@@ -11,18 +11,22 @@ doctor runs before boot) and skips that check rather than guessing.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.core import pg
 from server.core.ch_errors import error_code
 from server.core.provider_keys import saved_key_presence
 from server.core.vectors import code_tables
+
+if TYPE_CHECKING:
+    from server.observability.egress import EgressRefusal
 
 Severity = Literal["info", "warn", "error"]
 
@@ -155,6 +159,23 @@ class HealthState:
     # Rows of this process's fail-open audit writes that raised, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
+    # Each model endpoint host this process called over plain HTTP or with no key in the
+    # last hour, with the worse of the two: `plain_http` or `keyless`
+    # (`endpoint_posture.observed()`). Empty before boot.
+    model_endpoints_seen: Mapping[str, str] = field(default_factory=dict)
+    # Whether the `model_endpoint_insecure` problems name each endpoint's host and the
+    # reason it is allowed: `hosts` (a platform admin's `/v1/health`, the doctor) or
+    # `none` (anyone else: the setting alone).
+    endpoint_names: Literal["none", "hosts"] = "none"
+    # The last hour's calls to hosts the outbound host allowlist does not list, from every
+    # replica (`server.observability.egress.refusals_for_health`); () = none, or not read.
+    egress_refusals: tuple[EgressRefusal, ...] = ()
+    # Whether the `egress_refused` message names the hosts and components: `hosts` for a
+    # platform admin's `/v1/health` and the doctor, `none` for anyone else.
+    egress_names: Literal["none", "hosts"] = "none"
+    # outbound_hosts_mode is enforce while a live process runs a release without the
+    # outbound host check (`server.observability.egress.egress_state`).
+    egress_pending: bool = False
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -515,7 +536,8 @@ def _exposure_problems(settings: Any) -> list[Problem]:
     safeguards, and forwarded-header or CORS settings that trust everyone.
     The bind ones also stop the server at boot unless LOOM_ALLOW_INSECURE=1."""
     from server.auth import keyring
-    from server.auth.public_url import cors_origin_list, is_loopback_host
+    from server.auth.public_url import cors_origin_list
+    from server.core.hosts import is_loopback_host
 
     out: list[Problem] = []
     reachable = not is_loopback_host(str(settings.bind_host))
@@ -1373,6 +1395,53 @@ def _hidden_text_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _model_endpoint_problems(settings: Any, st: HealthState) -> list[Problem]:
+    """One `model_endpoint_insecure` problem per host that is not loopback and that a
+    model endpoint setting names over plain HTTP, or that this process called over plain
+    HTTP or with no key in the last hour: `warn` while restricted content is held from it,
+    `info` once model_endpoint_insecure_allowed lists it. An endpoint is named by its
+    setting, never its URL, which can carry a credential; its host and the reason it is
+    allowed only as `endpoint_names` allows (`endpoint_posture.insecure_hosts`, the rule a
+    job's batch splits by)."""
+    from server.llm.endpoint_posture import insecure_hosts
+    from server.settings.catalog import parse_insecure_allowed, url_host
+
+    endpoints = settings.model_endpoints()
+    labels: dict[str, list[str]] = {}
+    for label, url in endpoints:
+        labels.setdefault(url_host(url), []).append(label)
+    # host -> (how it is sent, the surface that saw it)
+    found = insecure_hosts(endpoints, st.model_endpoints_seen)
+    allowed = parse_insecure_allowed(settings.model_endpoint_insecure_allowed)
+    hosts = st.endpoint_names == "hosts"
+    out: list[Problem] = []
+    for host, (seen, source) in sorted(found.items()):
+        named = " and ".join(f"`{n}`" for n in labels.get(host, ())) or "A model endpoint"
+        named += f" ({host})" if hosts else ""
+        how = "is plain HTTP" if seen == "plain_http" else "was called with no key"
+        reason = allowed.get(host)
+        if reason is not None:
+            severity: Severity = "info"
+            why = f": {reason}" if hosts else " with a reason"
+            message = f"{named} {how}; restricted content may go to it, allowed{why}."
+            fix = (
+                "Serve it over https with a key, then remove its host from "
+                "model_endpoint_insecure_allowed."
+            )
+        else:
+            severity = "warn"
+            message = f"{named} {how}; restricted content is held from it."
+            entry = json.dumps({host if hosts else "<host>": "<reason>"})
+            fix = (
+                "Serve it over https with a key, or allow its host with a reason beside the "
+                f"hosts already allowed: `loom settings set model_endpoint_insecure_allowed "
+                f"'{entry}'`."
+            )
+        out.append(Problem("model_endpoint_insecure", severity, message, fix, source=source))
+    # Unnamed hosts read alike to a caller who may not see them: list each wording once.
+    return list(dict.fromkeys(out))
+
+
 # How many repositories and forge hosts the doctor's `out_of_date_checks_*` problem names,
 # and how many event types the `audit_writes_dropped` problem names.
 _OUT_OF_DATE_NAMED = 5
@@ -1446,6 +1515,63 @@ def _audit_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+# Hosts the `egress_refused` message names at most; the rest are counted.
+_EGRESS_NAMED = 5
+# What a ledger row's mode says happened to the call.
+_EGRESS_DONE = {"enforce": "refused", "report": "reported"}
+
+
+def _egress_problems(st: HealthState) -> list[Problem]:
+    """`egress_refused` while the last hour holds a call to an unlisted host: `warn` when a
+    call was refused, `info` when every one was only reported. `/v1/health` answers anyone,
+    so only a platform admin's answer and the doctor name the hosts and components. Either
+    counts distinct hosts, as "at least" once the read is full (`REFUSALS_READ`).
+    `egress_pending` while enforce waits for a live process that runs no check: a value set
+    in the environment, which the save-time fleet gate cannot see."""
+    from server.observability.egress import REFUSALS_READ
+
+    problems = []
+    rows = st.egress_refusals
+    if rows:
+        refused = any(r.mode == "enforce" for r in rows)
+        hosts = len({r.host for r in rows})
+        at_least = "at least " if len(rows) >= REFUSALS_READ else ""
+        counted = f"Calls to {at_least}{hosts} unlisted {'host' if hosts == 1 else 'hosts'}"
+        if st.egress_names == "hosts":
+            named = "; ".join(
+                f"{r.host} from {r.component} ({_EGRESS_DONE.get(r.mode, r.mode)})"
+                for r in rows[:_EGRESS_NAMED]
+            )
+            message = f"{counted} in the last hour, newest first: {named}."
+        else:
+            what = "some were refused" if refused else "each was reported and sent"
+            message = f"{counted} in the last hour; {what}."
+        problems.append(
+            Problem(
+                "egress_refused",
+                "warn" if refused else "info",
+                message,
+                "Add each expected host to outbound_hosts_allowlist (`loom settings set "
+                "outbound_hosts_allowlist ...`); `loom settings history "
+                "outbound_hosts_allowlist` shows who last changed it.",
+                source="runtime",
+            )
+        )
+    if st.egress_pending:
+        problems.append(
+            Problem(
+                "egress_pending",
+                "warn",
+                "outbound_hosts_mode is enforce, but a live process runs a release without "
+                "the outbound host check, so that process still sends to unlisted hosts.",
+                "Finish the rollout: `ops.capabilities` reports egress: enforced once every "
+                "live process runs the check.",
+                source="runtime",
+            )
+        )
+    return problems
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -1482,6 +1608,8 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)
         + _audit_problems(st)
+        + _model_endpoint_problems(settings, st)
+        + _egress_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
     # the deployment's own problems first.

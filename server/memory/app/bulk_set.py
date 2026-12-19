@@ -700,7 +700,8 @@ def _answer_conflict(
     """The entries of `held` (key -> the peers left live) answer `conflict` with those
     peers, not `refines`: each was left live and flagged beside the entry's row, as
     `memory.set` answers, or, under the review rule, recorded on the proposal alone. The
-    `conflicted` list names the key once the flag landed (`state.flagged`)."""
+    `conflicted` list names the key once the flag landed (`state.flagged`), or under the
+    review rule from its conflict mark (`stamp_proposals`)."""
     if not held:
         return
     plan.refined = [k for k in plan.refined if k not in held]

@@ -362,6 +362,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.reports.update",
             "knowledge.schema_checks.run",
             "knowledge.schema_checks.set",
+            "knowledge.source.import_archive",
             "knowledge.suites.publish",
             # Its kinds gate reads the test's ClickHouse, which holds no live replica.
             "memory.set_aside",

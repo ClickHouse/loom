@@ -8,12 +8,12 @@ import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.core import org_quota, pg
+from server.core import governance_journal, org_quota, pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.leases import ClaimExpired
@@ -1076,6 +1076,22 @@ async def test_a_failed_table_cleanup_after_the_tombstone_counts_the_move(
     assert store["audited"][0]["subject"]["source_uris"] == [URI]
 
 
+async def test_the_table_cleanup_after_the_tombstone_runs_inside_the_source_removal(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The source's removal wrote its record before the tombstone: the datasets delete that
+    # follows is one that record covers, not a removal of its own.
+    scopes: list[frozenset[str]] = []
+
+    async def forget(org: str, ns: str, through: dict[str, int]) -> None:
+        scopes.append(governance_journal.scope_tables())
+
+    monkeypatch.setattr(move.datasets_repo, "forget_published", forget)
+    assert _answers(await _run()) == [(URI, True, "")]
+    [scope] = scopes
+    assert {"loom.datasets", "loom.dataset_rows"} <= scope
+
+
 async def test_a_retry_after_a_delete_cut_off_between_its_retirement_and_tombstone(
     store: dict[str, Any],
 ) -> None:
@@ -1853,3 +1869,147 @@ async def test_unreadable_entries_at_the_target_answer_busy(
     kept.entries = RuntimeError("store down")
     assert _answers(await _run()) == [(URI, False, "busy")]
     assert store["copied"] == [] and store["deleted"] == []
+
+
+def _keeping_out(monkeypatch: pytest.MonkeyPatch, found: Any) -> list[tuple[str, str]]:
+    """The target's entries that erased a document whole (`speaker_entries.erased_whole_at`):
+    `found`, an entry whose forms are Ana's email at URI, or an exception the read raises;
+    the reads recorded."""
+    from server.erasure.app import speaker_entries
+
+    reads: list[tuple[str, str]] = []
+
+    async def erased_whole_at(org: str, ns: str, at: str) -> Any:
+        reads.append((ns, at))
+        if isinstance(found, Exception):
+            raise found
+        return tuple(e for e in found if at in e.added)
+
+    monkeypatch.setattr(speaker_entries, "erased_whole_at", erased_whole_at)
+    return reads
+
+
+def _erased_whole() -> Any:
+    """An entry of `dst` that erased the document at URI whole, holding Ana's email."""
+    from server.erasure.domain import speaker_match as sm
+    from server.erasure.domain.person_hash import person_hash
+    from server.knowledge.app.removal_audit import address_sha256
+
+    return sm.SuppressionEntry(
+        entry_id="sx_5", erasure_id="er_5", reference="",
+        person=sm.HashedPerson(ORG, frozenset(), frozenset(), frozenset()),
+        retitle_later=False, retitled=frozenset(), selected={}, kept_titles=frozenset(),
+        decision_reach=None, include_naming_decisions=None, state="active",
+        added=frozenset({address_sha256(URI)}),
+        forms=frozenset({person_hash(ORG, "form", "ana@acme.com")}),
+    )  # fmt: skip
+
+
+async def test_a_document_the_target_erased_whole_is_refused_while_it_names_the_person(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document of any kind moves to an address a person erasure at the
+    target erased whole while its text writes one of the person's forms, or when one
+    that writes none is refused."""
+    from server.knowledge.app.removal_audit import address_sha256
+
+    store["src"][URI] = _doc("src", content="Questions go to ana@acme.com")
+    reads = _keeping_out(monkeypatch, (_erased_whole(),))
+    out = await _run()
+    assert _answers(out) == [(URI, False, "suppressed")]
+    assert out.results[0].suppression_entry == "sx_5"
+    assert store["copied"] == [] and store["deleted"] == []
+    assert reads == [("dst", address_sha256(URI))]
+    store["src"][URI] = _doc("src", content="Week one checklist")
+    assert _answers(await _run()) == [(URI, True, "")]
+
+
+async def test_an_unreadable_keep_out_at_the_target_answers_busy(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _keeping_out(monkeypatch, RuntimeError("store down"))
+    assert _answers(await _run()) == [(URI, False, "busy")]
+    assert store["copied"] == [] and store["deleted"] == []
+
+
+async def test_a_meeting_the_target_erased_whole_is_refused_from_the_list_it_reads_once(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a meeting moved into a namespace reads the entries that erased its
+    address beside the whole list its speaker suppression reads, or moves while an entry
+    holds its version: no turn of the person is left, and the text writes her email."""
+    doc, tm = _meeting_doc([("Ben Ode", "Questions go to ana@acme.com")])
+    store["src"][URI] = doc
+    kept = _Kept(monkeypatch, tm)
+    kept.entries = (_erased_whole(),)
+    reads = _keeping_out(monkeypatch, RuntimeError("the address read"))
+    out = await _run()
+    assert _answers(out) == [(URI, False, "suppressed")]
+    assert out.results[0].suppression_entry == "sx_5"
+    assert kept.entry_reads == ["dst"] and reads == []
+    assert store["copied"] == [] and store["deleted"] == []
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [None, HeadMoved(URI), DocumentErased(), LegalHoldError("held"), HoldsUnreadableError("?")],
+)
+async def test_a_source_delete_the_store_refuses_writes_no_governance_record(
+    monkeypatch: pytest.MonkeyPatch, refusal: Exception | None
+) -> None:
+    """Fails when the source's tombstone, refused under the Postgres authority before its
+    commit wrote anything, leaves a governance record: replayed, it would delete a source
+    the move kept (the copy is taken back)."""
+    from server.core.store import governance_outbox
+
+    recorded: list[str] = []
+
+    async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        recorded.extend(r["kind"] for r in rows)
+
+    async def insert_one(row: Any, **_: Any) -> None:
+        if refusal is not None:
+            raise refusal
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
+    if refusal is None:
+        assert await move._delete_source(_doc("src")) is True
+        assert recorded == ["knowledge.move.source"]
+    else:
+        with pytest.raises(type(refusal)):
+            await move._delete_source(_doc("src"))
+        assert recorded == []
+
+
+async def test_the_source_s_tombstone_does_not_read_as_an_erasure_s_stamp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the move's delete of its source takes the version before the stamp: with a
+    second boundary between the two, the tombstone is stamped after its version's second,
+    which is how `loom authority migrate` reads an erasure's stamp."""
+    from server.cli import authority_mover
+
+    # Each read of the clock moves it 2 us, across a second boundary after the first.
+    ticks = iter(range(999_999_000, 1_000_100_000, 2_000))
+
+    def now() -> datetime:
+        return datetime(2030, 1, 1) + timedelta(microseconds=next(ticks) // 1000)
+
+    def time_ns() -> int:
+        return int(datetime(2030, 1, 1, tzinfo=UTC).timestamp()) * 10**9 + next(ticks)
+
+    inserted: list[Any] = []
+
+    async def insert_one(row: Any, **_: Any) -> None:
+        inserted.append(row)
+
+    monkeypatch.setattr(move, "naive_utc_now", now)
+    monkeypatch.setattr(documents_repo.time, "time_ns", time_ns)
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
+    await move._delete_source(_doc("src"))
+    (row,) = inserted
+    assert not authority_mover.erased_head(
+        {**row, "source_uri": URI, "blob_erased_at": None}, set(), []
+    )

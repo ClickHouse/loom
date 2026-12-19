@@ -5,7 +5,7 @@ seo:
 
 # Issue duplicate checks and regression candidates for agents
 
-With `LOOM_TRACKER_ORG` set and a registered source, Loom lets agents check whether a bug is already reported and rank changes that may
+With a registered source, Loom lets agents check whether a bug is already reported and rank changes that may
 have introduced a regression, using tracker records and indexed PR history.
 For a repository
 with indexed PR history and no tracker, use
@@ -61,10 +61,10 @@ A tracker is read through **tracker namespaces** (directory rows of `kind = trac
 Each names its source and the `repos` (`Org/repo` prefixes of `source_id`) it may read; a
 repository not listed is never read.
 
-| Kind       | Reads                                                                                                         | Join policy                    |
-| ---------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| standard   | adds `is_private = 0` to every statement; refuses `core_incidents`, `support_cases`, `slack_threads` outright | `open` (default) or `approval` |
-| restricted | private rows too; every read needs a token that names the namespace plus a live direct grant                  | `approval`                     |
+| Kind       | Reads                                                                                                                                               | Join policy                    |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| standard   | the public rows of its `repos`; refuses the [restricted-only tables](record-contract.md#public-and-private)                                         | `open` (default) or `approval` |
+| restricted | the private rows its declared audience reaches, and nothing without one; every read needs a token that names the namespace plus a live direct grant | `approval`                     |
 
 Readers join with `namespace.join` (`role: "viewer"`): an open namespace admits at once,
 service accounts included. A restricted one takes no join from a reader with no grant or
@@ -76,8 +76,9 @@ access model is in
 
 ## The operations
 
-All tracker ops take `org` (default `LOOM_TRACKER_ORG`) and a required `namespace`: a
-tracker namespace, or a code namespace bound to one. Over MCP each op is a `loom_<op>` tool
+All tracker ops take `org` (default: the caller's) and a required `namespace`: a
+tracker namespace, or a code namespace bound to one. Each org has its own tracker
+sources and namespaces, and a call reads only its own org's. Over MCP each op is a `loom_<op>` tool
 (`loom_tracker_duplicate_check`). The `tracker` toolset lists the question ops;
 `tracker.contract` and `tracker.source.*` are callable by name.
 
@@ -365,7 +366,6 @@ operator's form are in [adding a tracker source](record-contract.md#adding-a-tra
 
 | Setting                                                      | Default  | Effect                                                                                                                                                                           |
 | ------------------------------------------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_TRACKER_ORG`                                           | `""`     | the org tracker namespaces belong to; empty = no tracker namespace serves                                                                                                        |
 | `LOOM_TRACKER_LIVE_SERVE`                                    | on       | kill switch: off = every tracker read answers `tracker_unavailable`                                                                                                              |
 | `LOOM_TRACKER_LIVE_BUDGET_MS`, `LOOM_TRACKER_LIVE_TIMEOUT_S` | 300, 1.5 | caller-side budget of a read that names none, and its remote `max_execution_time` ([across a WAN](../../guides/performance-tuning.md#tracker-and-enrichment-reads-across-a-wan)) |
 | `LOOM_TRACKER_CIRCUIT_FAILURE_THRESHOLD`, `_COOLDOWN_S`      | 3, 120   | consecutive failures that open a source's breaker, and how long it stays open                                                                                                    |
@@ -389,15 +389,13 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
   namespace borrows the org's standard fit.
 - **The vector leg lags by at most one pass**, and a query-time catch-up embeds items
   changed since the pass within `LOOM_TRACKER_SIMILAR_CATCH_UP_BUDGET_MS`.
-- **Some reads answer `not_provided` for what a source lacks.** The `tracker.answer`
-  templates `prs_touching`, `test_gaps`, `component_risk` and `incident_context`
-  answer `not_provided`, never `empty`, when the source lacks their table or fills a
-  column they decide on with a default, such as the file list `prs_touching` reads. On
-  a source without `github_issues.has_test` the bug board's `untested` is null in every
-  cell, never a count. The release health row, the component risk row, the instance
-  mentions and the incident lifecycle row are left out when their table is absent, and
-  other reads of an absent optional table answer `tracker_unavailable`
-  ([optional tables](record-contract.md#optional-tables)).
+- **A template answers `not_provided` for what a source lacks.** A `tracker.answer`
+  template answers `not_provided`, never `empty`, naming each input it decides on that
+  the source lacks or fills with a default, such as the file list `prs_touching` reads. A
+  part of an answer is left out and named under `parts_not_provided`: on a source without
+  `github_issues.has_test` the bug board's `untested` is null in every cell, never a
+  count. `tracker.source.check` and `tracker.contract` with `source` report each
+  template's readiness ([optional tables](record-contract.md#optional-tables)).
 
 ## Related
 

@@ -102,7 +102,10 @@ class NamespaceRegisterInput(BaseModel):
         ...,
         min_length=1,
         max_length=128,
-        description="Recommend kebab-case, e.g. eng-tooling",
+        description=(
+            "Lowercase letters, digits and hyphens, starting with a letter or digit, e.g. "
+            "eng-tooling; a name of another form is taken only where rows are stored under it"
+        ),
     )
     # not EmailStr — local-only dev may use non-email strings
     owner_email: str = Field(

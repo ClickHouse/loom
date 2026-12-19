@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { boxOf, installApi, MIN_TARGET_PX } from "./fixtures";
+import { boxOf, installApi, knowledgeSourcesFixture, MIN_TARGET_PX } from "./fixtures";
 
 // The Library's cards and rows: a phone-width card keeps its parts inside it, and the row's
 // More menu shows before a hover and on a touch screen.
@@ -330,4 +330,37 @@ test.describe("a collection's path at 1400 px", () => {
     await expect(page).toHaveURL(/collection=col-interviews/);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
+});
+
+// The keyboard alone reaches the Library's Sources panel from the rail and moves between
+// its tabs with the arrow keys, each tab in the address.
+test("the rail's Document sources opens the Sources panel, whose tabs the arrow keys move", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
+  await page.goto("/memories");
+  await expect(page.locator("main h1").first()).toBeVisible();
+  const entry = page.getByRole("link", { name: "Document sources" });
+  await entry.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/[?&]sources=open/);
+  await expect(entry).toHaveAttribute("aria-current", "page");
+  const sources = page.getByRole("tab", { name: "Sources", exact: true });
+  await expect(sources).toHaveAttribute("aria-selected", "true");
+  // Tab from the page's heading until the panel's selected tab has the focus.
+  for (let i = 0; i < 80 && !(await sources.evaluate((el) => el === document.activeElement)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(sources).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  const catalogue = page.getByRole("tab", { name: "Catalogue" });
+  await expect(catalogue).toBeFocused();
+  await expect(catalogue).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/sources_tab=catalogue/);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "Live" })).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(/sources_tab=live/);
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await expect(sources).toHaveAttribute("aria-selected", "true");
+  await expect(page).not.toHaveURL(/sources_tab=/);
 });

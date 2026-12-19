@@ -42,14 +42,11 @@ def vector(values: Iterable[Any], width: int | None) -> list[float]:
     return vec
 
 
-def retrying() -> AsyncRetrying:
-    """`embedding_retry_attempts` attempts, backoff capped at `embedding_retry_max_wait_s`."""
+def retrying(upstream: str) -> AsyncRetrying:
+    """Retries of one call to `upstream` within `embedding_retry_total_s`."""
     from server.settings import settings
 
-    return _retry.retrying(
-        attempts=settings.embedding_retry_attempts,
-        max_wait_s=settings.embedding_retry_max_wait_s,
-    )
+    return _retry.retrying(total_s=settings.embedding_retry_total_s, upstream=upstream)
 
 
 class _TokenEncoder(Protocol):
@@ -96,9 +93,9 @@ def check_size(
 
 
 # Who sends an input that is cut to the embedder's limit rather than refused past it.
-# "knowledge" is a document window or a search's sentence window of one, sized in
-# characters rather than the embedder's tokens.
-CutPath = Literal["query", "memory", "code", "tracker", "conversation", "knowledge"]
+# "span" is a search's sentence window of a stored chunk, which a chunk stored under another
+# embedder or window setting can pass. A document window fits by construction: never cut.
+CutPath = Literal["query", "memory", "code", "tracker", "conversation", "span"]
 
 
 def input_token_limit(embedder: object) -> int | None:

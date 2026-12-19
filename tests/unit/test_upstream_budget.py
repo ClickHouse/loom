@@ -31,6 +31,9 @@ from server.settings import settings
 from tests.unit.ch_fake import server_error
 from tests.unit.upstream_budget_fake import FakeBudgets, install
 
+# The module's own choice of store, under the fakes each test binds.
+pytestmark = pytest.mark.budget_store
+
 KEY = BudgetKey("acme", "cred-1", "docs", "search")
 NOW = 1_700_000_000.0
 # The KeeperMap errors as the HTTP driver raises them.
@@ -45,6 +48,11 @@ STALE = server_error(
 QUOTED = server_error(
     f"Syntax error: failed at position 1: {upstream_budget._KM_WRITE}. (SYNTAX_ERROR)", 62
 )
+
+
+def _answer(status: int, headers: dict[str, str]) -> gcra.Observation:
+    """What an upstream answer says about its limit, as a client's report carries it."""
+    return gcra.parse_headers(status, headers, now=NOW)
 
 
 @pytest.fixture(autouse=True)
@@ -152,7 +160,7 @@ async def test_each_call_tags_its_statements_and_leaves_the_callers_tag(
     await upstream_budget.acquire(KEY, 1, "live", principal="a")
     await upstream_budget.reserve(KEY, "sync", principal="sync", holder="h", want_rps=1.0)
     await upstream_budget.release(KEY, holder="h")
-    await upstream_budget.report(KEY, 429, {"Retry-After": "1"})
+    await upstream_budget.report(KEY, _answer(429, {"Retry-After": "1"}))
     assert ch.current_query_tag() == "knowledge.source.list req-1"
     assert tags == [
         "upstream_budget.acquire",
@@ -332,13 +340,13 @@ async def test_no_time_left_sends_no_statement(budgets: FakeBudgets) -> None:
 
 async def test_an_empty_observation_sends_no_statement(budgets: FakeBudgets) -> None:
     budgets.down = True
-    obs = await upstream_budget.report(KEY, 200, {"Content-Type": "text/plain"})
+    obs = _answer(200, {"Content-Type": "text/plain"})
+    await upstream_budget.report(KEY, obs)
     assert obs.empty and _stats()["unwritten_reports"] == 0
 
 
 async def test_a_throttle_is_written_durably(budgets: FakeBudgets) -> None:
-    obs = await upstream_budget.report(KEY, 429, {"Retry-After": "30"}, declared=Declared(10.0))
-    assert obs.throttled and obs.retry_after_s == 30.0
+    await upstream_budget.report(KEY, _answer(429, {"Retry-After": "30"}), declared=Declared(10.0))
     [(_, _, after, durable)] = budgets.log
     assert durable and after.paused_until == NOW + 30 and after.learned_rps == 5.0
     assert budgets.paused(KEY) == 30.0
@@ -349,8 +357,7 @@ async def test_an_unwritten_observation_is_counted_not_raised(
 ) -> None:
     budgets.down = True
     with caplog.at_level("INFO", logger=upstream_budget.log.name):
-        obs = await upstream_budget.report(KEY, 429, {"Retry-After": "30", "RateLimit": "junk"})
-    assert obs.throttled and obs.unparsed == ("ratelimit",)
+        await upstream_budget.report(KEY, _answer(429, {"Retry-After": "30"}))
     assert _stats() == {"conflicts": 0, "contended": 0, "unavailable": 0, "unwritten_reports": 1}
     [record] = [r for r in caplog.records if r.name == upstream_budget.log.name]
     assert record.levelname == "INFO" and "op=report" in record.getMessage()
@@ -360,8 +367,8 @@ async def test_a_contended_observation_counts_as_unwritten(
     budgets: FakeBudgets, sleeps: list[float]
 ) -> None:
     budgets.conflicts = upstream_budget.CAS_ATTEMPTS
-    obs = await upstream_budget.report(KEY, 429, {"Retry-After": "30"})
-    assert obs.throttled and not budgets.log
+    await upstream_budget.report(KEY, _answer(429, {"Retry-After": "30"}))
+    assert not budgets.log
     assert _stats() == {
         "conflicts": upstream_budget.CAS_ATTEMPTS,
         "contended": 0,
@@ -512,7 +519,7 @@ def pg_rows(monkeypatch: pytest.MonkeyPatch) -> _Rows:
 async def test_postgres_creates_then_updates_on_the_token_it_read(pg_rows: _Rows) -> None:
     assert isinstance(await upstream_budget.acquire(KEY, 1, "live", principal="a"), Grant)
     assert pg_rows.sent == [upstream_budget._PG_READ, upstream_budget._PG_INSERT]
-    await upstream_budget.report(KEY, 429, {"Retry-After": "30"})
+    await upstream_budget.report(KEY, _answer(429, {"Retry-After": "30"}))
     row = pg_rows.rows[("acme", "cred-1", "docs", "search")]
     assert row["fencing_token"] == 2 and row["paused_until"] == NOW + 30
     assert row["shares"][share_key("a")]["cls"] == "live" and pg_rows.durable == [True]

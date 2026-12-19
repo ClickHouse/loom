@@ -3,6 +3,8 @@ import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { NamespaceInfo, NamespaceRegisterFields } from "../api";
 import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
+import { NotServed } from "./namespaceSettings/NotServed";
+import { fieldServed } from "./namespaceSettings/tabs";
 
 interface Props {
   namespace: NamespaceInfo;
@@ -54,6 +56,9 @@ export const NamespaceBudgetAlerts = forwardRef<BudgetAlertsHandle, Props>(funct
     setInbox(null);
   };
 
+  // A field the server did not return is read-only and says why.
+  const lockedFor = (field: keyof NamespaceInfo) => locked || !fieldServed(namespace, field);
+
   const keyDown = (event: KeyboardEvent<HTMLInputElement>, editing: boolean, reset: () => void) => {
     if (event.key === "Enter") event.currentTarget.blur();
     if (event.key === "Escape" && editing) {
@@ -73,7 +78,7 @@ export const NamespaceBudgetAlerts = forwardRef<BudgetAlertsHandle, Props>(funct
           min="0"
           step="0.01"
           value={userCap ?? String(namespace.daily_user_cost_cap_usd ?? 0)}
-          disabled={locked}
+          disabled={lockedFor("daily_user_cost_cap_usd")}
           onChange={setUserCap}
           onBlur={() => void commitUserCap()}
           onKeyDown={(event) => keyDown(event, userCap !== null, () => setUserCap(null))}
@@ -82,6 +87,7 @@ export const NamespaceBudgetAlerts = forwardRef<BudgetAlertsHandle, Props>(funct
           Each named user has a separate cap within this namespace. Spend is counted over the current hour and the 24
           before it. 0 inherits the server's per-user default. The namespace cap still applies.
         </p>
+        <NotServed info={namespace} field="daily_user_cost_cap_usd" />
       </div>
       <div>
         <TextField
@@ -89,7 +95,7 @@ export const NamespaceBudgetAlerts = forwardRef<BudgetAlertsHandle, Props>(funct
           label={NAMESPACE_FIELD_LABELS.budget_alert_inbox}
           aria-describedby="ns-budget-inbox-help"
           value={inbox ?? namespace.budget_alert_inbox ?? ""}
-          disabled={locked}
+          disabled={lockedFor("budget_alert_inbox")}
           maxLength={128}
           onChange={setInbox}
           onBlur={() => void commitInbox()}
@@ -99,6 +105,7 @@ export const NamespaceBudgetAlerts = forwardRef<BudgetAlertsHandle, Props>(funct
           Name an existing task inbox owned by this namespace. Leave blank to disable warnings. Budget checks send
           warnings at the server's configured share of the cap; user warnings require a check for that user.
         </p>
+        <NotServed info={namespace} field="budget_alert_inbox" />
       </div>
     </>
   );

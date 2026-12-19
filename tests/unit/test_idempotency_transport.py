@@ -1,8 +1,8 @@
 """One idempotency decision for both transports (`gates.idempotency_check`):
 the key is scoped to the verified caller, the end user its token is pinned to
 included, or for an anonymous call to the authorized org; the validated input is
-hashed; a non-idempotent op, one that keeps no replay (`replays`) or a call
-without a key never reads the cache."""
+hashed; a read-only op, one that keeps no replay (`replays`) or a call without a
+key never reads the cache, and a keyed write of any other op does."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 import server.core.idempotency as idempotency
 from server.auth.jwt import AuthInfo
+from server.core.errors import BackendUnavailableError
 from server.operations.base import Operation, Role
 from server.transport import gates
 
@@ -31,14 +32,19 @@ async def _handler(inp: Any) -> _Out:
     return _Out()
 
 
-def _op(idempotent: bool = True, replays: bool = True) -> Operation:
+def _op(
+    idempotent: bool = True,
+    replays: bool = True,
+    role: Role = Role.WRITER,
+    name: str = "memory.test_idem_probe",
+) -> Operation:
     return Operation(
-        name="memory.test_idem_probe",
+        name=name,
         input_model=_In,
         output_model=_Out,
         handler=_handler,
         idempotent=idempotent,
-        required_role=Role.WRITER,
+        required_role=role,
         replays=replays,
     )
 
@@ -62,11 +68,174 @@ def _decide(op: Operation, auth: AuthInfo | None, key: str, inp: _In, **kw: Any)
     return asyncio.run(gates.idempotency_check(op, auth, TARGET, key, inp, transport="http", **kw))
 
 
-def test_no_key_or_a_non_idempotent_op_reads_nothing(reads: list[Any]) -> None:
+def test_no_key_a_read_or_a_no_replay_op_reads_nothing(reads: list[Any]) -> None:
+    read = _op(role=Role.VIEWER)
+    assert read.read_only
     assert _decide(_op(), None, "", _In()) == gates.Replay()
-    assert _decide(_op(idempotent=False), None, "k", _In()) == gates.Replay()
+    assert _decide(read, None, "k", _In()) == gates.Replay()
     assert _decide(_op(replays=False), None, "k", _In()) == gates.Replay()
+    assert _decide(_op(idempotent=False, replays=False), None, "k", _In()) == gates.Replay()
     assert reads == []
+
+
+def test_a_keyed_write_that_is_not_idempotent_is_checked(reads: list[Any]) -> None:
+    decided = _decide(_op(idempotent=False), None, "k", _In(text="x"))
+    assert decided.scope is not None and reads == [(decided.scope.key, decided.body_hash)]
+
+
+@pytest.mark.parametrize(
+    ("name", "bound"),
+    [
+        ("memory.update", True),
+        ("memory.update_by_id", True),
+        # It revises rows through the update path, under its own op: no key recorded.
+        ("memory.apply_everywhere", False),
+        ("x.y", False),
+    ],
+)
+def test_a_miss_binds_the_revision_key_of_a_row_replayed_op_only(
+    reads: list[Any], name: str, bound: bool
+) -> None:
+    async def _go() -> tuple[gates.Replay, tuple[str, str] | None, str]:
+        decided = await gates.idempotency_check(
+            _op(idempotent=False, name=name), None, TARGET, "k", _In(), transport="http"
+        )
+        return decided, idempotency.row_key(), idempotency.client_op_id()
+
+    decided, row_key, client_op_id = asyncio.run(_go())
+    assert decided.scope is not None and decided.body_hash is not None
+    expected = (decided.scope.key, decided.body_hash)
+    assert row_key == (expected if bound else None)
+    assert client_op_id == (f"{expected[0]}.{expected[1]}" if bound else "")
+
+
+def test_a_call_after_a_keyed_update_binds_no_revision_key(reads: list[Any]) -> None:
+    async def _go() -> str:
+        update = _op(idempotent=False, name="memory.update")
+        await gates.idempotency_check(update, None, TARGET, "k", _In(), transport="http")
+        await gates.idempotency_check(update, None, TARGET, "", _In(), transport="http")
+        return idempotency.client_op_id()
+
+    assert asyncio.run(_go()) == ""
+
+
+def test_a_store_that_cannot_answer_refuses_the_keyed_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import request_work
+
+    async def _down(key: str, body_hash: str) -> idempotency.CacheResult:
+        raise idempotency.unanswered()
+
+    async def _go() -> str:
+        bag = request_work.begin()
+        with pytest.raises(BackendUnavailableError) as refused:
+            await gates.idempotency_check(
+                _op(idempotent=False), None, TARGET, "k", _In(), transport="http"
+            )
+        assert refused.value.status_code == 503 and refused.value.extra.get("retryable")
+        return bag.idempotent_replay
+
+    monkeypatch.setattr(idempotency, "check", _down)
+    before = idempotency.outcomes().get(("memory.test_idem_probe", "refused"), 0)
+    assert asyncio.run(_go()) == "refused"
+    assert idempotency.outcomes()[("memory.test_idem_probe", "refused")] == before + 1
+
+
+@pytest.mark.parametrize(("committed", "counted"), [(True, "committed"), (False, "replayed")])
+def test_a_hit_is_counted_by_what_answered_it(
+    monkeypatch: pytest.MonkeyPatch, committed: bool, counted: str
+) -> None:
+    """A hit rebuilt from what an earlier send committed counts as `committed`, a stored
+    answer as `replayed`, whatever headers either carries."""
+    from server.core import request_work
+
+    hit = idempotency.CacheHit(
+        status_code=200,
+        body={"ok": True},
+        headers={"X-Loom-Idempotent-Replay": "committed"},
+        committed=committed,
+    )
+
+    async def _check(key: str, body_hash: str) -> idempotency.CacheResult:
+        return idempotency.CacheResult(hit=hit, conflict=False)
+
+    async def _admitted(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def _go() -> str:
+        bag = request_work.begin()
+        decided = await gates.idempotency_check(
+            _op(idempotent=False), None, TARGET, "k", _In(), transport="http"
+        )
+        assert decided.hit is hit
+        return bag.idempotent_replay
+
+    monkeypatch.setattr(idempotency, "check", _check)
+    monkeypatch.setattr(gates, "_stored_answer_admitted", _admitted)
+    before = idempotency.outcomes().get(("memory.test_idem_probe", counted), 0)
+    assert asyncio.run(_go()) == counted
+    assert idempotency.outcomes()[("memory.test_idem_probe", counted)] == before + 1
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_committed_update_by_id_is_served_on_the_namespace_that_holds_its_row(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """Under Postgres a resend of a keyed memory.update_by_id whose answer was lost is
+    answered from the revision it committed once the caller holds the op's role on the
+    namespace that holds the row, as its stored answer is. Fails when the committed answer
+    records no namespace: the gate would not serve it, and the resend, sent on as a call
+    with no key, would write a second revision."""
+    from unittest.mock import AsyncMock, Mock
+
+    from server.auth import authz
+    from server.core import pg, request_work
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    revision = {
+        "namespace": "team",
+        "seq": 1,
+        "memory_key": "deploy_day",
+        "memory_id": "22222222-2222-2222-2222-222222222222",
+        "version": 120,
+        "content_sha256": "a" * 64,
+    }
+    conn = Mock(fetch=AsyncMock(return_value=[revision]))
+    asked: list[tuple[str, str, Role, bool]] = []
+
+    async def _check_owned(owner: Any, operation: str, body_hash: str) -> idempotency.CacheResult:
+        row = {"operation": operation, "revisions": [["acme", "team", 1]]}
+        return idempotency.CacheResult(
+            hit=await idempotency._committed_hit(conn, row), conflict=False
+        )
+
+    async def _row_in_scope(
+        org: str, namespace: str, role: Role, *, files_row: bool = False, **_: Any
+    ) -> bool:
+        asked.append((org, namespace, role, files_row))
+        return held
+
+    async def _go() -> gates.Replay:
+        request_work.begin()
+        op = OPERATIONS_BY_NAME["memory.update_by_id"]
+        return await gates.idempotency_check(op, None, TARGET, "k", _In(), transport="http")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(idempotency, "check_owned", _check_owned)
+    monkeypatch.setattr(authz, "row_in_scope", _row_in_scope)
+    decided = asyncio.run(_go())
+    assert asked == [("acme", "team", Role.WRITER, True)]
+    if held:
+        assert decided.hit is not None and decided.hit.committed
+        assert decided.hit.body == {
+            "updated": True,
+            "new_version": 120,
+            "content_sha256": "a" * 64,
+            "idempotent_replay": "committed",
+        }
+    else:  # runs as a call with no key: its handler hides a row the caller does not reach
+        assert decided == gates.Replay()
 
 
 def test_the_key_is_scoped_to_the_caller_and_an_anonymous_call_to_the_target_org(

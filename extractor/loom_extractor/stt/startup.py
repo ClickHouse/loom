@@ -15,7 +15,7 @@ from typing import Any
 from loom_extractor.service import Config, Refused
 from loom_extractor.stt import pipeline, scoring, transcript
 from loom_extractor.stt.options import JobOptions
-from loom_extractor.stt.profiles import Declared
+from loom_extractor.stt.profiles import Declared, FormatCaps
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 CLIP = FIXTURES / "two_speakers_60s.opus"
@@ -101,27 +101,29 @@ def _check_confidence(turns: Sequence[dict[str, Any]]) -> None:
         raise _failed("word_confidence is declared but the words are not each scored")
 
 
-async def _transcribe(config: Config, opts: JobOptions, declared: Declared) -> pipeline.Transcribed:
+async def _transcribe(
+    config: Config, fmt: str, opts: JobOptions, caps: FormatCaps
+) -> pipeline.Transcribed:
     assert config.stt is not None
     job = pipeline.Job.create(config.stt.work_dir)
     try:
         shutil.copyfile(CLIP, job.media)
-        return await pipeline.run_job(config, job, "audio", opts, declared.formats["audio"])
+        return await pipeline.run_job(config, job, fmt, opts, caps)
     finally:
         job.remove()
 
 
 def check_capabilities(config: Config, declared: Declared) -> None:
-    """With any format declared: the bundled clip transcribed as `audio`, diarized when
-    `speakers` is declared, under the same limits as a call; SystemExit naming the
-    first capability it did not deliver."""
+    """With any format declared: the bundled clip transcribed as the first declared
+    format (`audio` when it is), diarized when `speakers` is declared, under the same
+    limits as a call; SystemExit naming the first capability it did not deliver."""
     if not declared.formats:
         return
     assert config.stt is not None
-    caps = declared.formats["audio"]
+    fmt, caps = next(iter(declared.formats.items()))
     opts = JobOptions("auto", caps.speakers, config.stt.max_media_seconds, 1.0)
     try:
-        done = asyncio.run(_transcribe(config, opts, declared))
+        done = asyncio.run(_transcribe(config, fmt, opts, caps))
     except Refused as e:
         raise SystemExit(f"the bundled clip was refused: {e.code}") from e
     except Exception as e:  # any failure of the clip must stop the start, which names it

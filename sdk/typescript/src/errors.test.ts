@@ -92,6 +92,8 @@ describe("errorFromResponse", () => {
     expect([cutOff.category, cutOff.retryable]).toEqual(["dependency", false]);
     const config = errorFromResponse("memory.set", 503, { detail: { code: "GATEWAY_REQUIRED" } }, "rid");
     expect([config.category, config.retryable]).toEqual(["configuration", false]);
+    const posture = errorFromResponse("memory.set", 503, { detail: { code: "MODEL_ENDPOINT_INSECURE" } }, "rid");
+    expect([posture.category, posture.retryable]).toEqual(["configuration", false]);
     const noCustomer = errorFromResponse("memory.set", 500, { detail: { code: "MODEL_CALL_UNATTRIBUTED" } }, "rid");
     expect([noCustomer.category, noCustomer.retryable]).toEqual(["internal", false]);
     const misuse = new LoomError("pass apiKey or tokenProvider, not both");

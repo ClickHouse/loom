@@ -101,6 +101,8 @@ STATE_TABLES: dict[str, str] = {
     " AND is_deleted = 0",
     "loom.knowledge_sources": f"FINAL WHERE {_AT} AND active",
     "loom.query_history_sources": f"FINAL WHERE {_AT} AND tombstoned_at IS NULL",
+    # A live source's host and sealed credential would answer a new owner's live reads.
+    "loom.live_sources": f"FINAL WHERE {_AT} AND deleted = 0",
     # A mirror outlives a deleted name until a namespace erasure: a new owner of the name
     # would inherit its mirrored documents.
     "loom.knowledge_mirrors": f"FINAL WHERE {_AT} AND NOT deleted",
@@ -137,6 +139,7 @@ REQUEST_TRACES: frozenset[str] = frozenset(
         "loom.events",
         "loom.memory_exposures",
         "loom.read_receipts",
+        "loom.read_receipts_private",
         "loom.search_trace_log",
         "loom.code_search_trace",
         "loom.code_search_outcome",
@@ -152,9 +155,10 @@ async def in_use(
     *,
     ch: _CHClient | None = None,
     pg_answered: frozenset[str] = frozenset(),
+    skip_state: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether (org, namespace) holds a row in any of `tables` or a live row in
-    `STATE_TABLES`, registered or not. A data row counts whether or not it is
+    `STATE_TABLES` not in `skip_state`, registered or not. A data row counts whether or not it is
     tombstoned, as a stored row of the name.
 
     One statement, each branch stopping at one row. A fresh name matches nothing, so
@@ -169,7 +173,7 @@ async def in_use(
     branches = [
         f"(SELECT 1 FROM {t} {cond} LIMIT 1)"
         for t, cond in STATE_TABLES.items()
-        if t not in pg_answered
+        if t not in pg_answered and t not in skip_state
     ]
     # The table names come from the erasure registry (census.namespace_tables), never
     # from a request.

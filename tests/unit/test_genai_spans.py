@@ -147,9 +147,9 @@ async def test_providers_count_each_retry_attempt_on_the_span(
     retried call looks exactly like a slow one."""
     import contextlib
     import importlib
+    from unittest.mock import AsyncMock
 
     import httpx
-    from tenacity import wait_none
 
     mod = importlib.import_module(module)
     span = _FakeSpan()
@@ -177,7 +177,7 @@ async def test_providers_count_each_retry_attempt_on_the_span(
     monkeypatch.setattr(genai, "generation_span", _span)
     monkeypatch.setattr(mod, "_http_client", lambda: _Client())
     monkeypatch.setattr(mod, "_raise_for_status", lambda r, _label: None)
-    monkeypatch.setattr("server.clients._retry.wait_exponential", lambda **_kw: wait_none())
+    monkeypatch.setattr("server.clients._retry._sleep", AsyncMock())
     cls = mod.OpenAILLMClient if module.endswith("openai") else mod.AnthropicLLMClient
     client = cls.__new__(cls)
     client.model = "gpt-4o-mini" if module.endswith("openai") else "claude-haiku-4-5"

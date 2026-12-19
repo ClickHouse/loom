@@ -13,7 +13,7 @@ import contextlib
 from datetime import datetime
 from typing import Any
 
-from server.auth import authz, org_claims
+from server.auth import authz, local_orgs, org_claims
 from server.auth.context import current_caller
 from server.core import cell, org_admins, org_names
 from server.core.errors import (
@@ -195,4 +195,10 @@ async def handle_list(inp: OrgListInput) -> OrgListOutput:
         unclaimed_before=at,
     )
     rows = [_org(r) for r in found]
-    return OrgListOutput(orgs=rows, next_cursor=rows[-1].name if len(rows) == inp.limit else "")
+    # With a router its backfill registers every org a cell held before the directory.
+    first = not (inp.cursor or inp.state or inp.cell or inp.origin or inp.unclaimed_before)
+    return OrgListOutput(
+        orgs=rows,
+        next_cursor=rows[-1].name if len(rows) == inp.limit else "",
+        unregistered=await local_orgs.unregistered() if first and org_admins.local() else [],
+    )

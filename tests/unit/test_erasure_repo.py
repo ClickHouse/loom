@@ -681,11 +681,11 @@ async def test_events_scrub_erases_the_audience_that_names_the_user(
         ),
     )
 
-    async def no_spend(org: str, user_id: str, ch: Any) -> int:
+    async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
         return 0
 
     # The spend rollup's step needs its refreshable view.
-    monkeypatch.setattr(memory_steps, "_delete_user_spend", no_spend)
+    monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
     assert await memory_steps.scrub_events_by_user("o", "ana", ch=kept) == 3  # type: ignore[arg-type]
     columns = "request_id, user_id, subject, audience, memory_key"
     rows = await kept.query_all(

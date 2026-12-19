@@ -398,6 +398,7 @@ calls still running at three quarters of it. It writes what its calls found by t
 stub's vectors, or the stub's own error, which spends one of its five embedding attempts.
 It leaves the other stubs, their attempts unspent, to the next pass, and counts them in its
 `deferred` outcome (`workers.status`). Size the provider key's rate limit for four calls at
-once: past it, a request refused with 429 is retried `LOOM_EMBEDDING_RETRY_ATTEMPTS` times,
-and a call that still fails is split down to its stubs, each failed stub spending one of
-its five embedding attempts.
+once: past it, a request refused with 429 is retried within `LOOM_EMBEDDING_RETRY_TOTAL_S`
+and the provider's retry share (`LOOM_UPSTREAM_RETRY_BUDGET_RATIO`), and a call that still
+fails is split down to its stubs, each failed stub spending one of its five embedding
+attempts.

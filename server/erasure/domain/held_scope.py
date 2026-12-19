@@ -114,6 +114,8 @@ class HeldScope:
     """The held documents of an erasure's scope, read once per step."""
 
     namespaces: tuple[str, ...]  # namespaces of the scope with an active hold
+    # (mirror, namespace) of each mirror of `namespaces`, which its namespace's holds keep
+    mirrors: tuple[tuple[str, str], ...] = ()
     docs: tuple[tuple[str, str, str], ...] = ()  # (namespace, source_uri, source_name)
     doc_keys: tuple[int, ...] = ()  # cityHash64(namespace, source_uri) of `docs`, read with them
     version_ids: tuple[int, ...] = ()  # chunk versions of the held documents
