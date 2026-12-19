@@ -742,7 +742,7 @@ def _rollout_restore(
     batch, of an untimed memory and then one with a recheck time (`redacted`: a redacted
     one), while a live process runs a build below the recheck migration. Returns the
     client, the input, the batches committed and the audit rows."""
-    from server.core import instances, pg
+    from server.core import instances
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows as memory_snapshot
     from server.memory.app import suite_holds
@@ -779,7 +779,6 @@ def _rollout_restore(
     # client, whose inserts the test reads, as the registry's own reads would need a
     # Postgres.
     monkeypatch.setattr(memory_snapshot, "pg", SimpleNamespace(enabled=lambda: True))
-    monkeypatch.setattr(pg, "bump_policy", _none)
     monkeypatch.setattr(settings, "pg_restore_batch_rows", 1)
     monkeypatch.setattr(pg_publish, "_recheck_kept_everywhere", False)
     monkeypatch.setattr(pg_publish, "_default_client", lambda: ch)
