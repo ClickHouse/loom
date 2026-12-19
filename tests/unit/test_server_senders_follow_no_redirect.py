@@ -107,7 +107,9 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
     keyword's name as a text or assigns an attribute of that name; or when a module
     follows a redirect by hand that is not one of three. The factory reads the request
     a redirect names. `_vendor.py` raises `Redirected` with the address a redirect
-    names, and `recording.py` is the one module that reads that address."""
+    names, and `recording.py` is the one module that reads that address. The sitemap
+    reader's profile option shares the keyword's name: its clients follow none, and the
+    one same-origin redirect it reads itself is pinned by `test_sitemap_reader.py`."""
     asked: dict[str, set[str]] = {}
     unread, hops, moved = set(), set(), set()
     for name, text, tree in _modules():
@@ -124,7 +126,10 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
         "server/clients/_http.py": {"True", "False"},
         "server/clients/linear.py": {"False if strict else httpx.USE_CLIENT_DEFAULT"},
     }
-    assert unread == {"server/clients/_http.py"}
+    assert unread == {
+        "server/clients/_http.py",
+        "source_worker/loom_source_worker/readers/sitemap.py",
+    }
     assert hops == {"server/clients/_http.py"}
     assert moved == {"server/clients/_vendor.py", "server/clients/recording.py"}
 
@@ -133,8 +138,8 @@ def test_no_other_http_client_library_is_imported() -> None:
     """Fails when a module takes a name from a client library whose senders these
     scans do not read, or one of the four modules that do takes another name or uses
     its name once more. The cloud credential refresh opens the one session its
-    credential library sends with, and the query-history reader names one error class
-    of its driver. The two command modules name error and message classes of the
+    credential library sends with, and the classifier of another ClickHouse's failures
+    names one error class of its driver. The two command modules name error and message classes of the
     standard library's client and open no connection with it."""
     found = {name: names for name, _, tree in _modules() if (names := _taken(tree))}
     assert found == {
@@ -151,9 +156,6 @@ def test_no_other_http_client_library_is_imported() -> None:
             "http.client.InvalidURL",
             "http.client.InvalidURL.__name__",
         ],
-        "server/knowledge/app/query_history_sources.py": [
-            "aiohttp",
-            "aiohttp.ClientConnectionError",
-        ],
+        "server/core/remote_ch.py": ["aiohttp", "aiohttp.ClientConnectionError"],
         "server/llm/vertex_auth.py": ["requests.Session", "requests.Session()"],
     }

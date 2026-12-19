@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import re
 import sys
 from pathlib import Path
 
@@ -242,10 +243,12 @@ def test_the_read_batch_flush_takes_the_background_window(
     assert sent == [(table, async_insert_settings(background=True))]
 
 
-def test_only_the_op_audit_row_is_unawaited() -> None:
+def test_only_the_op_and_live_leg_audit_rows_are_unawaited() -> None:
     """The "audit" window above lets audit.py send `unawaited_insert_settings()`; only the
-    op's audit row may (`_insert_unawaited`). `emit`, `emit_many` and the rest write their
-    rows before the call answers, and some are read right after it."""
+    op's audit row (`_insert_unawaited`) and the live broker's leg rows (`emit_many` with
+    `wait=False`) may: a day's outcome read counts the leg rows, and no request reads them.
+    `emit` and every other `emit_many` write their rows before the call answers, and some
+    are read right after it."""
     tree = ast.parse((ROOT / "server/observability/audit.py").read_text())
     users = [
         fn.name
@@ -255,7 +258,15 @@ def test_only_the_op_audit_row_is_unawaited() -> None:
         if isinstance(node, ast.Call)
         and getattr(node.func, "id", "") == "unawaited_insert_settings"
     ]
-    assert users == ["_insert_unawaited"], f"unawaited_insert_settings() is called in {users}"
+    assert users == ["_insert_unawaited", "emit_many"], (
+        f"unawaited_insert_settings() is called in {users}"
+    )
+    unwaited = sorted(
+        p.relative_to(ROOT).as_posix()
+        for p in (ROOT / "server").rglob("*.py")
+        if re.search(r"emit_many\([^)]*\bwait=False", p.read_text())
+    )
+    assert unwaited == ["server/live/app/broker.py"]
 
 
 class _WriteMarksCH:

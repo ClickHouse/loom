@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
 from server.auth import attempts
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -29,7 +30,9 @@ def _rows(*values: tuple[str, str, int]) -> str:
     return f"INSERT INTO loom.auth_attempts (kind, key_sha256, at) VALUES {listed}"
 
 
-def _page(ch: LocalCH, after: list[object] | None, limit: int) -> list[tuple[str, str, int]]:
+def _page(
+    ch: LocalCH | KeptCH, after: list[object] | None, limit: int
+) -> list[tuple[str, str, int]]:
     rows = asyncio.run(attempts._copy_page(ch, after, limit))
     assert all(r["bucket"].tzinfo == UTC for r in rows)
     return [(r["kind"], r["key_sha256"][:1], r["n"]) for r in rows]
@@ -58,8 +61,11 @@ def test_a_page_carries_what_each_kind_still_counts_in_key_order() -> None:
     ]
 
 
-def test_pages_go_on_from_the_last_key_copied() -> None:
-    ch = LocalCH(
+def test_pages_go_on_from_the_last_key_copied(tmp_path: Path) -> None:
+    # Kept, not replayed before each read: a replayed row's `now64()` bucket moves on when
+    # a read starts in the next 10 seconds, past the cursor the read before took.
+    ch = KeptCH(
+        tmp_path,
         ddl("auth_attempts"),
         _rows(("login.address", A, 30), ("login.address", A, 600), ("login.address", B, 30)),
     )
