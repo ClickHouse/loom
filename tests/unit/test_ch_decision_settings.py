@@ -12,21 +12,26 @@ its funnel to `FUNNELS`.
 from __future__ import annotations
 
 import asyncio
+import json
+import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth import aliases, revocation
+from server.cli import restore_carry
 from server.core import ch, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import census
+from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.steps_held import ReleaseKeys
 from server.knowledge.app import source_access, source_search
@@ -220,6 +225,46 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
     assert record.step == org_delete.CLOSE
 
 
+async def _restore_carry_export(client: _SettingsRecorder) -> None:
+    """`loom restore-carry export`'s reads of the removals the record carries: it reads the
+    workers' last runs first, and the recorder's empty answers refuse it there."""
+    with tempfile.TemporaryDirectory() as d:
+        assert await restore_carry.export(client, Path(d) / "carry.jsonl") == 2
+
+
+async def _restore_carry_apply(client: _SettingsRecorder) -> None:
+    """`loom restore-carry apply` of a record whose one entry is a grant's revocation, with
+    the deployment stopped: the copy's grant read decides whether the revocation is
+    issued."""
+
+    async def stopped(ch: Any) -> str:
+        return ""
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    epoch = datetime(1970, 1, 1, tzinfo=UTC).isoformat()
+    header = {
+        "format": restore_carry.FORMAT,
+        "version": restore_carry.VERSION,
+        "deployment_id": "d-1",
+        "exported_at": now.isoformat(),
+        "erasures_from": epoch,
+        "sessions_from": epoch,
+        "receipts_from": epoch,
+    }
+    revoke = {"kind": "grant_revoke", "at": now.isoformat(), "org": "acme"}
+    revoke |= {"namespace": "team", "subject": "ada"}
+    lines = (header, revoke, {"kind": "end", "entries": 1})
+    with tempfile.TemporaryDirectory() as d, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(restore_carry, "_workers_ran", stopped)
+        path = Path(d) / "carry.jsonl"
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        point = now - timedelta(hours=1)
+        await restore_carry.apply_record(
+            path, point, apply=False, ch=client, backup_end=point, other_deployment=True
+        )
+    assert any("loom.namespace_grants" in sql for sql, _ in client.sent)
+
+
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _JOB = "ai_" + "0" * 24
 _HEAD = MemoryRow(
@@ -331,6 +376,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "decision people read": lambda c: decision_people_read.naming(
         "acme", ["team"], ["k1"], limit=10
+    ),
+    "restore-carry export": _restore_carry_export,
+    "restore-carry apply": _restore_carry_apply,
+    # Whether a resumed session saga's steps run again (`saga._run_steps`).
+    "erasure recovery carried head": lambda c: erasure_ledger.carried_head(
+        "acme",
+        "00000000-0000-0000-0000-000000000001",
+        ch=c,  # type: ignore[arg-type]
     ),
 }
 

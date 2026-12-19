@@ -1668,8 +1668,9 @@ async def export(
     """The export's body: the record written to `out`; returns the exit code. `orgs`
     keeps the entries of those orgs alone, for a test that shares its store; a restore
     needs every org's, global patterns included. `commands_stopped` is when the last
-    command of a build before the receipts' migration stopped (`_receipts_from`)."""
-    from server.core.ch import sequential_reads
+    command of a build before the receipts' migration stopped (`_receipts_from`). Its
+    reads are decision statements: a short answer leaves a removal out of the record."""
+    from server.core.ch import decision_reads, sequential_reads
     from server.core.ch_stream import stream_rows
     from server.core.shielded import in_thread
     from server.erasure.domain.ledger_sql import LIVE_LEDGER_DAYS, SESSION_RUN_DAYS
@@ -1679,7 +1680,7 @@ async def export(
     def kept(org: str) -> bool:
         return orgs is None or org in orgs
 
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         # A removal made between the export and the stop would be lost with the restore.
         if why := await _workers_ran(ch) or await _commands_unnamed(ch, commands_stopped):
             print(f"loom restore-carry: refused: {why}", file=sys.stderr)
@@ -1942,7 +1943,7 @@ async def apply_record(
     """The apply's body; returns its exit code. `backup_end` is when the backup finished.
     `orgs` names the unfinished erasures of those orgs alone that the copy holds and the
     record does not carry, for a test that shares its store (`_unfinished_erasures`)."""
-    from server.core.ch import sequential_reads
+    from server.core.ch import decision_reads, sequential_reads
     from server.erasure.store.ledger import APPLY_ACTOR_PREFIX
 
     try:
@@ -1962,7 +1963,8 @@ async def apply_record(
         )
         return 2
     # Each read is of what the copy holds, and a second run must see the first's writes.
-    with sequential_reads():
+    # Each decides what is issued: a revocation a short answer misses is skipped.
+    with sequential_reads(), decision_reads():
         why = await _apply_refusal(
             header, point, ch=ch, other_deployment=other_deployment, past_window=past_window
         )

@@ -3314,8 +3314,9 @@ speaker release runner, the directory read of a person's spellings, the revocati
 snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
 permission check, the source retirement listing, a document source's reads of its
 stored copies, the idempotency replay read and the keyed revision lookup of a memory
-update resend (`tests/unit/test_ch_decision_settings.py`, where a new decision statement
-adds its own).
+update resend, every read of `loom restore-carry export` and `apply`, and the read of a
+session saga's latest ledger row that decides whether a resumed run deletes again
+(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. No statement under `server/` turns the query cache or the condition cache on,

@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any, NamedTuple, cast
 
 from server.core import org_registry
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
@@ -521,9 +521,10 @@ async def carried_head(
     step run (`saga.complete_session_carried`), with a `verified_at` no run of a saga
     writes before its terminal row, or any completed row of an apply, which a run listed
     before it reads. None otherwise, a failed row too. Read with sequential consistency:
-    the apply may have written it through another replica."""
+    the apply may have written it through another replica. A decision statement: it
+    decides whether a session's steps run again."""
     ch = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         row = await ch.query_one(_HEAD_ROW, params={"org": org, "id": erasure_id})
     if (
         row is None
