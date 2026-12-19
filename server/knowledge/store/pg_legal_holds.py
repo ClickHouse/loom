@@ -72,11 +72,14 @@ _PAGE = (
     f"SELECT {', '.join(COLUMNS)} FROM loom.legal_holds "
     "WHERE (org, namespace, hold_no) > ($1, $2, $3) ORDER BY org, namespace, hold_no LIMIT $4"
 )
+# One probe of the primary key per bound key: the LIMIT keeps Postgres from flattening the
+# read into a join, which it may run by reading the whole record for each page.
 _BEHIND = (
     "SELECT k.org, k.namespace, k.hold_no FROM unnest($1::text[], $2::text[], $3::integer[], "
     "$4::bigint[]) AS k(org, namespace, hold_no, version) "
-    "LEFT JOIN loom.legal_holds h ON h.org = k.org AND h.namespace = k.namespace "
-    "AND h.hold_no = k.hold_no WHERE h.version IS NULL OR h.version < k.version"
+    "LEFT JOIN LATERAL (SELECT r.version FROM loom.legal_holds r WHERE r.org = k.org "
+    "AND r.namespace = k.namespace AND r.hold_no = k.hold_no LIMIT 1) h ON true "
+    "WHERE h.version IS NULL OR h.version < k.version"
 )
 # Before every key: an org is never empty and a hold number is never below 1.
 FIRST: tuple[str, str, int] = ("", "", 0)

@@ -9,9 +9,11 @@ after its ClickHouse insert (`server/knowledge/store/pg_legal_holds.py`). The bo
 records the holds written before the record existed: it walks ClickHouse loom.legal_holds
 in key order (`boot_copies.walk`) and records each hold's newest row. It leaves out the
 rows of an org whose deletion has passed its Postgres batches (`past_batches`, read once):
-the deletion would delete no row recorded now, and its count would find it. A row whose
-org or namespace Postgres cannot store stops the copy, named by its key, as its hold
-write fails. The step clears nothing.
+the deletion would delete no row recorded now, and its count would find it. A hold of an
+org or namespace whose name Postgres cannot store is left out, named in an error line, as
+the registry's copy leaves out such a namespace (`pg_registry.copy_step`): it has no
+record, its reads stay on ClickHouse, and the walk goes on to the holds after it. The
+step clears nothing.
 
 `loom reconcile` writes one direction, into the store that was restored, before it runs
 any erasure again. After a ClickHouse restore `write_back` inserts into ClickHouse each
@@ -30,14 +32,18 @@ left its stop wait.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from server.core import boot_copies, mode_steps, pg
 from server.core.ch import sequential_reads
+from server.core.logging_config import log_value
 from server.knowledge.domain.legal_holds import hold_label
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import pg_legal_holds
+
+log = logging.getLogger(__name__)
 
 # Reads the orgs whose open deletion has passed its Postgres batches
 # (`server.erasure.store.org_deletions.past_batches`).
@@ -75,16 +81,22 @@ def _versions(rows: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, int, in
 
 
 def _recordable(rows: Sequence[dict[str, Any]], deleting: frozenset[str]) -> list[dict[str, Any]]:
-    """The rows to record: all but those of an org in `deleting`. A row whose org or
-    namespace Postgres cannot store stops the copy, named by its key: its hold write fails
-    the same way, and no hold is left unrecorded without a word."""
-    kept = [row for row in rows if row["org"] not in deleting]
-    for row in kept:
-        if pg.unstorable([row["org"], row["namespace"]]):
-            raise ValueError(
-                f"legal holds record: the hold {_key(row)!r} is in an org or namespace "
-                "whose name Postgres cannot store"
+    """The rows to record: all but those of an org in `deleting`, and those of an org or
+    namespace whose name Postgres cannot store, each named in an error line. The walk goes
+    on past such a hold, so the holds after it are recorded."""
+    kept = []
+    for row in rows:
+        if row["org"] in deleting:
+            continue
+        if pg.unstorable((row["org"], row["namespace"])):
+            log.error(
+                "the legal holds record skips %s/%s %s: Postgres cannot store its name",
+                log_value(row["org"]),
+                log_value(row["namespace"]),
+                hold_label(int(row["hold_no"])),
             )
+            continue
+        kept.append(row)
     return kept
 
 

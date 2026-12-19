@@ -346,7 +346,12 @@ record: every hold read stays on ClickHouse.
 
 The first boot under the Postgres authority records the holds ClickHouse holds (the
 one-time step `heads_copied:legal_holds`, `server/knowledge/app/legal_holds_boot.py`),
-leaving out an org whose deletion has passed its Postgres batches.
+leaving out an org whose deletion has passed its Postgres batches. A hold of an org or
+namespace whose name Postgres cannot store (a NUL or a lone surrogate in it) is left out
+by that step, by the reconcile after a Postgres restore and by the release leg, each with
+an error line that names it, as the registry's copy leaves out such a namespace. Such a
+hold has no record: every read of it stays on ClickHouse, and a reconcile writes nothing
+for it.
 
 `loom reconcile` brings the holds of the store that was restored up to the other store's
 before it runs any erasure again, in one direction:

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from datetime import UTC, datetime
 from typing import Any
@@ -230,12 +231,24 @@ def test_a_record_write_that_fails_fails_the_hold_write_after_its_insert(
     assert ch.inserted == [("loom.legal_holds", [row])]
 
 
-def test_the_rows_behind_are_one_join_over_the_bound_versions(fake_pg: FakePG) -> None:
+def test_each_bound_version_is_one_probe_of_the_records_primary_key(fake_pg: FakePG) -> None:
+    """Fails when a page of versions can be compared by one read of the whole record:
+    each key reads at most one row by the record's whole primary key, in a lateral read
+    Postgres runs once a key, so a page costs the same whatever the record holds."""
     fake_pg.rows = [{"org": ORG, "namespace": NS, "hold_no": 2}]
     versions = [(ORG, NS, 1, 10), (ORG, NS, 2, 20)]
     assert asyncio.run(pg_legal_holds.behind(versions)) == {(ORG, NS, 2)}
     ((sql, args),) = fake_pg.calls
-    assert "LEFT JOIN loom.legal_holds h ON" in sql
+    assert sql.startswith(
+        "SELECT k.org, k.namespace, k.hold_no FROM unnest($1::text[], $2::text[], "
+        "$3::integer[], $4::bigint[]) AS k(org, namespace, hold_no, version) LEFT JOIN LATERAL ("
+    )
+    probe = re.search(r"LEFT JOIN LATERAL \((.+)\) h ON true ", sql)
+    assert probe is not None
+    assert probe.group(1).startswith("SELECT r.version FROM loom.legal_holds r WHERE ")
+    assert probe.group(1).endswith(" LIMIT 1")  # what keeps the read one probe a key
+    assert tuple(re.findall(r"r\.(\w+) = k\.\1", probe.group(1))) == pg_legal_holds.KEY
+    assert sql.count("loom.legal_holds") == 1  # no other read of the record
     assert sql.endswith("WHERE h.version IS NULL OR h.version < k.version")
     assert args == ([ORG, ORG], [NS, NS], [1, 2], [10, 20])
     assert asyncio.run(pg_legal_holds.behind([])) == set() and len(fake_pg.calls) == 1
@@ -436,19 +449,46 @@ def test_the_boot_step_leaves_out_an_org_past_its_batches() -> None:
 
 
 @pytest.mark.parametrize("name", ["org", "namespace"])
-def test_the_copy_stops_on_a_hold_whose_name_postgres_cannot_store(name: str) -> None:
-    """Fails when the copy passes over a hold it cannot record, or records the holds
-    past it and reports the copy done: it stops, naming the hold's key."""
-    rows = [_hold(1, version=11), _hold(2, version=13) | {name: "ze\x00ro"}]
-    with pytest.raises(ValueError, match="whose name Postgres cannot store") as stopped:
-        _run_step(_Walked(rows))
-    assert "ze\\x00ro" in str(stopped.value) and ", 2)" in str(stopped.value)
+def test_a_hold_whose_name_postgres_cannot_store_is_left_out_and_the_holds_past_it_recorded(
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_pg: FakePG,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when the first boot's copy, the copy after a Postgres restore or a pass's
+    levelling stops at a hold of an org or namespace whose name Postgres cannot store,
+    binds it in a statement, or passes over it without a word: the hold is left out as
+    the registry copy leaves out such a namespace, named in an error line, and the holds
+    past it, on its page and the next, are recorded."""
+    odd = _hold(2, version=13) | {name: "aa\x00a"}  # sorts before every other key
+    rows = [_hold(1, version=11), odd, _hold(3, version=15)]
+    said = "the legal holds record skips {}/{} H-2: Postgres cannot store its name".format(
+        *("aa\\x00a" if c == name else odd[c] for c in ("org", "namespace"))
+    )
+    monkeypatch.setattr(boot_copies, "PAGE", 2)
+    with caplog.at_level(logging.ERROR, logger=legal_holds_boot.__name__):
+        conn, pages = _run_step(_Walked(rows))
+    assert conn.recorded == [(ORG, NS, 1, 11), (ORG, NS, 3, 15)]
+    assert pages == 2 and [r.getMessage() for r in caplog.records] == [said]
+
+    asked: list[tuple[str, str, int, int]] = []
+
+    async def behind(versions: list[tuple[str, str, int, int]]) -> set[tuple[str, str, int]]:
+        asked.extend(versions)
+        return {v[:3] for v in versions}
 
     async def past_batches() -> frozenset[str]:
         return frozenset()
 
-    with pytest.raises(ValueError, match="whose name Postgres cannot store"):
-        asyncio.run(legal_holds_boot.record_behind(_Walked(rows), past_batches, apply=True))
+    monkeypatch.setattr(pg_legal_holds, "behind", behind)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger=legal_holds_boot.__name__):
+        found = asyncio.run(legal_holds_boot.record_behind(_Walked(rows), past_batches, apply=True))
+    assert found == Brought(2, [Behind(ORG, NS, 1, "active"), Behind(ORG, NS, 3, "active")])
+    assert asked == [(ORG, NS, 1, 11), (ORG, NS, 3, 15)]
+    bound = [dict(zip(pg_legal_holds.COLUMNS, args, strict=True)) for _, args in fake_pg.calls]
+    assert [no for page in bound for no in page["hold_no"]] == [1, 3]
+    assert [r.getMessage() for r in caplog.records] == [said]
 
 
 def test_a_postgres_restore_records_only_the_rows_the_record_is_behind_on(
