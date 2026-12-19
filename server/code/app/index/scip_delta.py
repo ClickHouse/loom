@@ -886,16 +886,44 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         with own_write_reads():
             at = await repo.scip_row_commits(org, ns, asked)
         asked = [p for p in asked if (p in since_kept if kept in at.get(p, ()) else p in changed)]
-    # After a late move back, the kept commit's build covered the window up to it for every
-    # file but those the late batch wrote after it, at the watermark's commit: those count
-    # every change since that commit, and the rest only what changed since the kept one.
-    kept_reach = _reach(tier, since_kept - own) if kept else set()
-    reach = _reach(tier, changed - own)
+    reached = await _window_reached(
+        repo,
+        org,
+        ns,
+        tier,
+        (held, kept, base),
+        changed - own,
+        since_kept - own,
+        listed | set(asked),
+    )
+    return Unbuilt(tuple(asked), delta.commit, reached)
+
+
+async def _window_reached(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tier: str,
+    commits: tuple[str, str, str],
+    changed: set[str],
+    since_kept: set[str],
+    left_out: set[str],
+) -> tuple[tuple[str, str], ...]:
+    """The files of `tier` holding compiler rows, but `left_out`, that a build input the
+    window between the watermark's commit and the batch's base changed can reach
+    (`_reach`), each with the `WINDOW_MARK` of the window no build covered for it
+    (`window_unbuilt`). After a late move back, the kept commit's build covered the window
+    up to it for every file but those the late batch wrote after it, at the watermark's
+    commit: those count every change since that commit, and the rest only what changed
+    since the kept one. `commits` is the watermark's, the kept and the base."""
+    held, kept, base = commits
+    kept_reach = _reach(tier, since_kept) if kept else set()
+    reach = _reach(tier, changed)
     if not (reach or kept_reach):
-        return Unbuilt(tuple(asked), delta.commit)
+        return ()
     with own_write_reads():
         rowed = await repo.live_scip_rowed_paths(org, ns)
-    candidates = sorted(p for p in rowed - listed - set(asked) if owns_path(tier, p))
+    candidates = sorted(p for p in rowed - left_out if owns_path(tier, p))
     built: dict[str, set[str]] = {}
     if kept and candidates:
         with own_write_reads():
@@ -907,7 +935,7 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
                 reached.append((p, f"{WINDOW_MARK}{held}..{base}"))
         elif _under(p, kept_reach):
             reached.append((p, f"{WINDOW_MARK}{kept}..{base}"))
-    return Unbuilt(tuple(asked), delta.commit, tuple(reached))
+    return tuple(reached)
 
 
 def _reach(tier: str, changed: set[str]) -> set[str]:
