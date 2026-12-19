@@ -769,13 +769,10 @@ async def test_a_bulk_add_is_refused_before_it_embeds_anything(
     from server.knowledge.app import writes
     from server.knowledge.store import documents as documents_repo
 
-    embedded: list[int] = []
-
     async def no_priors(*a: Any, **kw: Any) -> list[Any]:
         return []
 
-    async def embed(org: str, namespace: str, embedder: Any, texts: Any, **kw: Any) -> Any:
-        embedded.append(len(texts))
+    async def embed(*a: Any, **kw: Any) -> Any:
         raise AssertionError("a refused bulk add embedded")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -786,7 +783,7 @@ async def test_a_bulk_add_is_refused_before_it_embeds_anything(
         await writes.handle_knowledge_bulk_add(
             KnowledgeBulkAddInput(org="o", namespace="n", entries=entries)
         )
-    assert embedded == [] and stub_writes["chunks"] is None
+    assert stub_writes["chunks"] is None
 
 
 @pytest.mark.asyncio
