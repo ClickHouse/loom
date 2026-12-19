@@ -81,7 +81,14 @@ async def test_a_text_write_embeds_every_window_whole_under_a_small_limit(
     assert len(chunks) > 1 and {c.content_class for c in chunks} == {cls}
     _assert_fits(chunks, embedder, 57)
     embedded = await writes._embedded(
-        embedder, chunks, org="o", namespace="n", source_uris=[], path="upsert", reuse=False
+        embedder,
+        chunks,
+        org="o",
+        namespace="n",
+        source_uris=[],
+        copies_of=[],
+        path="upsert",
+        reuse=False,
     )
     assert len(embedded.vectors) == len(chunks)
     # One call, each distinct input once.

@@ -1,15 +1,17 @@
 """The coverage of a knowledge.search answer: how the keyword ranking of searches merged
 into one answer scored (`lexical_leg.first_path`), the documents leg once every read
-ended (`knowledge_leg`) and the finished block with its sources and withheld copies
-(`_covered`)."""
+ended (`knowledge_leg`) and the finished block with its sources, withheld copies and the
+notes its producers added (`_covered`)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from server.core.read_envelope import ABSENCE_SENTENCE, SourceCoverage
+import pytest
+
+from server.core.read_envelope import ABSENCE_SENTENCE, CoverageNotes, SourceCoverage, SourceNote
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
-from server.knowledge.app import coverage_tally
+from server.knowledge.app import coverage_tally, knowledge_search
 from server.knowledge.app.coverage_sources import SourcesUnread
 from server.knowledge.app.knowledge_search import _covered, _sourced, knowledge_leg
 from server.knowledge.app.lexical_leg import first_path
@@ -19,7 +21,9 @@ BEHIND = SourceCoverage(name="archive", kind="web", state="behind")
 
 
 def _input(**fields: Any) -> KnowledgeSearchInput:
-    return KnowledgeSearchInput(org="acme", namespace="team", query="q", **fields)
+    return KnowledgeSearchInput.model_validate(
+        {"org": "acme", "namespace": "team", "query": "q", **fields}
+    )
 
 
 def _output(lexical: str | None = None) -> KnowledgeSearchOutput:
@@ -80,3 +84,126 @@ def test_a_whole_search_of_current_sources_is_complete() -> None:
     assert cov.complete and cov.sources == [CURRENT] and cov.withheld == {}
     assert cov.legs[0].lexical == "pruned"
     assert cov.summary.endswith(ABSENCE_SENTENCE)  # the answer is empty
+
+
+def test_an_output_no_producer_noted_holds_empty_notes() -> None:
+    """Fails when the notes slot starts as None, which a producer's `add` would raise on,
+    or is shared between outputs."""
+    first, second = _output(), _output()
+    assert first._coverage_notes == CoverageNotes()
+    first._coverage_notes.add(CoverageNotes(rechecked=1))
+    assert second._coverage_notes == CoverageNotes()
+
+
+async def test_every_producer_on_one_render_reaches_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the op's coverage drops the notes of one of two producers that added
+    to the same render's slot."""
+    handbook = SourceNote(name="Handbook", namespace="team")
+
+    async def render(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+        output = _sourced(_output("pruned"), [CURRENT])
+        output._coverage_notes.add(CoverageNotes(sources=[("source_withheld", handbook)]))
+        output._coverage_notes.add(CoverageNotes(rechecked=2, recheck_unavailable=["r1"]))
+        return output
+
+    monkeypatch.setattr(knowledge_search, "_ordinary_search", render)
+    answer = await knowledge_search.handle_knowledge_search(_input(coverage="full"))
+    assert answer.coverage is not None
+    assert answer.coverage.source_withheld == [handbook]
+    assert (answer.coverage.rechecked, answer.coverage.recheck_unavailable) == (2, ["r1"])
+    assert not answer.coverage.complete
+    dumped = answer.model_dump(mode="json")
+    assert dumped["coverage"]["source_withheld"] == [{"name": "Handbook", "namespace": "team"}]
+    assert "_coverage_notes" not in dumped
+
+
+@pytest.mark.parametrize(
+    ("content", "held", "served"),
+    [
+        ("Annual recurring revenue is billed yearly.", False, True),
+        ("Revenue is billed yearly.", False, False),
+        ("Annual recurring revenue is billed yearly.", True, False),
+    ],
+    ids=["served", "no_whole_name", "already_held"],
+)
+async def test_the_glossary_pass_hands_the_notes_of_its_passages_to_the_answer(
+    monkeypatch: pytest.MonkeyPatch, content: str, held: bool, served: bool
+) -> None:
+    """Fails when knowledge.search with `glossary` serves a passage of the glossary's pass
+    without that pass's notes, keeps them when it serves none of its passages (each holds
+    no whole name or is already served), drops the ordinary search's, or adds the pass's
+    to the ordinary output's slot."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_knowledge import _SearchHit
+    from server.knowledge.app import glossary_search
+    from server.memory.app.search.term_leg import NamedDefinitions
+    from server.memory.domain.definition_check import SharedDefinition
+
+    def passage() -> _SearchHit:
+        return _SearchHit(
+            source_uri="glossary-doc",
+            content=content,
+            chunk_idx=0,
+            tags=[],
+            distance=0.5,
+            similarity=0.5,
+            namespace="team",
+        )
+
+    handbook = SourceNote(name="Handbook", namespace="team")
+    ordinary = _sourced(_output("pruned"), [CURRENT])
+    ordinary.results = [passage()] if held else []
+    ordinary._coverage_notes.add(CoverageNotes(sources=[("source_withheld", handbook)]))
+    found = KnowledgeSearchOutput(results=[passage()], embedding_model="m")
+    found._coverage_notes.add(CoverageNotes(rechecked=1, recheck_unavailable=["r1"]))
+    discarded: list[bool] = []
+    arr = SharedDefinition(
+        "definition/arr",
+        {"term": "annual recurring revenue", "aliases": ["ARR"]},
+        ("acme", "team"),
+        datetime.now(UTC),
+        "event-1",
+        1,
+        "a" * 64,
+    )
+
+    async def ordinary_search(input: KnowledgeSearchInput, **_: Any) -> KnowledgeSearchOutput:
+        return ordinary
+
+    async def compared(input: KnowledgeSearchInput) -> list[str]:
+        return ["team"]
+
+    async def named(org: str, namespace: str, query: str) -> NamedDefinitions:
+        return NamedDefinitions(
+            "complete", [arr], {arr.memory_key: ["annual recurring revenue", "ARR"]}
+        )
+
+    async def resolve(input: KnowledgeSearchInput) -> Any:
+        return knowledge_search.SearchRequest(input, ("team",), ())
+
+    async def prepare(org: str, namespaces: list[str]) -> None:
+        return None
+
+    async def run(request: Any, plan: Any) -> Any:
+        return SimpleNamespace(output=found, proofs=None, discard=lambda: discarded.append(True))
+
+    monkeypatch.setattr(knowledge_search, "_ordinary_search", ordinary_search)
+    monkeypatch.setattr(glossary_search, "compared_namespaces", compared)
+    monkeypatch.setattr(glossary_search, "named_definitions", named)
+    monkeypatch.setattr(glossary_search, "resolve_search", resolve)
+    monkeypatch.setattr(glossary_search, "prepare", prepare)
+    monkeypatch.setattr(glossary_search, "run_checked_search", run)
+    answer = await knowledge_search.handle_knowledge_search(
+        _input(query="what is our ARR", glossary=True, coverage="full")
+    )
+    assert [h.source_uri for h in answer.results] == (["glossary-doc"] if served or held else [])
+    assert answer.coverage is not None
+    assert answer.coverage.source_withheld == [handbook]
+    noted = (answer.coverage.rechecked, answer.coverage.recheck_unavailable)
+    assert noted == ((1, ["r1"]) if served else (None, []))
+    assert discarded == ([] if served else [True])  # its proofs and notes go back
+    assert ordinary._coverage_notes.recheck_unavailable == []

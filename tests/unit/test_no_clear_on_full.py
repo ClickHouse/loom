@@ -174,6 +174,7 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/hold_release.py::_EVALUATORS": "code-keyed: a (kind, cause) each module of EVALUATOR_MODULES registers at import",
     "server/knowledge/app/hold_release.py::_loaded": "code-keyed: the names of EVALUATOR_MODULES",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
+    "server/knowledge/app/read_item.py::READERS": "code-keyed: one fresh-read reader per source kind, registered at import",
     "server/knowledge/app/revalidation.py::_REGISTRY": "code-keyed: at most one revalidator per source kind of KINDS, registered at import",
     "server/knowledge/workers/chunk_terms.py::_INSTRUMENTS": _CODE_KEYED,
     "server/llm/customer.py::_logged_at": _CODE_KEYED,

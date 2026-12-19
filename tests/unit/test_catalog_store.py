@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.core import rmt_carry
+from server.knowledge.domain.catalog_card import item_key_of
 from server.knowledge.store import catalog as store
 from server.knowledge.store.catalog import (
     CARD_COLUMNS,
@@ -19,7 +20,9 @@ from server.knowledge.store.catalog import (
     CardRow,
     card_row,
 )
+from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE
 from tests.unit.schema_ddl import column_names, ddl
 
 # The card table's own statements run, not the unit default's drop.
@@ -230,3 +233,122 @@ async def test_the_link_hosts_read_asks_for_the_hosts_given(
     }
     assert "IN {hosts:Array(String)}" in read.sql and "LIMIT 1 BY host" in read.sql
     assert "wiki.example.com" not in read.sql
+
+
+# ---- the catalogue leg's reads
+
+
+async def test_a_copy_page_reads_by_address_with_no_final_and_binds_every_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    facts = {
+        "source_catalog_tags": ["team:a"],
+        "source_created_at": "2026-01-02T00:00:00+00:00",
+        "source_author": "",
+        "source_item_type": "",
+    }
+    row = {"source_uri": "doc://b", "tags": ["source:decks", "team:a"], "facts": facts}
+    ch = RecordingCH().on("FROM loom.documents", [row]).install(monkeypatch)
+    (copy,) = await store.copy_page(
+        "acme", "support", tag="source:decks", actor="sync", after="doc://a", limit=2000
+    )
+    assert copy == store.CopyRow(
+        uri="doc://b",
+        tags=["source:decks", "team:a"],
+        stamped=["team:a"],
+        facts={
+            "source_created_at": "2026-01-02T00:00:00+00:00",
+            "source_author": "",
+            "source_item_type": "",
+        },
+    )
+    (read,) = ch.statements("FROM loom.documents")
+    assert "FINAL" not in read.sql
+    assert "ORDER BY source_uri, version DESC LIMIT 1 BY source_uri" in read.sql
+    assert read.sql.count("JSONExtract") == 1  # each row's metadata parsed once
+    assert read.params == {
+        "org": "acme",
+        "ns": "support",
+        "after": "doc://a",
+        "tag": "source:decks",
+        "actor": "sync",
+        "n": 2000,
+    }
+    assert "support" not in read.sql and "decks" not in read.sql
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_item_key_in_sql_is_item_key_of() -> None:
+    """The item key a count statement groups copies by is the one a copy's tags follow."""
+    uris = [
+        "slack://T0123ABCD/C0123ABCD/1700000000.000100",
+        "slack://T0123ABCD/C0123ABCD/day/2026-01-05",
+        "slack://T0123ABCD/C0123ABCD/1700000000.000100#s_1",
+        "slack://T0123ABCD",
+        "slack://T0123ABCD//1700000000.000100",
+        "https://docs.example.com/document/d/doc1/edit",
+        "repo://acme/app/docs/intro.md",
+    ]
+    rows = clickhouse_local.run(
+        [],
+        f"SELECT source_uri, {store.ITEM_KEY_SQL} AS item"
+        " FROM (SELECT arrayJoin({uris:Array(String)}) AS source_uri)",
+        {"uris": uris},
+    )
+    assert {r["source_uri"]: r["item"] for r in rows} == {u: item_key_of(u) for u in uris}
+
+
+async def test_the_card_tags_are_read_by_key_across_orgs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {
+        "org": "acme",
+        "namespace": "support",
+        "card_key": "help-center",
+        "source_id": "s_1",
+        "tags": ["team:a"],
+        "item_tags": {},
+        "version": 3,
+    }
+    ch = RecordingCH().on(f"FROM {TABLE_CARDS} FINAL", [row]).install(monkeypatch)
+    keys = [("acme", "support", "help-center", "s_1"), ("globex", "sales", "repo:r1", "")]
+    found = await store.read_card_tags(keys)
+    assert found == {keys[0]: row}
+    (read,) = ch.statements(TABLE_CARDS)
+    assert "item_descriptions" not in read.sql and "description" not in read.sql
+    assert "(org, namespace, card_key, source_id) IN" in read.sql
+    assert read.params == {"keys": sorted(keys), "limit": 2}
+
+
+async def test_the_repository_cards_are_the_rows_of_no_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = RecordingCH().on(f"FROM {TABLE_CARDS} FINAL", []).install(monkeypatch)
+    await store.repository_cards()
+    (read,) = ch.statements(TABLE_CARDS)
+    assert "startsWith(card_key, 'repo:') AND source_id = ''" in read.sql
+    assert read.params == {"limit": store.CARDS_FLEET_READ}
+
+
+async def test_the_owner_states_are_read_by_key_and_written_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = {
+        "org": "acme",
+        "namespace": "support",
+        "state_key": "catalog_tags:s_1",
+        "detail": '{"a": 1}',
+    }
+    ch = RecordingCH().on("FROM loom.code_index_state FINAL", [state]).install(monkeypatch)
+    keys = [("acme", "support", "catalog_tags:s_1"), ("globex", "support", "catalog_tags:s_2")]
+    assert await store.read_owner_states(keys + keys[:1]) == {keys[0]: {"a": 1}}
+    (read,) = ch.statements("code_index_state")
+    assert "(org, namespace, state_key) IN" in read.sql
+    assert read.params == {"keys": keys, "limit": 2}
+    await store.write_owner_state("acme", "support", "catalog_tags:s_1", {"pending": False})
+    (written,) = ch.inserted("loom.code_index_state")
+    assert (written["namespace"], written["state_key"], written["detail"]) == (
+        "support",
+        "catalog_tags:s_1",
+        '{"pending": false}',
+    )

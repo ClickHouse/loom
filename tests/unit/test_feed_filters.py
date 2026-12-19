@@ -8,7 +8,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -968,7 +968,7 @@ def test_no_flag_prints_both_lists_with_their_counts(
 ):
     from server.cli import _ch
     from server.core import ch, pg, pg_profile
-    from server.settings import settings
+    from server.tracker.app import registry_sources
 
     record = _Record(tmp_path, *store.statements())
     record.disconnect = AsyncMock()
@@ -1005,12 +1005,12 @@ def test_no_flag_prints_both_lists_with_their_counts(
 
     deployment = SimpleNamespace(connected=False, connect=AsyncMock(), disconnect=AsyncMock())
     endpoint = SimpleNamespace(host="record.example", database="record", port=8443, secure=True)
-    monkeypatch.setattr(settings, "tracker_org", "team")
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", AsyncMock(return_value=[]))
     monkeypatch.setattr(ch, "get_client", lambda: deployment)
     monkeypatch.setattr(pg_profile, "check_configured", AsyncMock())
     monkeypatch.setattr(_ch, "check_orgs", AsyncMock())
     monkeypatch.setattr(pg, "close_pool", AsyncMock())
-    registered = AsyncMock(return_value=(endpoint, {REPO}, set(), "reader"))
+    registered = Mock(return_value=(endpoint, {REPO}, set(), "reader"))
     monkeypatch.setattr(cli, "_registered", registered)
     monkeypatch.setattr(cli, "_connection", AsyncMock(return_value=record))
 
@@ -1020,7 +1020,7 @@ def test_no_flag_prints_both_lists_with_their_counts(
         ["tracker-feed", "ignore", "--org", "team", "--writer-user", "writer", "--source", "feed"]
     )
     assert args.func(args) == 0
-    registered.assert_awaited_once_with(args)
+    registered.assert_called_once_with(args)
     assert json.loads(capsys.readouterr().out) == {
         "labels": {"spam": {"documents_hidden": 2}, "wontfix": {"documents_hidden": 1}},
         "logins": {"ghost": {"documents_hidden": 0}, "release-bot": {"documents_hidden": 2}},

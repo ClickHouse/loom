@@ -38,8 +38,11 @@ SLACK_ITEM_TYPES = frozenset({"slack_thread", "slack_channel_day"})
 # Who wrote a turn: a person, a bot (an integration, app or webhook account) or an agent.
 AuthorKind = Literal["person", "bot", "agent"]
 AUTHOR_KINDS: tuple[AuthorKind, ...] = get_args(AuthorKind)
-# The prefixes of a speaker key, equal to the kinds a person hash takes.
-SpeakerKeyKind = Literal["email", "slack_id", "name"]
+# The prefixes of a speaker key, each a kind a person hash takes.
+SpeakerKeyKind = Literal["email", "slack_id", "name", "uid"]
+# The source kinds whose map builders set `Participant.store_kind`: a participant's store
+# id under one of them is an upstream author id, keyed `uid:<kind>:<id>`.
+UID_KINDS: tuple[str, ...] = ("slack",)
 MAX_HIT_TURNS = 20  # not a setting: wire contract, the cited turns one hit may list
 TURNS_PAGE = 200  # not a setting: wire contract, the turns one knowledge.get page lists
 TURNS_CURSOR_CHARS = 512  # not a setting: wire bound of knowledge.get's turns_cursor
@@ -57,6 +60,17 @@ class Participant:
     store_id: str  # the store's user id (a Zoom user, a Slack member); '' when none
     # A bot, app, integration or webhook account, never a person; not a speaker key.
     non_human: bool = False
+    # The source kind `store_id` is an upstream author id of (one of UID_KINDS); '' when
+    # the map's builder keeps none.
+    store_kind: str = ""
+
+    @property
+    def upstream_id(self) -> str:
+        """`<store_kind>:<store_id>` when the store id is an upstream author id (its kind
+        one of UID_KINDS), else ''."""
+        if self.store_id and self.store_kind in UID_KINDS:
+            return f"{self.store_kind}:{self.store_id}"
+        return ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,12 +120,16 @@ class TurnMap:
         return self.kind == "chat" and self.item_type in SLACK_ITEM_TYPES
 
     def speaker_keys(self) -> tuple[str, ...]:
-        """The distinct keys of every participant (name, email and, in a Slack item, the
-        store id as a Slack id; another store's user id is never keyed) and of every
-        turn's label, sorted, an empty one dropped."""
+        """The distinct keys of every participant (name, email, in a Slack item the store
+        id as a Slack id, and its `upstream_id`) and of every turn's label, sorted, an
+        empty one dropped."""
         keys = {speaker_key("name", t.speaker) for t in self.turns}
         for p in self.participants:
-            keys |= {speaker_key("name", p.name), speaker_key("email", p.email)}
+            keys |= {
+                speaker_key("name", p.name),
+                speaker_key("email", p.email),
+                speaker_key("uid", p.upstream_id),
+            }
             if self.slack_keyed():
                 keys.add(speaker_key("slack_id", p.store_id))
         keys.discard("")
@@ -259,12 +277,17 @@ def normalize_name(value: str) -> str:
 
 
 def speaker_key(kind: SpeakerKeyKind, value: str) -> str:
-    """`<kind>:<value>`, the value lower-cased (a name through `normalize_name`); '' when
-    the value is empty."""
+    """`<kind>:<value>`, the value lower-cased (a name through `normalize_name`), an
+    upstream id's `<source kind>:<id>` with the source kind lower-cased and the id as
+    stored; '' when the value, or either part of an upstream id, is empty."""
     if kind == "name":
         v = normalize_name(value)
     elif kind in ("email", "slack_id"):
         v = value.strip().lower()
+    elif kind == "uid":
+        source, _, ident = value.partition(":")
+        source, ident = source.strip().lower(), ident.strip()
+        v = f"{source}:{ident}" if source and ident else ""
     else:
         raise ValueError(f"unknown speaker key kind {kind!r}")
     return f"{kind}:{v}" if v else ""
@@ -417,6 +440,7 @@ __all__ = [
     "TIME_PRECISIONS",
     "TURNS_CURSOR_CHARS",
     "TURNS_PAGE",
+    "UID_KINDS",
     "AuthorKind",
     "CitedSpan",
     "DiscussionItem",

@@ -133,7 +133,9 @@ def test_speaker_keys() -> None:
     assert speaker_key("slack_id", "U0AB") == "slack_id:u0ab"
     assert speaker_key("name", "Ana  RUIZ") == "name:ana ruiz"
     assert speaker_key("name", "") == ""
-    assert set(typing.get_args(SpeakerKeyKind)) == {"email", "slack_id", "name"}
+    assert speaker_key("uid", " GitHub : octo-Cat ") == "uid:github:octo-Cat"
+    assert speaker_key("uid", "github:") == speaker_key("uid", ":octo") == ""
+    assert set(typing.get_args(SpeakerKeyKind)) == {"email", "slack_id", "name", "uid"}
     with pytest.raises(ValueError):
         speaker_key("phone", "1")  # type: ignore[arg-type]
 

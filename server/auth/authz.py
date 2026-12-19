@@ -288,7 +288,7 @@ def may_act_in_org(auth: AuthorizationClaims, org: str) -> bool:
 def another_org_refusal(auth: AuthorizationClaims, org: str) -> str:
     """Why `may_act_in_org` refuses `auth` in `org`, naming the org the caller may act in:
     the token's, or on an org host the host's. Never `org`, which a plane may have filled
-    in (a code or tracker org the caller never sent), and the sentence is the same whether
+    in (a code org the caller never sent), and the sentence is the same whether
     `org` exists."""
     host = org_host.current()
     if host and org != host:

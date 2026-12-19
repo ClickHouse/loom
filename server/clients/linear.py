@@ -89,7 +89,7 @@ query SearchDocuments($term: String!, $first: Int!, $projects: [ID!]!) {
 
 _DOCUMENT_STATE = """
 query DocumentState($id: String!) {
-  document(id: $id) { id trashed archivedAt project { id } }
+  document(id: $id) { id trashed archivedAt project { id } updatedAt url }
 }
 """
 
@@ -481,8 +481,8 @@ async def document(api_key: Credential, document_id: str, *, max_bytes: int) -> 
 async def document_state(
     api_key: Credential, document_id: str, *, max_bytes: int = _PAGE_MAX_BYTES
 ) -> dict[str, Any]:
-    """A document's `trashed`, `archivedAt` and `project`; NotFound when the key
-    cannot see it."""
+    """A document's `trashed`, `archivedAt`, `project`, `updatedAt` and `url`, without
+    its content; NotFound when the key cannot see it."""
     what = f"document {document_id}"
     data = await graphql(
         api_key,

@@ -1,10 +1,10 @@
-# Live legs: reads of a registered upstream at request time, counted per engine kind by each
-# web process that ran them. No rule names a registration; the runbooks say where the
-# audit rows name it.
+# Live legs: reads of a registered upstream at request time, counted per kind (a
+# registration's engine, or a fresh read's source kind) by each web process that ran them.
+# No rule names a registration; the runbooks say where the audit rows name it.
 groups:
   - name: loom-live
     rules:
-      # The share is the deployment's, per engine kind.
+      # The share is the deployment's, per kind.
       - alert: LoomLiveLegFailing
         expr: |
           (
@@ -18,7 +18,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "{{ $value | humanizePercentage }} of {{ $labels.kind }} live legs fail upstream"
-          description: "Live legs of this engine end unavailable: upstream_error. The live.leg audit rows name the registrations, and their live.breaker rows show which breakers opened."
+          description: "Live legs of this kind, a registration's engine or a fresh read's source kind, end unavailable: upstream_error. The live.leg audit rows name the registrations, and their live.breaker rows show which breakers opened."
           runbook_url: __RUNBOOK_URL__#loomlivelegfailing
       # Legs stopped at a bound: a limit set too low, or callers asking too broadly.
       - alert: LoomLiveCeilingHits

@@ -683,6 +683,10 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "include_naming_decisions",
         "retitle_later",
         "counts",
+        "uid_sha256",
+        "form_sha256",
+        "unit_sha256",
+        "limited",
     ),
     **_ordinary(
         "loom.speaker_suppressions", _BOOK, "created_at", "removed_by", "removed_at", "version"
@@ -739,7 +743,7 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.code_repos": TableKey((("org", "String"), ("namespace", "String")), in_postgres=True),
     "loom.code_repo_groups": TableKey((("org", "String"), ("repo_group", "String"))),
     "loom.org_admins": TableKey((("org", "String"), ("subject", "String")), in_postgres=True),
-    "loom.org_retention": TableKey((("org", "String"),)),
+    "loom.org_retention": TableKey((("org", "String"),), in_postgres=True),
     "loom.namespace_invites": TableKey(
         (("org", "String"), ("namespace", "String"), ("invite_id", "String")), in_postgres=True
     ),

@@ -20,7 +20,13 @@ from typing import Any
 
 import pytest
 
-from server.core.read_envelope import Coverage, LegCoverage, SourceCoverage, finish_coverage
+from server.core.read_envelope import (
+    Coverage,
+    LegCoverage,
+    SourceCoverage,
+    SourceNote,
+    finish_coverage,
+)
 from server.observability import metrics as m
 from server.observability import metrics_gauges
 
@@ -943,6 +949,26 @@ def test_an_incomplete_answer_counts_each_reason_once(monkeypatch) -> None:
     ]
     assert {k for _, a in rec.calls for k in a} == {"loom.operation", "reason"}
     assert {a["loom.operation"] for _, a in rec.calls} == {"search.query"}
+
+
+def test_a_source_note_counts_under_its_reason_and_a_failed_recheck_counts_nothing(
+    monkeypatch,
+) -> None:
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
+    note = SourceNote(name="Handbook", namespace="team")
+    cov = _coverage(
+        legs=[LegCoverage(leg="knowledge", state="searched")],
+        source_withheld=[note],
+        connect_to_read=[note],
+        rechecked=2,
+        recheck_unavailable=["r1"],
+    )
+    m.record_coverage("knowledge.search", cov)
+    assert [a["reason"] for _, a in rec.calls] == ["connect_to_read", "source_withheld"]
+    rec.calls.clear()
+    m.record_coverage("knowledge.search", _coverage(rechecked=2, recheck_unavailable=["r1"]))
+    assert rec.calls == []
 
 
 def test_a_complete_answer_counts_nothing(monkeypatch) -> None:

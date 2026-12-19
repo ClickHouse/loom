@@ -7,7 +7,8 @@ signed-in person of the org through `tracker.source.add`. This module refreshes
 the in-process snapshot (`refresh_db_sources`, TTL
 `tracker_sources_refresh_seconds`, forced after a write), the way the code plane's
 `repo_registry` does for `loom.code_repos`; `server/tracker/domain/sources.py`
-holds it (`registered`) and merges it UNDER the operator's JSON (a JSON entry wins by name).
+holds it (`registered`) and merges it with the operator's JSON: an operator source wins over
+a registered source of the same name in the same org.
 
 The password is stored encrypted at rest (Fernet, key derived from the
 deployment's JWT secret — the code plane's shape) and never leaves this

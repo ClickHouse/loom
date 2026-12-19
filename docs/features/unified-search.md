@@ -63,7 +63,8 @@ is absent) and is not listed in `coverage`. `live` is asked for by its own argum
 | `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only`, `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `phrase`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected. |
 
 The answer is `complete` when every leg it lists was searched or skipped for a reason the request gave, every
-source it lists is current and no copy was withheld; a trim never makes it incomplete. The `tracker` leg is listed
+source it lists is current, no source is named in `connect_to_read` or `source_withheld` and no copy was withheld; a
+trim never makes it incomplete. The `tracker` leg is listed
 only to a caller who may read a tracker namespace, except under `reviewed_only` or a token scoped below the
 namespace: no tracker discovery runs then, and the leg is listed skipped either way.
 
@@ -76,9 +77,16 @@ section's deadline when that comes first, the knowledge leg is `partial` with `s
 and `stale_copy` for an assigned source's copies no worker verified in time, `acl_stale` for a mirrored copy whose
 access list is past its age bound. `coverage.trimmed` counts the hits the answer-first rules held back and, under
 `below_floor`, the knowledge hits below `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`, which the knowledge section
-counts in `below_floor_dropped` ([read envelope](../reference/read-envelope.md#sources)). An empty answer, or one
-that is not complete, ends its summary with "An empty result is not evidence of absence."; the `loom_search`
-description tells an agent to read `coverage.summary` before it says nothing exists.
+counts in `below_floor_dropped` ([read envelope](../reference/read-envelope.md#sources)).
+`coverage.connect_to_read` names the sources in scope the caller reads only once they connect and present their own
+account, with a link to the Connected accounts page, and `coverage.source_withheld` the sources an admin withheld;
+each note names a source, never an item of it or a count. `coverage.recheck_unavailable` names the served hits whose
+access could not be rechecked live, which leaves the answer complete. The knowledge section carries the notes of the
+search whose hits it serves, the wider search's when it searched again past rules promoted for another bot, and, under
+a code scope, the notes of both the base search and the scoped repository's search
+([source notes](../reference/read-envelope.md#source-notes-and-rechecks)). An empty answer, or one that is not
+complete, ends its summary with "An empty result is not evidence of absence."; the `loom_search` description tells an
+agent to read `coverage.summary` before it says nothing exists.
 
 A memory, knowledge, profile or conversations section that fails returns `{"error": ..., "results": []}` under its own
 key and is named in `degraded` as `loom_search: <leg>_leg_dropped` with the reason, as is a section the deadline cut;
@@ -451,8 +459,8 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 | The all-plane search from HTTP or an SDK      | `search.query`                                                                   |
 
 `memory.search` and `knowledge.search` answer a `coverage` block too: one leg (`memory` or `knowledge`), `partial`
-with the names a namespace limit left unread, and for `knowledge.search` the sources, the withheld copies and how
-its keyword ranking scored, as in `loom_search`. Each takes `coverage: "full"` to list every name.
+with the names a namespace limit left unread, and for `knowledge.search` the sources, the withheld copies, the source
+notes and how its keyword ranking scored, as in `loom_search`. Each takes `coverage: "full"` to list every name.
 
 `memory.search` is hidden from MCP: neither listed nor callable through `loom_op`. Call it
 over HTTP or the SDKs. `knowledge.search` is on no curated listing, and an agent calls it through `loom_op`.

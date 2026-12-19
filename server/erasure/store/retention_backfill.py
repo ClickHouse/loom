@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from server.core import pg, pg_registry
+from server.core import pg, pg_org_retention, pg_registry
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
@@ -215,7 +215,14 @@ async def _head_pair_items(
 
 
 async def _org_items(lo: tuple[str, str], hi: tuple[str, str] | None, ch: _CHClient) -> list[Item]:
-    """Org defaults with a value or a change from `lo`'s org on, below `hi`."""
+    """Org defaults with a value or a change from `lo`'s org on, below `hi`: from the
+    Postgres table under the Postgres authority."""
+    if pg.enabled():
+        rows = await pg_org_retention.page(lo[0], hi, _READ_ROWS)
+        return [
+            Item(str(r["org"]), "", r["retention_days"], read_time(r["retention_changed_at"]))
+            for r in rows
+        ]
     below, params = _below(hi, "(org, '')")
     rows = await ch.query_all(
         f"""

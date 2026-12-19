@@ -199,7 +199,7 @@ async def test_suppress_writes_one_entry_per_namespace_once_then_waits_for_turns
 
 
 async def test_a_namespace_at_its_cap_refuses_the_entry(world: World) -> None:
-    world.active_counts[NS] = speaker_saga.entries_store.MAX_ACTIVE_ENTRIES
+    world.active_counts[NS] = speaker_saga.settings.erasure_keep_out_max_entries
     with pytest.raises(speaker_saga.SuppressionsFull, match="10,000"):
         await speaker_saga.step_suppress(_run(world))
     assert world.entries == {}

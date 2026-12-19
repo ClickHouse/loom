@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from server.core import pg_registry
+from server.core import pg_org_retention, pg_registry
 from server.core.ch_names import split_table
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
@@ -28,6 +28,8 @@ LEDGER = "loom.retention_restamps"
 
 # The registry columns `due` reads, an org owing a mirror delivery's from Postgres.
 _LOWERED = ("org", "namespace", "retention_changed_at", "retention_days", "retention_lowered_at")
+# The org default columns it reads, bound from Postgres under the Postgres authority.
+_ORG_LOWERED = ("org", "retention_changed_at", "retention_days", "retention_lowered_at")
 
 
 async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, list[Entry]]:
@@ -36,6 +38,9 @@ async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, li
     recalculation finished is not read."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"tables": tables}
+    orgs = await pg_org_retention.source(
+        params, "org_lowered", _ORG_LOWERED, "retention_lowered_at > 'epoch'"
+    )
     with pg_registry.patching(_LOWERED, "retention_lowered_at > 'epoch'") as registry:
         source = await registry.source(params)
         rows = await ch.query_all(
@@ -58,7 +63,7 @@ async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, li
                 SELECT org, '' AS namespace, retention_changed_at AS changed_at,
                        retention_days AS days, retention_lowered_at AS lowered_at,
                        arrayJoin({tables:Array(String)}) AS table_name
-                FROM loom.org_retention FINAL
+                FROM {orgs}
                 WHERE retention_lowered_at > 0
             ) AS n
             LEFT JOIN (
@@ -72,7 +77,7 @@ async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, li
             WHERE n.lowered_at > r.recalc_lowered_at
             ORDER BY table_name, org, namespace
             SETTINGS select_sequential_consistency = 1, join_use_nulls = 0
-            """.replace("{namespaces}", source),
+            """.replace("{namespaces}", source).replace("{orgs}", orgs),
             params=params,
         )
     out: dict[str, list[Entry]] = {}

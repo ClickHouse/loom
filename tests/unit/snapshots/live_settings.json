@@ -111,6 +111,7 @@
  "entity_extract_pass_rows",
  "erasure_compaction_interval_hours",
  "erasure_export_conversation_max_bytes",
+ "erasure_keep_out_max_entries",
  "erasure_ledger_days",
  "extraction_defer_agents",
  "extraction_policy_max_namespaces",

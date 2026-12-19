@@ -1744,11 +1744,10 @@ def _bind_restricted_tracker(monkeypatch) -> None:
     monkeypatch.setattr(
         settings, "code_repos_json", json.dumps([{"org": "o", "namespace": "n", "repo": repo}])
     )
-    monkeypatch.setattr(settings, "tracker_org", "o")
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json({repo: "tracker-priv"}, restricted="tracker-priv"),
+        tracker_sources_json({repo: "tracker-priv"}, restricted="tracker-priv", org="o"),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
 

@@ -274,6 +274,8 @@ async def test_a_connection_and_the_deployments_idp_each_read_their_own_view(
     # Every row of an org whose connection serves is out of the deployment IdP's view.
     dave = await sso_links.reaching("dave@a.example")
     assert dave == ([] if acme_serves else [(acme, "u-dave")])
+    gina = await pg_sso_links.reached(["gina@a.example"], await sso_links.reach(""))
+    assert gina == (set() if acme_serves else {("gina@a.example", acme)})
     # An adoption skips an address with an SSO account or link in such an org, as
     # ClickHouse-only does: turning the connection off brings that one back. While the
     # connection serves, the reason advises no password link, which would do the same.

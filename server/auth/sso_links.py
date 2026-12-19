@@ -75,7 +75,7 @@ async def reach(org: str, *, platform_org: str = "") -> pg_sso_links.Reach:
 
 def _own_idp_view(*, org: str = "", closed: tuple[str, ...] = ()) -> pg_sso_links.Reach:
     """What the deployment's own IdP reads, in `org` alone when named: no account an org's
-    connection made, no link one made, and no account of the `closed` orgs."""
+    connection made, no link one made, and no account or link of the `closed` orgs."""
     from server.settings import settings
 
     own = settings.oidc_issuer.rstrip("/")

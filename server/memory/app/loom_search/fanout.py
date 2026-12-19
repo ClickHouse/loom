@@ -31,9 +31,11 @@ from server.core.errors import ValidationError, VectorInputTooLargeError
 from server.core.read_envelope import (
     SERVED_STATES,
     Coverage,
+    CoverageNotes,
     LegCoverage,
     LegState,
     coverage_add_leg,
+    coverage_notes,
     coverage_trim,
     coverage_withhold,
     fanout_leg,
@@ -288,12 +290,14 @@ BELOW_FLOOR_DROPPED = "below_floor_dropped"
 
 
 class _Knowledge(NamedTuple):
-    """The knowledge section as served, and how the keyword ranking of the searches it
-    was built from scored (`lexical_leg.first_path`), which its coverage leg names
-    (`knowledge_leg`) and the section does not carry."""
+    """The knowledge section as served, how the keyword ranking of the searches it was
+    built from scored (`lexical_leg.first_path`), which its coverage leg names
+    (`knowledge_leg`), and the coverage notes of the search whose hits it serves; the
+    section carries neither."""
 
     section: dict[str, Any]
     lexical: str | None
+    notes: CoverageNotes
 
 
 async def _filtered_knowledge(
@@ -304,10 +308,14 @@ async def _filtered_knowledge(
 ) -> _Knowledge:
     know = first.model_dump()
     lexical = first._lexical
+    # A dump drops the coverage notes, so they are taken from the search whose hits are
+    # served: the widened one once its hits answer.
+    notes = first._coverage_notes
 
     async def expanded(k: int) -> list[dict[str, Any]]:
-        nonlocal lexical
+        nonlocal lexical, notes
         found = await widen(k)
+        notes = found._coverage_notes
         wider = found.model_dump()
         # Widening changes the served reranker, and a wider ranking that read a sample
         # leaves the answer incomplete; other metadata belongs to the first pass.
@@ -321,7 +329,7 @@ async def _filtered_knowledge(
     section, below = knowledge_above_floor(know)
     if below:
         section[BELOW_FLOOR_DROPPED] = below
-    return _Knowledge(section, lexical)
+    return _Knowledge(section, lexical, notes)
 
 
 async def _ordinary_knowledge(
@@ -585,15 +593,16 @@ async def _knowledge_result(
 ) -> SectionResult:
     """The knowledge section served from its search `first` and source access `read`,
     with the coverage `sources` read beside the search. Its leg is the search's
-    (`knowledge_leg`), and the hits the similarity floor dropped are a trim of the
-    answer."""
-    section, lexical = await _published_knowledge(first, read, agent)
+    (`knowledge_leg`), the hits the similarity floor dropped are a trim of the answer,
+    and its notes are those of the search whose hits it serves."""
+    section, lexical, notes = await _published_knowledge(first, read, agent)
     leg = knowledge_leg(
         lexical,
         section.get("namespaces_skipped") or [],
         sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
     )
     result = SectionResult("knowledge", section, leg)
+    result.notes.add(notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
     if not isinstance(sources, coverage_sources.SourcesUnread):
         result.sources = list(sources)
@@ -937,7 +946,8 @@ def _coverage(
 ) -> Coverage:
     """One leg per section result, in order, as its section set it: a served leg with the
     hits its section serves, and the hits the answer-first rules held back (`held`, per
-    section and reason), which count as trims of the answer."""
+    section and reason), which count as trims of the answer. Every section's coverage
+    notes join the block in the same order."""
     cov = Coverage(complete=True, summary="")
     for result in results:
         leg = result.leg
@@ -952,6 +962,7 @@ def _coverage(
         for trimmed, n in result.trimmed.items():
             coverage_trim(cov, trimmed, n)
         cov.sources.extend(result.sources)
+        coverage_notes(cov, result.notes)
     for counts in held.values():
         for why, n in counts.items():
             coverage_trim(

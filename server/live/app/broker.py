@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import httpx
 
 from server.auth.context import principal_of
+from server.auth.reader_identity import reader_subject
 from server.clients import _vendor, github, linear, upstream_draw
 from server.core import (
     admission,
@@ -365,6 +366,7 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
         subject=auth.subject,
         principal=principal,
         headless=bool(auth.is_service_account and not auth.reads_as_creator),
+        reader=reader_subject(auth),
     )
 
 
@@ -448,9 +450,9 @@ async def _run(
         finished.append(r)
     if not service:
         request_work.note_live_legs(finished)
-    for r in finished:
+    for leg, r in zip(legs, finished, strict=True):
         metrics.record_live_leg(
-            kind=r.engine,
+            kind=_metric_kind(leg),
             state=r.state,
             reason=outcomes.metric_reason(r.reason),
             seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
@@ -633,6 +635,9 @@ async def _upstream(
         return _Call(_ended(leg, started, "skipped", "budget"), until)
     try:
         breaker = _breaker(reg)
+        # Its transitions are reported under the latest leg's names and metric kind, so a
+        # renamed or moved source is audited under its current name and namespace.
+        breaker.on_change = functools.partial(_breaker_changed, reg, _metric_kind(leg))
         if not breaker.allow():
             cooldown = breaker.retry_after_s()
             return _Call(
@@ -934,7 +939,8 @@ async def _audit(
     row of a leg on another org's registration goes to `caller_org` under no namespace and
     names none of the registration, so that org never learns of the call and the caller's
     log never holds its names. The rows of a `private` run hold no outcome or work
-    figure (`_subject`)."""
+    figure (`_subject`). A re-read leg's row names the item it read (`locators`), whether
+    or not its upstream answered."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for leg, r in zip(legs, results, strict=True):
         subject = _subject(r, private=private)
@@ -942,6 +948,9 @@ async def _audit(
         if caller_org and caller_org != scope[0]:
             scope = (caller_org, "")
             subject.update(dict.fromkeys(_REGISTRATION_FIELDS, ""))
+        elif leg.kind == "verify" and not private:
+            # A re-read names the one item it read; a search's hits are named by receipts.
+            subject["locators"] = [leg.locator] if leg.locator else []
         groups.setdefault(scope, []).append(subject)
     await asyncio.gather(
         *(
@@ -972,16 +981,19 @@ async def _emit(
     )
 
 
+def _metric_kind(leg: Leg) -> str:
+    """A leg's `kind` in the live metrics: a `verify` leg's source kind (its `upstream`),
+    any other leg's registration engine."""
+    return leg.upstream if leg.kind == "verify" and leg.upstream else leg.registration.engine
+
+
 def _breaker(reg: Registration) -> SourceCircuit:
-    """The registration's breaker in this process. Its transitions are reported under
-    `reg` as the latest leg names it, so a renamed or moved source is audited under its
-    current name and namespace."""
+    """The registration's breaker in this process."""
     key = (reg.org, reg.source_id)
     breaker = _BREAKERS.get(key)
     if breaker is None:
         breaker = SourceCircuit(name=f"live/{reg.source_id}", thresholds=_thresholds)
         _BREAKERS.put(key, breaker)
-    breaker.on_change = functools.partial(_breaker_changed, reg)
     return breaker
 
 
@@ -989,12 +1001,12 @@ def _thresholds() -> tuple[int, float]:
     return settings.live_breaker_failures, settings.live_breaker_cooldown_s
 
 
-def _breaker_changed(reg: Registration, old: str, new: str) -> None:
+def _breaker_changed(reg: Registration, kind: str, old: str, new: str) -> None:
     """A breaker's transition, outside private work: written as a `live.breaker` audit
     row, which `leg_states` reads across the deployment, counted and logged. A transition
     under private work leaves no record, since it says whether a person's own account
     answers."""
-    metrics.record_live_breaker_transition(kind=reg.engine, state=new.lower())
+    metrics.record_live_breaker_transition(kind=kind, state=new.lower())
     log.info("live breaker %s: %s -> %s", reg.source_id, old.lower(), new.lower())
     if codes_only():
         return

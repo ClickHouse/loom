@@ -37,10 +37,10 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from itertools import product
-from typing import Any
+from typing import Any, get_args
 
 from server.core.diagnostics import public_only
-from server.core.read_envelope import Coverage, selected_legs
+from server.core.read_envelope import Coverage, NoteReason, selected_legs
 from server.observability.token_estimate import estimate_value
 from server.settings import settings as _settings
 
@@ -136,6 +136,7 @@ _live_cache: Any = None
 _live_check_failures: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
+_live_verifies: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
@@ -895,6 +896,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
+    global _live_verifies
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -942,6 +944,17 @@ def _init_live_instruments(meter: Any) -> None:
     _live_owner_notices = meter.create_counter(
         name="loom.live.owner_notices",
         description="Notices to a live source's owners, by kind: a source its checklist refused",
+        unit="1",
+    )
+    # Every `fresh.verify` outside private work. A rising share of `unavailable` or
+    # `rate_limited` beside the item states says more fresh reads end with no current
+    # state read: the upstream fails, or its budget holds the calls.
+    _live_verifies = meter.create_counter(
+        name="loom.live.verifies",
+        description=(
+            "Fresh reads of one cited item, by its source kind and outcome: the item's state"
+            " upstream, or why none was read"
+        ),
         unit="1",
     )
 
@@ -1466,8 +1479,9 @@ def record_tracker_edges_dropped(*, reason: str, n: int) -> None:
 def record_coverage(op: str, cov: Coverage) -> None:
     """One `loom.search.coverage_incomplete` count per distinct reason of an answer of
     `op` whose coverage is not complete: `leg_<state>` for a selected leg not searched,
-    `source_<state>` for a source not current, `withheld_<reason>` for copies left out.
-    Labels are bounded: the op is one of the search ops, the reasons come from the
+    `source_<state>` for a source not current, `connect_to_read` and `source_withheld`
+    for a source that served the caller nothing, `withheld_<reason>` for copies left
+    out. Labels are bounded: the op is one of the search ops, the reasons come from the
     coverage vocabularies. Never raises."""
     if _search_coverage_incomplete is None or cov.complete:
         return
@@ -1483,6 +1497,7 @@ def coverage_reasons(cov: Coverage) -> list[str]:
     reasons = [
         *(f"leg_{leg.state}" for leg in selected_legs(cov.legs) if leg.state != "searched"),
         *(f"source_{source.state}" for source in cov.sources if source.state != "current"),
+        *(reason for reason in get_args(NoteReason) if getattr(cov, reason)),
         *(f"withheld_{reason}" for reason, n in cov.withheld.items() if n > 0),
     ]
     return list(dict.fromkeys(reasons))
@@ -1700,6 +1715,19 @@ def record_live_cache(*, outcome: str) -> None:
         return
     try:
         _live_cache.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_verify(*, kind: str, outcome: str) -> None:
+    """One tick of `loom.live.verifies`: `kind` is a registered reader's source kind, or
+    `other` for a kind with none, `outcome` an item state or a `FreshUnavailableReason`.
+    Never raises."""
+    if _live_verifies is None:
+        return
+    try:
+        _live_verifies.add(1, attributes={"kind": kind, "outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

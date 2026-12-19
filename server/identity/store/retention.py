@@ -1,14 +1,17 @@
-"""Reads of the retention a namespace and its org set, keyed, for the row stamps.
+"""The retention a namespace and its org set: the keyed reads of the row stamps and the
+org ops, and the write of an org's default.
 
 Both tables lead their sort key with org, so each read selects by primary key. A key
-list is bound in chunks that fit one form field (`server/core/ch_params.py`).
+list is bound in chunks that fit one form field (`server/core/ch_params.py`). Under the
+Postgres authority both are Postgres tables (`server.core.pg_registry`,
+`server.core.pg_org_retention`).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from server.core import governance_journal, pg, pg_registry
+from server.core import governance_journal, pg, pg_org_retention, pg_registry
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 
@@ -52,6 +55,8 @@ async def namespace_days(
 
 async def org_days(orgs: list[str], *, ch: _CHClient | None = None) -> dict[str, int]:
     """The default retention_days of each of `orgs` that set one."""
+    if pg.enabled():
+        return await pg_org_retention.days(orgs)
     ch = ch or _default_client()
     out: dict[str, int] = {}
     for chunk in chunks(orgs):
@@ -66,6 +71,8 @@ async def org_days(orgs: list[str], *, ch: _CHClient | None = None) -> dict[str,
 
 async def org_row(org: str, *, ch: _CHClient | None = None) -> dict[str, Any] | None:
     """The org's default retention row; None when it was never set."""
+    if pg.enabled():
+        return await pg_org_retention.row(org)
     ch = ch or _default_client()
     row: dict[str, Any] | None = await ch.query_one(
         "SELECT retention_days, retention_changed_at, retention_lowered_at,"
@@ -77,12 +84,19 @@ async def org_row(org: str, *, ch: _CHClient | None = None) -> dict[str, Any] | 
 
 
 async def insert_org_row(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
-    """Write the org's default, committed before it returns (the next read must see it)."""
-    client = ch or _default_client()
-    await governance_journal.governed_write(
-        "loom.org_retention",
-        [row],
-        lambda: client.insert(
+    """Write the org's default, committed before it returns (the next read must see it).
+    Under Postgres, text it cannot store is refused (422) before the journal reads or
+    records anything."""
+    if pg.enabled():
+        pg_org_retention.refuse(row)
+
+    async def write() -> None:
+        if pg.enabled():
+            await pg_org_retention.write(row)
+            return
+        client = ch or _default_client()
+        await client.insert(
             "loom.org_retention", [row], settings={"async_insert": 0, "wait_for_async_insert": 1}
-        ),
-    )
+        )
+
+    await governance_journal.governed_write("loom.org_retention", [row], write)

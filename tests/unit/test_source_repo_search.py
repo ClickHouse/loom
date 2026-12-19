@@ -10,6 +10,7 @@ import pytest
 import pytest_asyncio
 
 from server.core.diagnostics import codes_only
+from server.core.read_envelope import CoverageNotes, SourceNote
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
@@ -601,3 +602,32 @@ async def test_a_merged_answer_is_incomplete_when_either_ranking_read_a_sample(
     assert [child.output._lexical for child in children] == [
         "capped" if ns == sampled else "pruned" for ns in ("home", "repo")
     ]
+
+
+@pytest.mark.parametrize("repo_hits", [1, 0], ids=["repo_hit", "no_repo_hit"])
+async def test_a_merged_answer_carries_the_notes_of_both_searches(monkeypatch, repo_hits):
+    """Fails when the merged answer keeps only the base search's coverage notes, whether
+    or not the repository search served a hit, or adds them to a search's own slot, which
+    then grows on every read of the answer."""
+    install(monkeypatch)
+    request = await repo_docs.resolve_repo_search(INPUT, repo_namespace="repo")
+    children = []
+    for ns, reason, hits in (
+        ("home", "source_withheld", 1),
+        ("repo", "connect_to_read", repo_hits),
+    ):
+        output = KnowledgeSearchOutput(results=[hit(ns, 0.9, ns)][:hits], embedding_model="m")
+        note = SourceNote(name=ns + " wiki", namespace=ns)
+        output._coverage_notes.add(
+            CoverageNotes(sources=[(reason, note)], rechecked=1, recheck_unavailable=[ns])
+        )
+        children.append(search.CheckedSearch(output, None, SimpleNamespace(marked=False), [], 0))
+    merged = repo_docs.RepoSearch(request, *children)
+    for _ in range(2):
+        notes = merged.output._coverage_notes
+        assert [(reason, n.name) for reason, n in notes.sources] == [
+            ("source_withheld", "home wiki"),
+            ("connect_to_read", "repo wiki"),
+        ]
+        assert notes.recheck_unavailable == ["home", "repo"]
+    assert [len(child.output._coverage_notes.sources) for child in children] == [1, 1]

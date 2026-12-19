@@ -107,7 +107,7 @@ async def test_a_stored_scope_is_refused(world: World) -> None:
 async def test_a_namespace_at_its_cap_refuses_before_any_document_is_read(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.active_counts[NS] = speaker_saga.entries_store.MAX_ACTIVE_ENTRIES
+    world.active_counts[NS] = speaker_saga.settings.erasure_keep_out_max_entries
     loads: list[Any] = []
 
     async def load(*a: Any) -> dict[str, Any]:
@@ -118,7 +118,16 @@ async def test_a_namespace_at_its_cap_refuses_before_any_document_is_read(
     with pytest.raises(PreconditionFailedError) as e:
         await speaker_saga.prepare(_body({}, {}), decisions_reach="scope")
     assert e.value.extra.get("reason") == "suppressions_full"
+    # The refusal names the namespace and the setting an admin raises.
+    assert e.value.extra.get("namespace") == NS
+    assert e.value.extra.get("setting") == "erasure_keep_out_max_entries"
+    assert "erasure_keep_out_max_entries" in e.value.message
     assert loads == []
+    # Raised one above the namespace's entries, the same request is prepared.
+    monkeypatch.setattr(
+        speaker_saga.settings, "erasure_keep_out_max_entries", world.active_counts[NS] + 1
+    )
+    await speaker_saga.prepare(_body({}, {}), decisions_reach="scope")
 
 
 async def test_an_edited_turn_of_the_person_is_stale_and_names_the_document(

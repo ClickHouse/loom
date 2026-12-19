@@ -2568,6 +2568,7 @@ export interface SourceCardSummary {
   item_tags?: Record<string, string[]> | null;
   card_lint?: CardLintFinding[] | null;
   authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+  tags_pending?: boolean | null;
 }
 
 export interface CardLintFinding {
@@ -3981,6 +3982,11 @@ export interface Coverage {
   gaps?: Gap[];
   facet_counts_scope?: string | null;
   delegation?: string | null;
+  connect_to_read?: SourceNote[];
+  source_withheld?: SourceNote[];
+  rechecked?: number | null;
+  recheck_unavailable?: string[];
+  source_notes_more?: number | null;
   summary: string;
   clock?: "record" | "world" | "both" | null;
   known_as_of?: string | null;
@@ -4041,6 +4047,12 @@ export interface Gap {
   kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
   reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
   count?: number | null;
+}
+
+export interface SourceNote {
+  name: string;
+  namespace: string;
+  link?: string | null;
 }
 
 export interface KindCoverage {
@@ -5554,7 +5566,7 @@ export interface SpeakerPreviewDocument {
   revision: number;
   matched_names: string[];
   selected_names: string[];
-  match_basis: "email" | "slack_id" | "name_only";
+  match_basis: "email" | "uid" | "slack_id" | "name_only";
   turns: number;
   turn_sha256s: string[];
   participant_only?: boolean;
@@ -5692,6 +5704,7 @@ export interface SuppressionEntryOut {
   created_at: string; // date-time
   requester?: string;
   turns_dropped: number;
+  comments_dropped?: number;
   documents_dropped: number;
   last_dropped_at?: string | null;
   retitle_later: boolean;
@@ -5701,6 +5714,7 @@ export interface SuppressionIdentifierCounts {
   emails: number;
   slack_user_ids: number;
   speaker_names: number;
+  upstream_ids?: number;
 }
 
 export interface ErasureSuppressionsListOutput {
@@ -9498,7 +9512,7 @@ export interface KnowledgeSourceCrawlSubject {
 }
 
 export interface KnowledgeSourceKindOptions {
-  /** Whether the source's documents are to be tagged `author:<name>`, a choice stored and answered that no sync writes a tag from; null keeps the stored value on upd */
+  /** Whether the source's documents of every item type are tagged `author:<name>` from their stamped author; the copies already stored are retagged; null keeps the s */
   author_tags?: boolean | null;
   /** gdrive only: whether each file's copy ends with a Comments section, each comment's author name, time and text with its replies, at most 500 comments; a file tak */
   include_comments?: boolean | null;
@@ -11822,7 +11836,7 @@ export interface LiveLimits {
   max_points_per_series?: number;
   /** Most series one call may answer; default 500. */
   max_series?: number;
-  /** Legs of the source one server process runs at once, never divided among processes; default 4. */
+  /** Legs of the source one server process runs at once, never divided among processes, and objects one checklist run reads at once; default 4. */
   max_in_flight?: number;
   /** How long a cached answer may outlive a change of who may read it, in seconds (0 caches nothing, and each identical read calls the source itself); default 60. */
   permission_lag_s?: number;
