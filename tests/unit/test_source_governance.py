@@ -639,9 +639,7 @@ def test_a_rule_s_sweep_is_counted_with_the_rule_s_reason(
     rule_id = w.rule(src, kind, value, reason=stored)
     _pass(w)
     assert w.live(src) == ["https://drive/1"] and w.detail(src)["swept_rules"] == [rule_id]
-    assert [(r["cause"], r.get("reason", ""), r["removed"]) for r in w.recorded] == [
-        ("rule", counted, 1)
-    ]
+    assert [(r["cause"], r["reason"], r["removed"]) for r in w.recorded] == [("rule", counted, 1)]
 
 
 def test_an_applied_rule_change_settles_on_the_pass_after_its_rule_is_swept(
