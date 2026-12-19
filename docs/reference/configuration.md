@@ -1270,6 +1270,9 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address). |
 | `LOOM_LIVE_CACHE_TTL_MAX_S` | `float` | `300.0` | live | Seconds a live result may be served from a process's cache at most; an operation's cache time and the registration's permission lag only shorten it. 0 caches nothing, and each identical read calls the source itself. |
 | `LOOM_LIVE_CACHE_MAX_ENTRIES` | `int` | `10000` | live | Live results one process keeps cached at most; the least recently used leaves first. |
+| `LOOM_LIVE_REGISTRATION_CHECK_ENABLED` | `bool` | `True` |  | Run the live_registration_check worker, which runs each live source's checklist again. Off, no source is checked again, so each stops serving at its check's maximum age. |
+| `LOOM_LIVE_REGISTRATION_RECHECK_S` | `int` | `3600` | live | Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due. |
+| `LOOM_LIVE_REGISTRATION_CHECK_MAX_AGE_S` | `int` | `7200` | live | Seconds a live source serves after its last passing checklist run; past it, its calls read unavailable: registration_refused and live.source.list shows it stale. At least live_registration_recheck_s. |
 
 ## Mcp
 

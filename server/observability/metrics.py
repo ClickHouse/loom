@@ -133,6 +133,9 @@ _live_legs: Any = None
 _live_leg_duration: Any = None
 _live_breaker_transitions: Any = None
 _live_cache: Any = None
+_live_check_failures: Any = None
+_live_registrations_unsafe: Any = None
+_live_owner_notices: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
@@ -891,6 +894,7 @@ def _init_live_instruments(meter: Any) -> None:
     never a registration, a source name or an org. A leg or transition under private
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
+    global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -918,6 +922,26 @@ def _init_live_instruments(meter: Any) -> None:
             "Live legs looked up in a process's result cache, by outcome: hit, miss, shared"
             " (served by an identical leg in flight), left (stopped waiting for it) or stored"
         ),
+        unit="1",
+    )
+    # `reason` is a checklist item's code, or `timeout` for a run cut at its bound.
+    _live_check_failures = meter.create_counter(
+        name="loom.live.check_failures",
+        description="Failing items of live source checklist runs, by item, and runs cut at "
+        "their bound (timeout)",
+        unit="1",
+    )
+    # Set by the check worker's pass, on the process that holds the workers lease; 0 on
+    # one that lost it.
+    _live_registrations_unsafe = meter.create_gauge(
+        name="loom.live.registrations_unsafe",
+        description="Live sources that do not serve: refused by their last checklist run, or "
+        "ready with no passing run within live_registration_check_max_age_s",
+        unit="{registration}",
+    )
+    _live_owner_notices = meter.create_counter(
+        name="loom.live.owner_notices",
+        description="Notices to a live source's owners, by kind: a source its checklist refused",
         unit="1",
     )
 
@@ -1627,6 +1651,43 @@ def record_live_breaker_transition(*, kind: str, state: str) -> None:
         return
     try:
         _live_breaker_transitions.add(1, attributes={"kind": kind, "state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_live_check_failure(*, reason: str) -> None:
+    """One tick of `loom.live.check_failures`. Never raises."""
+    if _live_check_failures is None:
+        return
+    try:
+        _live_check_failures.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_live_registrations_unsafe(count: int) -> None:
+    """`loom.live.registrations_unsafe`, as the check worker's pass counted it. Never
+    raises."""
+    if _live_registrations_unsafe is None:
+        return
+    try:
+        _live_registrations_unsafe.set(int(count))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_live_registrations_unsafe() -> None:
+    """`loom.live.registrations_unsafe` at 0: this process runs no more check passes, and
+    a gauge keeps exporting its last value. Never raises."""
+    set_live_registrations_unsafe(0)
+
+
+def record_live_owner_notice(*, kind: str) -> None:
+    """One tick of `loom.live.owner_notices`. Never raises."""
+    if _live_owner_notices is None:
+        return
+    try:
+        _live_owner_notices.add(1, attributes={"kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

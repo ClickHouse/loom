@@ -2898,9 +2898,10 @@ namespace switch opens the first queue of the new namespace where something wait
 counts come from one `namespace.worklist` read with `count_only`, the read the rail's
 badge sums, made again after each decision taken in the Review queue, a draft review or
 a skill's page with `fresh`, so the count holds that decision. That read leaves the
-suggestions out: the page reads their count with `memory.suggestions` and `count_only`
-again each time a worklist answer arrives, the rail's included, so it moves with the
-other counts, with `fresh` after a decision; the rail's badge leaves them out. Conflicts
+suggestions out: the page counts them in a `namespace.worklist` read of the
+`link_suggestion` kind alone, with `count_only`, again each time a worklist answer
+arrives, the rail's included, so it moves with the other counts, with `fresh` after a
+decision; the rail's badge leaves them out. Conflicts
 are counted as a person decides them: two memories that are flagged against each other
 are one conflict, not two. A queue whose count could not be read, was cut short before it
 found any, or whose kind a server a release behind does not know, shows with no count,

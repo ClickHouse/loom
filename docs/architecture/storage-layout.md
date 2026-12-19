@@ -199,8 +199,9 @@ A missing cap still takes the configured default; a failed read keeps the
 caller's existing error policy.
 
 Namespace registration and alert delivery use `inbox_owned_by` in
-`server/tasks/app/budget_notifications.py` to check the configured inbox's org
-and namespace. That check reads from ClickHouse until wave 2 moves `task_inboxes`
+`server/tasks/app/inbox_notices.py` to check the configured inbox's org and
+namespace; `inbox_notices.schedule` is the one delivery path of a system inbox
+notice. That check reads from ClickHouse until wave 2 moves `task_inboxes`
 to Postgres. It needs no cross-store foreign key or transaction.
 
 The nested claims that guard grant, group, collection and repository changes today

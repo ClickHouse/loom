@@ -975,6 +975,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "live.source.add": ("sdk_method",),
+    "live.source.check": ("sdk_method",),
     "live.source.list": ("sdk_method",),
     "live.source.remove": ("sdk_method",),
     "live.source.rotate": ("sdk_method",),

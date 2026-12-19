@@ -1103,6 +1103,14 @@ _WORKERS: tuple[_Worker, ...] = (
         # 64 slices of a nightly run, two source statements each
         max_pass_setting="code_coverage_import_max_pass_seconds",
     ),
+    _Worker(
+        "live_registration_check",
+        "server.live.workers.checks",
+        "live_registration_check_enabled",
+        # A fixed pass interval: due_for_check picks what live_registration_recheck_s makes
+        # due, and a re-check starts only with RECHECK_NEEDS_S left of the pass.
+        60,
+    ),
 )
 
 
@@ -1528,6 +1536,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.code.app.watches.notify_once",
     ),
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
+    "live_registration_check": _picks("server.live.workers.checks.run_pass"),
 }
 
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim

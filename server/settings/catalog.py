@@ -3543,6 +3543,16 @@ class LiveSettings(BaseModel):
     # Live results one process keeps cached at most; the least recently used leaves
     # first.
     live_cache_max_entries: Annotated[int, LIVE] = Field(default=10_000, ge=1)
+    # Run the live_registration_check worker, which runs each live source's checklist again.
+    # Off, no source is checked again, so each stops serving at its check's maximum age.
+    live_registration_check_enabled: bool = True
+    # Seconds between two checklist runs of one live source; the worker passes every 60 s
+    # and checks the sources this spacing makes due.
+    live_registration_recheck_s: Annotated[int, LIVE] = Field(default=3600, ge=60)
+    # Seconds a live source serves after its last passing checklist run; past it, its calls
+    # read unavailable: registration_refused and live.source.list shows it stale. At least
+    # live_registration_recheck_s.
+    live_registration_check_max_age_s: Annotated[int, LIVE] = Field(default=7200, ge=60)
 
     def live_private_host_set(self) -> frozenset[str]:
         return ascii_host_set(self.live_private_hosts)
@@ -3552,6 +3562,14 @@ class LiveSettings(BaseModel):
         refusal = host_list_refusal("LOOM_LIVE_PRIVATE_HOSTS", self.live_private_hosts)
         if refusal:
             raise ValueError(refusal)
+        return self
+
+    @model_validator(mode="after")
+    def _check_age_covers_recheck(self) -> LiveSettings:
+        if self.live_registration_check_max_age_s < self.live_registration_recheck_s:
+            raise ValueError(
+                "live_registration_check_max_age_s must be at least live_registration_recheck_s"
+            )
         return self
 
 
@@ -8575,6 +8593,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # insert under the writer fence.
     "live.source.add": 45000,
     "live.source.rotate": 45000,
+    # One head read, the checklist on the target within its 40 s bound, then the
+    # namespace's claim, a second head read, the erasure ledger and one waited insert.
+    "live.source.check": 45000,
     # The namespace's claim, one head, the spec's operation count, and with `apply` the
     # fleet read, the erasure ledger and one waited insert.
     "live.source.remove": 1000,

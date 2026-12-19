@@ -1167,6 +1167,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("live.source.list", true, true, &["namespace", "org"], &[]),
+    (
+        "live.source.check",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("help.search", true, true, &["org"], &[]),
     ("help.get", true, true, &["org"], &[]),
     (
@@ -7552,6 +7559,8 @@ pub enum UpstreamChangeChange {
     Refuted,
     #[serde(rename = "set_aside")]
     SetAside,
+    #[serde(rename = "reinstated")]
+    Reinstated,
     #[serde(other)]
     Unknown,
 }
@@ -8648,6 +8657,8 @@ pub enum UpstreamFlagChange {
     Refuted,
     #[serde(rename = "set_aside")]
     SetAside,
+    #[serde(rename = "reinstated")]
+    Reinstated,
     #[serde(other)]
     Unknown,
 }
@@ -32059,6 +32070,8 @@ pub enum SettledNoteChange {
     Refuted,
     #[serde(rename = "set_aside")]
     SetAside,
+    #[serde(rename = "reinstated")]
+    Reinstated,
     #[serde(other)]
     Unknown,
 }
@@ -56736,6 +56749,19 @@ pub enum LiveSourceRowCheckState {
     Refused,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceRowServing {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "stale")]
+    Stale,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveCheckItem {
@@ -56814,6 +56840,12 @@ pub struct LiveSourceRow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub serving: Option<LiveSourceRowServing>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub checked_at: Option<Option<String>>,
@@ -56823,6 +56855,12 @@ pub struct LiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub check_ok_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check_expires_at: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -57313,6 +57351,48 @@ impl LiveSourceAddInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceCheckInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+}
+impl LiveSourceCheckInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<LiveSourceRow>, crate::CallFailure> {
+        client.call("live.source.check", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum LiveSourceListOutputLiveSourceRowCheckState {
@@ -57322,6 +57402,19 @@ pub enum LiveSourceListOutputLiveSourceRowCheckState {
     Ready,
     #[serde(rename = "refused")]
     Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceListOutputLiveSourceRowServing {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "stale")]
+    Stale,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57366,6 +57459,12 @@ pub struct LiveSourceListOutputLiveSourceRow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub serving: Option<LiveSourceListOutputLiveSourceRowServing>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub checked_at: Option<Option<String>>,
@@ -57375,6 +57474,12 @@ pub struct LiveSourceListOutputLiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub check_ok_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check_expires_at: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

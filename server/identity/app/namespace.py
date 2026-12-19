@@ -662,7 +662,7 @@ async def _refuse_foreign_inboxes(input: NamespaceRegisterInput) -> None:
     """Refuse an inbox setting that names anything but a task inbox this namespace owns:
     whoever reads the inbox reads what the namespace sends there. An ownership read that
     fails raises, so an inbox that cannot be checked is not stored."""
-    from server.tasks.app.budget_notifications import inbox_owned_by
+    from server.tasks.app.inbox_notices import inbox_owned_by
 
     for field in ("budget_alert_inbox", "reminder_inbox"):
         inbox = getattr(input, field)

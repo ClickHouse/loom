@@ -2,6 +2,7 @@
 
 from server.live.api.models_sources import (
     LiveSourceAddInput,
+    LiveSourceCheckInput,
     LiveSourceListInput,
     LiveSourceListOutput,
     LiveSourceRemoveInput,
@@ -12,6 +13,7 @@ from server.live.api.models_sources import (
 from server.live.app.sources import (
     audit_subject,
     handle_add,
+    handle_check,
     handle_list,
     handle_remove,
     handle_rotate,
@@ -67,4 +69,24 @@ live_source_list = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
 )
-OPERATIONS = [live_source_add, live_source_rotate, live_source_remove, live_source_list]
+live_source_check = Operation(
+    name="live.source.check",
+    maturity="experimental",
+    input_model=LiveSourceCheckInput,
+    output_model=LiveSourceRow,
+    handler=handle_check,
+    idempotent=False,
+    # It writes the verdict: the check state, the items and when they ran.
+    writes=True,
+    required_role=Role.ADMIN,
+    audit=True,
+    audit_subject=audit_subject,
+    client_timeout_s=60,
+)
+OPERATIONS = [
+    live_source_add,
+    live_source_rotate,
+    live_source_remove,
+    live_source_list,
+    live_source_check,
+]

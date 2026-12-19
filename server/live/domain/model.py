@@ -23,6 +23,9 @@ from server.core.read_envelope import LegState
 
 CredentialMode = Literal["service", "connected", "obo", "none"]
 CheckState = Literal["pending", "ready", "refused"]
+# Whether a registration answers: its check state, or `stale` for a ready one whose last
+# passing check is past its maximum age.
+ServingState = Literal["ready", "pending", "refused", "stale"]
 Engine = Literal["native", "clickhouse", "mapped", "promql", "postgres", "composite"]
 LegKind = Literal["search", "op", "verify", "sql", "promql"]
 OpKind = Literal["query", "get", "status", "search"]
@@ -38,6 +41,10 @@ OBJECT_PATTERN: Final = r"^[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0
 VALUE_COLUMN_PATTERN: Final = (
     r"^[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}$"
 )
+
+# The actor of what the live plane does outside any caller's token: a leg run for no
+# caller, a re-check's verdict, a notice to a source's owners.
+SYSTEM_ACTOR: Final = "system:live"
 
 # The time a ClickHouse leg's runner gets between stopping its statement and the broker's
 # outer cut, to send the statement's cancel: the leg's stop time is this, or half the time
