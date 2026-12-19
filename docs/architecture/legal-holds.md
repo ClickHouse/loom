@@ -468,10 +468,13 @@ own original, or any object while no bucket is configured.
 A page's rows are deleted in one transaction with the upload records of their originals:
 a row only while its location and its write time are those the page read, and a record
 only when it was written no later than its row. An original uploaded again after the
-read keeps its row and its records. An upload record with no catalog row goes once it
-is older than `document_blob_min_age_seconds`, the sweep's bound on the same records. A
-younger one may belong to an upload that is still storing its bytes: it stays until a
-later erasure of the namespace or an erasure of its uploader deletes it.
+read keeps its row and its records. A record written no later than its row goes with
+the row even when it belongs to another upload of the same bytes that is still storing
+them: that upload then writes its catalog row with no upload record. An upload record
+with no catalog row goes once it is older than `document_blob_min_age_seconds`, the
+sweep's bound on the same records. A younger one may belong to an upload that is still
+storing its bytes: it stays until a later erasure of the namespace or an erasure of its
+uploader deletes it.
 
 The census of a namespace scope counts the same rows in a held namespace, by the walk
 the step deletes by and a page at a time: the catalog rows whose bytes are gone with

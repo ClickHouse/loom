@@ -3740,9 +3740,10 @@ _SHARED_WRITTEN_AFTER = {
 _PG_HELD_TABLES = frozenset({*_PG_DOCUMENT_TABLES, "loom.knowledge_datasets"})
 # The tables of originals, which a held namespace keeps but for the erasable originals
 # (`_pg_blob_filter`): of their rows in a held namespace a namespace scope counts those
-# of an original whose bytes are gone and the upload records with no catalog row, which
-# its step deletes there. A user's upload records are counted there
-# too, but those of an original a held document names (`_held_namespace_originals`).
+# of an original whose bytes are gone and the upload records with no catalog row older
+# than the sweep's minimum age (`_lone_records`), which its step deletes there. A user's
+# upload records are counted there too, but those of an original a held document names
+# (`_held_namespace_originals`).
 _PG_HELD_BLOB_TABLES = frozenset({_CATALOG, _UPLOADERS})
 
 
@@ -3825,6 +3826,9 @@ class GoneRows(NamedTuple):
 
 
 _NONE_GONE = GoneRows()
+# The census keys `GoneRows` adds to: a count of either with no walk is short of the rows
+# the walk counts.
+GONE_ROWS_KEYS = frozenset({f"pg:{_CATALOG}", f"pg:{_UPLOADERS}"})
 
 
 async def _held_namespace_originals(
@@ -3896,8 +3900,9 @@ async def pg_residue(
     originals' rows of `held_namespaces`; a user's upload records count there too, but
     those of `held_originals`, the originals the held documents name, and so do a
     namespace scope's rows `gone` counted, those of the originals there whose bytes are
-    gone, and its upload records whose original has no catalog row. A session scope
-    counts its thread head, its message heads and its extraction jobs (`PG_SESSION`)."""
+    gone, and its upload records older than the sweep's minimum age whose original has
+    no catalog row (`_lone_records`). A session scope counts its thread head, its message
+    heads and its extraction jobs (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":

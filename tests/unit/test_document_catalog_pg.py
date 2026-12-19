@@ -24,7 +24,12 @@ from server import boot
 from server.cli import restore as cli_restore
 from server.core import authority_copy, ch_params, mode_steps, pg, pg_cursors
 from server.core import object_store as objects
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    OverloadedError,
+    ValidationError,
+)
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS, USER_STEPS
 from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.scopes import Unfinished
@@ -2018,7 +2023,11 @@ class _Census:
 
         async def residue(*_: Any, gone: steps_pg.GoneRows, **__: Any) -> dict[str, int]:
             self.handed.append(gone)
-            return {"pg:loom.document_catalog": gone.catalog, "pg:loom.knowledge_heads": 4}
+            return {
+                "pg:loom.document_catalog": gone.catalog,
+                "pg:loom.document_uploaders": gone.uploaders,
+                "pg:loom.knowledge_heads": 4,
+            }
 
         async def none(*_: Any, **__: Any) -> dict[str, int]:
             return {}
@@ -2045,9 +2054,14 @@ def test_both_censuses_count_what_the_walk_of_a_held_namespace_finds(
 ) -> None:
     """The census that decides an erasure and the one read for evidence both hand the
     Postgres residue what the walk of the scope's held namespace counted, so both count
-    the catalog rows whose bytes are gone."""
+    the catalog rows whose bytes are gone and the upload records that go with them."""
     world = _Census(monkeypatch, _two_rows_gone)
-    counts = {"loom.documents": 1, "pg:loom.document_catalog": 2, "pg:loom.knowledge_heads": 4}
+    counts = {
+        "loom.documents": 1,
+        "pg:loom.document_catalog": 2,
+        "pg:loom.document_uploaders": 3,
+        "pg:loom.knowledge_heads": 4,
+    }
 
     assert asyncio.run(world.census.residue_census("o", "namespace", ["held"])) == counts
     assert asyncio.run(world.census.evidence_census("o", "namespace", ["held"])) == (counts, {})
@@ -2060,23 +2074,32 @@ def test_both_censuses_count_what_the_walk_of_a_held_namespace_finds(
         (objects.ObjectStoreError("refused", operation="list"), "bucket"),
         (OperationalError("no replica answered"), "clickhouse"),
         (BackendUnavailableError("ClickHouse did not answer"), "clickhouse"),
+        (BackendTimeoutError("a read past its deadline", statement_class="read"), "clickhouse"),
+        (OverloadedError("every ClickHouse connection is busy"), "clickhouse"),
         (pg.PostgresUnavailableError("Postgres did not answer"), "postgres"),
+        (pg.PgPoolBusyError("every pooled Postgres connection is in use"), "postgres"),
+        (pg.PgSessionBusyError("every long Postgres session is open"), "postgres"),
         (RuntimeError("a statement Postgres refused"), "postgres"),
     ],
     ids=[
         "a listing",
         "a ClickHouse read",
         "a ClickHouse reconnect",
+        "a ClickHouse read past its deadline",
+        "a busy ClickHouse pool",
         "a page read",
+        "a busy Postgres pool",
+        "a busy class of Postgres sessions",
         "a count of records",
     ],
 )
-def test_an_evidence_census_whose_walk_fails_keeps_the_postgres_counts_and_names_the_store(
+def test_an_evidence_census_whose_walk_fails_leaves_out_the_walks_counts_and_names_the_store(
     monkeypatch: pytest.MonkeyPatch, failure: Exception, store: str
 ) -> None:
-    """A read of the walk fails: the evidence census still answers every other count of
-    Postgres, with no row of the walk in them, and files the error under the store that
-    failed. The census that decides an erasure raises."""
+    """A read of the walk fails: the evidence census files the error under the store that
+    failed and leaves out the counts of the two tables the walk adds to, which would be
+    short without it, so a resume reads the ledger's counts of them. Every other count of
+    Postgres is answered. The census that decides an erasure raises."""
 
     async def failing(org: str, namespaces: list[str], *, ch: Any) -> AsyncIterator[Any]:
         raise failure
@@ -2085,13 +2108,13 @@ def test_an_evidence_census_whose_walk_fails_keeps_the_postgres_counts_and_names
     world = _Census(monkeypatch, failing)
 
     counts, errors = asyncio.run(world.census.evidence_census("o", "namespace", ["held"]))
-    assert counts == {
-        "loom.documents": 1,
-        "pg:loom.document_catalog": 0,
-        "pg:loom.knowledge_heads": 4,
-    }
+    assert counts == {"loom.documents": 1, "pg:loom.knowledge_heads": 4}
     assert errors == {store: failure}
     assert world.handed == [steps_pg.GoneRows()]
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ledger = {"pg:loom.document_catalog": 2, "pg:loom.knowledge_heads": 9}
+    reopened = world.census.steps_to_reopen({**ledger, **counts}, "namespace")
+    assert "pg_document_catalog.delete" in reopened
     with pytest.raises(type(failure)):
         asyncio.run(world.census.residue_census("o", "namespace", ["held"]))
 
