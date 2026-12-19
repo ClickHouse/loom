@@ -681,10 +681,8 @@ the same edits from a terminal, are in [repository groups](repository-groups.md)
 ## How Loom reads a repository reference
 
 Every operation that takes a repository reference (`repo`, `repos`, `repo_name`,
-`document_repo`, a skill's `source.repo`), `loom decisions extract --repo`, the
-`--repo` and `--source-repo` options of the `loom` commands the Python SDK serves and
-the repository options of `loom holds` (`--repository`, `--add-repository`,
-`--remove-repository`, `--if-removed-repository`) read
+`document_repo`, a skill's `source.repo`), `loom decisions extract --repo` and the
+`--repo` and `--source-repo` options of the `loom` commands the Python SDK serves read
 the value by one rule, and so do the coding-agent plugins for a checkout's remotes and
 the repository their settings name (`LOOM_REPO_REMOTE`, `LOOM_CODE_REPO`, `code_repo`). Characters that render as nothing are removed wherever they stand
 and the white space around the value is stripped. Then the user info of a URL with a
@@ -750,7 +748,15 @@ user info as read, with a scheme at its start or without one. The second refusal
 and neither holds a part of the value. An operation answers it as a 422
 `VALIDATION_FAILED`, and `loom decisions extract --repo` exits 2 before it connects. A
 `loom` command the Python SDK serves that sends the value as it read it shows the
-refusal of the operation it calls. `loom why`, `loom catch-up` and `loom runs` with no
+refusal of the operation it calls.
+The repository options of `loom holds` (`--repository`, `--add-repository`,
+`--remove-repository`, `--if-removed-repository`) read their value by the same steps
+before they send it (characters that render as nothing removed, the white space around
+the value stripped, then the user info of a URL with a scheme cut); a hold's repository
+target is a `repo:<id>` tag, an id or a git remote, and the legal hold operations refuse
+a value that names no repository with their own texts
+([what a hold covers](../../architecture/legal-holds.md#what-a-hold-covers)).
+`loom why`, `loom catch-up` and `loom runs` with no
 action send the `host/owner/name` of the checkout's remote or of the value, or else a
 value that holds neither `://` nor an `@` as given. `loom pr decisions` sends the
 `host/owner/name` of the value, of gh's default repository or of the checkout's remote.
