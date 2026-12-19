@@ -31,6 +31,8 @@ _DEDICATED = {
     "server/core/schema/pg_migrate.py": 4,  # the migration session (`pg.dedicated`)
     "server/core/schema/pg_online_index.py": 4,  # the migration session (`pg.dedicated`)
     "server/core/usage_counts.py": 1,  # the recount lock (`pg.dedicated`)
+    # the plan mode of the user catalog step's session (`pg.dedicated`)
+    "server/erasure/store/steps_pg.py": 1,
     # The boot's carry of the transfer ledger (`pg.migration_session`)
     "server/identity/store/pg_transfers.py": 1,
     "server/knowledge/app/source_states_boot.py": 1,  # the copy's lock (`pg.migration_session`)

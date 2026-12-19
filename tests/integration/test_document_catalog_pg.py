@@ -8,14 +8,16 @@ leaving what Postgres cannot store and every ClickHouse row in place; a user's e
 deletes the catalog row of each original it erases; the Postgres delete of the rows naming
 an object the user step deleted deletes only those; the erasure's Postgres step deletes
 the rows but those another user's write needs or a hold keeps; beside a hold a user's
-step keeps the upload records of the originals the held documents name, and no other; and
-the read of the held heads not yet published answers every writer's, the user's told apart
+step keeps the upload records of the originals the held documents name, and no other, and
+each page of it and the count of its census are planned with the bound list; and the read
+of the held heads not yet published answers every writer's, the user's told apart
 (server/knowledge/store/pg_blobs.py, server/knowledge/app/blobs_boot.py,
 server/erasure/store/steps_pg.py)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 from collections.abc import AsyncIterator
@@ -451,6 +453,55 @@ async def test_a_users_step_beside_a_hold_on_none_of_their_originals_deletes_eac
     assert await _uploaders(org) == [("bo", NS, theirs, "")]
     assert len(await _catalog(org)) == 3
     assert await counted() == 0
+
+
+async def test_beside_a_hold_a_users_step_and_census_plan_each_execution_with_the_list(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Beside a hold the session of the user's step is set to plan each execution with its
+    bound values: seven pages of one step are seven plans made with the list of held
+    originals and none made without it. The user's census sends the count once, on a
+    session left in the mode a pooled session has, and that execution is planned with the
+    list too. A pooled session keeps the mode it had."""
+    from server.erasure.domain.held_scope import HeldScope
+    from server.erasure.store import mutations
+
+    org = unique_org("catalog-pg")
+    shas = [hashlib.sha256(f"original-{i}".encode()).hexdigest() for i in range(7)]
+    for sha in shas:
+        await pg_blobs.record_upload(org, NS, sha, "ana", "")
+    held = [(NS, shas[0])]
+    pooled = await pg.fetchval("SHOW plan_cache_mode")
+    real = pg.dedicated
+    seen: list[tuple[str, list[tuple[int, int]]]] = []
+
+    @contextlib.asynccontextmanager
+    async def watched(**kwargs: Any) -> AsyncIterator[Any]:
+        async with real(**kwargs) as conn:
+            yield conn
+            # Read on the session itself, once its statements ran: the mode it was left
+            # in, and how the statements that carry the condition were planned.
+            plans = await conn.fetch(
+                "SELECT generic_plans, custom_plans FROM pg_prepared_statements "
+                "WHERE statement LIKE $1",
+                "%FROM loom.document_uploaders%NOT EXISTS%",
+            )
+            mode = await conn.fetchval("SHOW plan_cache_mode")
+            seen.append((mode, [(p["generic_plans"], p["custom_plans"]) for p in plans]))
+
+    monkeypatch.setattr(pg, "dedicated", watched)
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+    with mutations.doc_filter_scope(HeldScope(namespaces=(NS,), blobs=tuple(held)).outside()):
+        assert await steps_pg.delete_pg_document_catalog_by_user(org, "ana", []) == 6
+    # Six pages of one record each, and the page that finds none.
+    assert seen == [("force_custom_plan", [(0, 7)])]
+
+    census = await steps_pg.pg_residue(
+        org, "user_id", "ana", held_namespaces=[NS], held_originals=held
+    )
+    assert census["pg:loom.document_uploaders"] == 0
+    assert seen[-1] == (pooled, [(0, 1)])
+    assert await pg.fetchval("SHOW plan_cache_mode") == pooled != "force_custom_plan"
 
 
 async def test_a_users_read_of_the_held_heads_not_yet_published_answers_every_writers(

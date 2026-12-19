@@ -1155,6 +1155,49 @@ def test_a_user_census_counts_a_held_namespaces_upload_records_but_the_held_orig
     ]
 
 
+def test_the_steps_session_plans_the_condition_with_its_list_and_a_census_is_sent_no_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step's session plans each execution with its bound values: the setting is its
+    first statement, before the first page of the delete. A plan made without the values
+    takes the list of held originals for ten rows. A census sends the count once, on a
+    session of its own, where the default plans it with its values: its session is sent
+    no setting in either scope, so its other statements keep the plans they are written
+    for."""
+    planned = "SET plan_cache_mode = force_custom_plan"
+
+    def census(scope_type: str, scope: Any) -> list[str]:
+        session = _Session(
+            {
+                steps_pg._REPORT_DRAFTS: [],
+                steps_pg._PERSON_PAGE: [],
+                "SELECT DISTINCT hashtextextended": [{"k": 1}],
+            }
+        )
+        _route(monkeypatch, session)
+        asyncio.run(
+            steps_pg.pg_residue(
+                "o", scope_type, scope, held_namespaces=["held"], held_originals=[("held", SHA)]
+            )
+        )
+        return [sql for sql, _ in session.sent]
+
+    step = _Session()
+    _route(monkeypatch, step)
+    with mutations.doc_filter_scope(HELD.outside()):
+        asyncio.run(steps_pg.delete_pg_document_catalog_by_user("o", "u", []))
+    sent = [sql for sql, _ in step.sent]
+    assert sent[0] == planned
+    assert sent[1].startswith("DELETE FROM loom.document_uploaders ")
+    assert NOT_HELD_ORIGINALS in sent[1]
+
+    sent = census("user_id", "u")
+    [count] = [sql for sql in sent if NOT_HELD_ORIGINALS in sql]
+    assert count.startswith("SELECT count(*) FROM loom.document_uploaders ")
+    assert planned not in sent
+    assert planned not in census("namespace", ["held", "open"])
+
+
 def test_a_user_s_postgres_upload_records_are_read_beside_loom_blob_uploads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
