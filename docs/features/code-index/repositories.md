@@ -797,7 +797,7 @@ with the checkout. `--repo` with the host and path of the repository, when they 
 no `@`, `?` or `#`, with its `repo:<id>` or with its code namespace names the repository
 for them, as that line says, and so does `--namespace` where the command takes one.
 `loom ingest-transcript` and
-`loom import-native-memory` tag what they import from a checkout whose remote has no
+`loom import-native-memory` tag the memories they import from a checkout whose remote has no
 identity with its `project:` tag alone. The `repo:<id>` they tag is the one the
 coding-agent plugins stamp for a remote that holds no `?` or `#` and no `@` but the one
 that ends its login; for any other remote they tag by this reduction.
