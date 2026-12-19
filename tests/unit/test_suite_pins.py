@@ -423,7 +423,6 @@ async def test_a_drift_read_fetches_only_the_values_of_rows_that_moved(
     (a redaction rewrites a version in place), or when a publish's resolution, which
     stores no digest yet, or a read under the Postgres authority, whose heads come whole
     either way, reads anything but the values."""
-    from server.core import pg
     from server.core.hashing import served_content_sha256
     from server.memory.app import handlers
 
@@ -453,10 +452,15 @@ async def test_a_drift_read_fetches_only_the_values_of_rows_that_moved(
     assert resolved == {"same": Current("7", served_content_sha256({"k": "same"}))}
     assert asked == [("values", ["same"])]
     asked.clear()
-    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    async def _postgres(org: str, namespace: str, keys: list[str]) -> None:
+        asked.append(("versions", sorted(keys)))
+
+    # The version read answers None under the Postgres authority.
+    monkeypatch.setattr(handlers, "namespace_head_versions", _postgres)
     under_pg = await pin_reads._memories("acme", "team", {"same": {"7": _SHA_A}})
     assert under_pg == {"same": Current("7", served_content_sha256({"k": "same"}))}
-    assert asked == [("values", ["same"])]
+    assert asked == [("versions", ["same"]), ("values", ["same"])]
 
 
 @pytest.mark.asyncio
@@ -464,8 +468,10 @@ async def test_the_version_read_picks_the_row_the_value_read_picks_with_no_value
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the read of a pinned key's version filters or picks other rows than the
-    locate of its value, or selects any part of a value: a pin would then be compared
-    with a row the value read does not serve."""
+    locate of its value, or selects any part of a value, or reads ClickHouse under the
+    Postgres authority, whose rows a ClickHouse copy can trail: a pin would then be
+    compared with a row the value read does not serve."""
+    from server.core import pg
     from server.memory.app.handlers import namespace_head_versions, namespace_rows_by_keys
     from tests.unit.ch_fake import RecordingCH
 
@@ -486,6 +492,11 @@ async def test_the_version_read_picks_the_row_the_value_read_picks_with_no_value
     # Everything after the column list is the same statement with the same parameters.
     assert version_read.sql.split("FROM", 1)[1] == value_locate.sql.split("FROM", 1)[1]
     assert version_read.params == value_locate.params
+
+    ch = RecordingCH().install(monkeypatch)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert await namespace_head_versions("acme", "team", ["a", "b", "c"]) is None
+    assert ch.calls == []
 
 
 def test_a_stored_case_parses_back_with_its_pins() -> None:

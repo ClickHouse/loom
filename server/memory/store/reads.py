@@ -1464,7 +1464,7 @@ async def get_many_by_keys(
     async def relocate(keys: list[str]) -> list[dict[str, Any]]:
         # The locate itself, for the keys the fetch left out, sequentially consistent as
         # for any miss of this read: a replica that trails names no head for a live key.
-        sql = f"{body}\n            {_SEQUENTIAL}" if read_your_writes_enabled() else body
+        sql = _sequential(body) if read_your_writes_enabled() else body
         return await ch.query_all(sql, params=params | {"keys": keys})
 
     # A key written again between the two statements is fetched at its newer head.
@@ -1481,13 +1481,15 @@ async def head_versions_by_keys(
     scope: ReadFilters,
     exclude_high_sensitivity: bool = False,
     ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
     """The head `get_many_by_keys` answers for each of `memory_keys` under ClickHouse, by
     its key columns alone: `memory_key`, `version`, `redacted` (whether a redaction
     rewrote it at that version) and `status`. A version row changes in place only by a
     redaction, so a head at a version read before, and not redacted, holds the value it
-    held then. ClickHouse only: the Postgres authority reads whole heads either way, so
-    a caller under it reads them with `get_many_by_keys`."""
+    held then. None under the Postgres authority, whose heads a ClickHouse copy can
+    trail: the caller reads them whole with `get_many_by_keys`."""
+    if pg.enabled():
+        return None
     if not memory_keys:
         return []
     ch = ch or _default_client()
@@ -1589,7 +1591,7 @@ async def _located(
 ) -> list[dict[str, Any]]:
     """The rows the locate `body` answers. `strong`: the heads feed a write, so locate
     them with sequential consistency first, as `_point_lookup` does for one key."""
-    sequential_sql = f"{body}\n            {_SEQUENTIAL}"
+    sequential_sql = _sequential(body)
     locate_sql = sequential_sql if strong and read_your_writes_enabled() else body
     rows = await ch.query_all(locate_sql, params=params)
     # A bulk read that follows bulk writes (the OKF exporter, set_from_messages
@@ -1605,6 +1607,11 @@ async def _located(
         if len(again) >= len(rows):
             rows = again
     return rows
+
+
+def _sequential(locate: str) -> str:
+    """The locate `locate` read with sequential consistency."""
+    return f"{locate}\n            {_SEQUENTIAL}"
 
 
 def _hydrate_bulk(rows: list[dict[str, Any]], max_value_chars: int | None) -> list[MemoryRow]:

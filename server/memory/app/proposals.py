@@ -641,6 +641,7 @@ def _checks_of(entry: Any) -> suite_checks.Checks:
         failed=entry.failed,
         unavailable=entry.unavailable,
         required=True,
+        drifted=entry.drifted,
     )
 
 

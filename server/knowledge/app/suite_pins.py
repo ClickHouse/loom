@@ -20,7 +20,6 @@ from collections.abc import Mapping, Sequence
 from itertools import batched
 
 from server.code.app import memory_links
-from server.core import pg
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL
 from server.core.repo_base import _CHClient
@@ -48,15 +47,15 @@ async def _memories(org: str, namespace: str, stored: Stored) -> dict[str, Curre
     """The current version and served digest of each key. Under ClickHouse, with stored
     pins, one statement of key columns finds the rows first: a row still at a version
     its pins stored, and not redacted, serves the value they hashed, so only the others'
-    values are fetched. The Postgres authority reads whole heads either way, so there one
-    read of the rows serves every key."""
+    values are fetched. The Postgres authority reads whole heads either way, so there
+    (`namespace_head_versions` answers None) one read of the rows serves every key."""
     # Imported here: the memory write path reads the suites through this module.
     from server.memory.app.handlers import namespace_head_versions, namespace_rows_by_keys
 
     current: dict[str, Current] = {}
     moved = list(stored)
-    if any(stored.values()) and not pg.enabled():
-        heads = await namespace_head_versions(org, namespace, moved)
+    heads = await namespace_head_versions(org, namespace, moved) if any(stored.values()) else None
+    if heads is not None:
         moved = []
         for key, (version, redacted) in heads.items():
             digest = None if redacted else stored[key].get(str(version))

@@ -4040,14 +4040,20 @@ HELD_REASON = {source_sync.CHECKS_HELD_REASON: 1}
 
 def _suite_holds(world: _World, monkeypatch: pytest.MonkeyPatch, *uris: str) -> dict[str, Any]:
     """A required regression suite covers `uris`: a write of one is refused until its
-    text is `satisfied`. Returns the suite: `state` by address, each read's pairs in
-    `reads`, and `down` to make the read fail."""
+    text is `satisfied`. Returns the suite: `state` by address, its `drifted` cases, each
+    read's pairs in `reads`, and `down` to make the read fail."""
     from server.core.errors import ChecksRequiredError
     from server.core.hashing import sha256_document_text
     from server.knowledge.app import suite_checks
     from server.knowledge.domain.document_gate import HeldDocument
 
-    suite: dict[str, Any] = {"covers": set(uris), "state": {}, "reads": [], "down": False}
+    suite: dict[str, Any] = {
+        "covers": set(uris),
+        "state": {},
+        "drifted": 0,
+        "reads": [],
+        "down": False,
+    }
     write = writes.handle_knowledge_upsert
 
     async def upsert(inp: Any, *a: Any, **kw: Any) -> Any:
@@ -4055,7 +4061,7 @@ def _suite_holds(world: _World, monkeypatch: pytest.MonkeyPatch, *uris: str) -> 
         if inp.source_uri in suite["covers"] and state != "satisfied":
             sha = sha256_document_text(f"{inp.title}\n{inp.content}")
             raise ChecksRequiredError(
-                [HeldDocument(inp.source_uri, "billing", 2, state, 0, 0, 0, sha)]
+                [HeldDocument(inp.source_uri, "billing", 2, state, 0, 0, 0, sha, suite["drifted"])]
             )
         return await write(inp, *a, **kw)
 
@@ -4064,9 +4070,10 @@ def _suite_holds(world: _World, monkeypatch: pytest.MonkeyPatch, *uris: str) -> 
         suite["reads"].append(sorted(contents))
         if suite["down"]:
             raise TimeoutError("replica behind")
+        drifted = suite["drifted"]
         return {
             pair: suite_checks.Checks(
-                "billing", 3, suite["state"].get(pair[0], "missing"), 1, 0, 0, True
+                "billing", 3, suite["state"].get(pair[0], "missing"), 1, 0, 0, True, drifted
             )
             for pair in contents
             if pair[0] in suite["covers"]
@@ -4155,6 +4162,21 @@ def test_a_held_file_costs_no_fetch_and_no_embedding_at_the_next_turn(
     # The record takes what the suite says now: its current revision and counts.
     record = detail["checks_held"]["doc2"]
     assert (record["suite_revision"], record["passed"]) == (3, 1)
+
+
+def test_a_held_record_takes_the_suites_drifted_count_at_each_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a held file's record keeps the drifted count it was held with: the
+    source's status would ask for results while only a re-pin clears drift, or for a
+    re-pin the suite no longer needs."""
+    suite = _three_with_the_second_held(world, monkeypatch)
+    for drifted in (2, 0):  # a pinned item changes, then the suite is pinned again
+        suite["drifted"] = drifted
+        asyncio.run(source_sync.run_sync(full=True))
+        assert _detail(world)["checks_held"]["doc2"]["drifted"] == drifted
+        (held,) = sync_of(world.states["decks"]["detail"])["checks_held"]
+        assert held["drifted"] == drifted
 
 
 def test_a_held_file_is_written_on_the_first_turn_after_results(

@@ -1326,6 +1326,7 @@ async def _read_held(src: KnowledgeSource, state: dict[str, str]) -> dict[str, s
                 passed=check.passed,
                 failed=check.failed,
                 unavailable=check.unavailable,
+                drifted=check.drifted,
             )
     detail["checks_held"] = records
     if released:
