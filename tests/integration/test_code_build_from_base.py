@@ -1374,6 +1374,37 @@ def _stop_at_the_manifest_row(monkeypatch: pytest.MonkeyPatch, repo: Any, path: 
     monkeypatch.setattr(type(repo), "insert_rows", _insert)
 
 
+async def test_a_base_payload_without_a_manifest_row_is_not_searchable_on_the_branch(
+    env, monkeypatch
+) -> None:
+    """A base ingest that died after a file's chunks and symbols and before its
+    `code_files` row, the file deleted by a later commit, leaves payload no manifest row
+    names: the copy took it (it left out the files with an `index_error` only) and the
+    branch was ready with the deleted function searchable."""
+    from server.code.app.index.bootstrap import record_backfill_stamps
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    first = _commit(work, {"src/steady.py": _STEADY, "src/ghost.py": _GHOST})
+    await _ingest_at(repo, base, first, "src/steady.py")
+    with monkeypatch.context() as m:
+        _stop_at_the_manifest_row(m, repo, "src/ghost.py")
+        with pytest.raises(_StoppedAtTheManifestRow):
+            await _ingest_at(repo, base, first, "src/ghost.py")
+    head = _commit(work, {}, gone=("src/ghost.py",))
+    await repo.set_state(base.org, base.namespace, "git_head", head)
+    await record_backfill_stamps(repo, base.org, base.namespace)
+    _git(work, "checkout", "-q", "-b", "feat")
+    assert "src/ghost.py" in await _ghost_search(repo, base), "the base holds the orphan"
+
+    steps = await _build_from_base(repo, seeded, base, head)
+
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    assert "src/ghost.py" not in await _ghost_search(repo, seeded), (
+        "the deleted function is searchable"
+    )
+
+
 async def test_a_heal_that_died_before_a_files_manifest_row_leaves_it_unsearchable_once_deleted(
     env, monkeypatch
 ) -> None:
