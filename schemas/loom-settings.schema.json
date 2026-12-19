@@ -4370,6 +4370,12 @@
           "type": "integer",
           "description": "Bytes the upload parts of one chat archive import may hold together; a dry run past it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes."
         },
+        "knowledge_source_deletion_lag_max_seconds": {
+          "default": 259200,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds a source's deletion clock (its last complete listing) may age before its catalogue card reads it behind, and at twice this, for a source shown to every reader of its namespace, `ops.incidents` lists a `source_contract` incident. A longer bound a source declares is clamped to it. Serving does not change."
+        },
         "knowledge_source_follow_max_channels": {
           "default": 500,
           "maximum": 5000,
@@ -4863,9 +4869,9 @@
           "description": "LOOM_LLM_PROVIDER=local's chat-completions root, called with no key (Ollama's <host>:11434/v1, llama.cpp's server <host>:8080/v1)."
         },
         "local_rerankers": {
-          "default": "minilm-l6",
+          "default": "jina-v1-tiny",
           "type": "string",
-          "description": "The `builtin:local` aliases this deployment serves, comma-separated (minilm-l6, minilm-l12); a name outside it is refused, and \"\" turns builtin:local off."
+          "description": "The `builtin:local` aliases this deployment serves, comma-separated (jina-v1-tiny, jina-v1-turbo); a name outside it is refused, and \"\" turns builtin:local off."
         },
         "log_format": {
           "default": "text",

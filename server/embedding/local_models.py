@@ -6,7 +6,7 @@ of a release embeds and reranks with the same weights.
 pinned revision; `tokenizer_dir` checks and fetches only an embedder's tokenizer files.
 The image fetches the default embedding model and the default reranker at build time
 (`python -m server.embedding.local_models fetch bge-small` and `fetch-reranker
-minilm-l6`), so a server started with no network still has them; a file whose hash does
+jina-v1-tiny`), so a server started with no network still has them; a file whose hash does
 not match is refused, never loaded, and a pinned input limit its tokenizer files do not
 state fails the build. Any other alias is fetched on first use, or ahead of it with
 `fetch <alias>` or `fetch-reranker <alias>` (a server with no network).
@@ -109,34 +109,37 @@ PINNED: dict[str, PinnedModel] = {
 }
 
 # Each alias of the rerank choice `builtin:local:<alias>` (`LOCAL_RERANK_MODELS`), pinned
-# as the embedders are; a new revision lands as a new alias.
+# as the embedders are; a new revision lands as a new alias. A reranker is pinned only when
+# its card's license allows redistribution and commercial use and the card names no training
+# data whose terms forbid commercial use, such as MS MARCO, whose terms allow non-commercial
+# research only.
 PINNED_RERANKERS: dict[str, PinnedModel] = {
-    "minilm-l6": PinnedModel(
-        revision="a09144355adeed5f58c8ed011d209bf8ee5a1fec",
+    "jina-v1-tiny": PinnedModel(
+        revision="aca45de6945b5dc6399abcd2a9c55ded5dc9111f",
         files={
-            "onnx/model.onnx": "c623d0bcb99f4622beb413eaef00cfbe5db20df9f1dd982da4b4f26022881870",
-            "config.json": "d827779a72d27ae68cf878a6fc2e954542663fe21ca515d9f4783fc96be2d37e",
+            "onnx/model.onnx": "e0e743251c7566e2b1e4f5ad091c681a700d7d7a3d85541ea56ca3acf43d1afa",
+            "config.json": "dc70646aa6c9e75e3c513cc9c037f35ad54308001c3961d45c0f69749bcfb022",
             "special_tokens_map.json": (
-                "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3"
+                "06e405a36dfe4b9604f484f6a1e619af1a7f7d09e34a8555eb0b77b66318067f"
             ),
-            "tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+            "tokenizer.json": "0046da43cc8c424b317f56b092b0512aaaa65c4f925d2f16af9d9eeb4d0ef902",
             "tokenizer_config.json": (
-                "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53"
+                "d291c6652d96d56ffdbcf1ea19d9bae5ed79003f7648c627e725a619227ce8fa"
             ),
         },
         max_input_tokens=512,
     ),
-    "minilm-l12": PinnedModel(
-        revision="42a4a787e30451cf9dbd09080c2a5b8dde332c1e",
+    "jina-v1-turbo": PinnedModel(
+        revision="b8c14f4e723d9e0aab4732a7b7b93741eeeb77c2",
         files={
-            "onnx/model.onnx": "3a6d50ce60de831c8c68197df674eeb878d4ff34bb1aca5d1f3cb346c9075dba",
-            "config.json": "681b15ee0e4ec2cc2320b4e32e01266ebcbc8a84d55c9f0fac04cfefb7eece30",
+            "onnx/model.onnx": "c1296c66c119de645fa9cdee536d8637740efe85224cfa270281e50f213aa565",
+            "config.json": "e050ff6a15ae9295e84882fa0e98051bd8754856cd5201395ebf00ce9f2d609b",
             "special_tokens_map.json": (
-                "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3"
+                "06e405a36dfe4b9604f484f6a1e619af1a7f7d09e34a8555eb0b77b66318067f"
             ),
-            "tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+            "tokenizer.json": "0046da43cc8c424b317f56b092b0512aaaa65c4f925d2f16af9d9eeb4d0ef902",
             "tokenizer_config.json": (
-                "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53"
+                "d291c6652d96d56ffdbcf1ea19d9bae5ed79003f7648c627e725a619227ce8fa"
             ),
         },
         max_input_tokens=512,

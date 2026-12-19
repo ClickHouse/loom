@@ -58,20 +58,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-MS MARCO MiniLM-L6 cross-encoder reranking model
--------------------------------------------------
+Jina Reranker v1 Tiny English reranking model
+---------------------------------------------
 
-Files: /app/models/rerank/minilm-l6/<revision>/ in the server image
-Project: cross-encoder/ms-marco-MiniLM-L6-v2,
-https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2 (the conversion
-below names it cross-encoder/ms-marco-MiniLM-L-6-v2, which redirects there)
+Files: /app/models/rerank/jina-v1-tiny/<revision>/ in the server image
+Project: jinaai/jina-reranker-v1-tiny-en,
+https://huggingface.co/jinaai/jina-reranker-v1-tiny-en
 License: Apache License 2.0 (the model card)
-Changes: the files are a third party's ONNX conversion of the model,
-Xenova/ms-marco-MiniLM-L-6-v2,
-https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2, the one the fastembed
-package downloads for it, whose model card names the model as its base and
-declares no license of its own; each is byte-identical to the revision and
-sha256 pinned in server/embedding/local_models.py.
+Changes: none; the files are the ONNX export in the model's own repository, the
+one the fastembed package downloads for it; each is byte-identical to the
+revision and sha256 pinned in server/embedding/local_models.py.
 
 The Apache License 2.0 text is in the repository's LICENSE file.
 

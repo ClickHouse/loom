@@ -943,7 +943,8 @@ async def _validated(
         src = sources.get(t.value)
         if src is None:
             raise BadConfigError(
-                f"no source {quoted_name(t.value)} in {namespace!r}", reason="unknown_source"
+                f"no source {quoted_name(t.value)} in {quoted_name(namespace)}",
+                reason="unknown_source",
             )
         if not holdable(src):
             raise BadConfigError(
@@ -961,7 +962,7 @@ async def _validated(
     found = await _addresses(org, namespace, [u for u in docs if u not in present])
     if missing := [u for u in docs if u not in present and found.get(u) is None]:
         raise BadConfigError(
-            f"no document {quoted_name(missing[0])} in {namespace!r}",
+            f"no document {quoted_name(missing[0])} in {quoted_name(namespace)}",
             reason="unknown_document",
             missing=missing[:20],
         )
@@ -997,7 +998,7 @@ async def _stored_hold(org: str, namespace: str, hold_no: int) -> Hold:
     except Exception as e:  # an unread hold is refused, never read as none
         raise _unreadable(e) from e
     if hold is None:
-        raise NotFoundError(f"no legal hold {hold_label(hold_no)} in {namespace}")
+        raise NotFoundError(f"no legal hold {hold_label(hold_no)} in {quoted_name(namespace)}")
     return hold
 
 

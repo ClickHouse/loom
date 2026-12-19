@@ -277,6 +277,10 @@ operation.
   `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each Slack
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
   the turns of a map written before author kinds were kept, answer an empty string.
+- `knowledge.catalog` ([reference](../reference/operations/knowledge.md#knowledgecatalog)):
+  `loom call knowledge.catalog`; over MCP, through `loom_op`. Not in the dashboard yet.
+  Each card shows a mirrored source's items as its copies' access lists allow
+  ([catalogue](#catalogue)).
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
   Not served over MCP: its input carries a credential.
@@ -1802,6 +1806,85 @@ operation's name, now catches is left out of the card (`description` is null, an
 description is left out of its map) and named to a namespace admin in `card_lint` until
 the admin rewrites it. A list reads no item map, so it names a caught description alone;
 `inspect` and a card write name caught item descriptions too.
+
+### Catalogue
+
+`knowledge.catalog` answers each active source of the namespaces a caller reads as one
+card: what it holds and how far to rely on it (its [card](#source-cards)), its items, how
+it is read and how current it is. An agent reads it to choose where to search.
+
+- `namespace`, and up to 20 more `namespaces`: one the caller cannot read is left out
+  and named nowhere, as one that does not exist. `sources` and `kinds` keep only the
+  sources named. `fields` fills only the optional parts it lists (`items`, `mode`,
+  `capabilities`, `clocks`, `data_sets`, `card_lint`, and parts later releases fill), and
+  a part left out is not read. `include_items: false` lists no items. `lint` adds the
+  stored card's findings for a namespace admin; from anyone else it is named in
+  `ignored_args`.
+- Each card names the source, its namespace and kind, its `engine` (`native` or
+  `worker`), what kind of `owner` its copies have (`namespace`, `person` or `worker`,
+  never who), its `state` as a read's coverage names it, the card's `description`,
+  `tags` and `authority`, the copies the caller may read (`documents`), the tag prefixes
+  its copies carry (`facet_prefixes`, which `tags` filters on), `mode` and
+  `quality_tier`, each capability word's state, its data sets, its `clocks` and its
+  items. Nothing of a source's configuration or credential is in it.
+- Items come described first by name, then by documents, then by name. An item answers
+  its key, name, follow state, confirmation, listing state, description and tags, its
+  copies' count and date range, and `content_state` (`behind` past the content bound). A
+  chat channel's `tags` end with the `channel:<name>` facet its copies carry, so a search
+  can be kept to the channel the card lists.
+  Copies are counted per item only where a copy's address names its item, as a chat
+  channel's does; another item, such as a folder, answers its count and dates as null,
+  and its copies count toward its source's `documents` alone.
+- An answer carries at most 5,000 items: past that `truncated` is true and `cut` says
+  how many were left out (`reason` `cap`).
+
+An item of a source shown to every reader of its namespace shows in full to each of them.
+An item of a mirrored source shows as its copies' access lists allow:
+
+| Reader                                   | What it sees of the item                                    |
+| ---------------------------------------- | ----------------------------------------------------------- |
+| One a copy's access list admits          | the item, counted from the copies that reader may read      |
+| A platform admin                         | the item, every copy counted                                |
+| A namespace admin the lists do not admit | its name, confirmation, follow state and listing state      |
+| Anyone else                              | nothing: the item is not listed, nor counted in `documents` |
+
+A reader is admitted to a mirrored item through the copies counted under it, so an item
+whose copies no address names, such as a folder, admits no reader: it shows in full to a
+platform admin and by name to a namespace admin, and to nobody else, while the copies a
+reader may read still count toward the source's `documents`. A namespace admin's view by
+name holds codes of the source's listing, so for a connected source, whose codes are its
+owner's, and for a worker's source, a namespace admin sees what any reader sees. So does
+every caller on a deployment that does not require sign-in.
+
+| Clock             | Its evidence                                                              | Past its bound                                                                                  |
+| ----------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `content`         | the last complete turn, else the last sync; a worker's last verified turn | `behind`, after three sync intervals                                                            |
+| `permissions`     | a mirrored source's last complete access listing                          | `withheld`, after `knowledge_source_acl_stale_seconds`: its copies are served to no one         |
+| `discoverability` | none yet                                                                  | `not_applicable`                                                                                |
+| `deletion`        | the last complete listing; a worker's last verified turn                  | `behind`, or `withheld` for mirrored and worker copies, which are held back by their own bounds |
+
+The deletion bound is `knowledge_source_deletion_lag_max_seconds` (3 days by default), or
+a worker source's copy withhold bound when that is lower. A source shown to every reader
+of its namespace, not a worker's, with no complete listing within twice its deletion bound
+is an `ops.incidents` incident of kind `source_contract` with reason `deletion_lag`; a new
+source is judged from when it was added. A mirrored source's clocks go to its admins as
+codes, with their times to a platform admin alone; anyone else sees its content clock,
+from the last sync its entry shows.
+
+The counts and clocks come from the governance worker's catalogue leg, which refreshes a
+source shown to every reader of its namespace every 15 minutes, and a mirrored source at
+the end of its sync turn, in its mirror: a read counts nothing. A read judges each clock's
+state, and each item's content and listing state, from the times and bounds the last
+refresh kept, so no state outlives the refresh that wrote it. A source's copies are
+counted again when they changed since the last count, and at least once a day. A source
+whose copies fall into more than 20,000 item and access-list groups shows no count. When
+part of a namespace could not be read, `coverage` names the `catalog` leg `partial` with
+the namespaces concerned and the most telling reason: `reach_unverified` when a mirror's
+access evidence could not be read and its items are left out, `sources_unread` when the
+sources' states or catalogue rows could not be read, `cards_unread` when their cards could
+not be read and the cards answer without a description or tags, and `hits` when the
+catalogue rows passed the bound one read returns and the sources it may have cut answer no
+item and no count.
 
 ### Excluding documents from a source
 

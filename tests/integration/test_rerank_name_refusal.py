@@ -36,7 +36,7 @@ def test_an_unknown_local_alias_is_refused_over_http_and_mcp(
         assert detail["code"] == "VALIDATION_FAILED", detail
         assert [e["loc"] for e in detail["errors"]] == [["rerank"]], detail
         said = json.dumps(detail)
-        assert WHY in said and "minilm-l6" in said and "minilm-l12" in said, detail
+        assert WHY in said and "jina-v1-tiny" in said and "jina-v1-turbo" in said, detail
 
         # memory.search is off the curated toolsets (loom_search covers it); the assistant
         # toolset lists it as its own tool.
@@ -60,4 +60,4 @@ def test_an_unknown_local_alias_is_refused_over_http_and_mcp(
         assert res["isError"] is True, res
         assert res["structuredContent"]["code"] == "VALIDATION_FAILED", res
         said = json.dumps(res)
-        assert WHY in said and "minilm-l6" in said and "minilm-l12" in said, res
+        assert WHY in said and "jina-v1-tiny" in said and "jina-v1-turbo" in said, res
