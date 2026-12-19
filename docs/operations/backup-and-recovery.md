@@ -993,9 +993,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `297_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`: when
+  `297_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such
-  command ran after it ([below](#a-backup-from-before-a-delete)). The file holds every refusal fingerprint, the tombstone of
+  command ran after it (the file's `receipts_from`, below), and refuses a time later than
+  now. The file holds every refusal fingerprint, the tombstone of
   each delete, clear and blacklist sweep, an earlier apply's included at the version of
   the last delete of its key it carried, and for a `memory.delete_version` the version it
   checked: the apply removes no later version, since a write that call did not see was

@@ -6,6 +6,7 @@ absent: their best-effort retires log, and the row tombstone stands."""
 
 from __future__ import annotations
 
+import functools
 import json
 import time
 from collections.abc import AsyncIterator
@@ -1496,14 +1497,15 @@ async def test_a_carried_delete_retires_the_chunks_its_delete_retired(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fails", ["restore", "read after"])
+@pytest.mark.parametrize("fails", ["restore", "read after", "retire again"])
 async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_its_retry_does(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
     # `loom restore-carry` carries a memory.delete_version strictly: the retire takes the
     # opening passage another session's row of the key still serves, and a failure to put
-    # it back, or to read the values it serves after, fails the carry, which the apply's
-    # next run finishes, putting it back.
+    # it back, to read the values it serves after, or to retire again a passage that read
+    # finds no longer served, fails the carry, which the apply's next run finishes,
+    # putting it back.
     from server.memory.app import set_chunks
     from server.memory.domain.delete_marks import restore_carry_trace
 
@@ -1519,19 +1521,28 @@ async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_
     await ch.insert("loom.memory_chunks", _chunk_rows(removed_value) + kept)
     existing = await _read_back(ch)
     trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head)
-    module, name = (
-        (set_chunks, "restore_set_chunks") if fails == "restore" else (hm, "_served_chunks")
-    )
-    call, calls = getattr(module, name), []
+    # The nth call of each op the carry's first run makes, and what it does instead.
+    faults = {
+        "restore": {("restore", 1): "raise"},
+        "read after": {("read", 2): "raise"},
+        # The other row goes before the read after the restore: the passage retires again.
+        "retire again": {("read", 2): "none served", ("retire", 2): "raise"},
+    }[fails]
+    counts: dict[str, int] = {}
 
-    async def fails_once(*args: Any, **kw: Any) -> Any:
-        calls.append(kw)
-        # The restore's first call; the read's second, after the restore.
-        if len(calls) == (1 if fails == "restore" else 2):
+    async def faulted(op: str, call: Any, *args: Any, **kw: Any) -> Any:
+        counts[op] = counts.get(op, 0) + 1
+        fault = faults.pop((op, counts[op]), None)
+        if fault == "raise":
             raise RuntimeError("ClickHouse refused the query")
-        return await call(*args, **kw)
+        return set() if fault == "none served" else await call(*args, **kw)
 
-    monkeypatch.setattr(module, name, fails_once)
+    for op, module, name in (
+        ("restore", set_chunks, "restore_set_chunks"),
+        ("read", hm, "_served_chunks"),
+        ("retire", set_chunks, "tombstone_set_chunks"),
+    ):
+        monkeypatch.setattr(module, name, functools.partial(faulted, op, getattr(module, name)))
     with pytest.raises(RuntimeError, match="refused the query"):
         await hm.carry_tombstone(existing, expire_reason="", trace=trace)
     if fails == "restore":

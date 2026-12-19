@@ -674,7 +674,7 @@ def _add_restore_carry_parser(sub: Any) -> None:
     e.add_argument(
         "--older-commands-stopped",
         help="when the last `loom` command of a build before the erasure receipts' migration "
-        "that the deployment ran stopped (ISO 8601, UTC when no offset), or when its last "
+        "that the deployment ran stopped (ISO 8601, UTC when no offset), or when the last "
         "server of such a build stopped when no such command ran after it: such a command, "
         "`loom erasure-re-verify --resume` among them, writes an erasure's receipt best "
         "effort and beats into no `loom.instances` row. Required once a process of such a "
@@ -764,7 +764,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
         return 2
     stopped = args.older_commands_stopped
     try:
-        commands_stopped = None if stopped is None else _parse_point(stopped)
+        commands_stopped = None if stopped is None else _parse_point(stopped).astimezone(UTC)
     except ValueError:
         print(
             f"loom restore-carry: --older-commands-stopped {stopped!r} is not an ISO 8601 time",
@@ -1624,17 +1624,18 @@ async def _receipts_from(ch: Any, commands_stopped: datetime | None) -> datetime
     return max(beat, applied, commands_stopped or UNIX_EPOCH)
 
 
-def _older_commands_unnamed() -> int:
-    """The export's refusal when `_receipts_from` must be told when the last command of an
-    older build stopped."""
-    print(
-        "loom restore-carry: refused: a process of a build before the erasure receipts' "
-        "migration beat into the store, and a `loom` command of such a build, which beats "
-        "into no row, may have resumed an erasure since and written its receipt best "
-        "effort: pass --older-commands-stopped with when the last one stopped",
-        file=sys.stderr,
+async def _commands_unnamed(ch: Any, commands_stopped: datetime | None) -> str:
+    """Why the export refuses before its scans when `_receipts_from` must be told when the
+    last command of an older build stopped, or ''."""
+    if commands_stopped is not None or await _receipts_from(ch, None) is not None:
+        return ""
+    return (
+        "a process of a build before the erasure receipts' migration beat into the store, "
+        "and a `loom` command of such a build, which beats into no row, may have resumed "
+        "an erasure since and written its receipt best effort: pass "
+        "--older-commands-stopped with when the last one stopped, or when the last server "
+        "of such a build stopped when no such command ran after it"
     )
-    return 2
 
 
 def _start_line(r: dict[str, Any]) -> str:
@@ -1680,7 +1681,7 @@ async def export(
 
     with sequential_reads():
         # A removal made between the export and the stop would be lost with the restore.
-        if why := await _workers_ran(ch):
+        if why := await _workers_ran(ch) or await _commands_unnamed(ch, commands_stopped):
             print(f"loom restore-carry: refused: {why}", file=sys.stderr)
             return 2
         ledger = f"{_ERASURES}{LIVE_LEDGER} ORDER BY requested_at"
@@ -1737,9 +1738,9 @@ async def export(
         # landed, may have deleted until `SESSION_RUN_DAYS` after the bound.
         run_on = timedelta(days=SESSION_RUN_DAYS)
         sessions_from = bound + run_on
-        # Read last, as the bounds above: a beat that lands meanwhile counts.
-        if (receipts_from := await _receipts_from(ch, commands_stopped)) is None:
-            return _older_commands_unnamed()
+        # Read last, as the bounds above: a beat that lands meanwhile counts, and one of an
+        # older build first seen now bounds the record's erasures at this read.
+        receipts_from = await _receipts_from(ch, commands_stopped) or read
         header = {
             "format": FORMAT,
             "version": VERSION,
@@ -3092,8 +3093,11 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         return _scope_not_carried(e, rows, earlier=earlier) + await _resumed(run, erasure_id)
     # A session saga runs every step again, and an earlier run's completed row names none
     # of the last run's steps: in a copy that holds no row of the scope they delete none.
-    resumed = trusted is not None and not completed and e["scope_type"] != "session"
-    done = set(trusted["done"]) if trusted is not None and resumed else set()
+    done = (
+        set(trusted["done"])
+        if trusted is not None and not completed and e["scope_type"] != "session"
+        else set()
+    )
     verified_at = None if unproven else census
     if not run.apply:
         if verified_at is not None:

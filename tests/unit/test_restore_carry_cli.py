@@ -3346,6 +3346,9 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
         capsys.readouterr().err
     )
     assert not out.exists()
+    # Before its scans: the beats' read is the export's only read past the workers' check.
+    assert len(store.statements("WHERE schema_version <")) == 1
+    assert store.statements("FROM loom.erasure_requests FINAL") == []
     commands = NOW - timedelta(days=20)
     assert asyncio.run(restore_carry.export(store, out, commands_stopped=commands)) == 0
     header = json.loads(out.read_text().splitlines()[0])
@@ -3354,6 +3357,19 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     cutover = NOW - timedelta(days=10) + after
     assert datetime.fromisoformat(header["receipts_from"]) == cutover
     assert len(store.statements("WHERE schema_version <")) == 2
+    # An older build's beat first seen once the scans ended bounds them at the export's
+    # last read of the server's clock.
+    first_seen = tmp_path / "first-seen.jsonl"
+    bounds = iter([EPOCH, None])
+
+    async def beat_lands(ch: Any, commands_stopped: datetime | None) -> datetime | None:
+        return next(bounds)
+
+    with monkeypatch.context() as m:
+        m.setattr(restore_carry, "_receipts_from", beat_lands)
+        assert asyncio.run(restore_carry.export(_store(), first_seen)) == 0
+    since = json.loads(first_seen.read_text().splitlines()[0])["receipts_from"]
+    assert datetime.fromisoformat(since) == NOW
     # One that stopped after that beat, as one resuming an erasure (`erasure-re-verify
     # --resume`) after every server of its build stopped, is the bound.
     resumed = tmp_path / "resumed.jsonl"
