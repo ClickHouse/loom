@@ -58,7 +58,7 @@ _WHY: Mapping[str, str] = {
     "agent_phrase": _INSTRUCTS,
     "foreign_url": "a card links only to the hosts its source reads",
 }
-_TAG_REASONS = frozenset({"reserved_prefix", "tag_syntax", "too_many_tags"})
+_TAG_REASONS = frozenset({"reserved_prefix", "tag_syntax"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,8 +245,6 @@ def _refusal(findings: list[LintFinding]) -> ValidationError:
             "of a-z, 0-9, ., _ and -, starting with a letter or digit, the value "
             f"1-{card.TAG_VALUE_MAX} characters with no space or comma"
         )
-    elif first.rule == "too_many_tags":
-        message = f"{first.field}: at most {card.TAGS_MAX}"
     else:
         why = _WHY.get(first.rule, _INSTRUCTS)
         message = f'{first.field}: {first.rule} ("{first.detail}")' + (f"; {why}" if why else "")
@@ -258,8 +256,8 @@ def _refusal(findings: list[LintFinding]) -> ValidationError:
 def check_card(fields: Mapping[str, Any], *, origins: Sequence[str]) -> list[LintFinding]:
     """The lint of a card write's sent fields, each finding counted: 422 with
     `item_not_taggable` for item tags on a key whose copies carry no item key, or with the
-    first refusing finding's reason (`reserved_prefix`, `tag_syntax`, `too_many_tags`,
-    else `description_lint`) and every refusing finding. Answers the advising findings."""
+    first refusing finding's reason (`reserved_prefix`, `tag_syntax`, else
+    `description_lint`) and every refusing finding. Answers the advising findings."""
     for key, tags in (fields.get("item_tags") or {}).items():
         if tags and key.split(":", 1)[0] not in card.TAGGABLE_ITEM_TYPES:
             raise ValidationError(
@@ -323,15 +321,18 @@ async def cards_of(
     items: bool = False,
 ) -> dict[str, SourceCardSummary]:
     """The cards of one namespace's sources by name, from one read per list of names a
-    parameter carries. A source with no card of its own (none, or a row written for another
-    source id) answers the blank card, which holds nothing only an admin sees, so `admin`,
-    the caller's role check, runs only once a source has one. {} when the cards could not
+    parameter carries. `admin`, the caller's role check, runs first, so the item maps,
+    a card's largest columns, are read only for an admin: the descriptions to lint them,
+    and the tags too when `items`. A source with no card of its own (none, or a row
+    written for another source id) answers the blank card. {} when the cards could not
     be read."""
     if not srcs:
         return {}
+    shown = await admin()
+    maps = (catalog_store.ITEM_MAPS if items else ("item_descriptions",)) if shown else ()
     try:
-        rows = await catalog_store.read_cards(
-            srcs[0].org, srcs[0].namespace, [s.name for s in srcs]
+        rows = await catalog_store.read_shown_cards(
+            srcs[0].org, srcs[0].namespace, [s.name for s in srcs], maps=maps
         )
     except Exception as e:  # noqa: BLE001 — the cards must not fail the sources' answer
         degradations.partial(op, "cards_unread", e)
@@ -341,7 +342,6 @@ async def cards_of(
         for s in srcs
         if (row := rows.get(s.name)) is not None and row["source_id"] == s.source_id
     }
-    shown = bool(own) and await admin()
     return {
         s.name: summary_for(_fields(own.get(s.name)), admin=shown and s.name in own, items=items)
         for s in srcs
@@ -357,10 +357,8 @@ async def _write_card(
     changes: Mapping[str, Any],
 ) -> CardRow | None:
     """One row of `changes` over `stored`; nothing, and None, when no column changes. The
-    caller holds the namespace's sources lease and read `stored` under it; a row written
-    for another source id is another source's card."""
-    if stored is not None and stored["source_id"] != source_id:
-        stored = None
+    caller holds the namespace's sources lease and read `stored` under it with
+    `_stored_card`, so it is the row written for `source_id` or None."""
     base: Mapping[str, Any] = stored or CARD_DEFAULTS
     if all(base[column] == value for column, value in changes.items()):
         return None
@@ -382,8 +380,9 @@ async def _write_card(
 async def write_changes(
     src: KnowledgeSource, stored: CardRow | None, changes: Mapping[str, Any]
 ) -> CardRow | None:
-    """The one card write of a source: `changes` over `stored`, the row the caller read
-    under the namespace's sources lease, which it holds."""
+    """The one card write of a source: `changes` over `stored`, the row of the source's id
+    the caller read under the namespace's sources lease (`_stored_card`), which it
+    holds."""
     return await _write_card(src.org, src.namespace, src.name, src.source_id, stored, changes)
 
 

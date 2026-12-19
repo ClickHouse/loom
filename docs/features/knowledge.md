@@ -1480,8 +1480,10 @@ the admin's tags, descriptions and tags of single items, and an authority grade.
 | `item_tags`         | 8 tags each, by item key; only `channel:` items take tags | `[]` removes one item's  |
 | `authority`         | `primary`, `authoritative`, `corroborating` or `unrated`  | `unrated` is the default |
 
-A card holds at most 2,100 item descriptions and 2,100 tagged items. A field left out, or
-sent as null, keeps what is stored, and an item map changes only the keys it names.
+A card holds at most 2,100 item descriptions and 2,100 tagged items. An item key is
+`<type>:<id>`: the type 1-31 of `a-z`, `0-9`, `_` and `-`, starting with a letter, and an
+id with no space or hidden character. A field left out, or sent as null, keeps what is
+stored, and an item map changes only the keys it names.
 
 - `knowledge.source.update` sets the card of a source of any kind. The card fields go in
   a call of their own: one sent beside another change answers `BAD_CONFIG` with
@@ -1535,21 +1537,27 @@ them: `source:`, `source-kind:`, `source-id:`, `repo:`, `repository:`, `label:`,
 A write is linted before anything is stored. A refusing finding answers
 `VALIDATION_FAILED` and writes nothing; `detail.findings` names every refusing finding,
 each with its rule, field and the matched word, phrase, prefix or host, and
-`detail.reason` is `reserved_prefix`, `tag_syntax` or `too_many_tags` for a tag and
-`description_lint` for a text. Item tags on an item whose copies carry no item key
-answer `item_not_taggable`, and a card past 2,100 items `too_many_items`.
+`detail.reason` is `reserved_prefix` or `tag_syntax` for a tag and `description_lint` for
+a text. Item tags on an item whose copies carry no item key answer `item_not_taggable`,
+and a card past 2,100 items `too_many_items`. The bounds of the table above (more than 8
+tags, a text over its bound, an item key of another shape) are the input model's
+refusals: `VALIDATION_FAILED` with no `detail.reason`, before the lint runs.
 
-| Rule              | Refuses                                                                                    | Example                                   |
-| ----------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------- |
-| `too_long`        | A text over its bound.                                                                     | A 501-character description               |
-| `control_chars`   | A character that hides or renders as nothing, or a control character other than a newline. | A zero-width space                        |
-| `registry_name`   | A dotted word that names a Loom operation.                                                 | `knowledge.search`                        |
-| `loom_word`       | A word that starts with `loom_`.                                                           | `loom_recall`                             |
-| `foreign_url`     | A link to a host the source does not read.                                                 | `https://example.com/` on a Notion source |
-| `agent_phrase`    | A phrase of `catalog_lint_agent_phrases`.                                                  | "Agents must cite this source"            |
-| `tag_syntax`      | A tag not of the form `<prefix>:<value>`.                                                  | `Team Support`                            |
-| `reserved_prefix` | A tag of a prefix Loom writes itself.                                                      | `source:help-center`                      |
-| `too_many_tags`   | More than 8 tags on the card or on one item.                                               | A ninth tag                               |
+| Rule              | Refuses                                                                                                    | Example                                   |
+| ----------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `too_long`        | A stored text over its bound, at a read.                                                                   | A 501-character description               |
+| `control_chars`   | A character that hides or reorders text, a zero-width one, or a control character other than a line break. | A zero-width space                        |
+| `registry_name`   | A dotted word that names a Loom operation.                                                                 | `knowledge.search`                        |
+| `loom_word`       | A word that starts with `loom_`.                                                                           | `loom_recall`                             |
+| `foreign_url`     | A link to a host the source does not read.                                                                 | `https://example.com/` on a Notion source |
+| `agent_phrase`    | A phrase of `catalog_lint_agent_phrases`.                                                                  | "Agents must cite this source"            |
+| `tag_syntax`      | A tag not of the form `<prefix>:<value>`.                                                                  | `Team Support`                            |
+| `reserved_prefix` | A tag of a prefix Loom writes itself.                                                                      | `source:help-center`                      |
+
+A text keeps the joiners, directional marks, soft hyphen and variation selectors that
+Persian, Indic, Arabic and Hebrew text and most emoji hold, and the other rules read the
+text without them, so one inside a word hides no phrase or name. A link's backslash reads
+as the slash a browser reads it as.
 
 The hosts a card may link to are the kind's own for a native source (Google Drive and
 Docs for `gdrive`, `notion.so` and `notion.site` for `notion`, `linear.app` for

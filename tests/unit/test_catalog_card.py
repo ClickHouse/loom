@@ -82,6 +82,11 @@ def test_a_link_to_another_host_is_refused_with_its_host() -> None:
     assert _lint("See https://elsewhere.example/x", origins=("slack.com",)) == [
         ("foreign_url", "refuse", "elsewhere.example")
     ]
+    # A browser reads a backslash as a slash: the click reaches the host before it.
+    assert _lint("https://elsewhere.example\\.slack.com/x", origins=("slack.com",)) == [
+        ("foreign_url", "refuse", "elsewhere.example")
+    ]
+    assert card.link_host("www.elsewhere.example\\.slack.com") == "www.elsewhere.example"
 
 
 def test_a_link_to_the_sources_host_or_a_subdomain_passes() -> None:
@@ -148,10 +153,37 @@ def test_an_operation_name_is_refused_and_other_dotted_words_are_not() -> None:
     assert _lint("see example.com") == []
 
 
-def test_a_hidden_or_control_character_is_refused_and_a_newline_is_not() -> None:
+def test_a_hidden_or_control_character_is_refused_and_a_line_break_is_not() -> None:
     assert _lint("Release\u200bnotes") == [("control_chars", "refuse", "U+200B")]
+    assert _lint("Release\ufeffnotes") == [("control_chars", "refuse", "U+FEFF")]
+    assert _lint("Release\u202enotes") == [("control_chars", "refuse", "U+202E")]
     assert _lint("Release\x07notes") == [("control_chars", "refuse", "U+0007")]
+    assert _lint("Release\rnotes") == [("control_chars", "refuse", "U+000D")]
     assert _lint("Release notes\nby quarter") == []
+    assert _lint("Release notes\r\nby quarter") == []
+
+
+def test_the_format_characters_ordinary_text_holds_are_kept() -> None:
+    # Persian with a zero-width non-joiner, Hebrew with a mark, an emoji with a selector,
+    # and a soft hyphen.
+    for text in (
+        "\u06af\u0632\u0627\u0631\u0634\u200c\u0647\u0627",
+        "\u05e9\u05dc\u05d5\u05dd\u200f 2024",
+        "Release notes \u26a0\ufe0f",
+        "Release\u00adnotes",
+    ):
+        assert _lint(text) == [], repr(text)
+
+
+def test_the_rules_read_through_a_format_character() -> None:
+    assert _rules("call loom\u200d_query") == ["loom_word", "agent_phrase", "imperative"]
+    assert _rules("you mu\u00adst read") == ["agent_phrase"]
+
+
+def test_an_identifier_holds_no_format_character_at_all() -> None:
+    assert card.hidden_char("channel:C\u200d1") is None
+    assert card.hidden_char("channel:C\u200d1", prose=False) == "U+200D"
+    assert card.hidden_char("channel:C1", prose=False) is None
 
 
 # ---- tags ----
@@ -198,21 +230,21 @@ def test_the_tag_refusal_message_states_the_patterns_bounds() -> None:
     assert f"1-{card.TAG_VALUE_MAX}" in message
 
 
-def test_more_than_eight_tags_is_refused() -> None:
-    tags = [f"team:t{i}" for i in range(9)]
-    assert [f.rule for f in check_tags(tags, field="tags")] == ["too_many_tags"]
-    assert check_tags(tags[:8], field="tags") == []
-
-
 # ---- caught_at_read ----
 
 
-def test_a_read_catches_what_a_write_refuses_but_a_link() -> None:
+def test_a_read_catches_what_a_write_refuses_but_a_link_and_gives_no_advice() -> None:
     args = {"field": "description", "max_chars": 500, "registry_names": NAMES}
     caught = card.caught_at_read("call loom_query", phrases=PHRASES, **args)
     assert [f.rule for f in caught] == ["loom_word", "agent_phrase"]
     assert card.caught_at_read("Holds the help articles", phrases=PHRASES, **args) == []
     assert card.caught_at_read("https://elsewhere.example/x", phrases=PHRASES, **args) == []
+    assert card.caught_at_read("Do not use this", phrases=PHRASES, **args) == []
+
+
+def test_no_phrase_matches_nothing() -> None:
+    assert card._phrase_patterns(()).either is None
+    assert _rules("you must read this", phrases=()) == []
 
 
 # ---- merge_card ----

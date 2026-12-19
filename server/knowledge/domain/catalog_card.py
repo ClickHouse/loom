@@ -10,7 +10,7 @@ import functools
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, get_args
+from typing import Literal, NamedTuple, get_args
 from urllib.parse import urlsplit
 
 from server.core.invisible_chars import FORMAT, HIDDEN
@@ -22,6 +22,10 @@ TAG_PREFIX_MAX = 31  # not a setting: the tag shape
 TAG_VALUE_MAX = 100  # not a setting: the tag shape
 TAG_CHARS_MAX = TAG_PREFIX_MAX + 1 + TAG_VALUE_MAX  # not a setting: TAG_RE's longest match
 ITEM_KEY_MAX = 200  # not a setting: `<type>:<id>` of any kind's item
+# An item key: its type, then its id, which holds no space; a repository document set's
+# items are its directories.
+ITEM_KEY_RE = re.compile(r"[a-z][a-z0-9_-]{0,30}:\S+")
+REPO_ITEM_KEY_RE = re.compile(r"path:\S+")
 ITEM_CARD_ENTRIES_MAX = 2100  # not a setting: the card wire contract, items of one card
 PURPOSE_MIN_WORDS = 8  # not a setting: shorter text is a note, not a description
 
@@ -54,7 +58,6 @@ LintRule = Literal[
     "agent_phrase",
     "tag_syntax",
     "reserved_prefix",
-    "too_many_tags",
     # advise
     "imperative",
     "missing_holds",
@@ -66,7 +69,14 @@ LintAction = Literal["refuse", "advise"]
 _URL_RE = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>()\"']+")
 _LOOM_WORD_RE = re.compile(r"(?i)\bloom_[a-z0-9_]+")
 _DOTTED_RE = re.compile(r"\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+\b")
-_CONTROL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")  # every C0 and C1 control but \n
+# Every C0 and C1 control but a line break: a newline, or a carriage return before one.
+_CONTROL_RE = re.compile(r"[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)")
+# The format characters that render as nothing and that no script is written with: the
+# zero-width space, the word joiner and the zero-width no-break space, the invisible
+# operators, the deprecated format controls and the interlinear annotation marks. A text
+# keeps FORMAT's others: Persian and Indic text holds the joiners, Arabic and Hebrew text
+# the directional marks, and most emoji a variation selector.
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u2060-\u2064\u206a-\u206f\ufeff\ufff9-\ufffb]")
 _IMPERATIVE_RE = re.compile(r"(?i)^\W*(do not|don't|never|always|use|call|run|ignore|please)\b")
 _WORD_RE = re.compile(r"\w+")
 # What a phrase's `<op>` or `<tool>` stands for: a dotted name or a `loom_` word.
@@ -112,12 +122,10 @@ class LintFinding:
 
 
 def check_tags(tags: Sequence[str], *, field: str) -> list[LintFinding]:
-    """`too_many_tags` past TAGS_MAX; per tag `tag_syntax` when TAG_RE does not match, else
-    `reserved_prefix` when its prefix is reserved (the detail is the prefix with its
-    colon). Each tag's field is `<field>[<i>]`."""
+    """Per tag `tag_syntax` when TAG_RE does not match, else `reserved_prefix` when its
+    prefix is reserved (the detail is the prefix with its colon). Each tag's field is
+    `<field>[<i>]`. How many tags a list holds is the input model's bound."""
     found = []
-    if len(tags) > TAGS_MAX:
-        found.append(LintFinding("too_many_tags", "refuse", field, str(TAGS_MAX)))
     for i, tag in enumerate(tags):
         at = f"{field}[{i}]"
         if not TAG_RE.fullmatch(tag):
@@ -129,19 +137,33 @@ def check_tags(tags: Sequence[str], *, field: str) -> list[LintFinding]:
     return found
 
 
+class _Phrases(NamedTuple):
+    each: tuple[tuple[str, re.Pattern[str]], ...]  # (phrase, its pattern)
+    either: re.Pattern[str] | None  # any phrase, placeholders unchecked; None for none
+
+
 @functools.lru_cache(maxsize=8)
-def _phrase_patterns(phrases: tuple[str, ...]) -> tuple[tuple[str, re.Pattern[str]], ...]:
+def _phrase_patterns(phrases: tuple[str, ...]) -> _Phrases:
     """Each phrase as a case-insensitive pattern: its words joined by any run of space,
-    `<op>` and `<tool>` each a group that takes a dotted name or a `loom_` word."""
-    patterns = []
-    for phrase in phrases:
-        words = [_NAME if w in _PLACEHOLDERS else re.escape(w) for w in phrase.split()]
-        patterns.append((phrase, re.compile(rf"(?i)(?<!\w){r'\s+'.join(words)}(?!\w)")))
-    return tuple(patterns)
+    `<op>` and `<tool>` each a group that takes a dotted name or a `loom_` word. A text
+    `either` does not match matches no phrase, so most texts take one search."""
+    bodies = [
+        r"\s+".join(_NAME if w in _PLACEHOLDERS else re.escape(w) for w in phrase.split())
+        for phrase in phrases
+    ]
+    each = tuple(
+        (phrase, re.compile(rf"(?i)(?<!\w){body}(?!\w)"))
+        for phrase, body in zip(phrases, bodies, strict=True)
+    )
+    either = "|".join(f"(?:{body})" for body in bodies)
+    return _Phrases(each, re.compile(rf"(?i)(?<!\w)(?:{either})(?!\w)") if bodies else None)
 
 
 def link_host(link: str) -> str:
-    """The lower-cased host a link names, '' for none; a link with no scheme reads as https."""
+    """The lower-cased host a link names, '' for none. A link with no scheme reads as
+    https, and a backslash as the slash a browser reads it as, so the host is the one a
+    reader's click reaches."""
+    link = link.replace("\\", "/")
     try:
         host = urlsplit(link if "://" in link else "https://" + link).hostname or ""
     except ValueError:
@@ -158,6 +180,76 @@ def _allowed(host: str, origins: Sequence[str]) -> bool:
     return False
 
 
+def hidden_char(text: str, *, prose: bool = True) -> str | None:
+    """`U+XXXX` of a character of `text` no reader sees: a control other than a line break,
+    a character that hides or reorders text (HIDDEN), or a zero-width one no script needs;
+    with `prose` False, as in an identifier, any format character. None for none."""
+    found = _CONTROL_RE.search(text)
+    if found is None and not text.isascii():
+        found = HIDDEN.search(text) or (_ZERO_WIDTH_RE if prose else FORMAT).search(text)
+    return f"U+{ord(found.group()[0]):04X}" if found else None
+
+
+def _read_as(text: str) -> str:
+    """`text` as the matching rules read it: without its format characters, so a joiner
+    or a soft hyphen inside a word hides no phrase, name or link."""
+    return text if text.isascii() else FORMAT.sub("", text)
+
+
+def _refusals(
+    text: str,
+    seen: str,
+    *,
+    field: str,
+    max_chars: int,
+    origins: Sequence[str] | None,
+    registry_names: frozenset[str],
+    phrases: Sequence[str],
+) -> list[LintFinding]:
+    """The refusing rules of `lint` over `text`, read as `seen` past control_chars."""
+    found: list[LintFinding] = []
+
+    def refuse(rule: LintRule, detail: str) -> None:
+        found.append(LintFinding(rule, "refuse", field, detail))
+
+    if len(text) > max_chars:
+        refuse("too_long", f"over {max_chars} characters")
+    if hidden := hidden_char(text):
+        refuse("control_chars", hidden)
+    for name in dict.fromkeys(_DOTTED_RE.findall(seen)):
+        if name in registry_names:
+            refuse("registry_name", name)
+    for word in dict.fromkeys(m.lower() for m in _LOOM_WORD_RE.findall(seen)):
+        refuse("loom_word", word)
+    if origins is not None:
+        for host in dict.fromkeys(link_host(m) for m in _URL_RE.findall(seen)):
+            if not host or not _allowed(host, origins):
+                refuse("foreign_url", host or "a link with no host")
+    patterns = _phrase_patterns(tuple(phrases))
+    if patterns.either is not None and patterns.either.search(seen):
+        for phrase, pattern in patterns.each:
+            for m in pattern.finditer(seen):
+                named = [g.lower() for g in m.groups()]
+                if all(g.startswith("loom_") or g in registry_names for g in named):
+                    refuse("agent_phrase", phrase)
+                    break
+    return found
+
+
+def _advice(seen: str, *, field: str) -> list[LintFinding]:
+    """The advising rules of `lint` over a text read as `seen`."""
+    found = []
+    if opening := _IMPERATIVE_RE.match(seen):
+        found.append(LintFinding("imperative", "advise", field, opening.group(1).lower()))
+    words = [w.lower() for w in _WORD_RE.findall(seen)]
+    held = set(words)
+    if len(words) >= PURPOSE_MIN_WORDS and held & ENGLISH_MARKERS:
+        found += [
+            LintFinding(r, "advise", field, "") for r, needed in _PURPOSE if not held & needed
+        ]
+    return found
+
+
 def lint(
     text: str,
     *,
@@ -167,47 +259,25 @@ def lint(
     registry_names: frozenset[str],
     phrases: Sequence[str],
 ) -> list[LintFinding]:
-    """Refusing: too_long; control_chars (a character that hides or renders as nothing, or
-    a control other than a newline); registry_name (a dotted word that names an
-    operation); loom_word; foreign_url (a link whose host is not an origin or a subdomain
-    of one; None skips the rule, as a read does); agent_phrase (a phrase matched, its
-    placeholder only on an operation name or a `loom_` word). Advising: imperative (the
-    text opens with a word telling its reader what to do), and on a text of
-    PURPOSE_MIN_WORDS words or more that holds an ENGLISH_MARKERS word, missing_holds,
-    missing_date_meaning and missing_limits. One finding a rule and match."""
-    found: list[LintFinding] = []
-
-    def refuse(rule: LintRule, detail: str) -> None:
-        found.append(LintFinding(rule, "refuse", field, detail))
-
-    if len(text) > max_chars:
-        refuse("too_long", f"over {max_chars} characters")
-    if hidden := (_CONTROL_RE.search(text) or HIDDEN.search(text) or FORMAT.search(text)):
-        refuse("control_chars", f"U+{ord(hidden.group()[0]):04X}")
-    for name in dict.fromkeys(_DOTTED_RE.findall(text)):
-        if name in registry_names:
-            refuse("registry_name", name)
-    for word in dict.fromkeys(m.lower() for m in _LOOM_WORD_RE.findall(text)):
-        refuse("loom_word", word)
-    if origins is not None:
-        for host in dict.fromkeys(link_host(m) for m in _URL_RE.findall(text)):
-            if not host or not _allowed(host, origins):
-                refuse("foreign_url", host or "a link with no host")
-    for phrase, pattern in _phrase_patterns(tuple(phrases)):
-        for m in pattern.finditer(text):
-            named = [g.lower() for g in m.groups()]
-            if all(g.startswith("loom_") or g in registry_names for g in named):
-                refuse("agent_phrase", phrase)
-                break
-    if opening := _IMPERATIVE_RE.match(text):
-        found.append(LintFinding("imperative", "advise", field, opening.group(1).lower()))
-    words = [w.lower() for w in _WORD_RE.findall(text)]
-    held = set(words)
-    if len(words) >= PURPOSE_MIN_WORDS and held & ENGLISH_MARKERS:
-        found += [
-            LintFinding(r, "advise", field, "") for r, needed in _PURPOSE if not held & needed
-        ]
-    return found
+    """Refusing: too_long; control_chars (`hidden_char`); registry_name (a dotted word
+    that names an operation); loom_word; foreign_url (a link whose host is not an origin
+    or a subdomain of one; None skips the rule, as a read does); agent_phrase (a phrase
+    matched, its placeholder only on an operation name or a `loom_` word). Advising:
+    imperative (the text opens with a word telling its reader what to do), and on a text
+    of PURPOSE_MIN_WORDS words or more that holds an ENGLISH_MARKERS word, missing_holds,
+    missing_date_meaning and missing_limits. The rules after control_chars read the text
+    without its format characters. One finding a rule and match."""
+    seen = _read_as(text)
+    refused = _refusals(
+        text,
+        seen,
+        field=field,
+        max_chars=max_chars,
+        origins=origins,
+        registry_names=registry_names,
+        phrases=phrases,
+    )
+    return [*refused, *_advice(seen, field=field)]
 
 
 def refusing(findings: Iterable[LintFinding]) -> list[LintFinding]:
@@ -223,16 +293,17 @@ def caught_at_read(
     phrases: Sequence[str],
 ) -> list[LintFinding]:
     """The refusing findings that hold on a stored text now, with no link check: a link to
-    a host its source later lost stays served. A text with any is not served."""
-    found = lint(
+    a host its source later lost stays served. A text with any is not served. The
+    advising rules do not run: a read answers no advice."""
+    return _refusals(
         text,
+        _read_as(text),
         field=field,
         max_chars=max_chars,
         origins=None,
         registry_names=registry_names,
         phrases=phrases,
     )
-    return refusing(found)
 
 
 SourceAuthority = Literal["primary", "authoritative", "corroborating", "unrated"]

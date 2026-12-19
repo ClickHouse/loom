@@ -13,7 +13,7 @@ from server.code.domain.index.repo_documents import BodyMarks
 from server.code.domain.pr_decisions import ReadBackCause
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.erasure.api.erasure import NAMESPACE_LIST_MAX
-from server.knowledge.api.models_catalog import CardTag, ItemKey, ItemText, SourceCardSummary
+from server.knowledge.api.models_catalog import CardTag, ItemText, RepoItemKey, SourceCardSummary
 from server.knowledge.domain.catalog_card import DESCRIPTION_MAX, ITEM_CARD_ENTRIES_MAX, TAGS_MAX
 from server.operations.base import CREDENTIAL
 from server.operations.read_projection import ProjectedRow
@@ -512,7 +512,7 @@ class CodeRepoSetDocumentsInput(BaseModel):
     tags: list[CardTag] | None = Field(default=None, max_length=TAGS_MAX)
     # Item descriptions by item key, `path:<directory>`, each at most 300 characters; ''
     # removes one and None keeps all.
-    item_descriptions: dict[ItemKey, ItemText] | None = Field(
+    item_descriptions: dict[RepoItemKey, ItemText] | None = Field(
         default=None, max_length=ITEM_CARD_ENTRIES_MAX, fail_fast=True
     )
 

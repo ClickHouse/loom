@@ -137,6 +137,20 @@ async def test_read_cards_binds_every_value(monkeypatch: pytest.MonkeyPatch) -> 
     assert "acme" not in read.sql and "help-center" not in read.sql
 
 
+async def test_a_shown_read_takes_only_the_item_maps_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = RecordingCH().on(f"FROM {TABLE_CARDS} FINAL", []).install(monkeypatch)
+    await store.read_shown_cards("acme", "support", ["a"])
+    await store.read_shown_cards("acme", "support", ["a"], maps=("item_descriptions",))
+    plain, described = (s.sql for s in ch.statements(TABLE_CARDS))
+    assert "item_descriptions" not in plain and "item_tags" not in plain
+    assert "item_descriptions" in described and "item_tags" not in described
+    for sql in (plain, described):
+        for column in ("card_key", "source_id", "description", "tags", "authority"):
+            assert f" {column}," in sql or f" {column} FROM" in sql, (column, sql)
+
+
 async def test_a_namespace_delete_is_a_lightweight_delete(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = RecordingCH().install(monkeypatch)
     await store.delete_namespaces("acme", ["b", "a", "b"])

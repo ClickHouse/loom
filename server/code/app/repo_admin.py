@@ -1433,14 +1433,6 @@ async def handle_code_repo_set_documents(
     if template and not template.startswith("https://"):
         raise ValidationError("link_template is an https URL: a document stores no other link")
     exclude = _exclusions(input.auto_anchor_exclude)
-    # Before the option: a refused card writes nothing.
-    card = await catalog_admin.repository_card(
-        input.org,
-        input.namespace,
-        repo_id,
-        catalog_admin.card_fields_sent(input, catalog_admin.REPO_CARD_FIELDS),
-        origins=catalog_admin.origins_for_repository(cfg.git_remote, template),
-    )
     repo = CodeRepo()
     with own_write_reads():  # the option set a moment ago on another replica is the previous one
         state = await repo.all_state(input.org, input.namespace)
@@ -1452,6 +1444,15 @@ async def handle_code_repo_set_documents(
         body_marks=input.body_marks,
     )
     await _judge_anchor_switches(input.org, input.namespace, previous, wanted)
+    # After every refusal of the option and before its write: a refused call writes
+    # neither the card nor the option.
+    card = await catalog_admin.repository_card(
+        input.org,
+        input.namespace,
+        repo_id,
+        catalog_admin.card_fields_sent(input, catalog_admin.REPO_CARD_FIELDS),
+        origins=catalog_admin.origins_for_repository(cfg.git_remote, template),
+    )
     await repo.set_state(
         input.org,
         input.namespace,

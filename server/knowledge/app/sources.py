@@ -3215,7 +3215,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         }
     card = catalog_admin.card_fields_sent(input)
     if card:
-        # Which card fields changed and the grade; the texts are on the card.
+        # The card fields sent and the grade; the texts are on the card.
         changed: dict[str, Any] = {"card": sorted(card)}
         if "authority" in card:
             changed["authority"] = card["authority"]

@@ -4,22 +4,48 @@ repository document set (`knowledge.source.add`, `.update`, `.list`, `.inspect` 
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from server.knowledge.domain.catalog_card import (
     DESCRIPTION_MAX,
     ITEM_CARD_ENTRIES_MAX,
     ITEM_DESCRIPTION_MAX,
     ITEM_KEY_MAX,
+    ITEM_KEY_RE,
+    REPO_ITEM_KEY_RE,
     TAG_CHARS_MAX,
     TAGS_MAX,
     SourceAuthority,
+    hidden_char,
 )
 
+
+def _key(key: str, shape: re.Pattern[str], form: str) -> str:
+    """An item key of its shape. It is stored and answered as sent, so it holds no character
+    a reader cannot see: the lint reads only the texts."""
+    if not shape.fullmatch(key):
+        raise ValueError(f"an item key is {form}, its id holding no space")
+    if hidden := hidden_char(key, prose=False):
+        raise ValueError(f"an item key holds no hidden, format or control character ({hidden})")
+    return key
+
+
 CardTag = Annotated[str, StringConstraints(min_length=3, max_length=TAG_CHARS_MAX)]
-ItemKey = Annotated[str, StringConstraints(min_length=3, max_length=ITEM_KEY_MAX)]
+# The shape is checked after the bounds, not as a schema pattern: a pattern on a map's key
+# turns the map's schema into pattern properties, which the SDKs' types do not take.
+ItemKey = Annotated[
+    str,
+    StringConstraints(min_length=3, max_length=ITEM_KEY_MAX),
+    AfterValidator(lambda key: _key(key, ITEM_KEY_RE, "<type>:<id>")),
+]
+RepoItemKey = Annotated[
+    str,
+    StringConstraints(min_length=3, max_length=ITEM_KEY_MAX),
+    AfterValidator(lambda key: _key(key, REPO_ITEM_KEY_RE, "path:<directory>")),
+]
 ItemText = Annotated[str, StringConstraints(max_length=ITEM_DESCRIPTION_MAX)]
 
 

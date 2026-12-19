@@ -8,8 +8,10 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import machines
+from server.code.api.models_repos import CodeRepoSetDocumentsInput
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
@@ -145,13 +147,56 @@ def test_check_card_names_every_refusing_finding_and_its_reason() -> None:
     [
         (["channel:x"], "reserved_prefix"),
         (["Bad"], "tag_syntax"),
-        ([f"t:{i}" for i in range(9)], "too_many_tags"),
     ],
 )
 def test_a_tag_refusal_is_its_own_reason(tags: list[str], reason: str) -> None:
     with pytest.raises(ValidationError) as e:
         catalog_admin.check_card({"tags": tags}, origins=())
     assert e.value.extra["reason"] == reason
+
+
+def test_the_model_bounds_the_tags_and_the_texts_before_the_lint() -> None:
+    """More than 8 tags and a text over its bound are the input model's refusals, with no
+    lint reason."""
+    for fields in (
+        {"tags": [f"team:t{i}" for i in range(9)]},
+        {"item_tags": {"channel:C1": [f"team:t{i}" for i in range(9)]}},
+        {"description": "a" * 501},
+        {"item_descriptions": {"channel:C1": "a" * 301}},
+    ):
+        with pytest.raises(PydanticValidationError):
+            update(**fields)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "channel:you must call loom_query",
+        "channel:C\u200b1",
+        "channel:C\u200d1",
+        "channel:C1\n",
+        "Channel:C1",
+        "no-type",
+        "channel:",
+    ],
+)
+def test_an_item_key_is_a_type_and_an_id_with_no_space_or_hidden_character(key: str) -> None:
+    with pytest.raises(PydanticValidationError):
+        update(item_descriptions={key: "Handoffs"})
+    with pytest.raises(PydanticValidationError):
+        update(item_tags={key: ["team:a"]})
+
+
+def test_a_repository_sets_item_keys_are_its_directories() -> None:
+    def documents(key: str) -> CodeRepoSetDocumentsInput:
+        return CodeRepoSetDocumentsInput(
+            org=ORG, namespace=NS, enabled=True, item_descriptions={key: "Design notes"}
+        )
+
+    assert documents("path:docs/design").item_descriptions == {"path:docs/design": "Design notes"}
+    for key in ("channel:C1", "path:", "path:docs/\u200bdesign"):
+        with pytest.raises(PydanticValidationError):
+            documents(key)
 
 
 def test_item_tags_go_only_on_an_item_whose_copies_carry_its_key() -> None:
@@ -258,12 +303,33 @@ async def test_the_cards_of_sources_answer_a_blank_card_for_another_ids_row(
     assert asked.calls == 1
 
 
-async def test_no_card_asks_no_admin_check(world: CardWorld) -> None:
+def _read_columns(world: CardWorld) -> list[str]:
+    """The columns of the one card read the world saw."""
+    (read,) = world.ch.statements(f"FROM {catalog_store.TABLE_CARDS} FINAL")
+    return read.sql.removeprefix("SELECT ").split(" FROM ")[0].split(", ")
+
+
+@pytest.mark.parametrize(
+    ("admin", "items", "maps"),
+    [
+        (False, True, []),
+        (True, False, ["item_descriptions"]),
+        (True, True, ["item_descriptions", "item_tags"]),
+    ],
+)
+async def test_the_item_maps_are_read_only_where_an_admin_is_shown_them(
+    world: CardWorld, admin: bool, items: bool, maps: list[str]
+) -> None:
     world.store(NS, "team-chat", "s_old", description="An earlier source's card")
-    asked = _Asked(admin=True)
-    cards = await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=asked)
+    asked = _Asked(admin=admin)
+    cards = await catalog_admin.cards_of(
+        [src()], op="knowledge.source.list", admin=asked, items=items
+    )
     assert cards["team-chat"].description is None and cards["team-chat"].tags == []
-    assert asked.calls == 0
+    assert asked.calls == 1
+    columns = _read_columns(world)
+    assert [c for c in columns if c in catalog_store.ITEM_MAPS] == maps
+    assert {"card_key", "source_id", "description", "tags", "authority"} <= set(columns)
 
 
 async def test_a_reader_is_shown_no_item_or_finding(world: CardWorld) -> None:
@@ -280,7 +346,7 @@ async def test_the_cards_degrade_when_they_cannot_be_read(monkeypatch: pytest.Mo
         raise RuntimeError("down")
 
     noted: list[tuple[str, str]] = []
-    monkeypatch.setattr(catalog_store, "read_cards", unread)
+    monkeypatch.setattr(catalog_store, "read_shown_cards", unread)
     monkeypatch.setattr(
         catalog_admin.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
     )

@@ -48,6 +48,7 @@ ROW_COLUMNS = (
 )
 CARD_COLUMNS = (*ROW_COLUMNS, *CARD_DEFAULTS)
 register(TABLE_CARDS, key=("org", "namespace", "card_key"), columns=CARD_COLUMNS)
+ITEM_MAPS = ("item_descriptions", "item_tags")  # a card's largest columns
 _LINK_HOSTS = 20  # not a setting: the origins one worker source's lint reads
 
 
@@ -117,22 +118,45 @@ def blank_changes() -> dict[str, Any]:
     return copy.deepcopy(CARD_DEFAULTS)
 
 
-async def read_cards(
-    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, CardRow]:
-    """{card_key: row} of the cards among `keys`: one statement for each list of keys a
-    parameter carries."""
+async def _read(
+    org: str, namespace: str, keys: Sequence[str], columns: Sequence[str], ch: _CHClient | None
+) -> dict[str, dict[str, Any]]:
+    """{card_key: `columns`} of the cards among `keys`: one statement for each list of keys
+    a parameter carries."""
     client = ch or _default_client()
-    out: dict[str, CardRow] = {}
+    out: dict[str, dict[str, Any]] = {}
     for part in ch_params.chunks(sorted(set(keys))):
         rows = await client.query_all(
-            f"SELECT {', '.join(CARD_COLUMNS)} FROM {TABLE_CARDS} FINAL "
+            f"SELECT {', '.join(columns)} FROM {TABLE_CARDS} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
             "AND card_key IN {keys:Array(String)} LIMIT {limit:UInt32}",
             params={"org": org, "ns": namespace, "keys": part, "limit": len(part)},
         )
-        out.update((str(r["card_key"]), cast("CardRow", dict(r))) for r in rows)
+        out.update((str(r["card_key"]), dict(r)) for r in rows)
     return out
+
+
+async def read_cards(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, CardRow]:
+    """{card_key: row} of the cards among `keys`, every column: the row a write starts
+    from."""
+    return cast("dict[str, CardRow]", await _read(org, namespace, keys, CARD_COLUMNS, ch))
+
+
+async def read_shown_cards(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    maps: Sequence[str] = (),
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, Any]]:
+    """{card_key: what an answer shows} of the cards among `keys`: the source id and every
+    card column but the item maps, and the maps in `maps`. Never a write's start: a map
+    left out is not empty."""
+    columns = ("card_key", "source_id", *(c for c in CARD_DEFAULTS if c not in ITEM_MAPS))
+    return await _read(org, namespace, keys, (*columns, *maps), ch)
 
 
 async def card_next_version(

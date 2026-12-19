@@ -72,10 +72,10 @@ class ValidationError(LoomServerError):
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description that instructs agents,
     names an operation or a `loom_` word, links to another origin or holds a hidden or
-    control character, `reserved_prefix` for a tag of a prefix Loom sets itself,
-    `tag_syntax` for a tag not of the form `<prefix>:<value>` and `too_many_tags`, these
-    with `findings` naming every refusing finding, `item_not_taggable` for item tags on an
-    item whose copies carry no item key, and `too_many_items`; nothing was written. A card
+    control character, `reserved_prefix` for a tag of a prefix Loom sets itself and
+    `tag_syntax` for a tag not of the form `<prefix>:<value>`, these with `findings`
+    naming every refusing finding, `item_not_taggable` for item tags on an item whose
+    copies carry no item key, and `too_many_items`; nothing was written. A card
     field sent beside another change answers `BAD_CONFIG` with `reason` `card_alone`, and
     one sent to a connected or crawl add `card_after_add`."""
 
