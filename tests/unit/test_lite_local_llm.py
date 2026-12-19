@@ -11,6 +11,8 @@ import builtins
 import contextlib
 import json
 import os
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,6 +25,7 @@ from dotenv import dotenv_values
 from server.cli import app, lite, local_llm_preset
 from server.core.hosts import is_loopback_host
 from server.core.llm_provider import DEFAULT_MODEL_BY_PROVIDER, KEY_ENV_BY_PROVIDER
+from server.core.paths import REPO_ROOT
 from server.settings import Settings
 from server.settings.catalog import url_host
 from tests.unit.test_lite_launcher import _UP, _lite
@@ -536,6 +539,78 @@ def test_the_environments_llm_is_refused_ahead_of_loom_env_file(
     assert err.startswith("✗ LOOM_LLM_PROVIDER in Lite's environment wins over every settings")
     assert "LOOM_ENV_FILE" not in err
     assert other.read_text() == "# mine\n" and not (data / lite.SETTINGS_FILE).exists()
+
+
+# `python -m server.cli <args>` up to `uvicorn.run`, which prints the LLM the settings load.
+_SERVE_UNTIL_UVICORN = """
+import json, runpy, sys, uvicorn
+def run(*args, **kwargs):
+    from server.settings import settings
+    llm = [settings.llm_provider, settings.llm_model, settings.local_llm_base_url]
+    print(json.dumps(llm))
+uvicorn.run = run
+runpy.run_module("server.cli", run_name="__main__", alter_sys=True)
+"""
+# `_lite` puts its fake children in subprocess.Popen.
+_POPEN = subprocess.Popen
+
+
+def _served(server: Any) -> tuple[str, str, str]:
+    """The provider, model and local base URL the server Lite started loads: its command
+    and environment run in a process of their own, through the CLI's dotenv load, up to
+    uvicorn."""
+    assert server.argv[1:3] == ["-m", "server.cli"]
+    command = [sys.executable, "-c", _SERVE_UNTIL_UVICORN, *server.argv[3:]]
+    pipe = subprocess.PIPE
+    with _POPEN(command, env=server.env, cwd=REPO_ROOT, stdout=pipe, stderr=pipe) as child:
+        out, err = child.communicate()
+    assert child.returncode == 0, err.decode()
+    provider, model, base_url = json.loads(out.decode().splitlines()[-1])
+    return provider, model, base_url
+
+
+def test_the_server_lite_starts_reads_its_environment_as_lite_finds_it(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The refusal and the warning name the variables that win over loom.env in the server
+    Lite starts. That server loads its settings when `server.cli` imports them, before its
+    dotenv load copies loom.env into its environment, and they read the environment in any
+    letter case: a lower-case name wins over the file, as `_environ` finds it. Fails when
+    the server's dotenv load comes first, where the file's copy, later in the environment,
+    would win, or when Lite matches the names' case."""
+    data.mkdir()
+    (data / lite.SETTINGS_FILE).write_text("".join(f"{k}={v}\n" for k, v in LITE_PRESET.items()))
+    elsewhere = "http://127.0.0.1:9/v1"
+    shell = {"loom_llm_provider": "anthropic", "loom_local_llm_base_url": elsewhere}
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=shell, local_llm="ollama")
+    assert (started, code) == ([], 2)
+    assert capsys.readouterr().err.startswith("✗ loom_llm_provider in Lite's environment wins")
+    # The spelling the warning names, were the option to reach the write.
+    assert lite._environ("LOOM_LOCAL_LLM_BASE_URL") == ("loom_local_llm_base_url", elsewhere)
+    (_, server), _, code = _lite(monkeypatch, data, health=[None, _UP], env=shell)
+    assert code == 0
+    assert _served(server) == ("anthropic", MODEL, elsewhere)
+
+
+def test_the_edit_replaces_and_names_the_value_the_server_reads_where_spellings_repeat(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """dotenv keeps a repeated key in its first place with its last value, and the settings
+    then take the spellings of a key in that order, the later place winning: the server
+    reads the lower-case line's provider, which the edit replaces and names."""
+    data.mkdir()
+    target = data / lite.SETTINGS_FILE
+    spellings = "LOOM_LLM_PROVIDER=openai\nloom_llm_provider=anthropic\nLOOM_LLM_PROVIDER=local\n"
+    target.write_text(spellings)
+    (_, server), _, _ = _lite(monkeypatch, data, health=[None, _UP])
+    assert _served(server)[0] == "anthropic"
+    capsys.readouterr()
+    (_, server), _, code = _lite(monkeypatch, data, health=[None, _UP], local_llm="ollama")
+    assert code == 0
+    assert f"  Written to {target.resolve()}, replacing LOOM_LLM_PROVIDER\n" in (
+        capsys.readouterr().out
+    )
+    assert _served(server) == ("local", MODEL, local_llm_preset.LITE_BASE_URL)
 
 
 @pytest.mark.parametrize("served", [True, False])

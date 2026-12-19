@@ -115,8 +115,11 @@ def updated(text: str, values: Mapping[str, str]) -> tuple[str, list[str]]:
     # Parsed without the mark, which only newer dotenv readers drop themselves.
     bom = "\ufeff" if text.startswith("\ufeff") else ""
     bindings = list(parse_stream(io.StringIO(text.removeprefix(bom))))
-    # The value the server reads for each key: its last binding, in any letter case.
-    held = {b.key.upper(): b.value for b in bindings if b.key is not None and not b.error}
+    # The value the server reads for each key, as its settings read the file: dotenv keeps
+    # a repeated key in its first place with its last value, then the spellings of a key
+    # in any letter case are taken in that order, the later place winning.
+    exact = {b.key: b.value for b in bindings if b.key is not None and not b.error}
+    held = {key.upper(): value for key, value in exact.items()}
     out: list[str] = []
     seen: set[str] = set()
     for binding in bindings:

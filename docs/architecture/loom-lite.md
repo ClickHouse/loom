@@ -140,7 +140,8 @@ can stop both when it receives Ctrl-C.
     `loom.lite.start` have no terminal and are never asked. On Unix neither is a start
     outside the terminal's foreground process group, which a read would stop.
   - **The environment's LLM.** A `LOOM_LLM_PROVIDER` or `LOOM_LLM_MODEL` the environment
-    sets to another LLM, in any letter case, wins over `loom.env`. With the variable, the
+    sets to another LLM, in any letter case, wins over `loom.env`, since the server loads
+    its settings before it copies `loom.env` into its environment. With the variable, the
     start names it to unset, then the option to start with. The option refuses (exit 2)
     ahead of the `LOOM_ENV_FILE` refusal below, since the preset's lines in any file would
     lose to it.
