@@ -5,11 +5,13 @@ text next to the surrogate block round-tripping."""
 # ruff: noqa: F811
 from __future__ import annotations
 
+import asyncio
+import contextvars
 from typing import Any
 
 import pytest
 
-from server.core.control_state import ControlStore, keep, mutate, write
+from server.core.control_state import ControlStore, KeeperControlState, keep, mutate, write
 from tests.integration.test_control_state_live_ch import _key, store  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
@@ -109,3 +111,72 @@ async def test_two_distinct_astral_keys_stay_distinct(store: ControlStore) -> No
     assert await store.create(key, body) == 1
     got = await store.read(key)
     assert got is not None and got.body == body
+
+
+async def test_a_create_whose_http_send_is_resent_by_the_driver_does_not_undo_a_later_delete(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 4987054364, injected at the HTTP session as the reviewer did: the insert lands,
+    the connection then drops (`ServerDisconnectedError`), other writers delete, revive and
+    delete the key again, and the driver resends the POST on its own (clickhouse-connect 1.9
+    does, `query_retries` or not). The create must answer False and leave the key deleted at
+    revision 4, whatever the installed driver does."""
+    import aiohttp
+
+    from server.core.ch import get_client
+
+    client = get_client()
+    await client.connect()
+    try:
+        real = KeeperControlState()
+        key = _key()
+        state = {"armed": True, "posts": 0}
+        original = aiohttp.ClientSession.request
+
+        async def _request(self: Any, method: str, url: Any, **kw: Any) -> Any:
+            body = kw.get("data")
+            raw = body.getvalue() if hasattr(body, "getvalue") else body
+            text = raw.decode() if isinstance(raw, bytes | bytearray) else str(raw or "")
+            params = str(kw.get("params") or "")
+            is_insert = text.lstrip().upper().startswith("INSERT") and key in text + params
+            if not (state["armed"] and is_insert):
+                return await original(self, method, url, **kw)
+            state["posts"] += 1
+            if state["posts"] > 1:
+                return await original(self, method, url, **kw)  # the driver's resend
+            response = await original(self, method, url, **kw)  # the insert lands
+            await response.read()
+            response.release()
+            state["armed"] = False
+
+            async def others() -> None:
+                first = await real.read(key)
+                assert first is not None and first.rev == 1
+                assert await real.delete_if(key, 1, first.gen)  # 2
+                await mutate(real, key, _revive_with({"n": "b"}))  # 3
+                second = await real.read(key)
+                assert second is not None and second.rev == 3
+                assert await real.delete_if(key, 3, second.gen)  # 4
+
+            # Other writers are other processes: they run outside this call's context.
+            await asyncio.create_task(others(), context=contextvars.Context())
+            state["armed"] = True
+            raise aiohttp.ServerDisconnectedError("injected after the insert landed")
+
+        monkeypatch.setattr(aiohttp.ClientSession, "request", _request)
+        assert await real.create(key, {"n": "a"}) is False
+        monkeypatch.setattr(aiohttp.ClientSession, "request", original)
+        assert await real.read(key) is None, "the resent create revived the deleted key"
+        raw_row = await real._read_raw(key)
+        assert raw_row is not None and raw_row.rev == 4
+    finally:
+        await client.disconnect()
+
+
+def _revive_with(body: dict[str, Any]) -> Any:
+    from server.core.control_state import Change, Versioned, keep
+
+    async def decide(cur: Versioned | None) -> Change[str]:
+        return write(body, "w") if cur is None else keep("w")
+
+    return decide

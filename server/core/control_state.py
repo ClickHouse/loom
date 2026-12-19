@@ -391,31 +391,28 @@ class KeeperControlState:
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
         """Create `key` with `body`, one write at most.
 
-        The states: (1) the first send; its answer is (a) success: revision 1; (b) `Node exists`
-        on the one attempt this call sent: the key was there and this insert did not land
-        (the insert runs with `insert_keeper_max_retries = 0`, so the server does not retry it
-        after a Keeper connection loss and answer `Node exists` for its own row)
-        (a refusal is an answer); (c) anything else, or `Node exists` after the client sent
-        more than one attempt (the driver's retry of an insert whose first answer was lost
-        sees `Node exists` for the insert it already landed): uncertain. (2) A read-back
-        follows (b) and (c). A key at this call's `gen` (live, or tombstoned by a delete,
-        which keeps `gen`) answers revision 1: the insert landed. A live key of another
-        incarnation answers False. A tombstone of another incarnation is revived by a
-        compare-and-set from its revision and generation, with a new `gen`, only after (b):
-        there the tombstone is a key this call found in the way, and the revive is the one
-        write this call makes. After (c) it is not revived: an uncertain insert may have
-        landed, been deleted, revived and deleted again by other writers before the
-        read-back, and a revive of that tombstone would write this call's body a second time
-        and undo their delete. It answers False; `mutate` reads the key again and decides
-        again from what is there, and the next create sends its insert once and meets `Node
-        exists` as (b). No row and an error that is not `Node exists` is raised. `_revive`
-        checks the write deadline before its `ALTER … UPDATE`, so a revive after the
-        deadline is refused without sending it. The revive answer is the revision written;
-        False can also mean this call's revive landed and a later incarnation superseded it
-        before the read-back, and `decide` must be idempotent given the key as read. The
-        write deadline is checked before the insert and before every attempt the client
-        sends internally; a refusal before the first statement sends nothing, and one on a
-        retry reads back like any other insert error."""
+        The key is read first. (1) A tombstone: the create revives it by compare-and-set from
+        that revision and generation, with a new `gen`; the revive answers the revision
+        written, or False when another writer moved the key first (a lost race), and a
+        replay of it by the client library lands nothing a second time, because the
+        compare-and-set no longer matches. (2) A live key: False, nothing sent. (3) No key: an
+        insert. Its answer is (a) success: revision 1; (b) an error, `Node exists` included.
+        Neither is trusted to say whether this insert landed: the client library may resend
+        a request on its own (clickhouse-connect 1.9 resends once after a dropped
+        connection whatever `query_retries` says), so a first send that landed answers
+        `Node exists` to its resend, and by then other writers may have deleted, revived and
+        deleted the key again. (4) A read-back follows (b): a key at this call's `gen` (live,
+        or tombstoned by a delete, which keeps `gen`) answers revision 1, the insert landed;
+        a live key of another incarnation or a tombstone of another incarnation answers False,
+        and a tombstone is never revived after an insert, since this call cannot prove its own
+        insert did not land and a revive of that tombstone would write this call's body a
+        second time and undo the other writers' delete. `mutate` reads the key again and
+        decides again from what is there (`decide` must be idempotent given the key as read),
+        and the next create finds the tombstone in step (1). No row and an error that is not
+        `Node exists` is raised. The write deadline is checked before the insert, before every
+        attempt the client sends through `checked_attempts`, and before the revive's `ALTER …
+        UPDATE`, which a revive after the deadline never sends. False can also mean this
+        call's write landed and a later incarnation superseded it before the read-back."""
         from server.core.ch import checked_attempts
 
         _reject_tombstone_body(body)
@@ -423,28 +420,21 @@ class KeeperControlState:
         gen = _nonce()
         params = {"key": key, "by": by, "gen": gen, "body": _body_text(body)}
         write_deadline.check("a control-state create")
-        sent = 0
-
-        def before_attempt() -> None:
-            nonlocal sent
-            sent += 1
-            write_deadline.check("a control-state create")
-
+        before = await self._read_raw(key)
+        if before is not None:
+            if is_tombstone(before.body):
+                return await self._revive(key, before, by, gen, body)
+            return False
         try:
             # The deadline gates every attempt the client may send internally (a 242
             # retry included), not just the first.
-            with checked_attempts(before_attempt):
+            with checked_attempts(lambda: write_deadline.check("a control-state create")):
                 await self.ch.execute(INSERT, params=params)
             return 1
         except Exception as e:
-            refused = key_exists(e) and sent <= 1
             now = await self._read_raw(key)
             if now is not None and now.gen == gen:
                 return 1
-            if now is not None and is_tombstone(now.body):
-                if refused:
-                    return await self._revive(key, now, by, gen, body)
-                return False
             if now is not None or key_exists(e):
                 return False
             raise

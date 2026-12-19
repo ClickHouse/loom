@@ -871,3 +871,21 @@ def test_stop_keeps_a_strong_reference_to_a_timed_out_drain(
                 await sweep
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("bad", ["inf", "-inf", "nan", "0", "-1", "61", "1e999"])
+def test_the_sweep_drain_timeout_must_be_finite_and_capped(bad: str) -> None:
+    """Review 4987067288: an infinite drain window would leave `instances.stop` waiting on a
+    sweep that never ends, and the stopped row would never be written."""
+    from pydantic import ValidationError
+
+    from server.settings import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(control_state_sweep_drain_timeout_s=bad, _env_file=None)  # type: ignore[arg-type]
+    assert (
+        Settings(
+            control_state_sweep_drain_timeout_s="60", _env_file=None
+        ).control_state_sweep_drain_timeout_s
+        == 60.0
+    )  # type: ignore[arg-type]

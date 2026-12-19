@@ -2919,6 +2919,7 @@
         "control_state_sweep_drain_timeout_s": {
           "default": 5.0,
           "exclusiveMinimum": 0,
+          "maximum": 60,
           "type": "number",
           "description": "Shutdown's drain window for the control-state dead-key sweep task (and the deletes it abandoned alive); past it the stop row is written whatever the sweep is still awaiting."
         },

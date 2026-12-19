@@ -6820,7 +6820,9 @@ class RuntimeSettings(BaseModel):
     # Shutdown's drain window for the control-state dead-key sweep task (and the
     # deletes it abandoned alive); past it the stop row is written whatever the
     # sweep is still awaiting.
-    control_state_sweep_drain_timeout_s: float = Field(default=5.0, gt=0, allow_inf_nan=False)
+    control_state_sweep_drain_timeout_s: float = Field(
+        default=5.0, gt=0, le=60, allow_inf_nan=False
+    )
     # uvicorn processes per container (the image's default: server.core.web_workers);
     # the rate limiter counts N workers as N replicas.
     web_workers: int = Field(default=1, ge=1)

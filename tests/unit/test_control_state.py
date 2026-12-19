@@ -40,6 +40,8 @@ class _Ch:
         self, sql: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
         if self.row is not None and self.echo_by:
+            if not self.sent:
+                return None  # the read before the insert: the row is what the insert makes
             sent = self.sent[-1][1]
             return {
                 **self.row,
@@ -1503,6 +1505,8 @@ async def test_a_retried_insert_refused_after_sending_reads_back_its_own_write()
         async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
             nonlocal reads
             reads += 1
+            if not sent:
+                return None  # no key before the insert
             return {
                 "key": "f:k",
                 "rev": 1,
@@ -1513,7 +1517,7 @@ async def test_a_retried_insert_refused_after_sending_reads_back_its_own_write()
 
     state = cs.KeeperControlState(_Retried())
     assert await state.create("f:k", {"n": 1}) == 1
-    assert reads == 1, "a refused retry still reads back: the first attempt may have landed"
+    assert reads == 2, "a refused retry still reads back: the first attempt may have landed"
 
 
 async def test_a_retried_insert_refused_against_a_live_foreign_key_answers_false() -> None:
@@ -1560,7 +1564,7 @@ async def test_a_refused_insert_with_no_row_is_raised_after_read_back() -> None:
     state = cs.KeeperControlState(_Refused())
     with pytest.raises(RequestDeadlineError):
         await state.create("f:k", {"n": 1})
-    assert reads == 1, "the refusal reads back; only a missing row raises it"
+    assert reads == 2, "the read before the insert, then the refusal's read-back"
 
 
 async def test_a_retried_insert_refused_on_a_tombstone_is_refused_before_the_alter(
@@ -1582,6 +1586,8 @@ async def test_a_retried_insert_refused_on_a_tombstone_is_refused_before_the_alt
 
         async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
             self.reads += 1
+            if not self.sent:
+                return None  # no key before the insert
             return {
                 "key": "f:k",
                 "rev": 4,
@@ -1596,7 +1602,7 @@ async def test_a_retried_insert_refused_on_a_tombstone_is_refused_before_the_alt
     # A refused retry is uncertain (the first attempt may have landed): the tombstone it
     # reads back is not revived, so no ALTER is sent and `mutate` decides again.
     assert await state.create("f:k", {"n": 1}) is False
-    assert ch.reads == 1
+    assert ch.reads == 2
     assert ch.sent == [cs.INSERT], (
         "read-back reaches _revive, whose deadline check refuses the ALTER"
     )
@@ -1614,12 +1620,10 @@ async def test_a_revive_after_the_write_deadline_passes_is_refused(
 
         async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
             self.sent.append(sql)
-            if sql == cs.INSERT:
-                # the deadline passes while the insert is in flight
-                monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
-                raise RuntimeError("Node exists")
 
         async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            # the deadline passes while the tombstone is being read
+            monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
             return {
                 "key": "f:k",
                 "rev": 4,
@@ -1633,7 +1637,7 @@ async def test_a_revive_after_the_write_deadline_passes_is_refused(
     monkeypatch.setattr(write_deadline, "left_s", lambda: 100.0)
     with pytest.raises(RequestDeadlineError):
         await state.create("f:k", {"n": 1})
-    assert ch.sent == [cs.INSERT], "no REVIVE after the write deadline passed"
+    assert ch.sent == [], "no REVIVE after the write deadline passed"
 
 
 async def test_pg_delete_if_returns_true_on_its_returning_row(
@@ -3337,7 +3341,7 @@ async def test_keeper_create_checks_the_write_deadline_on_every_insert_attempt(
     with pytest.raises(RequestDeadlineError):
         await state.create("f:k", {"n": 1})
     assert attempts == 1, "the retry past the deadline was sent"
-    assert reads == 1, "the refused retry reads back"
+    assert reads == 2, "the read before the insert, then the refused retry's read-back"
 
 
 @pytest.mark.parametrize(
