@@ -115,8 +115,9 @@ What spans orgs becomes per cell:
   the first cell that does not complete and resumes from it, refusing to resume past an
   uncertain mutation; `loom doctor` compares the cells' settings and configuration
   fingerprints and names what differs;
-- the code and tracker orgs (`LOOM_CODE_ORG`, `LOOM_TRACKER_ORG`) are each cell's own:
-  each cell indexes its own repositories, at the ingest cost of each;
+- the code org (`LOOM_CODE_ORG`) and the orgs the operator's code and tracker entries
+  name (`LOOM_CODE_REPOS_JSON`, `LOOM_TRACKER_SOURCES_JSON`) are each cell's own: each
+  cell indexes its own repositories, at the ingest cost of each;
 - an operator's platform view and the dashboard are per cell, at the cell's host.
 
 ## Administration across cells
@@ -791,6 +792,9 @@ that count. Standalone deployments retain their existing configured-token behavi
 - A token copied into another cell's settings, or an identity provider application
   pointed at the wrong cell's host, therefore fails closed, and no cell ever compares
   its tokens with another's.
+- An org's own SCIM token (`lsco_…`, [security](security.md#an-orgs-own-scim-token)) is no
+  cell's: it is a row of the cell that holds the org, taken only on the org's host, which
+  the router sends to that cell.
 
 ## Preparing a cell
 
@@ -964,13 +968,13 @@ each with one org, and placement already bounds them. The cell's own row in `loo
 holds an accepted fingerprint, `current`, and during a change a second, `next`. These rows
 and the cell heartbeat (the cell's Postgres table `loom.cell_heartbeats`) hold no memory
 content and are classified so for erasure. The heartbeat is a row keyed by the process's
-`instance_id`. Under the Postgres authority each beat of a server's `loom.instances` row
-starts the heartbeat's upsert in a task of its own, on its pool and committed after the
-local flush: a wait for a pooled connection holds no instance row, a beat starts none while
-the last one still waits, a stalled synchronous standby holds no beat, and the next beat
-rewrites a row a failover lost. The workers leader deletes rows an hour past their last
-beat, also in a task of its own. A ClickHouse-only process writes none, since no cell runs
-there. A workers child writes only the cell heartbeat, the same upsert. With `LOOM_CELL`
+`instance_id`. Under the Postgres authority a server's `loom.instances` row is in the cell's
+Postgres too, and each beat upserts both rows in one transaction, committed after the local
+flush, then reads the live rows, on the process's heartbeat connection, which no request
+takes: a pool full of requests holds no beat, a stalled synchronous standby holds none, and
+the next beat rewrites a row a failover lost. The workers leader deletes rows an hour past
+their last beat, in a task of its own. A ClickHouse-only process writes no cell row, since
+no cell runs there. A workers child writes only the cell heartbeat, pooled. With `LOOM_CELL`
 set, the child writes its first cell heartbeat after reading its cell state and before
 starting supervised work, then refreshes it every `LOOM_INSTANCE_HEARTBEAT_SECONDS`: a
 failed first write refuses boot, a missed later write is logged and retried on the next
@@ -1567,7 +1571,8 @@ read-only scope, lists any tenancy row the directory does not place.
   orgs that hold no data, so the operator sees what attach will place.
 - **Configured orgs are placed at attach.** The cell's `oidc_jit_org`, the `self_signup_org`
   of a cell with signup on, and its code orgs (`LOOM_CODE_ORG` and the org of each
-  `LOOM_CODE_REPOS_JSON` entry the code config keeps) and tracker org are placed as its own
+  `LOOM_CODE_REPOS_JSON` entry the code config keeps) and the org of each
+  `LOOM_TRACKER_SOURCES_JSON` namespace entry are placed as its own
   when it is attached: on the first cell in step 2's snapshot, on a later cell in its
   attach's place step, with their tenancy rows written after the placements ([attaching a
   cell](#attaching-a-cell)). JIT and self-signup pass the tenancy check as any request does,
@@ -2114,20 +2119,27 @@ the org active again, and its name is never given to another org.
   it; a row parked after its attempts is left for the count to find. Then the steps no `org`
   column reaches (instance transfers, the document bucket, the external backends), the org's
   usage meter totals, kept in the record, and one delete a ClickHouse table naming every org
-  due, up to 1,000, never while the table's last one runs. The audit trail, the governance
-  outbox, the directory row and the record are kept (`server/erasure/store/org_scope.py`
-  classes every table).
+  due, up to 1,000, never while the table's last one runs. While a `loom authority migrate`
+  pre-copy exists, each org is then deleted from its Postgres too, refusals included
+  ([authority migration](authority-migration.md)), in transactions of at most
+  `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share of
+  the pass's time, never less than one Postgres statement's bound
+  (`LOOM_PG_STATEMENT_TIMEOUT_MS`) while the pass has that much left. An org its share runs
+  out on, or that finds every long Postgres session of the process in use, goes on at the
+  next pass; one the step cannot reach otherwise counts a round. The audit trail, the
+  governance outbox, the directory row and the record are kept
+  (`server/erasure/store/org_scope.py` classes every table).
 - **The count.** Once the insert bound has passed after the delete, the worker counts the
-  org's rows in every org-keyed table, the Postgres batch tables, the outbox and the bucket.
-  Rows found send the org back to the erasure, and a step that failed for the org, or a
-  delete found still failing, runs again at the next pass; after three such rounds the org
-  stays, named in a log line and the `loom.org_delete.stuck` gauge, and
-  `loom org erase --org <org>` runs it again. A delete still failing is found again by
-  every org that reaches its table, so clear it first: fix its cause, or end it with
-  `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. One
-  org's failed erase step holds up no other org. The calls a deleting or deleted org's
-  clients still send are refused, and their request rows name no org, so the count does
-  not find them.
+  org's rows in every org-keyed table, the Postgres batch tables, the outbox and the bucket,
+  and in the pre-copy while one exists. Rows found send the org back to the erasure, and a
+  step that failed for the org, or a delete found still failing, runs again at the next
+  pass; after three such rounds the org stays, named in a log line and the
+  `loom.org_delete.stuck` gauge, and `loom org erase --org <org>` runs it again. A delete
+  still failing is found again by every org that reaches its table, so clear it first: fix
+  its cause, or end it with `KILL MUTATION` on the table's mutation whose command names
+  `loom.org_delete`. One org's failed erase step holds up no other org. The calls a deleting
+  or deleted org's clients still send are refused, and their request rows name no org, so
+  the count does not find them.
 - **The close.** The org's cell posts `POST /cells/v1/cells/<cell>/orgs/deleted` to the
   router, which moves the row to `deleted`, clears its display name and claim, frees its
   placement slot (`placed - 1`) and writes an `org_deleted` audit row. The placement stays,
@@ -2136,12 +2148,12 @@ the org active again, and its name is never given to another org.
   `org.deleted` audit row.
 - **With no router**, `org.delete` writes `deleting` to the deployment's own directory
   (ClickHouse migration `215_org_deletion.sql`), and the record is ClickHouse
-  `loom.org_deletions`. Nothing runs in Postgres, and the close writes `deleted` to the
-  directory row. The worker runs only where every process refuses what that directory holds
-  not active (auth on). A build before migration 215 has no worker and does not keep the
-  new columns when it rewrites the row, so `org.delete` answers 503 while a live replica
-  runs one. A Postgres deployment with no router has no directory, and its `org.delete`
-  answers 503 `ORG_REGISTRY_UNAVAILABLE`.
+  `loom.org_deletions`. Nothing runs in Postgres but the pre-copy's removal and count above,
+  and the close writes `deleted` to the directory row. The worker runs only where every
+  process refuses what that directory holds not active (auth on). A build before migration
+  215 has no worker and does not keep the new columns when it rewrites the row, so
+  `org.delete` answers 503 while a live replica runs one. A Postgres deployment with no
+  router has no directory, and its `org.delete` answers 503 `ORG_REGISTRY_UNAVAILABLE`.
 
 ### With no router
 
@@ -2443,8 +2455,8 @@ the triggers, its pair's orgs in `attach/place` batches, the tenancy rows of its
 orgs, the cheap checks with the heartbeats, the root-secret fingerprint `begin` wrote, the
 directory's fingerprints against `loom.cell_self`, the mode, and `attach/serving`. It places
 the configured orgs of both values of its pair (`oidc_jit_org`, the `self_signup_org` of a
-cell with signup on, its code and tracker orgs); an end user's org is placed at its first
-sign-in (rule 3). The tenancy rows follow the placements, so a refused batch leaves no org
+cell with signup on, its code orgs and its tracker entries' orgs); an end user's org is
+placed at its first sign-in (rule 3). The tenancy rows follow the placements, so a refused batch leaves no org
 held on the cell that another cell holds. A configured org another cell took between
 registration and attach refuses the attach, naming the org and the cell; the recovery is the
 one a reservation names ([the cell's own row](#the-cells-own-row)). A rerun finds the
@@ -2971,9 +2983,11 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   heartbeats and the rescan's watch;
 - `server/cli/cell_scan.py`: the first attach's org scan: the tables of both stores with
   an `org` column, judged by engine and against erasure's classification, every host of a
-  cluster listing the same, and the distinct orgs of each table outside `LOG_TABLES`;
+  cluster listing the same, and the distinct orgs of each table outside `LOG_TABLES` (the
+  SQL surface's PostgreSQL-engine tables hold no rows and are skipped, as views are);
   `server/cli/cell_writers.py`: the ClickHouse writer check (the users, user directories,
-  objects and replicas outside the operator's allow lists);
+  objects and replicas outside the operator's allow lists; the SQL surface's three
+  PostgreSQL-engine tables pass when each reads this deployment's named collection);
   `server/core/cell_ch.py`: what both share (the cluster's hosts, the per-host reads);
 - `schemas/pg_migrations/008_cells.sql`, `schemas/pg_migrations/009_cell_probe.sql` and
   `schemas/pg_migrations/059_cell_heartbeats.sql`: the cell's tables

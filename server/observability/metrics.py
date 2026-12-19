@@ -37,9 +37,10 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from itertools import product
-from typing import Any
+from typing import Any, get_args
 
 from server.core.diagnostics import public_only
+from server.core.read_envelope import Coverage, NoteReason, selected_legs
 from server.observability.token_estimate import estimate_value
 from server.settings import settings as _settings
 
@@ -56,6 +57,7 @@ _search_plane_hits: Any = None
 _search_assist: Any = None
 _search_session_truncated: Any = None
 _search_session_hits: Any = None
+_search_coverage_incomplete: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
 _meter_lost: Any = None
@@ -87,6 +89,8 @@ _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
 _catalog_lint_findings: Any = None
+_catalog_requests: Any = None
+_source_clock_lag: Any = None
 _revalidation: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
@@ -109,6 +113,7 @@ _provider_retries: Any = None
 _tracker_sections: Any = None
 _tracker_section_ms: Any = None
 _tracker_not_provided: Any = None
+_tracker_edges_dropped: Any = None
 _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
@@ -129,12 +134,31 @@ _knowledge_windows: Any = None
 _live_legs: Any = None
 _live_leg_duration: Any = None
 _live_breaker_transitions: Any = None
+_live_cache: Any = None
+_live_check_failures: Any = None
+_live_registrations_unsafe: Any = None
+_live_owner_notices: Any = None
+_live_verifies: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
 _LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
 # The buckets of `loom.live.leg_duration`, from 50 ms to the longest live deadline.
 _LIVE_LEG_BOUNDS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 600.0)
+# A clock's lag from a quarter hour to a week, in seconds: its bounds sit between an hour and
+# a few days.
+_CLOCK_LAG_BOUNDS = (
+    900.0,
+    1800.0,
+    3600.0,
+    7200.0,
+    14400.0,
+    43200.0,
+    86400.0,
+    172800.0,
+    259200.0,
+    604800.0,
+)
 
 _initialized = False
 
@@ -196,6 +220,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
+        _init_tracker_check_instruments(meter)
         _init_embed_input_instruments(meter)
         _init_embed_reuse_instruments(meter)
         _init_knowledge_window_instruments(meter)
@@ -224,6 +249,7 @@ def _init_search_instruments(meter: Any) -> None:
     global _search_results, _search_top_similarity, _search_confidence
     global _search_judged_relevance, _search_judge_verdict, _search_abstain
     global _search_plane_hits, _search_assist, _search_session_truncated, _search_session_hits
+    global _search_coverage_incomplete
     # --- Retrieval quality -------------------------------------------
     # The core question: did the search find anything, and did it know
     # how sure it was?
@@ -298,6 +324,14 @@ def _init_search_instruments(meter: Any) -> None:
     _search_session_hits = meter.create_counter(
         name="loom.search.session_hits",
         description="Session search hits served, by source and match",
+        unit="1",
+    )
+    # A search answer whose coverage is not complete, once per reason: a leg not fully
+    # searched, a source not current or copies withheld. Tells which part of the data
+    # plane leaves answers short.
+    _search_coverage_incomplete = meter.create_counter(
+        name="loom.search.coverage_incomplete",
+        description="Search answers whose coverage is incomplete, by operation and reason",
         unit="1",
     )
 
@@ -451,13 +485,13 @@ def _init_governance_instruments(meter: Any) -> None:
     _governance_removed = meter.create_counter(
         name="loom.knowledge.governance.removed",
         description="Documents source governance deleted for good, and chat threads it "
-        "removed messages past retention from, by source kind and cause",
+        "removed messages past retention from, by source kind, cause and reason",
         unit="1",
     )
     _governance_deferred = meter.create_counter(
         name="loom.knowledge.governance.deferred",
         description="Documents source governance recorded as deferred by a legal hold, by "
-        "source kind and cause",
+        "source kind, cause and reason",
         unit="1",
     )
     _store_check_checked = meter.create_counter(
@@ -468,13 +502,25 @@ def _init_governance_instruments(meter: Any) -> None:
 
 
 def _init_catalog_instruments(meter: Any) -> None:
-    """The instrument of the source card lint."""
-    global _catalog_lint_findings
+    """The instruments of the source card lint, the catalogue's reads and its clocks."""
+    global _catalog_lint_findings, _catalog_requests, _source_clock_lag
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
         "(refuse or advise)",
         unit="1",
+    )
+    _catalog_requests = meter.create_counter(
+        name="loom.catalog.requests",
+        description="knowledge.catalog reads, by result (ok or failed)",
+        unit="1",
+    )
+    _source_clock_lag = meter.create_histogram(
+        name="loom.source.clock_lag",
+        description="Seconds each clock of a source lagged when the catalogue refreshed it, "
+        "by clock (content, deletion)",
+        unit="s",
+        explicit_bucket_boundaries_advisory=_CLOCK_LAG_BOUNDS,
     )
 
 
@@ -876,7 +922,9 @@ def _init_live_instruments(meter: Any) -> None:
     kind), `state` the leg's or breaker's state, `reason` the leg's from a closed set:
     never a registration, a source name or an org. A leg or transition under private
     work, such as a connected source's search, is not counted (`public_only`)."""
-    global _live_legs, _live_leg_duration, _live_breaker_transitions
+    global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
+    global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
+    global _live_verifies
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -893,6 +941,48 @@ def _init_live_instruments(meter: Any) -> None:
     _live_breaker_transitions = meter.create_counter(
         name="loom.live.breaker_transitions",
         description="Live breaker transitions in a process, by kind and the state entered",
+        unit="1",
+    )
+    # A low share of hits beside misses says the operations' cache times, or the
+    # registrations' permission lag, are shorter than the reads' repeat interval; a high
+    # share of `left` beside `shared` says upstream calls outlast the legs that join them.
+    _live_cache = meter.create_counter(
+        name="loom.live.cache",
+        description=(
+            "Live legs looked up in a process's result cache, by outcome: hit, miss, shared"
+            " (served by an identical leg in flight), left (stopped waiting for it) or stored"
+        ),
+        unit="1",
+    )
+    # `reason` is a checklist item's code, or `timeout` for a run cut at its bound.
+    _live_check_failures = meter.create_counter(
+        name="loom.live.check_failures",
+        description="Failing items of live source checklist runs, by item, and runs cut at "
+        "their bound (timeout)",
+        unit="1",
+    )
+    # Set by the check worker's pass, on the process that holds the workers lease; 0 on
+    # one that lost it.
+    _live_registrations_unsafe = meter.create_gauge(
+        name="loom.live.registrations_unsafe",
+        description="Live sources that do not serve: refused by their last checklist run, or "
+        "ready with no passing run within live_registration_check_max_age_s",
+        unit="{registration}",
+    )
+    _live_owner_notices = meter.create_counter(
+        name="loom.live.owner_notices",
+        description="Notices to a live source's owners, by kind: a source its checklist refused",
+        unit="1",
+    )
+    # Every `fresh.verify` outside private work. A rising share of `unavailable` or
+    # `rate_limited` beside the item states says more fresh reads end with no current
+    # state read: the upstream fails, or its budget holds the calls.
+    _live_verifies = meter.create_counter(
+        name="loom.live.verifies",
+        description=(
+            "Fresh reads of one cited item, by its source kind and outcome: the item's state"
+            " upstream, or why none was read"
+        ),
         unit="1",
     )
 
@@ -1388,6 +1478,59 @@ def record_tracker_not_provided(*, template: str, part: str) -> None:
         pass
 
 
+def _init_tracker_check_instruments(meter: Any) -> None:
+    """The tracker source check's instruments."""
+    global _tracker_edges_dropped
+    # Edges of a check's sample whose end matches no item row, by the reason of the first
+    # unmatched end: issue, change, restricted or unknown_type. Only the admin check
+    # counts them; a read drops such an edge uncounted.
+    _tracker_edges_dropped = meter.create_counter(
+        name="loom.tracker.edges_dropped",
+        description="Dangling edges a tracker source check found in its sample, by reason",
+        unit="1",
+    )
+
+
+@public_only
+def record_tracker_edges_dropped(*, reason: str, n: int) -> None:
+    """`n` dangling edges of one check's sample under `reason`. The label is bounded: four
+    reasons, no namespace, no source name."""
+    if _tracker_edges_dropped is None or n <= 0:
+        return
+    try:
+        _tracker_edges_dropped.add(int(n), attributes={"loom.tracker.reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_coverage(op: str, cov: Coverage) -> None:
+    """One `loom.search.coverage_incomplete` count per distinct reason of an answer of
+    `op` whose coverage is not complete: `leg_<state>` for a selected leg not searched,
+    `source_<state>` for a source not current, `connect_to_read` and `source_withheld`
+    for a source that served the caller nothing, `withheld_<reason>` for copies left
+    out. Labels are bounded: the op is one of the search ops, the reasons come from the
+    coverage vocabularies. Never raises."""
+    if _search_coverage_incomplete is None or cov.complete:
+        return
+    try:
+        for reason in coverage_reasons(cov):
+            _search_coverage_incomplete.add(1, attributes={"loom.operation": op, "reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def coverage_reasons(cov: Coverage) -> list[str]:
+    """Why `cov` is not complete, each reason once, in the block's order."""
+    reasons = [
+        *(f"leg_{leg.state}" for leg in selected_legs(cov.legs) if leg.state != "searched"),
+        *(f"source_{source.state}" for source in cov.sources if source.state != "current"),
+        *(reason for reason in get_args(NoteReason) if getattr(cov, reason)),
+        *(f"withheld_{reason}" for reason, n in cov.withheld.items() if n > 0),
+    ]
+    return list(dict.fromkeys(reasons))
+
+
 UNLISTED_MODEL = "unlisted"
 
 
@@ -1555,6 +1698,68 @@ def record_live_breaker_transition(*, kind: str, state: str) -> None:
         pass
 
 
+def record_live_check_failure(*, reason: str) -> None:
+    """One tick of `loom.live.check_failures`. Never raises."""
+    if _live_check_failures is None:
+        return
+    try:
+        _live_check_failures.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_live_registrations_unsafe(count: int) -> None:
+    """`loom.live.registrations_unsafe`, as the check worker's pass counted it. Never
+    raises."""
+    if _live_registrations_unsafe is None:
+        return
+    try:
+        _live_registrations_unsafe.set(int(count))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_live_registrations_unsafe() -> None:
+    """`loom.live.registrations_unsafe` at 0: this process runs no more check passes, and
+    a gauge keeps exporting its last value. Never raises."""
+    set_live_registrations_unsafe(0)
+
+
+def record_live_owner_notice(*, kind: str) -> None:
+    """One tick of `loom.live.owner_notices`. Never raises."""
+    if _live_owner_notices is None:
+        return
+    try:
+        _live_owner_notices.add(1, attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_cache(*, outcome: str) -> None:
+    """One tick of `loom.live.cache`: `hit`, `miss`, `shared`, `left` or `stored`. Never
+    raises."""
+    if _live_cache is None:
+        return
+    try:
+        _live_cache.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_verify(*, kind: str, outcome: str) -> None:
+    """One tick of `loom.live.verifies`: `kind` is a registered reader's source kind, or
+    `other` for a kind with none, `outcome` an item state or a `FreshUnavailableReason`.
+    Never raises."""
+    if _live_verifies is None:
+        return
+    try:
+        _live_verifies.add(1, attributes={"kind": kind, "outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 @public_only
 def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
     """Count `n` dropped items at `stage` for `reason` (both bounded enums)."""
@@ -1660,9 +1865,9 @@ def record_governance_removals(
     """Add one privacy_remove answer of source governance, or its chat threads rewritten
     without their messages past retention. `kind`: the source kind (recording, gdrive,
     notion, linear, slack); `cause`: retention, rule, store_deleted, source_removed, or
-    retention_shortened for the rewrites; `reason`: why a person removed them (privacy,
-    legal, quality or other), '' for a removal no person asked. No org, namespace, source
-    name or address. Never raises."""
+    retention_shortened for the rewrites; `reason`: why a person asked the removal, a
+    `document` rule's or a source's removal for good (privacy, legal, quality or other),
+    '' otherwise. No org, namespace, source name or address. Never raises."""
     try:
         attributes = {"kind": kind, "cause": cause, "reason": reason}
         if _governance_removed is not None and removed > 0:
@@ -1680,6 +1885,30 @@ def record_catalog_lint(rule: str, action: str) -> None:
     try:
         if _catalog_lint_findings is not None:
             _catalog_lint_findings.add(1, attributes={"rule": rule, "action": action})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_catalog_request(result: str) -> None:
+    """Add one `knowledge.catalog` read. `result`: ok or failed. No org or source. Never
+    raises."""
+    try:
+        if _catalog_requests is not None:
+            _catalog_requests.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_clock_lag(clock: str, seconds: float) -> None:
+    """Record how far one clock of a source lagged at a catalogue refresh. `clock`: content
+    or deletion, the clocks with a time outside a private scope. No org or source; a
+    mirrored source's clocks, refreshed in its private scope, are not recorded. Never
+    raises."""
+    try:
+        if _source_clock_lag is not None:
+            _source_clock_lag.record(max(0.0, seconds), attributes={"clock": clock})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

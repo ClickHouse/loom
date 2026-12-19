@@ -1,7 +1,9 @@
 """Every read op's answer against the shared reply envelope: a field with an envelope
 name has the envelope's type, and no field repeats an envelope meaning under another
 name. A field that predates the envelope is listed with the reason it stays, and an
-entry that no longer matches a field fails, so the list cannot go stale."""
+entry that no longer matches a field fails, so the list cannot go stale. The coverage of
+a `search.query` answer counts the hits an answer-first lead or a similarity floor left
+out as trims, which keep the answer complete."""
 
 from __future__ import annotations
 
@@ -177,3 +179,96 @@ def test_every_coverage_field_is_the_shared_model() -> None:
     found = {t for op in ALL_OPERATIONS for t in _coverage_types(op.output_model, seen)}
     assert found == {read_envelope.Coverage}
     assert not hasattr(past_time, "Coverage")
+
+
+# The namespace the `search.query` answers below are addressed to.
+HOME = "team"
+
+
+def _answered(
+    payload: dict[str, Any], held: dict[str, dict[str, int]], **trimmed: dict[str, int]
+) -> dict[str, Any]:
+    """The coverage a `search.query` answer that asked for `coverage: "full"` carries, as
+    `search_sections` and the handler build it: a searched leg for each section of
+    `payload`, with the hits the answer-first rules `held` back and each section's own
+    `trimmed` counts."""
+    from server.memory.app.loom_search import fanout
+    from server.memory.app.loom_search.sections import SectionResult
+
+    results = [
+        SectionResult(
+            name,
+            section,
+            read_envelope.LegCoverage(leg=name, state="searched"),
+            trimmed=dict(trimmed.get(name, {})),  # type: ignore[arg-type]
+        )
+        for name, section in payload.items()
+    ]
+    cov = fanout._coverage(results, payload, held)
+    return read_envelope.finish_coverage(cov, empty=False, view="full").model_dump(mode="json")
+
+
+def test_an_answer_first_lead_trims_the_answer_and_keeps_it_complete(
+    monkeypatch: Any,
+) -> None:
+    """A home fact leads: the hits it holds back count as trims, which leave the answer
+    complete and add no absence sentence, and the text names the fact that answers."""
+    from server.memory.app.loom_search import answer_first as af
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.0)
+    payload: dict[str, Any] = {
+        "memory": {
+            "results": [
+                {"memory_key": "deploy_day", "source": "fact", "namespace": HOME, "similarity": 0.6}
+            ]
+        },
+        "knowledge": {
+            "results": [
+                {"source_uri": "doc-a", "namespace": "ops", "similarity": 0.5},
+                {"source_uri": "doc-b", "namespace": "ops", "similarity": 0.4},
+            ]
+        },
+    }
+    lead = af.answer_first(payload, HOME, keep_conversations=None)
+    assert lead.row is not None and lead.row["memory_key"] == "deploy_day"
+    coverage = _answered(payload, payload.pop(af.HELD_BACK))
+    assert coverage["trimmed"] == {"answer_first": 2} and coverage["complete"] is True
+    assert coverage["summary"] == (
+        "Searched memory, documents. Trimmed by request options: 2 held back by a leading answer."
+    )
+    assert af.held_back_note(coverage, payload["memory"], payload["knowledge"]) == (
+        " Withheld 2 knowledge hit(s) from other namespaces/conversations: the memory fact"
+        " [deploy_day] answers (explain=true shows them)."
+    )
+
+
+def test_knowledge_hits_below_the_floor_are_trimmed_apart_from_weak_memory_hits() -> None:
+    """The similarity floors of both sections count in the answer's trims, which leave it
+    complete; the clause about weak hits counts the memory rows alone, less the knowledge
+    hits the floor dropped (`below_floor_dropped`)."""
+    from server.memory.app.loom_search import answer_first as af
+    from server.memory.app.loom_search import fanout
+
+    knowledge, dropped = fanout.knowledge_above_floor(
+        {
+            "results": [
+                {"source_uri": "doc-a", "similarity": 0.9},
+                {"source_uri": "doc-b", "similarity": 0.2},
+                {"source_uri": "doc-c", "similarity": 0.1},
+            ]
+        },
+        0.5,
+    )
+    knowledge[fanout.BELOW_FLOOR_DROPPED] = dropped
+    payload = {"memory": {"results": []}, "knowledge": knowledge}
+    held = {"memory": {"below_precision_floor": 3}}
+    coverage = _answered(payload, held, knowledge={"below_floor": dropped})
+    assert [h["source_uri"] for h in knowledge["results"]] == ["doc-a"] and dropped == 2
+    assert coverage["trimmed"] == {"below_floor": 5} and coverage["complete"] is True
+    assert coverage["summary"] == (
+        "Searched memory, documents. Trimmed by request options: 5 below the similarity floor."
+    )
+    assert af.held_back_note(coverage, payload["memory"], knowledge) == (
+        " Withheld 3 memory hit(s): too weak to be an answer (explain=true shows them)."
+    )

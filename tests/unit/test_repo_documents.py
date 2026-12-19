@@ -46,6 +46,7 @@ from server.core.errors import (
 from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
 from server.knowledge.app import address_copies, document_removals, legal_holds, writes
 from server.knowledge.domain.legal_holds import EMPTY, HeldSet, HoldsUnreadable
+from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.sources import MAX_DOCUMENTS_MIGRATION
 from server.knowledge.store import legal_holds as holds_store
 from server.knowledge.store.documents import STICKY_COLUMNS, StoredCopy
@@ -384,9 +385,12 @@ class World:
         source_name: str,
         pass_id: str,
         actor: str,
+        decided: Decided,
         change_id: str = "",
     ) -> int:
         assert (org, ns, cause) == (ORG, self.cfg.namespace, "store_retired") and pass_id
+        # The commit's file listing decided it; its size is not recorded.
+        assert decided == Decided("listing")
         for uri, nos in held.items():
             self.deferrals[uri] = (source_name, nos, change_id, actor)
         return len(held)
@@ -1857,6 +1861,27 @@ async def test_an_entry_whose_remote_names_no_id_keeps_no_documents(world: World
     )
     await world.run()
     assert not world.calls
+
+
+async def test_an_entry_whose_remote_path_holds_an_at_sign_keeps_its_id_and_its_documents(
+    world: World,
+) -> None:
+    """Fails when an entry whose remote path holds an `@` holds another id than its
+    remote derives, or when a pass under it brings no document, retires one or names
+    another id in its head row: the id of an entry is the registry's own, whatever its
+    remote holds."""
+    rid = world.move("https://git.example/team/name@v2.git")
+    assert rid == "884bf4d01f"
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    brought = [docs.address(rid, p) for p in _FILES]
+    assert len(brought) == 3 and sorted(world.docs) == sorted(brought)
+    assert sorted(world.written) == sorted(brought) and not world.retired
+    assert world.brought.repo_id == rid
+
+    await world.run()
+    assert not world.written and not world.retired and sorted(world.docs) == sorted(brought)
 
 
 async def test_the_head_row_names_the_id_the_documents_were_brought_under() -> None:

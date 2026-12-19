@@ -35,6 +35,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.domain import catalog_card as card
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.card_tag_state import OwnerState, source_state_key, tags_pending
 from server.knowledge.domain.catalog_card import CardFields, LintFinding
 from server.knowledge.domain.source_links import KIND_HOSTS
 from server.knowledge.domain.sources import KnowledgeSource
@@ -298,13 +299,14 @@ def summary_for(
     *,
     admin: bool,
     items: bool = False,
+    item_maps_for_all: bool = False,
     advice: Sequence[LintFinding] = (),
 ) -> SourceCardSummary:
     """The card as an answer shows it. Each stored text is linted again with the phrases
     and operation names in force (no origins: a link to a host the source later lost
     stays served): a caught text is left out, and named to an admin in `card_lint`. The
-    item maps, and their findings, only when `items` and `admin`; `card_lint` only to an
-    admin, with `advice`."""
+    item maps, and their findings, only when `items`, to an admin or with
+    `item_maps_for_all` to anyone; `card_lint` only to an admin, with `advice`."""
     shown = fields or CardFields()
     names, said = registry_names(), phrases()
 
@@ -319,9 +321,7 @@ def summary_for(
         tags=list(shown.tags),
         authority=shown.authority,
     )
-    if not admin:
-        return summary
-    if items:
+    if items and (admin or item_maps_for_all):
         texts: dict[str, str] = {}
         for key, text in shown.item_descriptions.items():
             found = caught_in(text, f"item_descriptions.{key}", card.ITEM_DESCRIPTION_MAX)
@@ -330,7 +330,8 @@ def summary_for(
                 texts[key] = text
         summary.item_descriptions = texts
         summary.item_tags = {key: list(tags) for key, tags in shown.item_tags.items()}
-    summary.card_lint = _wire([*caught, *advice])
+    if admin:
+        summary.card_lint = _wire([*caught, *advice])
     return summary
 
 
@@ -340,16 +341,19 @@ async def cards_of(
     op: str,
     admin: Callable[[], Awaitable[bool]],
     items: bool = False,
+    item_maps_for_all: bool = False,
 ) -> dict[str, SourceCardSummary]:
     """The cards of one namespace's sources by name, from one read per list of names a
     parameter carries. `admin`, the caller's role check, runs first, so the item maps, a
-    card's largest columns, are read only where an admin is shown them (`items`): a list
-    reads no map, and its `card_lint` names the description's findings alone. A source
-    with no card answers the blank card. {} when the cards could not be read."""
+    card's largest columns, are read only where they are shown (`items`): to an admin, or
+    to every caller with `item_maps_for_all`, as the catalogue shows an item's text to
+    whoever sees the item. A list reads no map, and its `card_lint`, an admin's alone,
+    names the description's findings alone. A source with no card answers the blank card.
+    {} when the cards could not be read."""
     if not srcs:
         return {}
     shown = await admin()
-    maps = catalog_store.ITEM_MAPS if shown and items else ()
+    maps = catalog_store.ITEM_MAPS if items and (shown or item_maps_for_all) else ()
     try:
         rows = await catalog_store.read_shown_cards(
             srcs[0].org, srcs[0].namespace, [(s.name, s.source_id) for s in srcs], maps=maps
@@ -358,9 +362,45 @@ async def cards_of(
         degradations.partial(op, "cards_unread", e)
         return {}
     own = {s.name: rows.get((s.name, s.source_id)) for s in srcs}
+    pending = await _tags_pending(srcs, own, op=op)
+    out: dict[str, SourceCardSummary] = {}
+    for name, row in own.items():
+        out[name] = summary_for(
+            _fields(row),
+            admin=shown and row is not None,
+            items=items,
+            item_maps_for_all=item_maps_for_all,
+        )
+        out[name].tags_pending = pending.get(name)
+    return out
+
+
+async def _tags_pending(
+    srcs: Sequence[KnowledgeSource], rows: Mapping[str, Mapping[str, Any] | None], *, op: str
+) -> dict[str, bool]:
+    """Whether each namespace-wide source's copies may not all carry its card's tags yet
+    (`card_tag_state.tags_pending`), from the catalogue leg's state row beside them. A
+    mirrored source's row is in its mirror, whose state no answer reads, so it answers
+    none; {} when the read failed."""
+    org, ns = srcs[0].org, srcs[0].namespace
+    homes = {
+        s.name: (org, ns, source_state_key(s.source_id))
+        for s in srcs
+        if s.access == domain.NAMESPACE_ACCESS
+    }
+    if not homes:
+        return {}
+    try:
+        states = await catalog_store.read_owner_states(list(homes.values()))
+    except Exception as e:  # noqa: BLE001 — the copies' state must not fail the sources' answer
+        degradations.partial(op, "tags_pending_unread", e)
+        return {}
     return {
-        name: summary_for(_fields(row), admin=shown and row is not None, items=items)
-        for name, row in own.items()
+        name: tags_pending(
+            OwnerState.parse(states[at]) if at in states else None,
+            int((rows.get(name) or {}).get("version") or 0),
+        )
+        for name, at in homes.items()
     }
 
 

@@ -108,7 +108,7 @@ def test_a_later_item_of_the_same_type_and_id_replaces_the_earlier() -> None:
         ("gdrive", {"type": "filter", "owner": "a.person@example.com"}),
         ("gdrive", {"type": "filter", "modified_after": "2026-02-30"}),
         ("gdrive", {"type": "filter", "modified_after": "2026-01-01T00:00:00"}),
-        ("gdrive", {"type": "filter", "kinds": ["xlsx"]}),
+        ("gdrive", {"type": "filter", "kinds": ["xls"]}),
         ("gdrive", {"type": "filter", "kinds": []}),
         ("gdrive", {"type": "filter", "in": "../x"}),
         ("notion", {"type": "page", "id": "short"}),
@@ -121,6 +121,21 @@ def test_a_later_item_of_the_same_type_and_id_replaces_the_earlier() -> None:
 def test_a_malformed_item_is_refused(kind: str, item: Any) -> None:
     with pytest.raises(BadConfigError):
         domain.parse_items(kind, [item])
+
+
+def test_include_takes_every_file_kind_in_the_table_s_order() -> None:
+    every = list(domain.GDRIVE_MIME_TYPES)
+    assert every[:5] == ["docs", "slides", "pdf", "pptx", "docx"]  # stored configs keep theirs
+    assert domain.parse_include(list(reversed(every))) == every
+    for kind in ("sheets", "xlsx", "md", "txt", "csv", "html"):
+        assert domain.parse_include([kind, "docs"]) == ["docs", kind]
+    with pytest.raises(BadConfigError, match="'xls' is not one of"):
+        domain.parse_include(["docs", "xls"])
+
+
+def test_a_filter_takes_the_spreadsheet_and_text_kinds() -> None:
+    found = domain.parse_items("gdrive", [{"type": "filter", "kinds": ["html", "csv", "sheets"]}])
+    assert found == [{"type": "filter", "kinds": ["sheets", "csv", "html"]}]
 
 
 def test_many_items_are_left_to_the_count() -> None:

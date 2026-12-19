@@ -147,8 +147,13 @@ async def test_a_read_naming_text_postgres_cannot_store_sends_nothing(
     async def refused(*args: Any) -> Any:
         raise AssertionError("sent to Postgres")
 
+    def no_connection() -> Any:
+        raise AssertionError("sent to Postgres")
+
     for name in ("fetch", "fetchval", "fetchrow"):
         monkeypatch.setattr(pg, name, refused)
+    monkeypatch.setattr(pg, "connection", no_connection)
+    assert await pg_groups.memberships("acme\x00", at_most=10) == ""
     assert await pg_groups.group(ORG, "g\x00") is None
     assert await pg_groups.group_page(ORG, ("display_name", "\ud800"), 10, 0) == (0, [])
     assert await pg_groups.member_groups(ORG, "user:\x00") == []
@@ -283,9 +288,10 @@ async def test_a_reconcile_runs_the_three_copies_and_sends_clickhouse_nothing(
 
 def test_the_boot_copies_both_heads_after_the_grants() -> None:
     from server import boot
+    from server.core import pg_grants
 
     names = list(boot.MODE_STEPS)
-    grants = names.index(boot.COPY_GRANTS)
+    grants = names.index(pg_grants.STEP)
     assert names[grants + 1 : grants + 3] == [boot.COPY_GROUPS, boot.COPY_COLLECTIONS]
 
 
@@ -345,6 +351,96 @@ async def test_postgres_reads_the_live_groups_with_a_member_and_the_tree_from_th
     monkeypatch.setattr(pg_groups, "tree_rows", tree)
     assert await sharing.groups_with_members(ORG) == frozenset({"group:a", "group:b"})
     assert (await sharing.tree(ORG)).lineage("col-b") == ["col-b", "col-a"]
+
+
+class _Pages:
+    """A pooled connection that answers the count of the org's `rows` member rows and the
+    memberships pages in turn, each within its transaction, recording each checkout,
+    transaction, count and page asked for."""
+
+    def __init__(self, rows: int, *pages: dict[str, Any]) -> None:
+        self.rows = rows
+        self.pages = list(pages)
+        self.checkouts = 0
+        self.transactions: list[dict[str, Any]] = []
+        self.in_transaction = False
+        self.counted: list[tuple[Any, ...]] = []
+        self.asked: list[tuple[Any, ...]] = []
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[_Pages]:
+        self.checkouts += 1
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, **options: Any) -> AsyncIterator[None]:
+        self.transactions.append(options)
+        self.in_transaction = True
+        try:
+            yield
+        finally:
+            self.in_transaction = False
+
+    async def fetchval(self, sql: str, org: str, limit: int) -> int:
+        assert sql == pg_groups._MEMBER_ROWS and self.in_transaction
+        self.counted.append((org, limit))
+        return min(self.rows, limit)
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+        assert sql == pg_groups._MEMBERSHIPS and self.in_transaction
+        self.asked.append(args)
+        return self.pages.pop(0)
+
+
+AMY_FINANCE = '{"member" : "user:amy", "group_id" : "finance"}'
+BOB_FINANCE = '{"member" : "user:bob", "group_id" : "finance"}'
+AMY_OPS = '{"member" : "user:amy", "group_id" : "ops"}'
+
+
+async def test_an_orgs_memberships_are_read_in_key_order_pages_on_one_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Five member rows, at a ceiling of five: counted up to six, then read."""
+    monkeypatch.setattr(pg_groups, "_MEMBERSHIPS_PAGE", 2)
+    head = _Pages(
+        5,
+        {"n": 2, "last": ["finance", "user:bob"], "body": f"{AMY_FINANCE}\n{BOB_FINANCE}"},
+        # A deleted group's rows alone: no text, and the next page starts past them.
+        {"n": 2, "last": ["gone", "user:cat"], "body": ""},
+        {"n": 1, "last": ["ops", "user:amy"], "body": AMY_OPS},
+    )
+    monkeypatch.setattr(pg, "connection", head.connection)
+    whole = await pg_groups.memberships(ORG, at_most=5)
+    assert whole == f"{AMY_FINANCE}\n{BOB_FINANCE}\n{AMY_OPS}"
+    assert head.counted == [(ORG, 6)]
+    assert head.asked == [
+        (ORG, "", "", 2),
+        (ORG, "finance", "user:bob", 2),
+        (ORG, "gone", "user:cat", 2),
+    ]
+    assert head.checkouts == 1
+    assert head.transactions == [{"isolation": "repeatable_read", "readonly": True}]
+
+    # A full last page: the page after it reads no row, and ends the read. No ceiling: no
+    # count.
+    head = _Pages(
+        2,
+        {"n": 2, "last": ["finance", "user:bob"], "body": f"{AMY_FINANCE}\n{BOB_FINANCE}"},
+        {"n": None, "last": None, "body": ""},
+    )
+    monkeypatch.setattr(pg, "connection", head.connection)
+    assert await pg_groups.memberships(ORG, at_most=None) == f"{AMY_FINANCE}\n{BOB_FINANCE}"
+    assert head.counted == [] and len(head.asked) == 2 and head.checkouts == 1
+
+
+async def test_an_orgs_memberships_past_the_ceiling_are_refused_before_any_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Counted in the pages' transaction, so the count and the pages read one snapshot."""
+    head = _Pages(5)
+    monkeypatch.setattr(pg, "connection", head.connection)
+    assert await pg_groups.memberships(ORG, at_most=4) is None
+    assert head.counted == [(ORG, 5)] and head.asked == [] and head.checkouts == 1
 
 
 class _Writing:
@@ -517,7 +613,7 @@ async def test_a_collection_create_moves_the_collections_mark_once(
     async def head(rows: list[dict[str, Any]]) -> None:
         steps.append(("head", rows[0]["namespace"]))
 
-    async def registry(rows: list[dict[str, Any]]) -> None:
+    async def registry(rows: list[dict[str, Any]], *, grants: bool = False, **kw: Any) -> None:
         steps.append(("registry", rows[0]["namespace"]))
 
     async def nothing(*args: Any, **kw: Any) -> None:

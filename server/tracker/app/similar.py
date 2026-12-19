@@ -33,7 +33,6 @@ async def handle_tracker_similar(input: TrackerSimilarInput) -> TrackerSimilarOu
     """A search addressed to a repository reads every tracker linked to it. `issue_number`
     is the PRIMARY tracker's number (the repository's), so the other trackers are searched
     by that item's text, never by the same number — `#7` in a help desk is another item."""
-    input = common._with_default_org(input)
     linked = await common.linked_trackers(str(input.org), str(input.namespace))
     if len(linked) <= 1:
         return await _similar_one(input)

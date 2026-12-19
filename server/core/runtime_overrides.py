@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from server.core import pg, pg_generations, pg_overrides
 from server.core.ch_errors import error_code
 from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.governance_fields import UNREAD
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 
@@ -81,22 +82,53 @@ class OverrideNotStoredError(LoomServerError):
     status_code = 409
 
 
-async def put(kind: str, key: tuple[str, ...], value: Any, *, ch: _CHClient | None = None) -> None:
-    version = await _write(kind, key, json.dumps(value), deleted=0, ch=ch)
+async def put(
+    kind: str,
+    key: tuple[str, ...],
+    value: Any,
+    *,
+    default: Any = UNREAD,
+    ch: _CHClient | None = None,
+) -> None:
+    """Store an override of `kind` for `key`. `default`: the value in force with none, in
+    the shape of `value` (the deployment default), which the governance journal compares
+    a first override with."""
+    version = await _write(kind, key, json.dumps(value), deleted=0, default=default, ch=ch)
     _own[(kind, key)] = (value, version, time.monotonic_ns())
 
 
-async def clear(kind: str, key: tuple[str, ...], *, ch: _CHClient | None = None) -> None:
-    version = await _write(kind, key, "null", deleted=1, ch=ch)
+async def clear(
+    kind: str, key: tuple[str, ...], *, default: Any = UNREAD, ch: _CHClient | None = None
+) -> None:
+    """Clear `key`'s override of `kind`: `default` applies again, as for `put`."""
+    version = await _write(kind, key, "null", deleted=1, default=default, ch=ch)
     _own[(kind, key)] = (None, version, time.monotonic_ns())
 
 
 async def _write(
-    kind: str, key: tuple[str, ...], value: str, *, deleted: int, ch: _CHClient | None
+    kind: str,
+    key: tuple[str, ...],
+    value: str,
+    *,
+    deleted: int,
+    default: Any,
+    ch: _CHClient | None,
 ) -> int:
     """Store one row; returns its version. A refused write raises
     `OverrideNotStoredError`, one a retry may store `BackendUnavailableError` (under
     Postgres, the 503 `server.core.pg` raises)."""
+    # Imported here: the ClickHouse client imports this module.
+    from server.core import governance_journal
+
+    row = {"kind": kind, "key": json.dumps(list(key)), "value": value, "deleted": deleted}
+    return await governance_journal.governed_write(
+        TABLE, [row], lambda: _store(kind, key, value, deleted=deleted, ch=ch), default=default
+    )
+
+
+async def _store(
+    kind: str, key: tuple[str, ...], value: str, *, deleted: int, ch: _CHClient | None
+) -> int:
     global _last_version
     if pg.enabled():
         try:

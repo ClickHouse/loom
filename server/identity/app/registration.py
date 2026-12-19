@@ -39,9 +39,8 @@ async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
     never lands over a later holder's take-back; each row never behind the first row the
     add wrote, as on a tie the row inserted last wins. A put-back that fails or is cut off
     leaves live a name whose take-back landed."""
-    from server.auth.authz import identity_write
+    from server.auth import namespace_rows
     from server.auth.grant_claims import to_its_end_within_claims
-    from server.core import pg, pg_registry
     from server.core.ch import get_client
     from server.core.datetimes import naive_utc_now_seconds
     from server.identity.domain.take_back import soft_deleted
@@ -52,16 +51,10 @@ async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
     now = naive_utc_now_seconds()
     back = [{**row, "updated_at": max(now, row["updated_at"])} for row in deleted]
     org = str(deleted[0]["org"])  # one add: one org
-
-    async def _write() -> None:
-        if pg.enabled():
-            await pg_registry.write(back)
-            return
-        with identity_write(org):
-            await get_client().insert("loom.namespaces", back)
-
     try:
-        await to_its_end_within_claims(_write(), name="namespace.put_back")
+        await to_its_end_within_claims(
+            namespace_rows.write(org, back, ch=get_client()), name="namespace.put_back"
+        )
     except Exception as e:  # noqa: BLE001 — the add's own failure is the answer
         logger.warning(
             "%s: %s may stay live after a failed add: %s",

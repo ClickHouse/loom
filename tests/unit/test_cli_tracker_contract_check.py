@@ -5,6 +5,7 @@ exit code — and the tracker client is closed on every path."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +13,18 @@ from typing import Any
 import pytest
 
 from server.cli import tracker
+from server.tracker.app import registry_sources
+
+
+@pytest.fixture(autouse=True)
+def _connected_on_no_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command runs on no store, and its registry read finds no row."""
+
+    async def refresh(**_kw: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh)
+    monkeypatch.setattr(tracker, "run_connected", lambda run, **_kw: asyncio.run(run(None)))
 
 
 def test_json_stdout_parses_when_sources_fail(
@@ -82,8 +95,12 @@ def _source_with_two_private_namespaces(monkeypatch: pytest.MonkeyPatch) -> None
     async def _present(credential, database, report, containers, *, max_execution_s):
         return {"acme/widgets"} & set(containers)
 
+    async def _sample(credential, database, report, n, *, max_execution_s):
+        return source_health.DanglingSample(sampled=10, by_reason={"issue": 2, "restricted": 1})
+
     entries = {
         "tracker-w": NamespaceEntry(
+            org="acme",
             namespace="tracker-w",
             source="src",
             repos=("acme/widgets",),
@@ -91,18 +108,29 @@ def _source_with_two_private_namespaces(monkeypatch: pytest.MonkeyPatch) -> None
             audience=Audience(containers=["acme/widgets", "acme/gone"], values=["widgets"]),
         ),
         "tracker-n": NamespaceEntry(
-            namespace="tracker-n", source="src", repos=("acme/billing",), restricted=True
+            org="acme",
+            namespace="tracker-n",
+            source="src",
+            repos=("acme/billing",),
+            restricted=True,
         ),
         "tracker-p": NamespaceEntry(
-            namespace="tracker-p", source="src", repos=("acme/widgets",), restricted=False
+            org="acme",
+            namespace="tracker-p",
+            source="src",
+            repos=("acme/widgets",),
+            restricted=False,
         ),
     }
-    monkeypatch.setattr(sources, "endpoints", lambda: {"src": SimpleNamespace(database="db")})
+    endpoint = SimpleNamespace(database="db", org="acme")
+    monkeypatch.setattr(sources, "endpoints", lambda: {"src": endpoint})
     monkeypatch.setattr(sources, "credential_configured", lambda name: True)
     monkeypatch.setattr(sources, "namespace_entries", lambda: entries)
+    monkeypatch.setattr(sources, "namespace_entries_for", lambda org: entries)
     monkeypatch.setattr(qa_intel, "close", _close)
     monkeypatch.setattr(contract, "check", _check)
     monkeypatch.setattr(source_health, "containers_present", _present)
+    monkeypatch.setattr(source_health, "dangling_edge_sample", _sample)
 
 
 def test_each_private_namespace_gets_a_line_and_one_without_an_audience_fails(
@@ -112,6 +140,8 @@ def test_each_private_namespace_gets_a_line_and_one_without_an_audience_fails(
     args = argparse.Namespace(source="", namespace="", json=False)
     assert tracker._cmd_tracker_contract_check(args) == 1
     out = capsys.readouterr().out.splitlines()
+    assert "  ids follow upstream_id" in out
+    assert "  dangling edges: 3 of 10 sampled (issue 2, restricted 1)" in out
     # the operator holds the credential: the unmatched containers are named
     assert out[-3:] == [
         "  audience tracker-n: FAIL, declares no audience; it serves nothing",
@@ -128,6 +158,13 @@ def test_the_json_report_lists_the_audiences_beside_the_contract(
     assert tracker._cmd_tracker_contract_check(args) == 1
     report = json.loads(capsys.readouterr().out)["src"]
     assert report["ok"] is True
+    assert (report["id_basis"], report["id_note"]) == ("upstream_id", "")
+    assert report["dangling_edges"] == {
+        "sampled": 10,
+        "dangling": 3,
+        "by_reason": {"issue": 2, "restricted": 1},
+        "note": "",
+    }
     n, w = report["audiences"]
     assert (n["namespace"], n["declared"], n["ok"]) == ("tracker-n", False, False)
     assert (w["namespace"], w["ok"], w["unmatched_containers"]) == (
@@ -137,7 +174,7 @@ def test_the_json_report_lists_the_audiences_beside_the_contract(
     )
     assert w["tables"]["support_cases"] == "containers+values"
     # one namespace: only its line
-    args = argparse.Namespace(source="", namespace="tracker-w", json=True)
+    args = argparse.Namespace(source="", namespace="tracker-w", org="acme", json=True)
     assert tracker._cmd_tracker_contract_check(args) == 0
     assert [a["namespace"] for a in json.loads(capsys.readouterr().out)["src"]["audiences"]] == [
         "tracker-w"
@@ -210,3 +247,13 @@ def test_a_template_not_provided_leaves_the_exit_code_alone(
     rows = {r["template"]: r for r in out["widgets"]["readiness"]}
     assert rows["area_escalations"]["status"] == "not_provided"
     assert out["widgets"]["feature_samples"]["vector"]["github_prs"] == "empty"
+
+
+def test_dangling_edges_it_could_not_read_say_why() -> None:
+    from server.tracker.api.models import DanglingEdges
+
+    note = "ids follow source_id; moves need item_aliases"
+    lines = tracker._render_ids("source_id", note, DanglingEdges(note="unchecked: TimeoutError"))
+    assert lines == [f"  {note}", "  dangling edges: unchecked: TimeoutError"]
+    lines = tracker._render_ids("upstream_id", "", DanglingEdges(sampled=4))
+    assert lines == ["  ids follow upstream_id", "  dangling edges: 0 of 4 sampled"]

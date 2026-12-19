@@ -289,6 +289,33 @@ def _is_public(address: str) -> bool:
     return bool(ip.is_global) and not ip.is_multicast
 
 
+# Link-local and instance-metadata addresses: never reached, listed or not.
+_NEVER = (
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("fd00:ec2::254/128"),
+    ipaddress.ip_network("100.100.100.200/32"),
+)
+# The private ranges a listed host may resolve to: RFC 1918 and unique local addresses.
+_PRIVATE = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _never(address: str) -> bool:
+    ip = _embedded_ipv4(ipaddress.ip_address(address))
+    return ip.is_link_local or any(ip.version == n.version and ip in n for n in _NEVER)
+
+
+def _is_listed_private(address: str) -> bool:
+    """A loopback address, or one of an RFC 1918 or unique local range."""
+    ip = _embedded_ipv4(ipaddress.ip_address(address))
+    return ip.is_loopback or any(ip.version == n.version and ip in n for n in _PRIVATE)
+
+
 def _resolve(host: str) -> list[str]:
     """The addresses `host` resolves to, in the resolver's order of preference."""
     infos = socket.getaddrinfo(host, None)
@@ -359,7 +386,11 @@ async def txt_records(name: str, *, timeout_s: float) -> list[str]:
 
 
 async def vet_host(
-    host: str, *, allow_private: bool = False, name_address: bool = True
+    host: str,
+    *,
+    allow_private: bool = False,
+    name_address: bool = True,
+    private_listed: bool = False,
 ) -> tuple[str, str]:
     """(refusal, address): refusal is "" when the host is acceptable, else one
     sentence saying why not; address is the validated one to connect to ("" when
@@ -369,8 +400,12 @@ async def vet_host(
     up on the event loop (`_resolve_in_loop`), not in a thread: the names are a
     caller's, and a lookup cut by the caller's deadline holds nothing after it. An
     `allow_private` host is looked up by the system's resolver, /etc/hosts and
-    search domains included: the operator listed it. Either passes `egress_check` first,
-    before any lookup: the private-host list is not the outbound host allowlist."""
+    search domains included: the operator listed it. A `private_listed` host (an operator
+    listed it too) is looked up on the event loop like a public one, and every address
+    may also be loopback or of an RFC 1918 or unique local range, never link-local or an
+    instance-metadata address, which its refusal says. Every host passes `egress_check`
+    first, before any lookup: the private-host list is not the outbound host allowlist.
+    The first address is returned, so the caller pins it."""
     h = (host or "").strip()
     if not h:
         return "host is required", ""
@@ -390,11 +425,14 @@ async def vet_host(
         return "", ""
     for a in addrs:
         try:
-            public = _is_public(a)
+            never = private_listed and _never(a)
+            public = _is_public(a) or (private_listed and _is_listed_private(a))
         except ValueError:
             if name_address:
                 return f"{h} resolved to {a!r}, not an address", ""
             return f"{h} did not resolve to an IP address", ""
+        if never:
+            return f"{h} resolves to a link-local or metadata address; Loom never reaches it", ""
         if not public:
             named = f" to {a}," if name_address else " to"
             return (

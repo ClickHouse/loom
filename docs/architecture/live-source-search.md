@@ -33,7 +33,9 @@ checks, not an atomic lock on a remote document.
 
 Each registration searched is one live leg run by the [live broker](live-broker.md). Every
 leg starts at once, under its own deadline, breaker and share of the org's legs in flight,
-so one slow or failing registration cuts only its own hits.
+so one slow or failing registration cuts only its own hits. A leg's native calls, and the
+renewal of its hits, draw on the upstream budget the registration's sync turns draw on:
+its account connection's ([upstream budgets](upstream-budgets.md)).
 
 One deadline covers account discovery, credential checkout, native search and final
 assembly: `knowledge_live_search_timeout_s` (5 s), or the request's `live_deadline_ms` on
@@ -54,7 +56,8 @@ in namespace/name order; a further one is not asked and its leg reads `skipped` 
 smaller of that and `top_k`: each registration asks for its share of that budget, and the
 hits are served in registration order until the budget is filled. Each provider response
 is capped at the smaller of `knowledge_live_search_response_max_bytes` (1 MiB) and the
-configured source response limit. There are no retries or pagination.
+configured source response limit. A leg whose connection dropped runs once more while
+`live_leg_min_ms` is left; there is no pagination.
 
 The `knowledge_live_search_*` settings are admin limits, read at call time. Raise one only
 after every replica runs a build that accepts the new value: a build that still has the
@@ -89,9 +92,10 @@ hits and time:
 - `unavailable`: the search failed (`upstream_error`, no cause given), its breaker is open
   (`breaker_open`), its hits failed their renewal, or the caller's access could not be
   verified (`reach_unverified`);
-- `rate_limited`: its upstream's budget refused the call;
+- `rate_limited`: its upstream, or its credential's budget, refused the call;
+  `retry_after_s` gives the seconds until the budget lets the next call out;
 - `skipped`: `source_limit` past the registration limit, `budget` when too many live legs
-  of the org ran at once.
+  of the org, or of the registration, ran at once.
 
 The `live` leg is `searched` when every registration's leg searched, `partial` when some
 did, and otherwise reads as the first registration's leg. The `summary` coverage view, the

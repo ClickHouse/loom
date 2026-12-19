@@ -22,6 +22,9 @@ Status = Literal["current", "archived"]
 # How a kind holds a capability word: supported, partly, not, or not needed (content
 # meant for the whole namespace).
 Support = Literal["Y", "P", "N", "-"]
+# Where an admission rule is checked: on the listing, before the fetch, or on the fetched
+# item, before the write.
+Stage = Literal["listing", "fetch"]
 CAPABILITY_WORDS: tuple[Word, ...] = WORDS
 # The facet tag prefixes every native kind's documents may carry: the month an item was
 # created and its author.
@@ -91,7 +94,7 @@ class KindSpec:
     synced_at: Callable[[Mapping[str, Any], str], datetime | None]
     # The admission rule kinds the kind takes, each with the stage it is checked at, and
     # the hook reading a listed record's item meta; empty for a kind that takes none.
-    admission: Mapping[str, Literal["listing", "fetch"]] = field(default_factory=dict)
+    admission: Mapping[str, Stage] = field(default_factory=dict)
     admission_meta: Callable[[Mapping[str, Any]], ItemMeta] | None = None
 
 
@@ -142,7 +145,8 @@ def last_complete(detail: Mapping[str, Any], source_uri: str) -> datetime | None
     return parse_iso_aware(detail.get("last_complete_at"))
 
 
-def _bool(value: Any) -> bool:
+def parse_bool(value: Any) -> bool:
+    """An option's boolean as sent; ValueError for any other value."""
     if type(value) is not bool:
         raise ValueError
     return value
@@ -150,7 +154,7 @@ def _bool(value: Any) -> bool:
 
 # Whether a source's documents are tagged `author:<name>`: every native kind takes it,
 # and while it is unset each document item type follows the kind's default.
-AUTHOR_TAGS = OptionSpec(key="author_tags", default=None, parse=_bool, expects="true or false")
+AUTHOR_TAGS = OptionSpec(key="author_tags", default=None, parse=parse_bool, expects="true or false")
 
 __all__ = [
     "AUTHOR_TAGS",
@@ -161,9 +165,11 @@ __all__ = [
     "KindSpec",
     "NativeDocument",
     "OptionSpec",
+    "Stage",
     "Status",
     "Support",
     "by_item_id",
     "capabilities",
     "last_complete",
+    "parse_bool",
 ]

@@ -41,12 +41,19 @@ Each corpus is a section, and every section the request selects runs at once und
 of the op's latency budget (`ops.capabilities` publishes it) less 300 ms for assembling the answer, and never less
 than 500 ms after the request's preparation (the namespaces, the tracker discovery and the knowledge scope). The
 budget leaves out waits on model providers and live sources, a call still in flight included, so a slow embedder,
-reranker or connected source moves the deadline out. A section still running at the deadline is cancelled, its
-ClickHouse statements stop, and it answers `{"results": [], "cut_off": "deadline"}`; the sections that finished
-are served, and the answer leaves within 250 ms of the deadline. The knowledge section's last check of its
-mirrored items, which runs once every section answered, keeps to the same deadline: cut there, none of its hits is
-served. On such a read the sections stop 250 ms before the deadline, so that the check keeps its time, and 250 ms
-after the preparation at the least. A call with no request budget waits for every section.
+reranker or connected source moves the deadline out. A `builtin:local` reranker's wait for the process's one
+inference slot is Loom time and does not move it, though the inference it waits behind does when the request's
+other section runs it: a section stops that wait 500 ms before the deadline as it then stands, keeps its fused
+order, names `busy` in `degraded` and answers with its hits. The 500 ms window counts wall time, so while what is
+left of it exceeds what is left of the budget less 300 ms, the deadline falls during a wait on a model provider
+too, down to that budget's part, and once that part is spent a rerank that outlasts the rest of the window is
+cut with none of the section's hits. A section
+still running at the deadline is cancelled, its ClickHouse statements stop, and it answers
+`{"results": [], "cut_off": "deadline"}`; the sections that finished are served, and the answer leaves within
+250 ms of the deadline. The knowledge section's last check of its mirrored items, which runs once every section
+answered, keeps to the same deadline: cut there, none of its hits is served. On such a read the sections stop
+250 ms before the deadline, so that the check keeps its time, and 250 ms after the preparation at the least. A call
+with no request budget waits for every section.
 
 `sections` names the corpora to search: `memory`, `knowledge`, `profile`, `conversations` and `tracker`, every one
 when unset. A corpus left out is not searched, answers `{"results": [], "skipped": "sections"}` (the tracker section
@@ -62,9 +69,31 @@ is absent) and is not listed in `coverage`. `live` is asked for by its own argum
 | `unavailable` | The section failed, or a live source failed or its hits failed their check before the answer; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`, or the live source's reason.                                                                                                                                                       |
 | `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only`, `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `phrase`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected. |
 
-The answer is `complete` when every leg it lists was searched or skipped for a reason the request gave. The
-`tracker` leg is listed only to a caller who may read a tracker namespace, except under `reviewed_only` or a token
-scoped below the namespace: no tracker discovery runs then, and the leg is listed skipped either way.
+The answer is `complete` when every leg it lists was searched or skipped for a reason the request gave, every
+source it lists is current, no source is named in `connect_to_read` or `source_withheld` and no copy was withheld; a
+trim never makes it incomplete. The `tracker` leg is listed
+only to a caller who may read a tracker namespace, except under `reviewed_only` or a token scoped below the
+namespace: no tracker discovery runs then, and the leg is listed skipped either way.
+
+The knowledge leg also says how its keyword ranking scored (`lexical`: `exhaustive`, `pruned` or `capped`, the last
+leaving it `partial` with `lexical_capped`). `coverage.sources` lists the active sources of the namespaces the
+knowledge section searched with their sync state (`current`, `behind`, `not_syncing`, `paused` or `unknown`), read
+beside the search; when those states cannot be read, or are still unread 100 ms after the search answered or at the
+section's deadline when that comes first, the knowledge leg is `partial` with `sources_unread`.
+`coverage.withheld` counts the readable copies the knowledge section left out for their state: `unverified_copy`
+and `stale_copy` for an assigned source's copies no worker verified in time, `acl_stale` for a mirrored copy whose
+access list is past its age bound. `coverage.trimmed` counts the hits the answer-first rules held back and, under
+`below_floor`, the knowledge hits below `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY`, which the knowledge section
+counts in `below_floor_dropped` ([read envelope](../reference/read-envelope.md#sources)).
+`coverage.connect_to_read` names the sources in scope the caller reads only once they connect and present their own
+account, with a link to the Connected accounts page, and `coverage.source_withheld` the sources an admin withheld;
+each note names a source, never an item of it or a count. `coverage.recheck_unavailable` names the served hits whose
+access could not be rechecked live, which leaves the answer complete. The knowledge section carries the notes of the
+search whose hits it serves, the wider search's when it searched again past rules promoted for another bot, and, under
+a code scope, the notes of both the base search and the scoped repository's search
+([source notes](../reference/read-envelope.md#source-notes-and-rechecks)). An empty answer, or one that is not
+complete, ends its summary with "An empty result is not evidence of absence."; the `loom_search` description tells an
+agent to read `coverage.summary` before it says nothing exists.
 
 A memory, knowledge, profile or conversations section that fails returns `{"error": ..., "results": []}` under its own
 key and is named in `degraded` as `loom_search: <leg>_leg_dropped` with the reason, as is a section the deadline cut;
@@ -436,6 +465,10 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 | An exact string or a regex in documents       | `knowledge.grep`, line by line ([grepping lines](./knowledge.md#grepping-lines)) |
 | The all-plane search from HTTP or an SDK      | `search.query`                                                                   |
 
+`memory.search` and `knowledge.search` answer a `coverage` block too: one leg (`memory` or `knowledge`), `partial`
+with the names a namespace limit left unread, and for `knowledge.search` the sources, the withheld copies, the source
+notes and how its keyword ranking scored, as in `loom_search`. Each takes `coverage: "full"` to list every name.
+
 `memory.search` is hidden from MCP: neither listed nor callable through `loom_op`. Call it
 over HTTP or the SDKs. `knowledge.search` is on no curated listing, and an agent calls it through `loom_op`.
 MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
@@ -573,6 +606,17 @@ working memory, profile, pins or a guide change.
   a `knowledge` or `memory_stack` section runs after
   the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the deadline; without
   one the pack waits for every section.
+- `coverage` lists one leg per section the request asked for (`only_sections`, and `include_knowledge`,
+  `include_conversations` or `include_runs` for the sections served under one), in pack order, except `skills`,
+  `other_namespaces`, `namespace_health` and `mentor` under a request narrowed to one user or session, which does
+  not run them. A leg is `searched`; `partial` with `sources_unread` for knowledge when its sources' states could
+  not be read; `cut_off` with `deadline` for a section the deadline left out; `unavailable` with the error code for
+  one that failed; or `skipped`, with `filtered_out` for one `reviewed_only` leaves out, with `identity` for
+  `conversations` and `runs` under a narrowed request, which runs neither, and with `no_query` for a section
+  without the words it searches by: `memories` outside a startup pack and `knowledge` without a query,
+  `procedures` without a situation or a query, `conversations` without a query word long enough to index. It
+  lists the sources of the namespaces the knowledge section searched and the copies it withheld, as `loom_search`
+  does, in the summary view.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and
   `namespace_guide` only when the namespace has a

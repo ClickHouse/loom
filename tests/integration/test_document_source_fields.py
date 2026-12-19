@@ -379,9 +379,13 @@ async def test_get_and_list_return_both_after_rechunk_move_and_restore(
         assert [m["moved"] for m in moved["results"]] == [True], moved
         assert await _read(c, org, "plan") is None
         assert await _read(c, org, "plan", namespace="archive") == both
-        restored = await _op(c, "knowledge.restore", org, source_uri="plan")
+        # A moved document is restored only where it went.
+        refused = await _op(c, "knowledge.restore", org, source_uri="plan")
+        assert (refused["reason"], refused["moved_to"]) == ("moved", "archive"), refused
+        await _op(c, "knowledge.delete", org, namespace="archive", source_uri="plan")
+        restored = await _op(c, "knowledge.restore", org, namespace="archive", source_uri="plan")
         assert restored["restored"], restored
-        assert await _read(c, org, "plan") == both
+        assert await _read(c, org, "plan", namespace="archive") == both
 
         # A metadata written whole may name any text under the two keys: the document
         # keeps it, and neither read serves a link no reader may be shown.

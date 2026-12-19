@@ -29,7 +29,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceExcludeInput
 from server.knowledge.app import document_removals, hold_release, removal_audit, sources, writes
 from server.knowledge.app.removal_audit import PURGED, REMOVED, RemovedRow, address_sha256
 from server.knowledge.app.source_exclusions import exclude_audit_subject
-from server.knowledge.domain.removals import NoHolds, Removal
+from server.knowledge.domain.removals import Decided, NoHolds, Removal
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as sources_store
 from server.knowledge.workers import document_purge as worker
@@ -111,6 +111,7 @@ async def test_a_retention_removal_is_found_by_its_address(control_plane_url: st
             pass_id="p_t1",
             actor=ACTOR,
             held=NoHolds(),
+            decided=Decided("retention"),
         )
         records = await document_removals.removals_where(org, ns, state="removed", limit=10)
         await worker._purge_batch(org, ns, records, "p_t2")

@@ -793,11 +793,44 @@ async def test_a_turn_stops_reading_before_its_claim_ends() -> None:
     assert report.listing == "partial" and report.error == "" and server.commits[-1]["done"]
 
 
-@pytest.mark.parametrize("reads_ids", [True, False])
-async def test_a_read_of_every_copy_stops_before_the_claim_ends(reads_ids: bool) -> None:
+@pytest.mark.parametrize("full", [True, False])
+async def test_a_listing_whose_last_page_lands_on_the_deadline_ends_complete(full: bool) -> None:
+    """Fails when a listing whose last page is committed at the turn's deadline ends the
+    turn `partial`: a full listing's cursor is then back at its start, so the source
+    would be due again at once to list everything and be cut at the same place on every
+    turn. The turn ends `complete`, reads no copy and reports no absence; a full one
+    says its absence check was cut, so the server keeps a held retirement, and the next
+    turn with the time to check retires the copy no page lists."""
+    upstream, server, clock = _four(), _Server(full=full), _Clock()
+    server.turn_ends_in_s = 100  # reading stops 30 s before that
+    upstream.clock, upstream.fetch_s = clock, 20.0  # the last fetch starts at 60 s
+    server.hold("delisted", "r-1", "text delisted")
+
+    report = await _turn(server, upstream, clock=clock)
+
+    assert upstream.fetched == list("abcd") and clock.t == 80.0
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    assert [ids for ids, _ in _asked(server)].count(None) == 0
+    last = server.commits[-1]
+    assert last["done"] and last.get("absence_cut", False) is full
+    assert server.observed() == [] and sorted(server.copies) == [*"abcd", "delisted"]
+
+    upstream.fetch_s = 0.0
+    report = await _turn(server, upstream, clock=clock)
+    assert report.listing == "complete" and "absence_cut" not in server.commits[-1]
+    assert server.observed() == ([("delisted", "absent")] if full else [])
+
+
+@pytest.mark.parametrize(("reads_ids", "listing"), [(True, "complete"), (False, "partial")])
+async def test_a_read_of_every_copy_stops_before_the_claim_ends(
+    reads_ids: bool, listing: str
+) -> None:
     """Fails when the read of every copy goes on past the turn's deadline, at the end of
     a full listing or against a server that does not read `document_ids`: the claim
-    ends inside the read and the turn's last commit is refused."""
+    ends inside the read and the turn's last commit is refused. Fails too when a read
+    cut after the listing completed ends the turn `partial`, back at the listing's
+    start, or without `absence_cut`: the source would be due again at once to be cut
+    at the same place. A read inside the listing cuts the listing."""
     upstream, server, clock = _four(), _Server(), _Clock()
     server.turn_ends_in_s = 100  # reading stops 30 s before that
     server.reads_ids = reads_ids
@@ -817,8 +850,9 @@ async def test_a_read_of_every_copy_stops_before_the_claim_ends(reads_ids: bool)
 
     # Two of the three pages: the second ends past the deadline and inside the claim.
     assert [ids for ids, _ in _asked(server)].count(None) == 2
-    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert (report.outcome, report.listing, report.error) == ("done", listing, "")
     assert server.commits[-1]["done"] and server.observed() == []
+    assert server.commits[-1].get("absence_cut", False) is reads_ids
 
     # The next turn has the time to read every copy, and reports what no page listed.
     server.seam = None
@@ -1767,6 +1801,30 @@ async def test_questions_about_where_documents_live_end_at_the_turns_deadline() 
     assert len(upstream.located) == 18 + 19 and report.listing == "complete"
     assert server.observed() == [("delisted", "absent")] and server.copies == {}
     assert "absence_cut" not in server.commits[-1]
+
+
+@pytest.mark.parametrize("found", [False, True])
+async def test_a_question_answered_past_the_deadline_cuts_a_check_with_a_copy_left(
+    found: bool,
+) -> None:
+    """Fails when a turn whose last question where a document lives is answered past
+    its deadline, with a copy still unnamed, ends `partial`, back at the listing's
+    start, or without `absence_cut`: no time is left to report the copy. Fails too when
+    that question found where the last unnamed copy lives and the turn still says its
+    check was cut: the check finished with nothing to report."""
+    upstream = _Reporting({"p0": "text p0", "p1": "text p1"})
+    server, clock = _Server(), _Clock()
+    upstream.clock, upstream.locate_s = clock, 600.0  # reading stops at 570 s
+    upstream.moved = {"p1": "elsewhere"} if found else {}
+    server.hold("elsewhere", "r-1", "text p1")
+    server.cap = 1
+
+    report = await _turn(server, upstream, clock=clock)
+
+    assert upstream.fetched == ["p0"] and upstream.located == ["p1"]
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    assert server.commits[-1].get("absence_cut", False) is not found
+    assert server.observed() == [] and sorted(server.copies) == ["elsewhere"]
 
 
 async def test_a_fetch_the_turns_deadline_cuts_ends_the_turn_partial_after_a_commit() -> None:

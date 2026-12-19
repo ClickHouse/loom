@@ -275,6 +275,9 @@ def build() -> str:
         "    every_agent: bool = False",
         "    # The op's contract number (`Operation.contract`); 0 while its schema is not pinned.",
         "    contract: int = 0",
+        "    # False: the server keeps no answer of a keyed call (`Operation.replays`), so a",
+        "    # resend under the same key runs the op again. A read-only op keeps none either.",
+        "    replays: bool = True",
         "",
         "",
         "OpName = Literal[",
@@ -299,6 +302,7 @@ def build() -> str:
             + (f", client_timeout_s={f.client_timeout_s}" if f.client_timeout_s else "")
             + (", every_agent=True" if f.every_agent else "")
             + (f", contract={f.contract}" if f.contract else "")
+            + ("" if f.replays else ", replays=False")
             + "),"
         )
     out += [

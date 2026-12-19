@@ -1,7 +1,7 @@
 """The audit rows of document removals: one per document removed for privacy, deferred
 by a legal hold, or purged. A row names the document by the sha256 of its address, never
 by its title, address or upstream id, so the trail outlives the document without
-holding what was removed."""
+holding what was removed, and names how the removal was decided where its record does."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from server.knowledge.domain.removals import Removal, decision_subject
 from server.observability import audit
 
 PURGED = "knowledge.document.purged"
@@ -33,14 +34,43 @@ class RemovedRow:
     item_time: datetime | None
     cause: str
     source_name: str
+    # How the removal was decided, as its record names it.
+    mechanism: str = ""
+    listing_count: int = 0
+    listing_digest: str = ""
+    profile_digest: str = ""
+
+    @classmethod
+    def of(cls, org: str, namespace: str, r: Removal) -> RemovedRow:
+        """The audit row of one stored record."""
+        return cls(
+            org=org,
+            namespace=namespace,
+            source_uri=r.source_uri,
+            item_type=r.item_type,
+            item_time=r.item_time,
+            cause=r.cause,
+            source_name=r.source_name,
+            mechanism=r.mechanism,
+            listing_count=r.listing_count,
+            listing_digest=r.listing_digest,
+            profile_digest=r.profile_digest,
+        )
 
 
 def _subject(row: RemovedRow, event_type: str, pass_id: str) -> dict[str, Any]:
+    decided = decision_subject(
+        mechanism=row.mechanism,
+        listing_count=row.listing_count,
+        listing_digest=row.listing_digest,
+        profile_digest=row.profile_digest,
+    )
     if event_type == PURGED:
         return {
             "address_sha256": address_sha256(row.source_uri),
             "purge_cause": row.cause,
             "pass_id": pass_id,
+            **decided,
         }
     return {
         "address_sha256": address_sha256(row.source_uri),
@@ -49,6 +79,7 @@ def _subject(row: RemovedRow, event_type: str, pass_id: str) -> dict[str, Any]:
         "cause": row.cause,
         "pass_id": pass_id,
         "source": row.source_name,
+        **decided,
     }
 
 

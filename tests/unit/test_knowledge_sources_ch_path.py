@@ -72,6 +72,7 @@ CALLS: dict[str, Call] = {
         ORG, [SOURCE.source_id, "00000000-0000-4000-8000-0000000000ff"], ch=ch
     ),
     "active_sources_in": lambda ch: sources.active_sources_in(ORG, [NS], ch=ch),
+    "coverage_sources_in": lambda ch: sources.coverage_sources_in(ORG, [NS], limit=5, ch=ch),
     "collection_sources": lambda ch: sources.collection_sources(
         ORG, hidden=["c/x"], limit=5, ch=ch
     ),

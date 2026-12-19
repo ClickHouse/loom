@@ -107,12 +107,15 @@ def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
     return str(request.param)
 
 
-def _ch(monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=()) -> RecordingCH:
+def _ch(
+    monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=(), contract=()
+) -> RecordingCH:
     ch = (
         RecordingCH()
         .on("loom.worker_status", list(workers))
         .on("sli_minute", list(sli))
         .on("loom.code_index_state", list(sources))
+        .on("loom.knowledge_source_stats", contract if callable(contract) else list(contract))
         .on(PING, UP)
     )
     return ch.install(monkeypatch)
@@ -345,7 +348,8 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
 
     readiness.register("migrations", lambda: readiness.result(False, "pending: 200_x.sql"))
     down = RecordingCH().on("loom.worker_status", _down).on("sli_minute", _down)
-    down.on("loom.code_index_state", _down).on(PING, _down).install(monkeypatch)
+    down.on("loom.code_index_state", _down).on("loom.knowledge_source_stats", _down)
+    down.on(PING, _down).install(monkeypatch)
 
     out = await _incidents()
 
@@ -361,6 +365,7 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
         "ops.incidents: clickhouse_unread",
         "ops.incidents: requests_unread",
         "ops.incidents: sources_unread",
+        "ops.incidents: source_contract_unread",
     ]
     assert "Connection refused" not in " ".join(notes)  # the kind, never the driver's text
     assert provider_health.status()["providers"] == {}  # Loom's own reads, not a provider
@@ -438,7 +443,8 @@ async def test_polls_within_the_ttl_share_one_read_and_a_cached_failure_is_still
         raise server_error("Connection refused", code=210)
 
     ch = RecordingCH().on("loom.worker_status", _down).on("sli_minute", [])
-    ch.on("loom.code_index_state", []).on(PING, UP).install(monkeypatch)
+    ch.on("loom.code_index_state", []).on("loom.knowledge_source_stats", [])
+    ch.on(PING, UP).install(monkeypatch)
 
     await _incidents()
     degradations.begin()  # the next poll is another request
@@ -566,6 +572,7 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
     assert degradations.current() == [
         "ops.incidents: requests_unread (ClassificationUnavailable)",
         "ops.incidents: sources_unread (ClassificationUnavailable)",
+        "ops.incidents: source_contract_unread (ClassificationUnavailable)",
     ]
 
     degradations.begin()
@@ -586,6 +593,7 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
         assert degradations.current() == [
             f"ops.incidents: requests_unread ({kind})",
             f"ops.incidents: sources_unread ({kind})",
+            f"ops.incidents: source_contract_unread ({kind})",
         ]
     hidden.side_effect = None
     assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
@@ -615,6 +623,7 @@ async def test_an_org_admin_reading_by_its_reach_reads_counts_only_with_no_repos
     assert degradations.current() == [
         "ops.incidents: requests_unread (ClassificationUnavailable)",
         "ops.incidents: sources_unread (ClassificationUnavailable)",
+        "ops.incidents: source_contract_unread (ClassificationUnavailable)",
     ]
     assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
 
@@ -806,12 +815,19 @@ async def test_each_read_carries_the_readiness_bound_to_clickhouse(monkeypatch) 
         .on("sli_minute", _at("requests", []))
     )
     ch.on("loom.code_index_state", _at("sources", _FAILING)).on(PING, _at("ping", UP))
+    ch.on("loom.knowledge_source_stats", _at("contract", []))
     ch.install(monkeypatch)
 
     await _incidents()
 
     bound = settings.readiness_check_timeout_s
-    assert seen == {"workers": bound, "requests": bound, "sources": bound, "ping": bound}
+    assert seen == {
+        "workers": bound,
+        "requests": bound,
+        "sources": bound,
+        "contract": bound,
+        "ping": bound,
+    }
 
 
 @pytest.mark.asyncio
@@ -832,7 +848,8 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
         return _FAILING
 
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
-    ch.on("loom.code_index_state", _sources).on(PING, UP).install(monkeypatch)
+    ch.on("loom.code_index_state", _sources).on("loom.knowledge_source_stats", [])
+    ch.on(PING, UP).install(monkeypatch)
 
     for step in (0, 6, 50, 11, 6, 53, 1):
         clock.advance(step)
@@ -915,7 +932,11 @@ async def test_an_unread_collection_reach_answers_unread(monkeypatch, down) -> N
 
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
     assert ch.statements("loom.code_index_state") == []
-    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: sources_unread"]
+    assert ch.statements("loom.knowledge_source_stats") == []
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: sources_unread",
+        "ops.incidents: source_contract_unread",
+    ]
 
 
 @pytest.mark.asyncio
@@ -937,7 +958,11 @@ async def test_a_collection_reach_slower_than_a_readiness_check_answers_unread(
 
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
     assert ch.statements("loom.code_index_state") == []
-    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: sources_unread"]
+    assert ch.statements("loom.knowledge_source_stats") == []
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: sources_unread",
+        "ops.incidents: source_contract_unread",
+    ]
 
 
 @pytest.mark.asyncio
@@ -960,7 +985,8 @@ async def test_an_unread_sources_read_answers_unread_and_is_named_in_degraded(
         raise server_error("Connection refused", code=210)
 
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
-    ch.on("loom.code_index_state", _down).on(PING, UP).install(monkeypatch)
+    ch.on("loom.code_index_state", _down).on("loom.knowledge_source_stats", [])
+    ch.on(PING, UP).install(monkeypatch)
 
     out = await _incidents()
 

@@ -1,10 +1,10 @@
-# Live legs: reads of a registered upstream at request time, counted per engine kind by each
-# web process that ran them. No rule names a registration; the runbooks say where the
-# audit rows name it.
+# Live legs: reads of a registered upstream at request time, counted per kind (a
+# registration's engine, or a fresh read's source kind) by each web process that ran them.
+# No rule names a registration; the runbooks say where the audit rows name it.
 groups:
   - name: loom-live
     rules:
-      # The share is the deployment's, per engine kind.
+      # The share is the deployment's, per kind.
       - alert: LoomLiveLegFailing
         expr: |
           (
@@ -18,7 +18,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "{{ $value | humanizePercentage }} of {{ $labels.kind }} live legs fail upstream"
-          description: "Live legs of this engine end unavailable: upstream_error. The live.leg audit rows name the registrations, and their live.breaker rows show which breakers opened."
+          description: "Live legs of this kind, a registration's engine or a fresh read's source kind, end unavailable: upstream_error. The live.leg audit rows name the registrations, and their live.breaker rows show which breakers opened."
           runbook_url: __RUNBOOK_URL__#loomlivelegfailing
       # Legs stopped at a bound: a limit set too low, or callers asking too broadly.
       - alert: LoomLiveCeilingHits
@@ -48,3 +48,14 @@ groups:
           summary: "{{ $labels.kind }} live breakers opened {{ $value | humanize }} times in 15 minutes"
           description: "A live registration keeps failing its upstream, so its breaker keeps opening and its legs read unavailable: breaker_open. The live.breaker audit rows name the registration."
           runbook_url: __RUNBOOK_URL__#loomlivebreakeropen
+      # The gauge is set only on the workers-lease holder, which runs the check pass.
+      - alert: LoomRemoteRegistrationUnsafe
+        expr: max(loom_live_registrations_unsafe{job="__JOB__"}) > 0
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $value }} live sources are refused or past their check age"
+          description: "A live source's last checklist run refused it, or no run passed within live_registration_check_max_age_s; its calls read unavailable. live.source.list shows it with serving refused or stale."
+          runbook_url: __RUNBOOK_URL__#loomremoteregistrationunsafe

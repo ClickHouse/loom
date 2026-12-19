@@ -129,14 +129,26 @@ class _Org:
 
 
 async def _settled(org: str) -> None:
-    """Every delivery of the org published."""
+    """Every memory row and search document of the org published, and no sender left that
+    can land an insert. A delivery a lane claimed again stays, settled, until the retention
+    worker sweeps it once the sender it replaced is waited out, which this waits out too;
+    its audit row may wait in the outbox. This job runs no background workers."""
     from server.core import pg
 
     async def none_owed() -> bool:
-        n = await pg.fetchval("SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org)
+        n = await pg.fetchval(
+            "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND NOT settled", org
+        )
         return int(n) == 0
 
     await eventually(none_owed, description="the org's deliveries published")
+    left = await pg.fetchval(
+        f"SELECT max({pg.LEASE_LEFT_S}) FROM loom.memory_deliveries d"
+        " WHERE d.org = $1 AND d.settled",
+        org,
+    )
+    if left is not None:
+        await pg.wait_out([float(left)])
 
 
 async def _reconcile_clickhouse(point: datetime, ch: Any, org: str) -> int:
@@ -626,11 +638,17 @@ async def test_every_head_copies_the_document_of_its_content_and_leaves_a_parked
             parameters={"o": o.org},
         )
     await pg.execute(
-        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+        "INSERT INTO loom.memory_deliveries AS d (org, namespace, seq, targets, lease_until, "
         "fenced_until, attempts, last_error, committed_at) "
         "SELECT org, namespace, seq, $4, 'infinity', now(), 9, 'ClickHouse refused', "
         "committed_at FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND seq = $3 "
-        "ORDER BY committed_at DESC LIMIT 1",
+        "ORDER BY committed_at DESC LIMIT 1 "
+        # Over its own delivery, which stays settled when a lane claimed it again: a token
+        # past every holder's, as a claim takes, so no earlier holder's completion clears it.
+        "ON CONFLICT (org, namespace, seq) DO UPDATE SET targets = EXCLUDED.targets, "
+        "lease_token = d.lease_token + 1, lease_until = EXCLUDED.lease_until, "
+        "fenced_until = GREATEST(d.fenced_until, EXCLUDED.fenced_until), "
+        "attempts = EXCLUDED.attempts, last_error = EXCLUDED.last_error, held = false",
         o.org,
         o.ns,
         seq,

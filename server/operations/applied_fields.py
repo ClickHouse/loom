@@ -73,6 +73,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "repo": "",
         "members_notified": "",
         "read_again": "",
+        "backfill_days": "",
         "recording_links": "",
         "confirm": "",
         "optout_reaction": "",

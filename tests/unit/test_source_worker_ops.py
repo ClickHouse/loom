@@ -778,23 +778,28 @@ def test_a_turns_last_commit_drops_the_stamps_this_process_kept_of_the_namespace
     world: _World,
 ) -> None:
     """Fails when the process that took a turn's last commit goes on answering from the
-    stamp it read before, so the verified source's copies stay withheld there for the
-    cache's life, when a commit that does not end the turn drops it, or when the commit
-    drops another namespace's or another org's stamps."""
-    from server.knowledge.app import copy_freshness
+    stamp and the source state it read before, so the verified source's copies stay
+    withheld there and its coverage reads it as not syncing for the caches' life, when
+    a commit that does not end the turn drops them, or when the commit drops another
+    namespace's or another org's."""
+    from server.knowledge.app import copy_freshness, coverage_sources
 
     source = world.assign()
     old = copy_freshness.SourceStamp(source.source_id, START - timedelta(days=2))
     kept = [(ORG, HOME), (ORG, DOCS), ("another-org", HOME)]
     for key in kept:
         copy_freshness._cache.put(key, (old,))
+        coverage_sources._cache.put(key, ())
     claim = _claim().claim
 
+    def held() -> list[tuple[Any, Any]]:
+        return [(copy_freshness._cache.get(key), coverage_sources._cache.get(key)) for key in kept]
+
     assert _commit(claim, 1, checkpoint="page-1").status == "ok"
-    assert [copy_freshness._cache.get(key) for key in kept] == [(old,)] * 3
+    assert held() == [((old,), ())] * 3
 
     assert _done(claim, 2).status == "ok"
-    assert [copy_freshness._cache.get(key) for key in kept] == [None, (old,), (old,)]
+    assert held() == [(None, None), ((old,), ()), ((old,), ())]
 
 
 def test_a_busy_source_does_not_hide_another_due_source(world: _World) -> None:
@@ -2470,6 +2475,7 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
     assert entry.assigned and entry.queued_at
     ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
     hashes = subject.pop("address_sha256s")
+    assert subject.pop("pass_id").startswith("p_")
     assert (event, subject) == (
         "knowledge.delete",
         {
@@ -2477,6 +2483,8 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
             "source_name": "notes",
             "documents": 3,
             "reason": "revoked",
+            "mechanism": "revocation",
+            "profile_digest": DIGEST,
         },
     )
     retired = {assigned_uri(src.source_id, f"page-{n}") for n in range(3)}
@@ -2741,15 +2749,17 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
 
     subject = asyncio.run(call())
     assert (subject["retired"], subject["counts"]["uploaded"]) == (1, 1)
-    assert [row["subject"] for row in library.audits] == [
-        {
-            "source_id": src.source_id,
-            "source_name": "notes",
-            "documents": 1,
-            "reason": "reported",
-            "address_sha256s": [address_sha256(uri)],
-        }
-    ]
+    (audited,) = [row["subject"] for row in library.audits]
+    assert audited.pop("pass_id").startswith("p_")
+    assert audited == {
+        "source_id": src.source_id,
+        "source_name": "notes",
+        "documents": 1,
+        "reason": "reported",
+        "mechanism": "feed",
+        "profile_digest": DIGEST,
+        "address_sha256s": [address_sha256(uri)],
+    }
     rows = json.dumps([subject, *library.audits], default=str)
     for secret in (
         "page-secret-id",

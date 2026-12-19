@@ -334,6 +334,8 @@ _OWN_AUTHORITY_OPS = {
     "org.admin.remove": {"subject": "bob"},
     "org.sso.set": {},
     "org.sso.delete": {"connection_id": "c1"},
+    "org.scim.issue": {},
+    "org.scim.revoke": {},
     "org.issuers.set": {"issuer": "https://idp.example.com"},
     "org.issuers.delete": {"issuer": "https://idp.example.com"},
     "org.domain.add": {"domain": "example.com"},

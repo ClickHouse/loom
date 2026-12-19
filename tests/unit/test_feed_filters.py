@@ -8,7 +8,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -175,7 +175,7 @@ def test_the_filter_table_is_keyed_by_kind_and_value_and_created_before_the_view
     views = [i for i, s in enumerate(statements) if s.startswith("CREATE VIEW")]
     assert statements.index(table) < min(views)
     assert "feed_filters" in store.TABLES and app._FILTERS_VERSION == 5
-    assert app.SCHEMA_VERSION == app._COMMENT_FILTERS_VERSION == 6
+    assert app._COMMENT_FILTERS_VERSION == 6 and app.SCHEMA_VERSION == 7
 
 
 async def test_the_list_reads_filter_on_the_sort_key_and_name_no_body():
@@ -631,12 +631,12 @@ async def test_the_ignore_command_refuses_what_it_cannot_apply(memory, monkeypat
         "labels": {"b": {"documents_hidden": 0}},
         "logins": {"c": {"documents_hidden": 0}, "d": {"documents_hidden": 0}},
         "comment_logins": {},
-        "schema_version": 6,
+        "schema_version": 7,
     }
     # The three lists share the bound.
     with pytest.raises(domain.FeedInputError, match="hold at most 3 values"):
         await _ignore(comment_login=["e"])
-    memory.version = 7
+    memory.version = app.SCHEMA_VERSION + 1
     with pytest.raises(domain.FeedInputError, match="another deployment or schema"):
         await _ignore(label=["e"])
 
@@ -741,7 +741,7 @@ async def test_removing_a_filter_brings_the_issue_back_after_the_rebuild(local, 
         "labels": {"spam": {"documents_hidden": 1}},
         "logins": {},
         "comment_logins": {},
-        "schema_version": 6,
+        "schema_version": 7,
     }
     # The change wrote no document: the rows wait for the rebuild its cursor asks for.
     assert await local.query_all(VIEW) == first
@@ -841,7 +841,7 @@ async def test_a_comment_login_hides_its_issue_comments_and_keeps_its_issues(loc
         "ghost": {"comments_hidden": 0},
         "release-bot": {"comments_hidden": 1},
     }
-    assert (report["logins"], report["schema_version"]) == ({}, 6)
+    assert (report["logins"], report["schema_version"]) == ({}, 7)
     await _rebuild(local)
     documents = await local.query_all(VIEW)
     assert [row["deleted"] for row in documents] == [0, 0]
@@ -968,7 +968,7 @@ def test_no_flag_prints_both_lists_with_their_counts(
 ):
     from server.cli import _ch
     from server.core import ch, pg, pg_profile
-    from server.settings import settings
+    from server.tracker.app import registry_sources
 
     record = _Record(tmp_path, *store.statements())
     record.disconnect = AsyncMock()
@@ -1005,12 +1005,12 @@ def test_no_flag_prints_both_lists_with_their_counts(
 
     deployment = SimpleNamespace(connected=False, connect=AsyncMock(), disconnect=AsyncMock())
     endpoint = SimpleNamespace(host="record.example", database="record", port=8443, secure=True)
-    monkeypatch.setattr(settings, "tracker_org", "team")
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", AsyncMock(return_value=[]))
     monkeypatch.setattr(ch, "get_client", lambda: deployment)
     monkeypatch.setattr(pg_profile, "check_configured", AsyncMock())
     monkeypatch.setattr(_ch, "check_orgs", AsyncMock())
     monkeypatch.setattr(pg, "close_pool", AsyncMock())
-    registered = AsyncMock(return_value=(endpoint, {REPO}, set(), "reader"))
+    registered = Mock(return_value=(endpoint, {REPO}, set(), "reader"))
     monkeypatch.setattr(cli, "_registered", registered)
     monkeypatch.setattr(cli, "_connection", AsyncMock(return_value=record))
 
@@ -1020,12 +1020,12 @@ def test_no_flag_prints_both_lists_with_their_counts(
         ["tracker-feed", "ignore", "--org", "team", "--writer-user", "writer", "--source", "feed"]
     )
     assert args.func(args) == 0
-    registered.assert_awaited_once_with(args)
+    registered.assert_called_once_with(args)
     assert json.loads(capsys.readouterr().out) == {
         "labels": {"spam": {"documents_hidden": 2}, "wontfix": {"documents_hidden": 1}},
         "logins": {"ghost": {"documents_hidden": 0}, "release-bot": {"documents_hidden": 2}},
         "comment_logins": {},
-        "schema_version": 6,
+        "schema_version": 7,
     }
     # Reading the lists wrote nothing: no list row and no cursor.
     assert asyncio.run(_versions(record)) == before

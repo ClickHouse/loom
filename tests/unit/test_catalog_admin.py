@@ -374,6 +374,25 @@ async def test_a_reader_is_shown_no_item_or_finding(world: CardWorld) -> None:
     assert cards["team-chat"].card_lint is None
 
 
+async def test_item_maps_for_all_show_a_reader_the_items_and_no_finding(
+    world: CardWorld,
+) -> None:
+    world.store(NS, "team-chat", "s_1", item_descriptions={"channel:C1": "Handoffs"})
+    cards = await catalog_admin.cards_of(
+        [src()],
+        op="knowledge.catalog",
+        admin=_Asked(admin=False),
+        items=True,
+        item_maps_for_all=True,
+    )
+    assert cards["team-chat"].item_descriptions == {"channel:C1": "Handoffs"}
+    assert cards["team-chat"].card_lint is None
+    assert [c for c in _read_columns(world) if c in catalog_store.ITEM_MAPS] == [
+        "item_descriptions",
+        "item_tags",
+    ]
+
+
 async def test_the_cards_degrade_when_they_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
     async def unread(*_: Any, **__: Any) -> dict[str, Any]:
         raise RuntimeError("down")
@@ -386,6 +405,58 @@ async def test_the_cards_degrade_when_they_cannot_be_read(monkeypatch: pytest.Mo
     shown = await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=_Asked(True))
     assert shown == {}
     assert noted == [("knowledge.source.list", "cards_unread")]
+
+
+@pytest.mark.parametrize(
+    ("state", "pending"),
+    [
+        (None, True),  # a card no scan has recorded yet
+        ({"card_version": 1, "pending": False}, False),
+        ({"card_version": 1, "pending": True}, True),  # a scan stopped at its budget
+        ({"card_version": 0, "pending": False}, True),  # the card changed since
+    ],
+)
+async def test_tags_pending_reads_the_state_beside_the_copies(
+    world: CardWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any] | None,
+    pending: bool,
+) -> None:
+    """Fails when a source's `tags_pending` does not follow its catalogue state and its
+    card's version, or when a mirrored source's state, kept in its mirror, is read."""
+    world.store(NS, "team-chat", "s_1", tags=["billing"])
+    asked: list[list[tuple[str, str, str]]] = []
+
+    async def states(keys: list[tuple[str, str, str]]) -> dict[Any, dict[str, Any]]:
+        asked.append(list(keys))
+        return {k: state for k in keys if state is not None}
+
+    monkeypatch.setattr(catalog_store, "read_owner_states", states)
+    mirrored = src(name="help", source_id="s_2", access=domain.MIRRORED_ACCESS, mirror="vault")
+    cards = await catalog_admin.cards_of(
+        [src(), mirrored], op="knowledge.source.list", admin=_Asked(True)
+    )
+    assert cards["team-chat"].tags_pending is pending
+    assert cards["help"].tags_pending is None
+    assert asked == [[(ORG, NS, "catalog_tags:s_1")]]
+
+
+async def test_an_unread_tags_state_answers_none_and_is_noted(
+    world: CardWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unread(*_: Any, **__: Any) -> dict[str, Any]:
+        raise RuntimeError("down")
+
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(catalog_store, "read_owner_states", unread)
+    monkeypatch.setattr(
+        catalog_admin.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
+    )
+    world.store(NS, "team-chat", "s_1", description="Handoffs")
+    cards = await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=_Asked(True))
+    assert cards["team-chat"].description == "Handoffs"
+    assert cards["team-chat"].tags_pending is None
+    assert noted == [("knowledge.source.list", "tags_pending_unread")]
 
 
 # ---- writes ----

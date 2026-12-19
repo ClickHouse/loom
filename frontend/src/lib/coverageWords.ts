@@ -12,6 +12,12 @@ export const LEG_WORDS: Readonly<Record<string, string>> = {
   catalog: "the catalogue",
   skills: "skills",
   live: "live sources",
+  other_namespaces: "other namespaces",
+  working_memory: "working memory",
+  namespace_health: "namespace health",
+  namespace_guide: "the namespace guide",
+  mentor: "mentor notes",
+  memory_stack: "the memory stack",
 };
 
 // Every leg state but searched and partial, which have none.
@@ -43,6 +49,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   scope_ceiling: "past the scope limit",
   not_configured: "not configured",
   sources_unread: "source states could not be read",
+  cards_unread: "source cards could not be read",
   lexical_capped: "very common words ranked over a sample",
   budget: "too many live calls at once",
   registration_refused: "its checks failed",

@@ -26,11 +26,12 @@ REPO, PREPO = "ClickHouse/ClickHouse", "ClickHouse/example-private"
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json(f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}', restricted=PRIV),
+        tracker_sources_json(
+            f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}', restricted=PRIV, org=ORG
+        ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
     monkeypatch.setattr(settings, "tracker_live_serve", True)
@@ -55,6 +56,7 @@ class _Src:
         return {
             "MergeTree": {
                 "component": "MergeTree",
+                "snapshot_date": "2026-09-15",
                 "total_bugs": 4,
                 "open_bugs": 1,
                 "gap_ratio": 0.2,

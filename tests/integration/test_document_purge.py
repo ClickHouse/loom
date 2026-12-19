@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -38,7 +39,7 @@ from server.knowledge.app import document_removals, ingest_jobs, writes
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.domain.document_links import target_key
-from server.knowledge.domain.removals import NoHolds, Removal
+from server.knowledge.domain.removals import Decided, NoHolds, Removal
 from server.knowledge.store import (
     blobs,
     document_links,
@@ -81,7 +82,15 @@ async def _add(org: str, ns: str, uri: str, content: str, *, original: bytes = b
 
 async def _remove(org: str, ns: str, uri: str) -> document_removals.RemoveResult:
     return await document_removals.privacy_remove(
-        org, ns, [uri], cause="retention", source=None, pass_id="p_t1", actor=ACTOR, held=NoHolds()
+        org,
+        ns,
+        [uri],
+        cause="retention",
+        source=None,
+        pass_id="p_t1",
+        actor=ACTOR,
+        held=NoHolds(),
+        decided=Decided("retention"),
     )
 
 
@@ -193,6 +202,8 @@ async def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
     assert await blobs.locate(org, ns, sha) is None
     (record,) = await _records(org, ns, "purged")
     assert record.source_uri == uri and record.pass_id == "p_t2"
+    # The purge's rewrite carries how the removal was decided.
+    assert (record.mechanism, record.listing_count, record.profile_digest) == ("retention", 0, "")
     after = await _restore(org, ns, uri)
     assert (after.reason, after.purge_cause, after.doc_id) == ("purged", "retention", record.doc_id)
 
@@ -201,6 +212,7 @@ async def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
     for _, subject in events:
         assert address_sha256(uri) in subject
         assert uri not in subject and TITLE not in subject
+        assert json.loads(subject)["mechanism"] == "retention"
 
 
 async def test_a_revoked_source_s_document_answers_purged_with_its_cause(ch_client: Any) -> None:
@@ -229,6 +241,7 @@ async def test_a_revoked_source_s_document_answers_purged_with_its_cause(ch_clie
         pass_id="p_t1",
         actor=ACTOR,
         held=NoHolds(),
+        decided=Decided("revocation"),
     )
     assert removed.removed == [uri] and await documents.get_one(org, ns, uri) is None
 
@@ -368,7 +381,15 @@ async def test_a_transcripts_turn_map_is_purged(ch_client: Any) -> None:
 async def test_a_removal_takes_only_a_privacy_cause(cause: str) -> None:
     with pytest.raises(ValueError):
         await document_removals.privacy_remove(
-            "o", "n", ["u"], cause=cause, source=None, pass_id="p", actor=ACTOR, held=NoHolds()
+            "o",
+            "n",
+            ["u"],
+            cause=cause,
+            source=None,
+            pass_id="p",
+            actor=ACTOR,
+            held=NoHolds(),
+            decided=Decided("retention"),
         )
 
 

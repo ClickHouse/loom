@@ -4,7 +4,7 @@
 import { post } from "../api";
 import { utcDay } from "../lib/format";
 
-export type MatchBasis = "email" | "slack_id" | "name_only";
+export type MatchBasis = "email" | "uid" | "slack_id" | "name_only";
 
 export type UncheckedReason =
   | "no_participant_emails"
@@ -121,6 +121,9 @@ export interface SpeakerPreviewNamespace {
 
 export interface SpeakerPreview {
   namespaces: SpeakerPreviewNamespace[];
+  /** The record of what the preview listed, which the server keeps for 90 days and the
+   *  request names. */
+  preview_id: string;
   preview_sha256: string;
   /** Nothing matched and something could not be checked. */
   leads_with_unchecked: boolean;
@@ -133,7 +136,8 @@ export interface SpeakerPreview {
 /** The op's `client_timeout_s` of 60 s plus a margin for the network. */
 export const SPEAKER_PREVIEW_MS = 90_000;
 
-/** Preview one person's words. Writes nothing but an audit row with the identifiers hashed. */
+/** Preview one person's words. Writes the preview's record (hashes, no text) and an audit
+ *  row with the identifiers hashed. */
 export function speakerPreview(org: string, body: SpeakerPreviewBody, signal?: AbortSignal): Promise<SpeakerPreview> {
   return post("/v1/erasure.speaker_preview", { org, ...body }, signal);
 }
@@ -172,9 +176,11 @@ function added(values: string[], more: string[]): string[] {
 
 /** The request that erases what a speaker preview answered: the rules of the Python SDK's
  *  `speaker_request_from_preview`, kept equal by `speakerPreview.fixture.json`. The scope
- *  names the namespaces the answer checked, each listed document with the names selected
- *  in it, the selected documents' turn hashes, and a choice per title it may rewrite (a
- *  Slack channel's name is never sent). Throws for a kept title the answer does not list. */
+ *  names the preview's record and the namespaces the answer checked; its selection holds
+ *  only the edits, each listed document whose selected names are not all its matched
+ *  names ([] leaves it out), so the body never grows with the person's documents; and a
+ *  choice per title it may rewrite (a Slack channel's name is never sent). Throws for a
+ *  kept title the answer does not list. */
 export function speakerRequestFromPreview(answer: SpeakerPreview, choices: SpeakerErasureChoices): ErasureRequestBody {
   const identifiers: SpeakerIdentifiers = {
     emails: added(choices.identifiers.emails ?? [], []),
@@ -183,22 +189,20 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
   };
   const namespaces: string[] = [];
   const selection: PerDocument<string[]> = {};
-  const previewTurns: PerDocument<string[]> = {};
   const titles: PerDocument<"keep" | "retitle"> = {};
   const listed = new Set<string>();
   for (const block of answer.namespaces) {
     const ns = block.namespace;
     namespaces.push(ns);
-    // Every namespace answered, documents or not: the preview's hash covers each.
-    selection[ns] = {};
-    previewTurns[ns] = {};
     for (const r of block.resolved ?? []) {
       identifiers.slack_user_ids = added(identifiers.slack_user_ids, r.member_ids ?? []);
     }
     for (const d of block.documents ?? []) {
       const names = [...(d.selected_names ?? [])];
-      selection[ns][d.source_uri] = names;
-      if (names.length > 0) previewTurns[ns][d.source_uri] = [...(d.turn_sha256s ?? [])];
+      const chosen = new Set(names);
+      const matched = new Set(d.matched_names ?? []);
+      const same = chosen.size === matched.size && [...chosen].every((n) => matched.has(n));
+      if (!same) (selection[ns] ??= {})[d.source_uri] = names;
     }
     for (const t of block.titles_naming ?? []) {
       const token = `${ns}/${t.source_uri}`;
@@ -210,10 +214,10 @@ export function speakerRequestFromPreview(answer: SpeakerPreview, choices: Speak
     if (!listed.has(token)) throw new Error(`keep_titles names no title of this preview: ${token}`);
   }
   const scope = {
+    preview_id: answer.preview_id ?? "",
     namespaces,
     identifiers,
     selection,
-    preview_turns: previewTurns,
     titles,
     include_naming_decisions: choices.includeNamingDecisions,
     retitle_later: choices.retitleLater,
@@ -260,6 +264,7 @@ export function personText(ids: Record<string, unknown>): string {
   const parts = [
     n("emails") ? count(n("emails"), "email", "emails") : "",
     n("slack_user_ids") ? count(n("slack_user_ids"), "Slack ID", "Slack IDs") : "",
+    n("upstream_ids") ? count(n("upstream_ids"), "account", "accounts") : "",
     n("speaker_names") ? count(n("speaker_names"), "name", "names") : "",
   ].filter(Boolean);
   return parts.length ? `a person (${parts.join(", ")})` : "a person";
@@ -290,9 +295,13 @@ export function speakerCountsText(r: {
 }
 
 /** What a words-kept-out entry kept out: "31 turns kept out of 4 documents since Dec 3,
- *  2026, last Dec 9, 2026". */
+ *  2026, last Dec 9, 2026", with "and 2 comments out of change history" after the
+ *  documents when it kept change-history comments out. */
 export function keptOutText(e: SuppressionEntry): string {
-  const kept = `${count(e.turns_dropped, "turn", "turns")} kept out of ${count(e.documents_dropped, "document", "documents")} since ${utcDay(e.created_at)}`;
+  const comments = e.comments_dropped
+    ? ` and ${count(e.comments_dropped, "comment", "comments")} out of change history`
+    : "";
+  const kept = `${count(e.turns_dropped, "turn", "turns")} kept out of ${count(e.documents_dropped, "document", "documents")}${comments} since ${utcDay(e.created_at)}`;
   return e.last_dropped_at ? `${kept}, last ${utcDay(e.last_dropped_at)}` : kept;
 }
 
@@ -300,7 +309,7 @@ export function keptOutText(e: SuppressionEntry): string {
  *  It names the person by counts only, never an identifier. */
 export interface SuppressionEntry {
   entry_id: string;
-  identifiers: { emails: number; slack_user_ids: number; speaker_names: number };
+  identifiers: { emails: number; slack_user_ids: number; speaker_names: number; upstream_ids?: number };
   erasure_id: string;
   reference: string;
   created_at: string;
@@ -309,6 +318,10 @@ export interface SuppressionEntry {
   requester: string;
   /** Each document counted once, at its largest drop. */
   turns_dropped: number;
+  /** Change-history rows (a change's or an issue's own text, a review comment) written
+   *  without their text; not in `documents_dropped`. */
+  comments_dropped?: number;
+  /** The documents it kept turns out of. */
   documents_dropped: number;
   last_dropped_at: string | null;
   retitle_later: boolean;

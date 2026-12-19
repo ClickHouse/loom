@@ -78,10 +78,14 @@ hypothesis gets a `refuted` note
 `supersedes` is suggested only when the new decision's text says the older one is
 replaced or no longer chosen. Its new end is a decided decision: not a proposal, and not
 one the assistant alone stated that no person attested. Its other end is a stored decision
-under a decision key, as `decision.record` writes one: the only decision an accept can
-retire. It is a team decision or the new decision's writer's own, since an accept retires
-it as that writer, and the only live decision at its key that the capture's writer can
-read, since an accept retires nothing at a key that holds another.
+under a decision key, as `decision.record` writes one: an accept retires as
+`decision.record` with `supersedes` does, which names decision keys only. A decision
+under any other key, such as one a capture wrote or a memory adopted as a decision
+through an accepted kind suggestion, may replace an older decision but is never
+suggested replaced. The older decision is a team
+decision or the new decision's writer's own, since an accept retires it as that writer,
+and the only live decision at its key that the capture's writer can read, since an
+accept retires nothing at a key that holds another.
 
 Each link quotes the new memory's own words, which the reviewer reads, and every
 suggestion carries a reason of at most 200 characters and who said the new memory: the
@@ -99,7 +103,10 @@ or off. The dashboard lists them for every member on the Review queue's **Sugges
 tab, by workstream, then by memory, where a writer accepts or rejects them
 ([the Review queue](../dashboard.md#the-review-queue)). Any client lists them with
 `memory.suggestions` and decides them with `memory.suggestion_decide`
-([operations](../../reference/operations/memory.md)).
+([operations](../../reference/operations/memory.md)). `namespace.worklist` and
+`loom worklist` count them, and list them without their text, as the `link_suggestion`
+kind, settled by `memory.suggestion_decide`
+([the worklist](../namespaces-and-sharing.md#link-suggestions-in-the-worklist)).
 
 Any writer in the namespace who can read both memories of a suggestion may decide it. The
 session's person is the one offered it, and the list says who said each memory ("said by
@@ -130,8 +137,9 @@ person).
 - **Held memories.** With capture review on, a suggestion on a memory held for review is
   decided once the memory is kept; rejecting the memory drops its suggestions.
 
-A suggestion's memory that changed since the suggestion was made, or that the caller cannot
-read, is not listed.
+A suggestion is not listed when the caller cannot read one of its memories, or when one
+changed or was deleted since the suggestion was made; the list counts it in `hidden` and
+names none.
 
 ## Lifetime
 
@@ -165,7 +173,9 @@ A capture whose job waits past its day ends unanswered.
 
 Every `memory.suggestions` answer carries `paused_reason`: `off` when suggestions are
 switched off, there is no key for the model or the org's model calls are switched off,
-`cost_cap` when the pass's cap is reached, and null when suggestions are being made.
+`cost_cap` when the pass's cap is reached, and null when suggestions are being made. The
+worklist's `link_suggestion` kind carries the same `paused_reason`, and `loom worklist`
+prints it as a sentence under the kind.
 
 ## Switches
 
