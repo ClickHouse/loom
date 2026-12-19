@@ -29,7 +29,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.auth import authz
-from server.auth.machines import fleet_at
+from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at
 from server.auth.single_user import single_user_person
 from server.code.app.repo_scope import repositories_by_id, shown_reference
 from server.code.domain.index.remote import written_ref
@@ -796,9 +796,7 @@ async def require_review_ready(*, migration: int) -> None:
         )
     if not await fleet_at(get_client(), migration):
         raise OverloadedError(
-            mark_notes.refusal_text("rollout_incomplete"),
-            retry_after_s=ROLLOUT_RETRY_S,
-            reason="rollout_incomplete",
+            ROLLOUT_INCOMPLETE, retry_after_s=ROLLOUT_RETRY_S, reason="rollout_incomplete"
         )
 
 

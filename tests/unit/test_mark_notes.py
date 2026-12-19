@@ -702,7 +702,6 @@ _CATALOGUE = frozenset(
         "download_hidden",
         "include_hidden_person_only",
         "hidden_visible_person_only",
-        "rollout_incomplete",
         "hidden_passage_unknown",
         "hidden_visible_too_many",
         "upload_or_recheck",

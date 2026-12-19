@@ -20,8 +20,9 @@ def flat(sql: str) -> str:
 class Seams:
     """`ch` holds each ClickHouse statement and `params` its parameters; `pg` each Postgres
     statement, and any Postgres connection a read opens another way. A Postgres read answers
-    `rows`. A ClickHouse read answers from `answers`, by the first fragment its statement
-    holds: `query_all` with those rows, `query_one` with the first of them."""
+    from `pg_answers` as a ClickHouse one does from `answers`, else `rows`. A ClickHouse
+    read answers from `answers`, by the first fragment its statement holds: `query_all` with
+    those rows, `query_one` with the first of them."""
 
     def __init__(self) -> None:
         self.ch: list[str] = []
@@ -29,6 +30,7 @@ class Seams:
         self.pg: list[str] = []
         self.rows: list[dict[str, Any]] = []
         self.answers: dict[str, list[dict[str, Any]]] = {}
+        self.pg_answers: dict[str, list[dict[str, Any]]] = {}
         self.during_read: Callable[[], None] = lambda: None
 
     def registry_reads(self) -> list[str]:
@@ -39,15 +41,13 @@ class Seams:
         self.params.append(dict((args[0] if args else None) or kwargs.get("params") or {}))
 
     def answer(self, sql: str) -> list[dict[str, Any]]:
-        for fragment, rows in self.answers.items():
-            if fragment in sql:
-                return list(rows)
-        return []
+        return _answer(self.answers, sql) or []
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.pg.append(sql)
         self.during_read()
-        return list(self.rows)
+        answered = _answer(self.pg_answers, sql)
+        return list(self.rows) if answered is None else answered
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         rows = await self.fetch(sql, *args)
@@ -60,6 +60,13 @@ class Seams:
     async def pool(self) -> Any:
         self.pg.append("a Postgres connection")
         raise RuntimeError("no Postgres in this test")
+
+
+def _answer(answers: dict[str, list[dict[str, Any]]], sql: str) -> list[dict[str, Any]] | None:
+    for fragment, rows in answers.items():
+        if fragment in sql:
+            return list(rows)
+    return None
 
 
 def install(monkeypatch: pytest.MonkeyPatch) -> Seams:

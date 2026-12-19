@@ -127,7 +127,14 @@ def _event(event_type: str, actor: str = "human:ana", at: datetime = T0) -> Remo
 CASES: list[tuple[str, Any, list[Removal], RemovalEvent | None, str, int, str, bool]] = [
     *[
         (f"privacy {c}", _head(), [_record("privacy", c)], None, "", 0, c, True)
-        for c in ("retention", "store_deleted", "rule", "channel_change", "optout")
+        for c in (
+            "retention",
+            "store_deleted",
+            "rule",
+            "channel_change",
+            "optout",
+            "credential_revoked",
+        )
     ],
     (
         "purged, no row left",
@@ -160,6 +167,35 @@ CASES: list[tuple[str, Any, list[Removal], RemovalEvent | None, str, int, str, b
         "store_retired",
         False,
     ),
+    *[
+        # A sync retirement's own record names its cause over the sync's delete row.
+        (
+            f"the sync's delete, recorded {c}",
+            _head(),
+            [_record("restorable", c)],
+            _event("knowledge.delete", SYNC_WORKER_ACTOR),
+            "",
+            0,
+            c,
+            False,
+        )
+        for c in ("source_retired", "copy_expired")
+    ],
+    *[
+        # A restore keeps the doc_id and leaves the record of the retirement it undid; the
+        # audit row of the tombstone that came after it gives the cause.
+        (
+            f"a person's {event_type} after a restore of a sync retirement",
+            _head(),
+            [_record("restorable", "store_retired", at=T0 - timedelta(days=1))],
+            _event(event_type),
+            "",
+            0,
+            want,
+            False,
+        )
+        for event_type, want in (("knowledge.delete", "deleted"), ("knowledge.move", "moved"))
+    ],
     (
         "the sync's delete",
         _head(),
@@ -212,11 +248,11 @@ async def test_each_rule_gives_its_cause(
     assert (at == T0) is timed
 
 
-def test_the_only_causes_no_rule_gives_are_the_two_only_a_listing_reads() -> None:
+def test_the_only_cause_no_rule_gives_is_the_one_only_a_listing_reads() -> None:
     """Fails when a cause is added to REMOVAL_CAUSES that no rule here gives and that is
     not named as left to the deleted list."""
     produced = {c[6] for c in CASES}
-    assert set(REMOVAL_CAUSES) - produced == {"copy_expired", "excluded"}
+    assert set(REMOVAL_CAUSES) - produced == {"excluded"}
 
 
 @pytest.mark.asyncio

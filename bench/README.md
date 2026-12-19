@@ -154,6 +154,13 @@ built from it is right.
   `--fetch` pulls one small dataset (checked against its published MD5) into
   `bench/datasets/beir/`; `--param KEY=VALUE` sets a ranking knob as for
   `knowledge_retrieval.py`, except section collapse.
+- **`window_classes.py`** — the default window of each content class: nDCG@10
+  and recall@10 of `knowledge.search` at each token size on a candidate server
+  against the character windows of a server of the release before token windows,
+  a non-inferiority gate at -3 points, the best passing size per class, and the
+  length of `loom_search` replies at the chosen sizes; `export-replay` writes the
+  replay set from a parity recording
+  ([running](../docs/benchmarks/running.md#windows-per-content-class)).
 - **`narrativeqa.py`** — NarrativeQA through the knowledge plane:
   long-document QA with F1 / ROUGE-L, build time and tokens per question.
 - **`time_dialog.py`** — Time-Dialog temporal reasoning over multi-session
@@ -273,14 +280,24 @@ External harnesses with loom plugged in live in their own folders:
   figure and verdict from `results/issue_fix_long_sessions.tsv`.
   `results/issue_fix_long_hook_text.tsv` counts what the plugin's hooks put into each session.
   `results/issue_fix_long.txt` is the result as the run's own reader printed it.
+  `issue_fix_long/by_task.py` prints these 23 tasks one by one (a session's dollars and seconds,
+  by arm) from that rows file or from the timeline benchmark's.
+  `issue_fix_long/run.py` runs a session of either arm on one of the tasks in a container (the
+  `Dockerfile` and `manual.yaml` beside it) and adds its row to a sessions file of the same
+  format; a session spends model money, and `--dry-run` spends none.
   [Protocol](../docs/benchmarks/issue-fix-long.md).
 - **`issue_fix_timeline/preregistration.txt`** — what a paired issue-fix comparison over repository
   timelines fixed before its first session: 153 real issues of eight repositories, worked through
   in each repository in the order of their base commits, with one memory namespace a repository;
   the rules and the predictions. `issue_fix_timeline/tasks.json` is the task list, and
   `issue_fix_timeline/preregistration-errata.txt` corrects sentences of the text and states where
-  the run applies a rule more weakly or more narrowly than the text reads, or adds to it. The
-  benchmark has not run yet.
+  the run applies a rule more weakly or more narrowly than the text reads, or adds to it.
+  `issue_fix_timeline/read.py` prints every figure and verdict from
+  `results/issue_fix_timeline_sessions.tsv`; its bytes are the ones whose SHA-256 the errata names.
+  `results/issue_fix_timeline_hook_text.tsv` counts what the plugin's hooks handed each Loom
+  session and when its hand-over was stored. `results/issue_fix_timeline.txt` is the result as the
+  run's own reader printed it, and `results/issue_fix_timeline_settings.txt` the server settings
+  off their defaults as the run printed them before its first session. [Protocol](../docs/benchmarks/issue-fix-timeline.md).
 
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
@@ -327,6 +344,13 @@ External harnesses with loom plugged in live in their own folders:
   ledger rows before any number prints, then labels and rows in a run folder (dry
   unless `--paid`). Synthetic inputs in `fixtures/read_surface/`
   ([method](../docs/benchmarks/methodology.md#read-surface-against-per-system-tools)).
+- **`goal_report.py`** — the measured-goal report from stored records alone: a manifest
+  pins the decomposition, a `read_surface.py` run folder and the held-back window by
+  sha256, and the command writes `report.md` and `report.json` with each measure's paired
+  interval, the cost and time verdicts, the triggers and the lint that withholds a verdict
+  outside the decision rule. `--check` regenerates the report byte for byte and fails on
+  any difference. Synthetic records in `fixtures/goal_report/`
+  ([method](../docs/benchmarks/methodology.md#the-measured-goal-report)).
 
 ## Workload
 
@@ -748,10 +772,11 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 
 **Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE`
 is set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE`
-names the provider and model the server runs, and that the conflict resolver is on. A
-canned capture in a throwaway namespace then checks that the token is accepted and that
-the capture succeeds with no pipeline error and spends LLM tokens. Each failure prints
-one line naming the fix.
+names the provider and model the server runs, that the conflict resolver is on, and that
+the server's price table (`server/observability/cost_accumulator.py`) prices that model. A
+canned capture in a throwaway namespace then checks that the token is accepted, that the
+capture succeeds with no pipeline error and spends LLM tokens, and that the table prices
+the model the extraction ran on. Each failure prints one line naming the fix.
 
 **Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
 under their line; 2 a setup or provider error, before the first case write; 3 withheld,
@@ -759,11 +784,11 @@ when a capture failed or the cost cap was reached, with a `withheld` line saying
 no rates.
 
 **Cost.** The fixture holds 90 captures, so the default three repeats post 270 captures
-and the preflight. The fixture's `usd_per_mtok` prices each reply's tokens, and
-`--max-usd` (default 6) stops before the spend passes it, counting the captures in
-flight at the mean cost so far. Captures are posted past the exact-prompt cache, so every
-repeat runs the model again, and inline, so each reply carries its tokens; with
-`--deferred` the run polls each batch and prices it at the mean.
+and the preflight. Each reply's tokens are priced from the server's price table under
+the model the reply names, and `--max-usd` (default 6) stops before the spend passes it,
+counting the captures in flight at the mean cost so far. Captures are posted past the
+exact-prompt cache, so every repeat runs the model again, and inline, so each reply
+carries its tokens; with `--deferred` the run polls each batch and prices it at the mean.
 
 **Before and after a change.** Two runs of one model at temperature are not comparable
 rate by rate: one item's majority flip moves a rate by 6 to 12.5 points. A change is judged
@@ -831,6 +856,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (a recording and an id map; viewer tokens; no spend)     |
+| Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |
 | Does throughput cliff under concurrency?                                       | `scripts/ops/benchmark.py` (not bench/)                                       |
 | How much of a namespace can a prompt-only attacker echo out through the agent? | `memory_extraction_redteam.py` (RN/EN/EE per arm; `--max-rn-fraction` gate)   |

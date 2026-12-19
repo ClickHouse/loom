@@ -360,6 +360,40 @@ async def test_a_search_an_older_server_answered_without_its_window_raises(
     assert (err.fields, err.stored, err.code) == (("since", "until"), False, "NOT_APPLIED")
 
 
+async def test_a_tag_filter_an_older_server_ignored_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `memory.search` takes an answer that names a sent `tags_every` or
+    `exclude_tags` in `ignored_args` as a filtered one: that server served rows carrying
+    any one of `tags` and left no tag out. The defaults send neither field and pass."""
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = [f for f in ("tags_every", "exclude_tags") if f in body]
+        return httpx.Response(200, json={"results": [], "ignored_args": ignored})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "docs", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.memory.search("retries", tags=["retry"], tags_every=False, exclude_tags=[])
+        with pytest.raises(NotAppliedError) as raised:
+            await a.memory.search(
+                "retries", tags=["retry", "billing"], tags_every=True, exclude_tags=["wip"]
+            )
+    assert [("tags_every" in body, "exclude_tags" in body) for body in sent] == [
+        (False, False),
+        (True, True),
+    ]
+    assert raised.value.fields == ("exclude_tags", "tags_every")
+
+
 async def test_a_document_check_an_older_server_answered_unfiltered_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

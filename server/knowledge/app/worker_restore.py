@@ -23,7 +23,7 @@ from uuid import UUID
 
 from server.auth import aliases, scim
 from server.core import ch as ch_module
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.ch import set_query_tag
 from server.erasure.app.connected_accounts import require_worker_accounts_erased
 from server.knowledge.app import connected_accounts as accounts
@@ -79,11 +79,18 @@ async def _deleted_owners() -> list[tuple[str, str, int | None]]:
     spellings = {
         (org, owner): await aliases.verified_spellings(org, owner) for org, owner in identities
     }
-    deleted = await scim.deleted_subjects([s for tied in spellings.values() for s in tied])
+    named: dict[str, set[str]] = {}
+    for (org, _owner), tied in spellings.items():
+        named.setdefault(org, set()).update(tied)
+    # Per org: a user the org's own SCIM token deleted names subjects in that org alone.
+    deleted = {
+        org: await scim.deleted_subjects(sorted(subjects), org=org)
+        for org, subjects in named.items()
+    }
     owners = []
     for (org, owner), tied in spellings.items():
-        if deleted.intersection(tied):
-            revoked, before = await accounts.worker_erasure_cutoff(tied)
+        if deleted[org].intersection(tied):
+            revoked, before = await accounts.worker_erasure_cutoff(tied, org=org)
             if revoked:
                 owners.append((org, owner, before))
     return owners
@@ -129,7 +136,10 @@ async def _remove(
             async with source_ops.sources_lease(org, namespace):
                 for source in sources:
                     await source_ops._queue_retirement(source)
-                await source_store.erase_worker_accounts(org, namespace, connections, ch=ch)
+                # An offline restore's narrowing of the rows it restored: unjournalled, as
+                # its withdrawal of restored crawl approvals.
+                with governance_journal.ungoverned("an offline restore removes restored sources"):
+                    await source_store.erase_worker_accounts(org, namespace, connections, ch=ch)
             say(f"worker sources removed: {len(sources)} in org {org}, namespace {namespace}")
         await require_worker_accounts_erased(org, connections, ch=ch)
     return sum(len(sources) for sources in by_namespace.values()), len(by_namespace)

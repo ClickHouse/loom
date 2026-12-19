@@ -32,6 +32,7 @@ from uuid import UUID
 
 from server.core import cell as cell_state
 from server.core import org_names, pg
+from server.core.background import retrieve_task
 from server.core.cell_identity import IDENTITY_BYTES
 from server.core.paths import ROUTER_MIGRATIONS_DIR
 from server.router import cell_admin, fingerprints, restore
@@ -676,10 +677,16 @@ FROM bounds LEFT JOIN candidates ON true ORDER BY cell
 """
 
 
+# The suffix a cell's prefix takes for each root it writes under, as `object_store.roots()`
+# builds them (none for the originals, then the compiler-tier upload parts and the context
+# offloads), kept here so the router imports neither the object store nor the ClickHouse
+# client it pulls in; a unit test holds the two equal.
+_ROOT_SUFFIXES = ("", "-scip", "-offloads")
+
+
 def _overlaps(prefix: str, other: str) -> bool:
-    """Whether two cells' prefixes in one bucket share objects. A cell writes under its
-    prefix and, for compiler-tier upload parts, under `<prefix>-scip`
-    (`object_store.scip_root`); two of these roots share objects when one is the other or
+    """Whether two cells' prefixes in one bucket share objects. A cell writes under the
+    roots `_ROOT_SUFFIXES` names; two of these roots share objects when one is the other or
     lies under it, by path segment (`a` holds `a/b`, not `ab`), and the empty prefix holds
     them all."""
     a, b = prefix.strip("/"), other.strip("/")
@@ -687,8 +694,8 @@ def _overlaps(prefix: str, other: str) -> bool:
         return True
     return any(
         x == y or x.startswith(y + "/") or y.startswith(x + "/")
-        for x in (a, f"{a}-scip")
-        for y in (b, f"{b}-scip")
+        for x in (a + s for s in _ROOT_SUFFIXES)
+        for y in (b + s for s in _ROOT_SUFFIXES)
     )
 
 
@@ -704,7 +711,7 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
     root-secret fingerprint differ from the row's, or its hash is neither the row's current
     nor next (`_rerun_refusal`); it runs none of the checks below.
 
-    Refused: stores holding tenancy or state rows, a later cell whose bucket prefix holds
+    Refused: stores holding tenancy or state rows, a later cell whose bucket roots hold
     objects or whose processes run without its LOOM_CELL, a second first cell, a later cell
     before the first is `serving`, a first cell with no upstream to copy, a credential hash
     any cell holds as current or next, a deployment id or host another cell holds, a bucket
@@ -890,9 +897,10 @@ def _held_refusal(reg: Registration) -> str:
             "row for it: its stores carry another cell's state"
         )
     if reg.prefix_objects and not reg.is_first:
+        roots = ", ".join(f"`{reg.bucket_prefix}{suffix}/`" for suffix in _ROOT_SUFFIXES)
         return (
-            "a later cell's bucket prefix must hold no object but prepare's probe, and it "
-            "holds others: another deployment's documents"
+            f"a later cell's roots ({roots}) must hold no object but prepare's probe, and "
+            "they hold others: another deployment's objects"
         )
     if reg.processes_without_cell and not reg.is_first:
         return (
@@ -935,9 +943,11 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
         )
         for other in others:
             if _overlaps(reg.bucket_prefix, str(other["bucket_prefix"])):
+                suffixes = " and ".join(f"`{suffix}`" for suffix in _ROOT_SUFFIXES[1:])
                 raise OperatorRefused(
                     f"bucket {reg.bucket!r} prefix {reg.bucket_prefix!r} shares objects "
-                    f"with cell {other['cell']!r}'s ({other['bucket_prefix']!r})"
+                    f"with cell {other['cell']!r}'s ({other['bucket_prefix']!r}), each "
+                    f"counted with its {suffixes} roots"
                 )
     if not reg.is_first:
         reservations = await conn.fetch(
@@ -1402,7 +1412,7 @@ class _ControlOwner:
 
     def start[T](self, work: Callable[[], Awaitable[T]]) -> asyncio.Task[T | _ControlFatal]:
         task = asyncio.create_task(_control_result(work))
-        task.add_done_callback(pg.retrieve_task)
+        task.add_done_callback(retrieve_task)
         return task
 
     async def wait[T](self, task: asyncio.Task[T | _ControlFatal], end: float) -> T:

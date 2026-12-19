@@ -56,7 +56,10 @@ _SECTIONS: Final = (
 )
 _SEP: Final = "  "
 _DOT: Final = " · "
-_STALE: Final = "This person's words in a selected document changed since the preview."
+_STALE: Final = (
+    "This person's words in a selected document changed since the preview, or Loom no "
+    "longer holds the preview (it is more than 89 days old)."
+)
 
 
 def add_erase_parser(speaker_cmds: Any) -> None:
@@ -184,8 +187,14 @@ def scope_text(scope_type: str, scope_value: str) -> str:
 
 def person_text(identifiers: Mapping[str, Any]) -> str:
     """How many identifiers of each kind name a person: "a person (1 email, 1 name)"."""
-    counts = [int(identifiers.get(k) or 0) for k in ("emails", "slack_user_ids", "speaker_names")]
-    words = (("email", "emails"), ("Slack ID", "Slack IDs"), ("name", "names"))
+    kinds = ("emails", "slack_user_ids", "upstream_ids", "speaker_names")
+    counts = [int(identifiers.get(k) or 0) for k in kinds]
+    words = (
+        ("email", "emails"),
+        ("Slack ID", "Slack IDs"),
+        ("account", "accounts"),
+        ("name", "names"),
+    )
     parts = [_plural(n, *w) for n, w in zip(counts, words, strict=True) if n]
     return f"a person ({', '.join(parts)})" if parts else "a person"
 
@@ -336,7 +345,8 @@ def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]
     if left := answer.get("unchecked_namespaces") or []:
         out.append(
             f"{_plural(len(left), 'namespace was', 'namespaces were')} not checked and "
-            f"{'is' if len(left) == 1 else 'are'} not erased: preview them with --namespace"
+            f"{'is' if len(left) == 1 else 'are'} not erased: preview them with "
+            "--unchecked-from"
         )
     for b in answer.get("namespaces") or []:
         for u in b.get("unchecked") or []:

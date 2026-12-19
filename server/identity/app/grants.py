@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.auth.grant_claims import admins_change, grant_change, group_change
-from server.core import grant_cache, pg, pg_registry
+from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import GrantBusyError, ValidationError
 from server.identity.api.models_grants import (
@@ -27,6 +27,7 @@ from server.identity.api.models_grants import (
     _GrantEntry,
     _PendingForMeEntry,
 )
+from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.domain.grants import GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
 from server.operations.base import Role, grant_rank
@@ -218,7 +219,8 @@ async def store_grant(
     issuer: str | None = None,
 ) -> tuple[datetime, str]:
     """`grants.create`'s checks and write: the code-namespace role ceiling, the principal
-    target and a group's claim, then the row under the subject's canonical spelling.
+    target, a new name of another alphabet (`refuse_new_name`) and a group's claim, then
+    the row under the subject's canonical spelling.
     Returns when it was granted and the subject the row is stored under, which
     `grants.create` does not answer. `issuer` is stamped as `granted_by` in place of the
     caller: the maker of an invitation the caller accepts. A row stored under an email,
@@ -228,6 +230,9 @@ async def store_grant(
 
     await _enforce_code_ceiling(input.org, input.namespace, input.role)
     enforce_principal_target(input.namespace, input.subject)
+    # A grant names a namespace without storing anything in it, so it never starts one of
+    # another alphabet than the rule's.
+    await refuse_new_name(input.org, input.namespace)
     async with _group_held(input.org, input.subject):
         granted, subject = await _create_grant(input, may_replace, issuer)
     if "@" in subject:
@@ -565,13 +570,19 @@ async def _invitation_gone(org: str, email: str) -> None:
     if not identity_index.on():
         return
     try:
-        with own_write_reads():
-            grant = await get_client().query_one(
-                "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-                f"AND lower(subject) = {{email:String}} AND {LIVE_GRANT} LIMIT 1",
-                params={"org": org, "email": email.strip().lower()},
+        if pg.enabled():
+            granted = await pg_grants.exists(
+                f"org = $1 AND lower(subject) = $2 AND {LIVE_GRANT}", org, email.strip().lower()
             )
-        if grant is None:
+        else:
+            with own_write_reads():
+                grant = await get_client().query_one(
+                    "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+                    f"AND lower(subject) = {{email:String}} AND {LIVE_GRANT} LIMIT 1",
+                    params={"org": org, "email": email.strip().lower()},
+                )
+            granted = grant is not None
+        if not granted:
             await identity_index.account_gone(email, org)
     except Exception as e:  # noqa: BLE001 — the revoke stands; the reconcile repairs
         log.warning("grants: the index row of a revoked email grant was left: %s", e)
@@ -877,7 +888,10 @@ async def revoke_subject(org: str, subject: str, *, actor: str) -> int:
     from the row read under that claim and versioned above it whatever this
     host's clock says. Reads again until none is live: a grant written
     meanwhile is revoked too, and one that still stands fails the call (503)
-    for its caller to retry. Moves the watermark once. Returns how many."""
+    for its caller to retry. Under ClickHouse-only it moves the watermark
+    once; under Postgres each revoke is its own transaction, with its own
+    generation and policy bump (the lock every memory commit of the org
+    waits on) and notice. Returns how many."""
     from server.core.errors import BackendUnavailableError
     from server.observability import audit
 
@@ -916,7 +930,8 @@ async def revoke_subject(org: str, subject: str, *, actor: str) -> int:
             operation="grants.revoke",
         )
     finally:
-        if attempted:
+        # Under Postgres each revoke moved it in its own transaction.
+        if attempted and not pg.enabled():
             await grant_cache.changed(org, [subject])
 
 
@@ -924,8 +939,10 @@ async def forget_granter(org: str, granter: str) -> int:
     """Blank `granter` as the issuer of the grants it gave others (an erased
     user), each under its grant's claim from the row read there (a revoke or a
     downgrade that landed meanwhile is kept) and versioned above it. The grants
-    themselves stay: they are the grantees'. Moves the watermark once. Returns
-    how many rows it rewrote."""
+    themselves stay: they are the grantees'. Under ClickHouse-only it moves
+    the watermark once; under Postgres each rewrite is its own transaction,
+    with its own generation and policy bump and notice. Returns how many rows
+    it rewrote."""
     rewritten = 0
     attempted: set[str] = set()  # announced even when a write's reply was lost
     try:
@@ -941,7 +958,7 @@ async def forget_granter(org: str, granter: str) -> int:
                 )
             rewritten += 1
     finally:
-        if attempted:
+        if attempted and not pg.enabled():
             await grant_cache.changed(org, sorted(attempted))
     return rewritten
 

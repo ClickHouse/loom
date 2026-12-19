@@ -1145,7 +1145,7 @@ async def test_a_mint_reads_the_parents_revocations_from_the_store(
     monkeypatch.setattr(delegation, "_refuse_a_revoked_parent", _REFUSE_A_REVOKED_PARENT)
     asked: list[list[str]] = []
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         asked.append(subjects)
         return {s: c for s, c in revoked.items() if s in subjects}
 
@@ -1172,7 +1172,7 @@ async def test_a_mint_judges_each_ancestor_by_its_own_issue_time(world, monkeypa
         issued_at=now,
     )
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         return {"sa:root": now - 50}  # narrowed after the root ancestor was issued
 
     monkeypatch.setattr(revocation, "cutoffs", cutoffs)
@@ -1189,7 +1189,7 @@ async def test_a_mint_from_an_ended_sign_in_session_is_refused(world, monkeypatc
     # A logout ends a first-party session too; a stale replica still takes its token.
     monkeypatch.setattr(delegation, "_refuse_a_revoked_parent", _REFUSE_A_REVOKED_PARENT)
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         return {}
 
     async def revoked_outright(jti: str) -> bool:
@@ -1206,7 +1206,7 @@ async def test_a_mint_from_an_ended_sign_in_session_is_refused(world, monkeypatc
 async def test_a_mint_whose_revocation_read_fails_mints_nothing(world, monkeypatch) -> None:
     monkeypatch.setattr(delegation, "_refuse_a_revoked_parent", _REFUSE_A_REVOKED_PARENT)
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         raise RuntimeError("ClickHouse is away")
 
     monkeypatch.setattr(revocation, "cutoffs", cutoffs)

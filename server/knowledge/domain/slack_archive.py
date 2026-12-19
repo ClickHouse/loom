@@ -47,6 +47,11 @@ MEMBER_MAX_BYTES: Final = 64 * 2**20  # not a setting: the reader's stated memor
 # 0.77 GiB while it is parsed: its 64 MiB, 0.5 GiB of text and 0.2 GiB of values.
 MEMBER_VALUES_MAX: Final = 2_000_000  # not a setting: the reader's stated memory bound
 BY_CHANNEL_MAX: Final = 500  # not a setting: the channels one answer lists
+# What a person does about an export past knowledge_source_archive_max_bytes: every
+# surface that refuses one prints these words.
+TOO_LARGE_REMEDY: Final = (
+    "export a shorter date range, or ask an operator to raise knowledge_source_archive_max_bytes"
+)
 
 SkipReason = Literal[
     "live_window",
@@ -310,6 +315,11 @@ class ArchiveCounts:
 def _reason_of(counts: ArchiveCounts, channel_id: str) -> str:
     found = counts.by_channel.get(channel_id)
     return found.reason if found else ""
+
+
+def gib(n: int) -> str:
+    """`n` bytes in GiB with one decimal, as a refusal of an export's size words it."""
+    return f"{n / 2**30:.1f}"
 
 
 def plan_members(names: Sequence[str]) -> MemberPlan:

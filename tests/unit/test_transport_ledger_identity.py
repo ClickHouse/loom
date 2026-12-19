@@ -6,11 +6,13 @@ request names, and for a token pinned to a user that user, whatever the request 
 Over HTTP the request's spans and its model calls carry that row's agent, user and
 session; over MCP the validated input's fields come first and the row's fill what the
 input leaves out. A request whose ledger user is unset is published under the token's
-subject. The tenant of the published identity is the one the gate authorized. The budget
-row of a call names the ledger row's agent. On an MCP connection that has an agent default
-the ledger row of a call that names no agent, or the connection's, is filed under the
-connection's agent for every op, and the spans and the read receipt of an op whose input
-has no agent field carry it.
+subject; over HTTP, a trusted caller acting as itself that names an unmapped person is
+published as that person, the user and the person of its read receipt. The tenant of the
+published identity is the one the gate authorized. The budget row of a call names the
+ledger row's agent. On an MCP connection that has an agent default the ledger row of a
+call that names no agent, or the connection's, is filed under the connection's agent for
+every op, and the spans and the read receipt of an op whose input has no agent field
+carry it.
 """
 
 from __future__ import annotations
@@ -52,12 +54,16 @@ class _Served:
     row_agents: list[tuple[str, str]] = dataclasses.field(default_factory=list)
     # Per handler run: the agent the read receipt of the request names.
     receipt_agents: list[str] = dataclasses.field(default_factory=list)
+    # Per handler run: the user and the person the read receipt of the request names.
+    receipt_users: list[tuple[str, str]] = dataclasses.field(default_factory=list)
     sent: dict[str, Any] = dataclasses.field(default_factory=dict)
 
-    def over_http(self, body: dict[str, Any]) -> None:
+    def over_http(self, body: dict[str, Any], **headers: str) -> None:
         self.sent = dict(body)
         answered = self.http.post(
-            f"/v1/{self.op.name}", json=self.sent, headers={"Authorization": "Bearer alice"}
+            f"/v1/{self.op.name}",
+            json=self.sent,
+            headers={"Authorization": "Bearer alice", **headers},
         )
         assert answered.status_code == 200, answered.text
 
@@ -88,7 +94,9 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str, **token: Any) -> _Served:
                 ledger_identity(served.op.name, served.sent)["user_id"],
             )
         )
-        served.receipt_agents.append(read_receipts._request_reader(input).agent)
+        reader = read_receipts._request_reader(input)
+        served.receipt_agents.append(reader.agent)
+        served.receipt_users.append((reader.user_id, reader.person))
         return base.output_model.model_construct()
 
     op = dataclasses.replace(base, handler=handler)
@@ -282,3 +290,18 @@ def test_the_receipt_of_an_http_document_read_that_names_no_agent_names_none(
     served = _serve(monkeypatch, "knowledge.get")
     served.over_http(DOCUMENT)
     assert served.receipt_agents == [""]
+
+
+def test_an_unmapped_person_a_trusted_caller_names_is_the_calls_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the upstream user a trusted caller acting as itself names with
+    `X-Loom-Unmapped-Person` is not the user of the call's ledger row, spans, model calls
+    and read receipt, or not the receipt's person, on a call that names no user."""
+    served = _serve(monkeypatch, "knowledge.get")
+    monkeypatch.setattr(http_mod.settings, "trusted_callers", "svc-pinned")
+    served.over_http(DOCUMENT, **{"X-Loom-Unmapped-Person": "U0ACME42"})
+    person = "unmapped:U0ACME42"
+    assert served.users == [(person, person, person)]
+    assert _tenant_and_user(served.stamps[-1]) == ("acme", "n", person)
+    assert served.receipt_users == [(person, person)]

@@ -52,13 +52,13 @@ async def _scim(ch: RecordingCH, c: dict[str, Any]) -> None:
     await scim.page(1, 10)
     await scim.page(1, 10, email="alice@x.io")  # the emails filters
     await scim.page(1, 10, email="alice@x.io", work=True)
-    await scim.deactivated("alice@x.io")  # every SSO sign-in reads it, SCIM on or off
+    await scim.deactivated("alice@x.io", org="")  # every SSO sign-in reads it, SCIM on or off
     await scim._row(scim.user_id("alice@x.io"))
     await scim._subjects("alice@x.io")
     await scim._orgs_beyond("alice", {ORG})
     await scim._orgs_beyond("alice", set())  # a subject the email no longer reaches: NOT IN []
     await scim._held_by_another_inactive("id", "alice")
-    await scim.deleted_subjects(["alice"])  # a restore's read of who was deleted
+    await scim.deleted_subjects(["alice"], org="")  # a restore's read of who was deleted
     await revocation.refresh()
     await revocation.revoked_outright("alice")
     await revocation.stored("alice")
@@ -83,21 +83,22 @@ async def _postgres_mode(ch: RecordingCH, c: dict[str, Any]) -> None:
     await revocation._copy_page(ch, "00", 5000)
     await oauth_store._copy_page(ch, ["client", "loom-a"], 5000)
     await scim._copy_page(ch, "", 5000)
-    # The addresses that reach an account, whose inactive SCIM users Postgres then reads.
-    await ch.query_all(scim._reaching("loom.namespaces FINAL"), params={"s": "alice@x.io"})
-    # The registered pairs, and those of a chunk of SCIM-revoked owners read from Postgres.
+    # The registered pairs, those of a chunk of SCIM-revoked owners and those of a chunk of
+    # (org, owner) pairs an org's SCIM token revoked, the revocations read from Postgres.
     await ch.query_all(adoption._REGISTERED_PAIRS + adoption._PAIRS_SETTINGS)
     await ch.query_all(
         adoption._REGISTERED_PAIRS_OF + adoption._PAIRS_SETTINGS, params={"owners": ["a@x.io"]}
     )
+    await ch.query_all(
+        adoption._REGISTERED_PAIRS_IN + adoption._PAIRS_SETTINGS,
+        params={"pairs": [(ORG, "a@x.io")]},
+    )
     await ch.query_all(otel_probes._AGENT_MARKS_SQL, params={"window": 600})
-    subs = {"org": ORG, "subs": ["alice@x.io"]}
-    await ch.query_all(me_service_accounts._ADMIN_NAMESPACES, params=subs)
     await ch.query_all(me_service_accounts._LAST_USED, params={"org": ORG, "subjects": ["sa:t1-1"]})
-    # The name-in-use read less its token leg, with and without the org admins' leg.
-    held = self_signup._HELD_ACCOUNTS + self_signup._HELD_TASKS
-    for admins in ("", self_signup._LIVE_ORG_ADMIN):
-        await ch.query_one(held + admins, params={"org": ORG, "name": "alice@x.io"})
+    # The name-in-use read's task legs, the rest read in Postgres. No org admins' leg: it
+    # joins only under ClickHouse-only.
+    held = self_signup._HELD_TASKS + self_signup._CH_TASK_EVENT_POSTED
+    await ch.query_one(held, params={"org": ORG, "name": "alice@x.io"})
 
 
 def _scim_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

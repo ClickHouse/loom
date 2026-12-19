@@ -2,8 +2,10 @@
 the "-" sentinel the SDKs stamp.
 
 One rule set for every place that accepts a namespace name — the
-`LOOM_DEFAULT_NAMESPACE` setting, `namespace.register`, and the SPA's
-create dialog — so they cannot drift apart.
+`LOOM_DEFAULT_NAMESPACE` setting, a registry row for a new name
+(`namespace_autoregister.refuse_new_name`), and the SPA's create dialog — so
+they cannot drift apart. A name of another alphabet that already holds rows stays
+readable, writable and erasable.
 
 The shape: 1–128 chars of lowercase `[a-z0-9-]`, starting with a letter
 or digit (a trailing hyphen is legal). Callers with *extra* rules (e.g.
@@ -197,6 +199,24 @@ def names_no_namespace(entry: str) -> bool:
 
 
 _NAMESPACE_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+# Why a registry row is refused for a new name of another alphabet (`fits_rule`).
+NEW_NAME_REFUSED = (
+    "a new namespace takes a name of lowercase letters, digits and hyphens, starting with "
+    "a letter or digit (e.g. team-alpha): name an existing namespace or one of that form"
+)
+
+
+def fits_rule(name: str) -> bool:
+    """Whether `name`, as given, is of the rule's alphabet: lowercase letters, digits and
+    hyphens, starting with a letter or digit. Its length is judged apart
+    (`NAMESPACE_MAX_LEN`)."""
+    return _NAMESPACE_RE.fullmatch(name) is not None
+
+
+def fits_namespace(name: str) -> bool:
+    """Whether `name` is in the shape the server gives a namespace: of the rule's
+    alphabet (`fits_rule`) and no longer than `NAMESPACE_MAX_LEN`."""
+    return fits_rule(name) and len(name) <= NAMESPACE_MAX_LEN
 
 
 def validate_namespace_name(value: str) -> str:

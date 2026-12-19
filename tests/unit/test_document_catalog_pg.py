@@ -28,6 +28,7 @@ from server.erasure.store import org_scope, steps_pg
 from server.knowledge.app import blobs_boot, originals_restore
 from server.knowledge.domain import sweep_cursors
 from server.knowledge.store import blobs, pg_blobs
+from server.knowledge.store.archive_imports import ARCHIVE_HELD_SQL
 from server.knowledge.store.documents import LIVE_ORIGINAL_SQL
 from server.knowledge.store.ingestions import HELD_SQL
 from server.knowledge.workers import blob_gc
@@ -48,6 +49,7 @@ MAIN_UNREFERENCED = f"""
                   WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {LIVE_ORIGINAL_SQL}
               )
               AND toString(sha256) NOT IN ({HELD_SQL})
+              AND toString(sha256) NOT IN ({ARCHIVE_HELD_SQL})
             GROUP BY sha256
             HAVING max(created_at) < now64(3) - INTERVAL {{age:UInt32}} SECOND
             ORDER BY sha256

@@ -550,7 +550,7 @@ describe("humanizeError", () => {
     it("says a refusal about the token as the token's, and a role refusal as the role's", () => {
       const refused = (reason?: string) =>
         new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "m", detail: reason ? { reason } : {} });
-      for (const reason of ["org_wide", "narrowed", "token_expires_soon"])
+      for (const reason of ["org_wide", "narrowed", "token_expires_soon", "sign_in_required"])
         expect(humanizeError(refused(reason)), reason).toBe("This token can't do this: m.");
       expect(humanizeError(refused("narrowed"), { bare: true })).toBe("This token can't do this — m.");
       expect(humanizeError(refused("x"))).toBe("Your role doesn't allow this: m.");

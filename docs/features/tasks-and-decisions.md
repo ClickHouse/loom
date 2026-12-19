@@ -1016,7 +1016,9 @@ experiment's key, or `writer` for a status its writer stated. A row resting on a
 requirement, hypothesis, experiment or decision that was set aside lists a `set_aside`
 change with the reason and note. Setting the resting row aside settles its notes, unless it
 is already set aside or refuted, and its own dependents then hear of it, one link at a time.
-A resting hypothesis's own refutation settles its notes too
+A resting hypothesis's own refutation settles its notes too. A row set aside with reason
+`premise` and the upstream's key as its note lists a `reinstated` change once that upstream
+is no longer refuted or set aside
 ([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
 [Development knowledge](../use-cases/development-knowledge.md) follows a refuted hypothesis from its record to the
 settled note on a decision that rested on it.
@@ -1086,7 +1088,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   cases) is read with it. The default keeps a dense design document's reply, about as many tokens as the window, inside
   the read's output cap (`decision_extract` in `LOOM_LLM_MAX_TOKENS_OVERRIDES`); a reply cut at the cap loses its
   window, and the dropped line says to lower `--window-chars` (the sync reads the setting) or raise the cap. A document
-  chunked under another embedding model has no chunks: the command says to run `loom rechunk` first and writes nothing.
+  chunked under another embedding model has no chunks: the command says to run `loom rechunk` first, or to ingest an
+  uploaded file's original again, since `loom rechunk` skips it, and writes nothing.
   A `--source-uri` with no live document exits 1 and writes nothing. The prompt lists the category and scenario of up to
   `LOOM_MEMORY_DECISION_EXTRACT_KNOWN_MAX` (default 30) decisions the extractor already holds for the document and asks
   the model to reuse them for a decision the text still records, so a re-run reads the same keys; the old outcome is not
@@ -1890,8 +1893,9 @@ session the call that asked for it is recorded under: its decision row carries t
 call of that op sent with the same three.
 A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
 user and session of the read's own input (`*` for a search that names no agent): it is bound to those of the judged
-call's input, and for a call judged in its handler to the ones the call is recorded under. A call that reads a
-per-reader mirror of a connected source is marked in the trace and files no exposure row
+call's input, and for a call judged in its handler to the ones the call is recorded under. For user and session it is
+bound to the label without the white space around it, `-` when nothing is left, which is the label the exposure rows
+carry. A call that reads a per-reader mirror of a connected source is marked in the trace and files no exposure row
 ([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while the namespace's trace
 holds a marked call in its window, among its `operation` where it names any, under either label of the judged call: the
 one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a read
@@ -1900,8 +1904,9 @@ included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected histo
 those `errors` under the agent, user and session the call is recorded under; under `shadow` the call is served and its
 `allow` row carries the same `errors`. `policy.check` binds its leaves over the event trace to the `agent`, `user_id`
 and `session_id` it is sent, an empty one as it is, and to `-` for one it is not sent; it binds a `breadth_within` leaf
-to the same three, with `-` for an empty one, and such a leaf reads the marked calls recorded under the label it is
-sent and, for an empty one, under `-` too.
+to the same three, with `-` for an empty one and, for user and session, without the white space around the label (`-`
+when nothing is left), and such a leaf reads the marked calls recorded under the label it is sent and under the label
+it is bound to.
 
 No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
 caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,
@@ -1963,8 +1968,10 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   reads only the sweeps that named that namespace.
 - A `breadth_within` leaf keyed by agent, user or session reads the marked calls recorded under the two labels of the
   judged call, so a marked call recorded under a third does not make it unknown: an HTTP call that sent no agent is
-  recorded under `-`, and a call that sends the agent `*` reads `*` for both labels. A leaf keyed by `actor` reads the
-  marked calls of the token's subject, whatever labels they carry.
+  recorded under `-`, and a call that sends the agent `*` reads `*` for both labels. For a leaf keyed by user or
+  session the two labels are the one the call's exposure rows carry, which has no white space around it (`-` when
+  nothing is left), and the one the call is recorded under. A leaf keyed by `actor` reads the marked calls of the
+  token's subject, whatever labels they carry.
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.

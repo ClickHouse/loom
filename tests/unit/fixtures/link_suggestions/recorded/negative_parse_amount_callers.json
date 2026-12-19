@@ -4,8 +4,8 @@
   "negative": true,
   "model": "gpt-6.1-sol",
   "reasoning_effort": "none",
-  "prompt_version": "suggest-1",
-  "prompt_sha256": "55525619ab45332138d6d64460bd385d9f8bcb4fb65e7153be33b71dff6b8012",
+  "prompt_version": "suggest-2",
+  "prompt_sha256": "b6c7bc5cb891a5deff3321beeb8f1923e119fa8ddae8b504a5f083eb99cd5604",
   "new_rows": [
     {
       "label": "N1",

@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from server.clients._http import new_client
 from server.core.ch import set_query_tag
 from server.core.document_formats import MEDIA_FORMATS, media_type_of, routed_format_of
 from server.knowledge.domain import hidden_text
@@ -150,7 +151,7 @@ def _client(url: str, timeout_s: float) -> httpx.AsyncClient:
     """A client for the service at `url`. `timeout_s` bounds each read too: a
     transcriber sends nothing until its whole job is done."""
     token = _token(url)
-    return httpx.AsyncClient(
+    return new_client(
         timeout=timeout_s,
         # Uncompressed: the size bounds count the bytes the server holds.
         headers={"Accept-Encoding": "identity"}

@@ -11,7 +11,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.ch import get_client
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
@@ -227,14 +227,15 @@ async def _drop_links_of(
     # a pair in `keep`, and one its row names now is of a pair in `high`. It also matches
     # a link a write made since the last read to a pair in neither, which no read here
     # saw: the restore writes those back from the two lists.
-    await edge_row_links.delete_links_outside(
-        ch,
-        org=input.org,
-        namespace=input.namespace,
-        values=sorted({(memory_id, sha) for memory_id, sha, *_ in deleted}),
-        kept=keep,
-        named=high,
-    )
+    with governance_journal.not_journalled("store.derived"):
+        await edge_row_links.delete_links_outside(
+            ch,
+            org=input.org,
+            namespace=input.namespace,
+            values=sorted({(memory_id, sha) for memory_id, sha, *_ in deleted}),
+            kept=keep,
+            named=high,
+        )
     try:
         await _restore_kept_links(
             input, drop, set(deleted), close_ids, ch=ch, kept=keep, named=high
@@ -544,12 +545,13 @@ async def drop_redeclared_links(
     await projections.reopen_closed_by(
         ch, org=org, namespace=namespace, close_ids=close_ids, pairs=made
     )
-    await edge_row_links.delete_links(
-        ch,
-        org=org,
-        namespace=namespace,
-        links=[(memory_id, sha, a, b) for a, b in drop if (a, b) not in made],
-    )
+    with governance_journal.not_journalled("store.derived"):
+        await edge_row_links.delete_links(
+            ch,
+            org=org,
+            namespace=namespace,
+            links=[(memory_id, sha, a, b) for a, b in drop if (a, b) not in made],
+        )
 
 
 def drop_redeclared_edges_beside(

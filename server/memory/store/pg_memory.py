@@ -42,6 +42,7 @@ import numpy as np
 
 from server.core import (
     election_fence,
+    governance_journal,
     jobs,
     org_quota,
     org_registry,
@@ -1310,7 +1311,7 @@ async def check_policy(conn: Any, generations: Mapping[tuple[str, str], int]) ->
     (AdmissionMoved) when one moved since its capture."""
     policy = sorted(generations)
     if policy:
-        # Shared with every writer of the scope; `pg.bump_policy` takes it exclusively.
+        # Shared with every writer of the scope; `pg.bump_policy_in` takes it exclusively.
         # The read is its own statement, after the wait.
         await conn.execute(
             f"SELECT pg_advisory_xact_lock_shared({pg.POLICY_LOCK_KEY}) "
@@ -1569,6 +1570,14 @@ def _checked_keys(keys: list[IdentityKey], admission: Admission | None) -> list[
     return sorted(set(keys) | set(admission.head_keys))
 
 
+async def _commit_followers(conn: Any, caused: Sequence[jobs.Spec]) -> None:
+    """The rows a commit writes after its heads, in its transaction: a removal's governance
+    record (`governance_journal.commit_pending`), so the removal and its record commit
+    together, then the jobs the commit caused."""
+    await governance_journal.commit_pending(conn)
+    await jobs.enqueue_all(caused, conn=conn)
+
+
 async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
@@ -1695,7 +1704,7 @@ async def commit_versions(
             kept = len(scopes) == 1
             if not kept:
                 await conn.execute(_RETRY)
-        await jobs.enqueue_all(caused, conn=conn)
+        await _commit_followers(conn, caused)
     return Committed(
         rows=[decode_row(r) for r in stored],
         audits=[dict(a) for a in audits],
@@ -1953,29 +1962,30 @@ async def _complete_in(
     # delivery cleared takes its staged vectors with it, unless its search document's marker
     # keeps them, and the journal row a completion delivers late gets its `delivered_at`
     # (`_STAMP_LATE`).
-    await conn.execute(
-        "WITH emptied AS ("
-        f"DELETE FROM loom.memory_deliveries d USING {_HELD_LIST} WHERE {_HELD_MATCH} "
-        f"AND d.targets & ~$5::smallint = 0 AND d.lease_token <= {FIRST_TOKEN} "
-        f"RETURNING d.org, d.namespace, d.seq, d.committed_at) {_STAMP_LATE}",
-        *keys,
-        done,
-        LATE_DELIVERY_S,
-    )
-    await conn.execute(
-        "WITH settled AS ("
-        "UPDATE loom.memory_deliveries d SET targets = d.targets & ~$5::smallint, "
-        "lease_until = CASE WHEN d.targets & ~$5::smallint = 0 THEN now() "
-        f"ELSE d.lease_until END FROM {_HELD_LIST} WHERE {_HELD_MATCH} "
-        # No dead row for a delivery that owed none of them.
-        "AND d.targets & $5::smallint <> 0 "
-        "RETURNING d.org, d.namespace, d.seq, d.committed_at, d.targets), "
-        "emptied AS (SELECT org, namespace, seq, committed_at FROM settled WHERE targets = 0) "
-        f"{_STAMP_LATE}",
-        *keys,
-        done,
-        LATE_DELIVERY_S,
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await conn.execute(
+            "WITH emptied AS ("
+            f"DELETE FROM loom.memory_deliveries d USING {_HELD_LIST} WHERE {_HELD_MATCH} "
+            f"AND d.targets & ~$5::smallint = 0 AND d.lease_token <= {FIRST_TOKEN} "
+            f"RETURNING d.org, d.namespace, d.seq, d.committed_at) {_STAMP_LATE}",
+            *keys,
+            done,
+            LATE_DELIVERY_S,
+        )
+        await conn.execute(
+            "WITH settled AS ("
+            "UPDATE loom.memory_deliveries d SET targets = d.targets & ~$5::smallint, "
+            "lease_until = CASE WHEN d.targets & ~$5::smallint = 0 THEN now() "
+            f"ELSE d.lease_until END FROM {_HELD_LIST} WHERE {_HELD_MATCH} "
+            # No dead row for a delivery that owed none of them.
+            "AND d.targets & $5::smallint <> 0 "
+            "RETURNING d.org, d.namespace, d.seq, d.committed_at, d.targets), "
+            "emptied AS (SELECT org, namespace, seq, committed_at FROM settled WHERE targets = 0) "
+            f"{_STAMP_LATE}",
+            *keys,
+            done,
+            LATE_DELIVERY_S,
+        )
     searchable = []
     for r in locked:  # a revision whose last search target this cleared
         owed = int(r["targets"])
@@ -2777,20 +2787,22 @@ async def delete_markers(stored: Sequence[unconfirmed.Stored]) -> None:
     journal row the marker names. One whose journal row moved or left keeps them for the
     sweep, which `_STAGE_LEFT` lets take them once no marker stands."""
     if stored:
-        await pg.execute(
-            f"WITH gone AS (DELETE FROM {unconfirmed.TABLE} u USING unnest($1::text[], "
-            "$2::text[], $3::bigint[]) AS k(org, namespace, id) "
-            "WHERE (u.org, u.namespace, u.id) = (k.org, k.namespace, k.id) "
-            "RETURNING u.org, u.namespace, u.seq, u.committed_at, u.tbl) "
-            "DELETE FROM loom.memory_vector_stage v USING gone m JOIN loom.memory_journal j "
-            "ON (j.org, j.namespace, j.seq, j.committed_at) = "
-            "(m.org, m.namespace, m.seq, m.committed_at) "
-            "WHERE m.tbl = 'memory_embeddings' AND (v.org, v.namespace, v.memory_id, v.version) "
-            "= (j.org, j.namespace, j.memory_id, j.version)",
-            [s.marker.org for s in stored],
-            [s.marker.namespace for s in stored],
-            [s.id for s in stored],
-        )
+        with governance_journal.not_journalled("store.settled"):
+            await pg.execute(
+                f"WITH gone AS (DELETE FROM {unconfirmed.TABLE} u USING unnest($1::text[], "
+                "$2::text[], $3::bigint[]) AS k(org, namespace, id) "
+                "WHERE (u.org, u.namespace, u.id) = (k.org, k.namespace, k.id) "
+                "RETURNING u.org, u.namespace, u.seq, u.committed_at, u.tbl) "
+                "DELETE FROM loom.memory_vector_stage v USING gone m JOIN loom.memory_journal j "
+                "ON (j.org, j.namespace, j.seq, j.committed_at) = "
+                "(m.org, m.namespace, m.seq, m.committed_at) "
+                "WHERE m.tbl = 'memory_embeddings' "
+                "AND (v.org, v.namespace, v.memory_id, v.version) "
+                "= (j.org, j.namespace, j.memory_id, j.version)",
+                [s.marker.org for s in stored],
+                [s.marker.namespace for s in stored],
+                [s.id for s in stored],
+            )
 
 
 async def parked_audits_count() -> int:
@@ -5208,6 +5220,58 @@ async def revisions_since(
     """The journal's revisions of seqs `after` (excluded) through `through`, or None when
     the gap reaches below the namespace's journal floor: a gap read that cannot see a row."""
     return await _gap_rows(pg.fetch, org, namespace, after, through)
+
+
+# For each revision ($3..$6: memory id, version, the lowest version that may serve it,
+# content hash), the newest stage row of its memory from that version through its own with
+# its content: its own, or for a newer copy (`newer_copy`: a pin, a touch, a status) the one
+# of the revision whose search document it reuses. One backward probe of the primary key
+# each.
+_SERVING_STAGE = """
+SELECT k.i, s.agent, s.user_id, s.session_id, s.embedding_model, s.embedding
+FROM unnest($3::uuid[], $4::bigint[], $5::bigint[], $6::text[])
+    WITH ORDINALITY AS k(memory_id, version, lowest, content_sha256, i)
+CROSS JOIN LATERAL (
+    SELECT v.agent, v.user_id, v.session_id, v.embedding_model, v.embedding
+    FROM loom.memory_vector_stage v
+    WHERE v.org = $1 AND v.namespace = $2 AND v.memory_id = k.memory_id
+    AND v.version BETWEEN k.lowest AND k.version AND v.content_sha256 = k.content_sha256
+    ORDER BY v.version DESC LIMIT 1
+) s
+"""
+
+
+async def staged_vectors(
+    org: str, namespace: str, revisions: Sequence[Mapping[str, Any]], model: str
+) -> list[list[float] | None]:
+    """The vectors of the embedder's `model` staged for the search document each of these
+    live, embedded revisions serves (`_SERVING_STAGE`), as ClickHouse stores them. None for
+    one with none: published (the delivery that publishes a document deletes its stage row),
+    lost (a crash empties the table), a stub, or staged under another identity or model, as
+    a lane would send it as a stub. Only a real content hash lets an earlier revision serve
+    a later one."""
+    if not revisions:
+        return []
+    hashes = [str(r.get("content_sha256") or "") for r in revisions]
+    versions = [int(r["version"]) for r in revisions]
+    records = await pg.fetch(
+        _SERVING_STAGE,
+        org,
+        namespace,
+        [UUID(str(r["memory_id"])) for r in revisions],
+        versions,
+        [0 if is_content_hash(h) else v for h, v in zip(hashes, versions, strict=True)],
+        hashes,
+    )
+    out: list[list[float] | None] = [None] * len(revisions)
+    for s in records:
+        i = int(s["i"]) - 1
+        r = revisions[i]
+        writer = (r["agent"], r["user_id"], r["session_id"])
+        staged_as = (s["agent"], s["user_id"], s["session_id"])
+        if staged_as == writer and s["embedding_model"] == model and s["embedding"]:
+            out[i] = bfloat16_floats(bytes(s["embedding"]))
+    return out
 
 
 # ---- reconcile after a restore ----------------------------------------------------

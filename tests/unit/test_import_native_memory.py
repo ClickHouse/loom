@@ -31,7 +31,7 @@ from server.cli._apply import APPLY_HINT, dry_run_hint
 from server.cli._client import DEFAULT_BASE_URL
 from server.cli._ingest_off_record import (
     LEDGER_ONLY,
-    LEDGER_UNREADABLE,
+    LEDGER_UNNAMED,
     LedgerScope,
 )
 from server.cli._ingest_sessions import StatusLine
@@ -658,6 +658,17 @@ def test_status_line_draws_a_429_wait_at_once(env: Env, monkeypatch: pytest.Monk
 
 
 # ---- apply, re-import, undo --------------------------------------------------------------
+
+
+def test_a_remote_that_names_no_repository_tags_the_notes_by_their_project(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a project's notes are tagged `repo:<id>` for a remote that reduces
+    with an `@` in a part: such a remote names no host/owner/name, so the tag is the
+    checkout's `project:<name>`, as without a remote."""
+    monkeypatch.delenv("LOOM_PROJECT_NAME", raising=False)
+    monkeypatch.setenv("LOOM_REPO_REMOTE", "ci:made/up/more@git.example/acme/api")
+    assert inm.project_scope(env.project, ME) == (env.scope, f"project:{env.project.name}")
 
 
 def test_apply_writes_imported_rows_with_tags(
@@ -1520,7 +1531,7 @@ def _off_setup(env: Env, monkeypatch: pytest.MonkeyPatch, case: str) -> str | No
         return ""
     if case == "plugin_namespace_unresolved":
         monkeypatch.setattr(LedgerScope, "namespaces", lambda self, project: None)
-        return f"its session: {LEDGER_UNREADABLE}"
+        return f"its session: {LEDGER_UNNAMED}"
     span = [_span(before, after)]
     if case == "no_origin_any_off":
         write_session_record(env.home, "S", spans=span, main_root=here)

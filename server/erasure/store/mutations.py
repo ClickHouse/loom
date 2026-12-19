@@ -171,6 +171,9 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
         "lineage of memory rows, which holds never cover; a decision mined from a held "
         "document follows the cascade's rules"
     ),
+    "loom.decision_proposals": (
+        "versions of memory rows awaiting review, which holds never cover, as their lineage edges"
+    ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
     "loom_erasure_doc_filter", default=None
@@ -370,13 +373,14 @@ async def kill_mutation(table: str, mutation_id: str, *, ch: _CHClient | None = 
 # included) at once, and their bytes stay in the part until a merge rewrites it or the
 # compaction pass (`erasure_reclaim`) applies the mask. The tables here are wide, hold
 # large rows (a vector, a document, a message, an offloaded blob), or are narrow but large
-# (`read_receipts` and `memory_exposures`, where one reader's rows sit in every monthly
-# part, and `chunk_terms`). Every other table keeps the mutation: its rewrite is cheap, and
-# the bytes leave when it finishes.
+# (both `read_receipts` stores and `memory_exposures`, where one reader's rows sit in
+# every monthly part, and `chunk_terms`). Every other table keeps the mutation: its
+# rewrite is cheap, and the bytes leave when it finishes.
 # No table here may carry a projection (tests/unit/test_clickhouse_mutation_inventory.py).
 LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
         "loom.read_receipts",
+        "loom.read_receipts_private",
         "loom.memory_exposures",
         "loom.memory_embeddings",
         "loom.memory_chunks",
@@ -423,6 +427,7 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.document_drafts",
         # Wide rows (quotes of document text), no projection.
         "loom.decision_sources",
+        "loom.decision_proposals",
         "loom.erasure_hold_waits",  # a wait row goes by whole key
     }
 )

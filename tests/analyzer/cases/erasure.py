@@ -176,8 +176,9 @@ async def _conversations_by_user(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The lineage edge steps: a scrub round's key read, stamp and delete (the stub
-    answers a key every round, so the scrub stops at its round bound), and the namespace
-    delete; with `repair`, re-verify's count and the forms bounded to a census."""
+    answers a key every round, so the scrub stops at its round bound), the namespace
+    delete and the delete of the scope's proposals; with `repair`, re-verify's count and
+    the forms bounded to a census."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_lineage
 
@@ -193,8 +194,11 @@ async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
                 await steps_lineage.scrub_user_edges(ORG, "alice", before=before, ch=ch)
             else:
                 await steps_lineage.scrub_cross_edges(ORG, value, before=before, ch=ch)
-        if c["scope"] != "user_id":
+        if c["scope"] == "user_id":
+            await steps_lineage.delete_proposals_by_user(ORG, "alice", ch=ch)
+        else:
             await steps_lineage.delete_edges_by_namespace(ORG, value, before=before, ch=ch)
+            await steps_lineage.delete_proposals_by_namespace(ORG, value, ch=ch)
 
 
 _LINEAGE_KEY = {
@@ -528,12 +532,12 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     scope: Any = "alice" if user else (["n", "n2"] if c["scope"] == "namespace_list" else "n")
     spellings = ["alice"] if user else []
     uid = "alice" if user else ""
-    held_ns = await steps_held.held_namespaces(ORG, scope_type, scope, ch=ch)
+    holders = await steps_held.scope_holders(ORG, scope_type, scope, ch=ch)
     await steps_held.scope_has_held_documents(
         ORG, scope_type, scope, user_id=uid, spellings=spellings, ch=ch
     )
     held = await steps_held.held_scope(
-        ORG, scope_type, scope, user_id=uid, spellings=spellings, held_ns=held_ns, ch=ch
+        ORG, scope_type, scope, user_id=uid, spellings=spellings, holders=holders, ch=ch
     )
     await steps_held.held_addresses(ORG, scope_type, scope, spellings=spellings, ch=ch)
     pages = [
@@ -588,7 +592,8 @@ async def _hold_waits(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The Words kept out list: a page of a namespace's active entries, with Find by
     email and after a cursor, what each entry kept out (its `speaker.suppressed` audit
-    rows), and the requesters of the page's erasures."""
+    rows), and the requesters of the page's erasures; and the bounded reads every write
+    of the namespace applies."""
     from server.erasure.store import ledger
     from server.erasure.store import speaker_suppressions as store
 
@@ -598,6 +603,24 @@ async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
             await store.page(ORG, "n", limit=51, after=cursor, email_hash=email_hash, ch=ch)
     await store.dropped_counts(ORG, "n", ["sx_41a2c9e0b7d1", "sx_0b7d141a2c9e"], ch=ch)
     await ledger.speaker_requesters(ORG, [_ID], ch=ch)
+    await store.active_entries(ORG, "n", limit=10_001, ch=ch)
+    await store.entries_erased_whole_at(ORG, "n", "0" * 64, limit=10_001, ch=ch)
+    await store.entry_ids(ORG, "n", limit=10_001, ch=ch)
+
+
+async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A speaker saga's write-ahead lists, a page at a time from the first and after an
+    item, in one namespace and in every one, the values of a page's addresses, and the
+    preview record a confirmation reads (its marker, then its documents by address)."""
+    from server.erasure.store import speaker_items as store
+
+    at = datetime(2026, 12, 3, 10, 12)
+    for ns in (None, "n"):
+        for after in (None, ("n", "doc://a")):
+            await store.page(ORG, _ID, "document", ns, after, 1000, requested_at=at, ch=ch)
+    await store.values(ORG, _ID, "held", "n", ["doc://a", "doc://b"], ch=ch)
+    await store.read_preview(ORG, _ID, "n", ch=ch)
+    await store.preview_page(ORG, _ID, store.PREVIEW_DOC, "n", "doc://a", 1000, ch=ch)
 
 
 def _wait_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -718,4 +741,5 @@ def cases() -> list[Case]:
             _speaker_suppressions,
             {},
         ),
+        Case("erasure.speaker_items", "server.erasure.store.speaker_items", _speaker_items, {}),
     ]

@@ -165,6 +165,42 @@ def test_status_of_a_serving_index_says_which_searches_it_serves(
     assert lines[1] == "State: ready, serving searches that set only their query"
 
 
+@pytest.mark.parametrize(
+    ("reason", "limit", "line"),
+    [
+        ("held", "vector_index_memory_org_share_max", "held by vector_index_memory_org_share_max"),
+        ("queued", "vector_index_builds_in_flight", "queued (vector_index_builds_in_flight)"),
+    ],
+)
+def test_status_of_a_waiting_build_names_the_setting(
+    calls: _Calls, capsys: pytest.CaptureFixture[str], reason: str, limit: str, line: str
+) -> None:
+    calls.answer = _answer(
+        method="hnsw", state="building", reason=reason, detail="Why.", budget_limit=limit
+    )
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    assert capsys.readouterr().out.splitlines()[1] == f"State: building, {line}: Why."
+
+
+@pytest.mark.parametrize(
+    ("counted", "words"),
+    [
+        ("observed", "1.0 GiB loaded (observed)."),
+        ("block_capacity", "1.0 GiB loaded (block model)."),
+    ],
+)
+def test_status_says_how_the_loaded_bytes_were_counted(
+    calls: _Calls, capsys: pytest.CaptureFixture[str], counted: str, words: str
+) -> None:
+    calls.answer = _answer(
+        method="hnsw", state="ready", serving=True, memory_bytes=1 << 30, memory_counted_by=counted
+    )
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    assert words in capsys.readouterr().out
+
+
 CLASS_DEFAULTS = [
     {"vector_class": "documents", "method": "hnsw", "exact_tables": []},
     {"vector_class": "memory", "method": "codes_first", "exact_tables": []},

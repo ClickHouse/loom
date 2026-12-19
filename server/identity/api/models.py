@@ -102,7 +102,10 @@ class NamespaceRegisterInput(BaseModel):
         ...,
         min_length=1,
         max_length=128,
-        description="Recommend kebab-case, e.g. eng-tooling",
+        description=(
+            "Lowercase letters, digits and hyphens, starting with a letter or digit, e.g. "
+            "eng-tooling; a name of another form is taken only where rows are stored under it"
+        ),
     )
     # not EmailStr — local-only dev may use non-email strings
     owner_email: str = Field(
@@ -191,7 +194,7 @@ class NamespaceRegisterInput(BaseModel):
     # A namespace admin sets it (the same gate as every other field here).
     retrieval_defaults: NamespaceRetrievalDefaults | None = None
     # Optional reranker for memory.search: "builtin:openai[:<model>]",
-    # "builtin:cohere[:<model>]" or the name of an endpoint in
+    # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or the name of an endpoint in
     # LOOM_RERANK_ENDPOINTS_JSON (a URL is refused); empty ⇒ cosine + entity_boost.
     # builtin:cohere is refused while the gateway is required.
     # The prompt template is passed through opaquely, not interpreted.

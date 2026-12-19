@@ -55,15 +55,46 @@ class ValidationError(LoomServerError):
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
     `proposed`. `erasure.request` answers it with `reason` `preview_mismatch` for a
-    speaker scope whose `preview_sha256` is not the hash of its selection and preview
-    turns: build the request from the preview answer and send it unchanged.
+    speaker scope whose `preview_sha256` is not the hash of its preview's record with its
+    selection, or whose selection names a document the preview did not list: build the
+    request from the preview answer and send it unchanged. `erasure.speaker_preview`
+    answers it with `reason` `preview_org_too_large` for `["*"]` over more namespaces with
+    meetings or chats than `erasure_preview_org_max_namespaces` in the caller's view,
+    naming and counting none: preview named namespaces (`namespace.list` lists them), 500
+    at a time, or ask a platform admin to raise the setting.
     `memory.set_aside` answers it with `reason` `field_missing` and `field` for a call with
     no `reason` and no `restore`, or with reason `other` and no note, `note_sensitive` for a
     note that reads as a secret or other high-sensitivity text, and `not_a_kind` for a key
     whose readable rows are no requirement, hypothesis, experiment or decision.
     `experiment.record` and `memory.link` answer it with `reason` `planned_has_outcome` for
-    a supports, validates or refutes outcome from a planned experiment. The assistant
-    answers it with `reason` `question_too_long` for a question over 20,000 characters."""
+    a supports, validates or refutes outcome from a planned experiment.
+    `namespace.register_ontology` answers it with `reason` `relation_fields_on_kind`,
+    `relation_name`, `relation_endpoint`, `relation_direction`, `relation_attribute`,
+    `relation_attributes_max`, `relation_alias_conflict`, `relations_max` or
+    `relation_unreadable`, with the `field` at fault for a relation field, and nothing was
+    written. The assistant answers it with `reason` `question_too_long` for a question
+    over 20,000 characters.
+    A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
+    answers it with `reason` `description_lint` for a description that instructs agents,
+    names an operation or a `loom_` word, links to another origin or holds a hidden or
+    control character, `reserved_prefix` for a tag of a prefix Loom sets itself and
+    `tag_syntax` for a tag not of the form `<prefix>:<value>` or with a hidden or control
+    character, these with `findings` naming every refusing finding, `item_not_taggable`
+    for item tags on an item whose copies carry no item key, and `too_many_items`;
+    nothing was written. A card field sent beside another change answers `BAD_CONFIG`
+    with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`.
+    `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
+    `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
+    for one without the field its kind names its item by or with one its kind does not
+    use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
+    for one that names no item of the namespace, and `pin_not_current` for one that asks
+    for a revision that is not its item's current one.
+    `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
+    `checks` (each check's number, verdict, sentence and the statement that fixes it) for
+    a check the target failed, `check_timeout` for a checklist past its bound, and
+    `engine_unavailable` for an engine this build does not serve; `live.source.add` with
+    `credential_required` for a call that must send the credential. Nothing was stored, and
+    a rotate keeps the stored credential."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -89,12 +120,18 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeTooLargeError(ValidationError):
-    """422 — the scope is too large: a memory.search or memory.search_trace of a namespace
-    past `search_scope_ceiling_rows` vector rows, or a `code.agent_use` or
-    `code.agent_sessions` read past its budget. Narrow a search with read_scope (own_user
-    with user_id, own_session with session_id), user_id, session_id or session_ids, or an
-    agent under scope private; narrow the code read with fewer days (since_days), one
-    branch or one client."""
+    """422 — the scope is too large: a search, a coding-agent report, a source's retention
+    preview or a cost summary by group would read past its bound. A memory.search or
+    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows: narrow
+    it with read_scope (own_user with user_id, own_session with session_id), user_id,
+    session_id or session_ids, or an agent under scope private. A `code.agent_use` or
+    `code.agent_sessions` read past its budget: fewer days (since_days), one branch or one
+    client. A `knowledge.source.set_retention` whose preview would read more than 200,000
+    of the source's documents or chat threads in scope past the cut-off: set a longer
+    retention first and shorten it in steps. A `cost.summary` grouped by `idp_group` under
+    the Postgres authority, for an org whose groups hold more than
+    `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
+    group by other dimensions."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -449,6 +486,15 @@ class DraftOutdatedError(LoomServerError):
     status_code = 409
 
 
+class IdempotentConflictError(LoomServerError):
+    """409 — the idempotency key was sent before with another body: the write it keyed is
+    already recorded. Send a new key for a new write; the first body sent again with this
+    key replays that write's answer."""
+
+    code = "IDEMPOTENT_CONFLICT"
+    status_code = 409
+
+
 class PreconditionFailedError(LoomServerError):
     """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a
     `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or
@@ -542,9 +588,18 @@ class PreconditionFailedError(LoomServerError):
     indexed head yet: draft once its first index finishes (`code.index_status`).
     `erasure.request` with a `speaker` scope answers it with `reason: "preview_stale"` and
     `documents` (each `{namespace, source_uri}`) when the person's words in a selected
-    document changed since the preview: show the person's documents again and preview
-    again; and with `reason: "suppressions_full"` when a namespace already keeps 10,000
-    erased people out of later syncs: remove entries no longer needed, then erase again.
+    document changed since the preview, or when Loom no longer holds the preview's record
+    (more than 89 days old, or made by an earlier release; `documents` names the documents
+    the selection edits): show the person's documents again and preview again. A request
+    with no `preview_id` was built by a client older than the server: reload the
+    dashboard, or upgrade the CLI or SDK, then preview again. It also answers it with
+    `reason: "suppressions_full"`, `namespace` and `setting` when a namespace already keeps
+    `erasure_keep_out_max_entries` erased people out of later syncs: remove entries no
+    longer needed, or have a platform admin raise the setting, then erase again.
+    `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
+    for a value that waits for every live process to run the release that applies it
+    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
+    `erasure_keep_out_max_entries` above 10,000): set it once the rollout ends.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -606,10 +661,15 @@ class ChecksRequiredError(LoomServerError):
     exact text at its current revision. Nothing was written. `held` lists up to 50 held
     keys in batch order, each
     with `memory_key`, `suite`, `revision`, `state`, the deciding set's `passed`, `failed`
-    and `unavailable` cases, and `content_sha256`, the hash results are recorded under;
+    and `unavailable` cases, its `drifted` cases (left out of the counts because their
+    pinned evidence changed, which only a publish that pins the current evidence
+    clears), and `content_sha256`, the hash results are recorded under;
     `held_total` counts every held key. An administrator of the namespace records passing
     results for each hash with `knowledge.suites.submit_results`; the same write then
-    succeeds. A token narrowed below the namespace reads `state` as '' and no counts.
+    succeeds. Results cannot clear drifted cases: for an entry with `drifted` above 0 the
+    message names first the publish that pins the current evidence, which writes a new
+    revision, then results for the hash at that revision. A token narrowed below the
+    namespace reads `state` as '' and no counts.
     `content_sha256` is '' for a row graded `high` whose value the request did not carry:
     read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
     key's newest version with `memory.history`, or, when a namespace rollback is refused,
@@ -674,24 +734,64 @@ class ChecksRequiredError(LoomServerError):
         self.args = (self.message,)
 
 
+def _cases_drifted(drifted: int) -> str:
+    cases = f"{drifted} case" if drifted == 1 else f"{drifted} cases"
+    return f"{cases} drifted: the pinned evidence changed or is gone"
+
+
+def _repin_commands(suite: str) -> str:
+    """The CLI's re-pin of `suite`, whole. The suite's namespace stays a placeholder: the
+    caller acts in the namespace it called."""
+    return (
+        f"`loom suites show {suite} --namespace <namespace> --out suite.json`, then "
+        "`loom suites publish suite.json --namespace <namespace> --repin --apply`"
+    )
+
+
+def suite_repin_remedy(suite: str, drifted: int) -> str:
+    """What clears the drifted cases of a required suite, as a reviewer reads it: only a
+    publish that pins the current evidence, and a pin of evidence that is gone is
+    removed first, since a re-pin of it answers `pin_not_found`."""
+    return (
+        f"{_cases_drifted(drifted)}. Pin the current evidence on the Regression suites "
+        f"page (Pin current evidence), or run {_repin_commands(suite)}; for evidence that "
+        "is gone, remove its pin or its case from suite.json first"
+    )
+
+
 def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
     """The one sentence of the refusal, worded from its first entry: a memory key's, or
-    a document's when the entry names a `source_uri`."""
+    a document's when the entry names a `source_uri`. An entry with drifted cases names
+    the re-pin first: the publish writes a revision, and results count only at it."""
     first = wire[0]
     document = "source_uri" in first
     state = f", {first['state']}" if first["state"] else ""
+    # A narrowed token is served no counts, so its entry names no drift.
+    drifted = first.get("drifted") or 0
+    # The re-pin is the administrator's step, as the results are: the writer reading the
+    # refusal may not be the one who acts.
+    repin = (
+        "pins the current evidence (Pin current evidence on the Regression suites page, or "
+        f"{_repin_commands(first['suite'])}, with any pin whose evidence is gone, or its "
+        "case, removed from suite.json first), then "
+        if drifted
+        else ""
+    )
+    at = " at the new revision" if drifted else ""
     if first["content_sha256"]:
         act = (
-            "an administrator of the namespace records passing results for content hash "
-            f"{first['content_sha256']} with knowledge.suites.submit_results"
+            f"an administrator of the namespace {repin}records passing results{at} for "
+            f"content hash {first['content_sha256']} with knowledge.suites.submit_results"
             f"{' (source_uri)' if document else ''}, then send the same write again"
         )
     else:
         act = (
             f"read {hash_read} for its content hash; an administrator of the namespace "
-            "records passing results for it with knowledge.suites.submit_results, then "
-            "send the same write again"
+            f"{repin}records passing results{at} for it with "
+            "knowledge.suites.submit_results, then send the same write again"
         )
+    if drifted:
+        act = f"{_cases_drifted(drifted)}; {act}"
     more = len(wire) - 1
     one, many = ("document is", "documents are") if document else ("key is", "keys are")
     rest = f"; {more} more {one if more == 1 else many} held" if more else ""
@@ -986,9 +1086,10 @@ class DirectoryReconcilingError(LoomServerError):
 
 class OrgRegistryUnavailableError(LoomServerError):
     """503 — the org ops need the router's org directory, which the first cell of a router
-    serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its
-    `remove_org_admin`. Here an org is the claim its tokens carry. Not retried: only the
-    deployment's configuration changes it."""
+    serves (`LOOM_CELL` set, under the Postgres authority), an org's own cell for its
+    `remove_org_admin`, and `org.scim.*` the Postgres authority, which holds an org's SCIM
+    tokens. Here an org is the claim its tokens carry. Not retried: only the deployment's
+    configuration changes it."""
 
     code = "ORG_REGISTRY_UNAVAILABLE"
     status_code = 503
@@ -1000,9 +1101,19 @@ class OrgRegistryUnavailableError(LoomServerError):
 class SourceReplacedError(LoomServerError):
     """409 — the document source was removed and added again as another source
     during the call (an update's or a rotate's probe, a sync request, a push
-    confirmation); act on the current one."""
+    confirmation, an archive import); act on the current one."""
 
     code = "SOURCE_REPLACED"
+    status_code = 409
+
+
+class ImportInProgressError(LoomServerError):
+    """409 — the document source already has an archive import job previewing, queued,
+    running, cancelling, waiting to undo or undoing (`job_id`, `state`). A previewing,
+    queued or running job can be stopped with `cancel_job`; for the others, wait for it to
+    end. Nothing was written."""
+
+    code = "IMPORT_IN_PROGRESS"
     status_code = 409
 
 
@@ -1068,7 +1179,8 @@ class ErasureRunningError(LoomServerError):
     namespace's sources. Retry once the erasure finishes (`erasure.status`). A knowledge
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
-    request began."""
+    request began, and a live source's add, rotate or remove while an erasure of its
+    namespace is."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -1174,7 +1286,9 @@ class OverloadedError(LoomServerError):
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
-    (`retry_after_s` 30); a speaker erasure, or an erasure request with a `reference`, while
+    (`retry_after_s` 30); a speaker erasure while a live replica lacks the speaker scope or
+    the read receipts' person columns and private store (`reason: "rollout_incomplete"`,
+    `retry_after_s` 30); an erasure request with a `reference` while
     a live replica lacks the speaker scope (`retry_after_s` 30); a `conversation.delete`
     while the caller has three session deletes unfinished (`retry_after_s` 60); a write of a
     knowledge document whose source's claim another write held past its 10 s wait (`reason:
@@ -1201,7 +1315,24 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
     ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
     naming required claim conditions while a live replica runs a build that does not enforce
-    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written).
+    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
+    `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
+    that drops or does not check what the publish carries (a document selection, the
+    requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
+    30; nothing was written); a write
+    that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
+    `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
+    source rule or control, a source card, a legal hold on a mirrored source or a
+    repository's documents, a `namespace.register_ontology` that sends a relation field,
+    an archive import (`knowledge.source.import_archive`), and a live source's add, rotate
+    or remove while a live replica lacks the live source tables; a live source's add,
+    rotate or remove while another change of the namespace's live sources holds their
+    claim (`retry_after_s` 1; nothing was written); an archive import while the
+    org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
+    `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
+    the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
+    such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
+    `retry_after_s` 1).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1219,7 +1350,8 @@ class OverrideBusyError(OverloadedError):
 
 class RateLimitedError(LoomServerError):
     """429 — the caller is over one of its admission limits (the org's in-flight requests,
-    memory vector scans or knowledge.grep calls), or the assistant's share of the
+    memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the
+    Postgres authority, `reason: "group_reads_org_busy"`), or the assistant's share of the
     namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
     3600); `retry_after_s` is the hint the SDK's retry layer honours."""
 
@@ -1241,6 +1373,17 @@ class GatewayRequiredError(LoomServerError):
     the input order, stays."""
 
     code = "GATEWAY_REQUIRED"
+    status_code = 503
+
+
+class EgressRefused(LoomServerError):
+    """503 — an outbound call named a host the outbound host allowlist does not list
+    while `outbound_hosts_mode` is `enforce`; the message names the host, and nothing
+    was sent to it. A setting to fix, not an outage: never retried, and no provider is
+    marked failing for it. A webhook or tracker host check answers the same sentence
+    through its own refusal."""
+
+    code = "EGRESS_REFUSED"
     status_code = 503
 
 
@@ -1310,6 +1453,9 @@ class BackendUnavailableError(LoomServerError):
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
     call.
+    A call sent with an idempotency key answers it with `reason: "idempotency_unavailable"`
+    when the store of stored answers or of in-progress claims did not answer: nothing
+    ran, so resend the same call with the same key.
     With no router, every call in an org answers it while this process has not read the
     deployment's org directory within `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, and
     org.update answers it, with a 30 s wait, for a suspension while a live replica runs a
@@ -1338,6 +1484,11 @@ class BackendUnavailableError(LoomServerError):
     holds its session and `event_cursor`; otherwise it is merged again, and items the
     model words differently are kept twice. Before the insert it answers without the
     field, and nothing was written.
+
+    A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
+    answers it with `reason: "governance_outbox_unavailable"` when its governance record
+    could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the
+    refusal is `retryable`.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
@@ -1368,6 +1519,20 @@ class BackendUnavailableError(LoomServerError):
             retry_after_s=retry_after_s,
             **({"reason": reason} if reason else {}),
             **({"retryable": retryable} if retryable is not None else {}),
+        )
+
+
+class GovernanceOutboxUnavailable(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE` with `reason: "governance_outbox_unavailable"`: a removal's
+    governance record could not be written before the removal, so nothing was removed.
+    Resend the same call."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The change was not made: its governance record could not be written. "
+            "Retry; nothing changed.",
+            reason="governance_outbox_unavailable",
+            retryable=True,
         )
 
 
@@ -1511,6 +1676,12 @@ def caller_text(e: BaseException) -> str:
     if isinstance(e, LoomServerError):
         return f"{e.code}: {e.message}" if e.message else e.code
     return type(e).__name__
+
+
+def error_code(e: BaseException) -> str:
+    """An error's code as a coverage leg names it: a Loom error's own, else
+    `INTERNAL_ERROR`, whose text stays in the server log."""
+    return e.code if isinstance(e, LoomServerError) else "INTERNAL_ERROR"
 
 
 def error_kind(e: BaseException) -> str:
@@ -1718,10 +1889,14 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "RUN_CHECKS_LIMIT": ("capacity", False),
     # The run holds its limit of open questions: an answer or a dismissal ends it.
     "QUESTION_LIMIT": ("capacity", False),
+    # The source's import job may run for hours, so a resend does not help; the job's end
+    # or a cancel does.
+    "IMPORT_IN_PROGRESS": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),
     "MODEL_ENDPOINT_INSECURE": ("configuration", False),
+    "EGRESS_REFUSED": ("configuration", False),
     "INTEGRATION_NOT_CONFIGURED": ("configuration", False),
     "MODEL_CALLS_DISABLED": ("configuration", False),
     "NO_SIGNING_KEY": ("configuration", False),

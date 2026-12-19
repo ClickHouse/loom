@@ -351,11 +351,16 @@ def _session_options(p: argparse.ArgumentParser, **keywords: Any) -> None:
 
 @contextlib.asynccontextmanager
 async def _session(
-    args: argparse.Namespace, base_url: str | None, *, defaults_namespace: bool = False
+    args: argparse.Namespace,
+    base_url: str | None,
+    *,
+    defaults_namespace: bool = False,
+    quiet: bool = False,
 ) -> AsyncIterator[Any]:
     """An agent on `--namespace` with the stored session, closed on the way out. The org
     is `--org`, else the token's (`take_identity`); the namespace, when not given, is the
-    token's default only where `defaults_namespace`."""
+    token's default only where `defaults_namespace`, said on standard error unless
+    `quiet`."""
     from loom.agent import Agent
 
     agent = Agent(
@@ -373,6 +378,7 @@ async def _session(
             org=args.org or "",
             namespace=args.namespace or "",
             defaults=defaults_namespace,
+            quiet=quiet,
         )
         yield agent
     finally:

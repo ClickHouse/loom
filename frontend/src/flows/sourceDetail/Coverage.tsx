@@ -4,14 +4,14 @@ import {
   channelLabel,
   channelName,
   channelStatusWords,
+  okChannelNames,
   slackChannelsOf,
   slackFollowLine,
-  slackLimitLine,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type SourceCaller,
 } from "../../lib/knowledgeSources";
-import { listTimeTitle } from "../../lib/format";
+import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
 import { progressText } from "../../lib/sourceColumns";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
@@ -23,6 +23,11 @@ import { coverageControlsShown } from "./sections";
 export const SLACK_DELETIONS_FOLLOWED = "Messages deleted in Slack are removed from Loom.";
 export const SLACK_NOT_YET_REREAD =
   "Loom has not yet reread every channel; the time up to which deletions and edits are reflected shows here once it has.";
+
+/** A channel's copies older than what Slack still returns, which Loom keeps. */
+export function keptBeyondLine(n: number): string {
+  return `${fmtInt(n)} ${n === 1 ? "copy" : "copies"} kept that Slack no longer returns`;
+}
 
 /** The controls of a Slack source's channel list, which the dialog holds. */
 export interface ChannelControls {
@@ -36,15 +41,15 @@ export interface ChannelControls {
   onRemove: (c: KnowledgeSourceChannel) => void;
 }
 
-/** A slack source's channels, each with when reading started and what its status means,
- *  then how far Loom follows Slack's deletions and edits, and the notice. The place's
- *  administrator reads a stopped channel again, and removes a deleted one from the
- *  source. */
+/** A slack source's channels, each with when reading started, the day it reads back to,
+ *  the oldest day Slack returned, the copies kept that Slack no longer returns and what its
+ *  status means, then how far Loom follows Slack's deletions and edits, and the notice with
+ *  the channels it reads, followed ones included. The place's administrator reads a
+ *  stopped channel again, and removes a deleted one from the source. */
 function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDetail; controls: ChannelControls }) {
   const { busy, expired, headingId, rowRef, onReadAgain, onRemove } = controls;
   const channels = slackChannelsOf(detail);
   const follow = slackFollowLine(detail.sync);
-  const limit = slackLimitLine(detail.sync);
   const old = detail.sync.slack_old_reply_edits_reflected_at;
   return (
     <section className="space-y-2">
@@ -58,6 +63,11 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
                 <div className="break-words">{channelLabel(c)}</div>
                 {c.read_from && (
                   <div className="text-xs text-text-muted">Reading since {listTimeTitle(c.read_from)}</div>
+                )}
+                {c.read_floor && <div className="text-xs text-text-muted">Reading back to {utcDay(c.read_floor)}</div>}
+                {c.oldest_seen && <div className="text-xs text-text-muted">Oldest seen {utcDay(c.oldest_seen)}</div>}
+                {!!c.beyond_api_window && (
+                  <div className="text-xs text-text-muted">{keptBeyondLine(c.beyond_api_window)}</div>
                 )}
                 {words && <div className="text-xs text-text-muted break-words">{words}</div>}
               </div>
@@ -98,11 +108,10 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
           <p>{SLACK_NOT_YET_REREAD}</p>
         )}
         {old && <p>Edits of replies in threads quiet for more than 7 days are reflected up to {listTimeTitle(old)}.</p>}
-        {limit && <p>{limit}</p>}
       </div>
       <SlackNotice
         notice={detail.notice ?? ""}
-        names={channels.map((c) => c.name || c.id)}
+        names={okChannelNames(detail.channels)}
         lead="Post this in a channel again whenever its members need it."
       />
     </section>

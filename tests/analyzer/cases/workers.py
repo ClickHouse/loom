@@ -450,6 +450,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     without and with the namespaces whose held documents stay."""
     from datetime import datetime
 
+    from server.knowledge.domain.legal_holds import held_params
     from server.knowledge.store import discussion_turns, document_purge
     from server.knowledge.store import retired_purge as store
 
@@ -461,8 +462,9 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.purgeable_documents(
         ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written
     )
+    held = held_params(ORG, [NS], owners={})
     await store.purgeable_documents(
-        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written, held=True
+        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written, holds=held
     )
     await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
@@ -473,7 +475,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await discussion_turns.revisions_of(ch, ORG, NS, ["doc://a"])
     await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
     await document_purge.purge_page(ORG, "loom.document_parses", None, ch=ch)
-    await document_purge.purge_page(ORG, "loom.document_parses", None, held_ns=[NS], ch=ch)
+    await document_purge.purge_page(ORG, "loom.document_parses", None, holds=held, ch=ch)
 
 
 async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -493,6 +495,9 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
 # version and one dataset, and the original stays needed, so every delete renders.
 _PURGE_ROWS = rows_by_substring(
     {
+        # No pre-copy exists: the marker read answers its one aggregate row, empty, so the
+        # drive carries on to the residue counts after the purge.
+        "FROM loom.authority_copy": [{"m": []}],
         "AS vfloor": [
             {
                 "source_uri": "doc://a",
@@ -511,10 +516,10 @@ _PURGE_ROWS = rows_by_substring(
 
 
 async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The privacy purge of documents: step 0's reads, every delete of a whole purge or
-    one below a revision, the residue counts and the read of unfinished mutations. The
-    vector request writes nothing here (no namespace has an index); the memory index's
-    case renders the purge window's write."""
+    """The privacy purge of documents: step 0's reads, every delete of a whole purge or one
+    below a revision, the read of the pre-copy's marker, the residue counts and the read of
+    unfinished mutations. The vector request writes nothing here (no namespace has an
+    index); the memory index's case renders the purge window's write."""
     from server.knowledge.store import document_purge as P
 
     uri = "doc://a"
@@ -535,6 +540,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     keyset pages by state with each filter, the purge worker's walk and lag, the hold
     release's reads, a rewrite and the finished records' selection and delete."""
     from server.knowledge.app.removal_audit import address_sha256
+    from server.knowledge.domain.legal_holds import held_params
     from server.knowledge.domain.removals import Removal
     from server.knowledge.store import document_removals as R
 
@@ -557,7 +563,8 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await R.deferred_uris(ORG, NS, source_name="drive", ch=ch)
     await R.deferred_namespaces(ch=ch)
-    await R.free_deferred(ORG, NS, after=("", ""), upto="g", limit=1000, ch=ch)
+    held = held_params(ORG, [NS], owners={})
+    await R.free_deferred(ORG, NS, holds=held, after=("", ""), upto="g", limit=1000, ch=ch)
     await R.due_for_purge(("", "", "", ""), 10, ch=ch)
     await R.oldest_removed_age_s(ch=ch)
     record = Removal(

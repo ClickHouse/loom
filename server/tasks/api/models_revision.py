@@ -34,8 +34,8 @@ class RunRevisionRunsInput(BaseModel):
     # The id of a problem report (`knowledge.reports.submit`), sent instead of `kind` and
     # `key`: the answer is the one for the memory key or document the report is about.
     report_id: str = Field(default="", max_length=64)
-    # Start of the window; unset = 30 days before `until`. A window spans at most 190
-    # days, as long as a read receipt is kept.
+    # Start of the window; unset = 30 days before `until`. A window spans at most
+    # `retention_read_receipts_days` (190 by default), as long as a read receipt is kept.
     since: datetime | None = None
     # End of the window, exclusive; unset or later than now = now.
     until: datetime | None = None
@@ -257,8 +257,8 @@ class RunCompareRevisionsInput(BaseModel):
     # collection). Each must be one the caller may read as a viewer, else the call is
     # refused (403). Empty: the item's namespace alone.
     run_namespaces: NamedNamespaces = Field(default_factory=list)
-    # Start of the window; unset = 30 days before `until`. A window spans at most 190
-    # days, as long as a read receipt is kept.
+    # Start of the window; unset = 30 days before `until`. A window spans at most
+    # `retention_read_receipts_days` (190 by default), as long as a read receipt is kept.
     since: datetime | None = None
     # End of the window, exclusive; unset or later than now = now.
     until: datetime | None = None

@@ -63,6 +63,9 @@ SERVER_ONLY = 4
 OPERATOR_RESERVE = 16
 # The workers election's session, which the lease holder alone opens: one for the release.
 ELECTION = 1
+# The SQL surface role's connection limit (postgres.sqlSurfaceConnections), which ClickHouse
+# opens: once for the release.
+SQL_SURFACE = 32
 # The pods the cell administration page lowers maxReplicas to for a publish, which replaces
 # every web pod at once: the most the budget holds, with the analytics export on or off.
 PUBLISH_PODS = 131
@@ -77,7 +80,7 @@ BUCKET = "ci"
 WEB = "Deployment/loom"
 MIRRORS = ("LOOM_CODE_MIRROR_WARMUP", "LOOM_CODE_HISTORY_CLONE_ON_READ")
 CELL_SETTINGS = {
-    "knowledge_vector_index_max_namespaces_per_org": 1,
+    "vector_index_memory_org_share_max": 0.1,
     "document_object_store": "s3",
     "document_s3_bucket": BUCKET,
     "self_signup": "off",
@@ -293,7 +296,9 @@ def check_postgres_cell_sizes(cell: PostgresCell) -> None:
     ]
     assert sizes == [2, 1, 1], sizes
     budget = cell.overlay["postgres"]["connectionBudget"]
-    assert budget == math.ceil(1.25 * pods * processes * PROCESS_CONNECTIONS + 50), budget
+    assert budget == math.ceil(1.25 * pods * processes * PROCESS_CONNECTIONS + 50) + SQL_SURFACE, (
+        budget
+    )
     volumes = {v["name"]: v for v in cell.template["spec"]["volumes"]}
     assert "emptyDir" in volumes["cache"], volumes["cache"]
     prices = json.loads(COST_PRICES.read_text())["cell"]
@@ -315,7 +320,8 @@ def check_postgres_cell_budget(cell: PostgresCell) -> None:
     budget = cell.overlay["postgres"]["connectionBudget"]
     share = int(cell.overlay["strategy"]["rollingUpdate"]["maxSurge"].rstrip("%"))
     surge = math.ceil(share * pods / 100)
-    need = (pods + 2 * surge) * pod_figure + workers + job + ELECTION + OPERATOR_RESERVE
+    fixed = ELECTION + SQL_SURFACE + OPERATOR_RESERVE
+    need = (pods + 2 * surge) * pod_figure + workers + job + fixed
     assert need <= budget, (need, budget)
     render(*POSTGRES_CELL, *sets(bucket_set(), f"postgres.connectionBudget={need}"))
     refused(
@@ -331,7 +337,7 @@ def check_postgres_cell_budget(cell: PostgresCell) -> None:
     # A publish runs every pod twice over, with one hook Job, or two with the export.
     most: dict[tuple[str, ...], int] = {}
     for export, jobs in (((), job), (EXPORT, 2 * job)):
-        most[export] = (budget - workers - jobs - ELECTION - OPERATOR_RESERVE) // (2 * pod_figure)
+        most[export] = (budget - workers - jobs - fixed) // (2 * pod_figure)
         publish = ("mustMatchChange.publish=ci", *export)
         render(
             *POSTGRES_CELL, *sets(bucket_set(), *publish, f"autoscaling.maxReplicas={most[export]}")

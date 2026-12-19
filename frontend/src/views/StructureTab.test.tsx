@@ -105,6 +105,7 @@ describe("StructureTab", () => {
       ["Save schema", admin],
       ["Accept works_at", admin],
       ["Add term", admin],
+      ["Add relation", admin],
       ["Add category", writer],
     ]) {
       const control = await screen.findByRole("button", { name });
@@ -367,6 +368,70 @@ describe("StructureTab", () => {
       }),
     );
     await waitFor(() => expect(field).toHaveValue(""));
+  });
+
+  it("marks each relation seed or namespace, edits one in its dialog and restores a retired one", async () => {
+    const relation = { kind: "relation_verb" as const, description: "", cardinality: "", ...api.RELATION_DEFAULTS };
+    vi.mocked(api.listOntology).mockResolvedValueOnce([
+      {
+        ...relation,
+        name: "fixes",
+        status: "accepted",
+        origin: "seed",
+        inverse: "fixed_by",
+        created_by: "",
+        updated_at: "1970-01-01T00:00:00Z",
+      },
+      {
+        ...relation,
+        name: "supersedes",
+        status: "accepted",
+        origin: "namespace",
+        created_by: "ana@acme.com",
+        updated_at: "2026-11-02T10:00:00Z",
+      },
+      {
+        ...relation,
+        name: "backport_of",
+        status: "tombstoned",
+        origin: "namespace",
+        created_by: "ana@acme.com",
+        updated_at: "2026-11-02T10:00:00Z",
+      },
+    ]);
+    signIn("admin");
+    render(<StructureTab />);
+    const row = async (name: string) => (await screen.findByText(name)).closest("li") as HTMLElement;
+    const seed = await row("fixes");
+    expect(within(seed).getByText("Seed")).toBeInTheDocument();
+    expect(within(seed).getByText("inverse fixed_by")).toBeInTheDocument();
+    // A seed relation was never changed here: no 1970 date, no author.
+    expect(within(seed).getByText("—")).toBeInTheDocument();
+    expect(seed).not.toHaveTextContent("1970");
+    const own = await row("supersedes");
+    expect(within(own).getByText("Namespace")).toBeInTheDocument();
+    expect(own).toHaveTextContent("by ana@acme.com");
+    expect(within(own).queryByRole("button", { name: "Restore supersedes" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Edit fixes" }));
+    const dialog = await screen.findByRole("dialog", { name: "Relation fixes" });
+    expect(within(dialog).getByLabelText("Inverse")).toHaveValue("fixed_by");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Relation fixes" })).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "Add relation" }));
+    const added = await screen.findByRole("dialog", { name: "Add relation" });
+    await userEvent.click(within(added).getByRole("button", { name: "Cancel" }));
+
+    const retired = await row("backport_of");
+    expect(within(retired).getByText("Retired")).toBeInTheDocument();
+    await userEvent.click(within(retired).getByRole("button", { name: "Restore backport_of" }));
+    await waitFor(() =>
+      expect(api.registerOntologyTerm).toHaveBeenCalledWith(
+        expect.objectContaining(scope),
+        expect.objectContaining({ kind: "relation_verb", name: "backport_of" }),
+      ),
+    );
+    expect(toast).toHaveBeenCalledWith("Restored backport_of", "ok");
   });
 
   it("asks before replacing a profile schema that exists, and refuses JSON that is not an object", async () => {

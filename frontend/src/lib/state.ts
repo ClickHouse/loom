@@ -561,6 +561,13 @@ export function pathnameView(): View | null {
   return urlParam("memory") ? "memories" : null;
 }
 
+/** Whether the address names no page, as `/sharing` or `/admin/nonexistent`, given its
+ *  view (`pathnameView`): no view, and not the root, `/me` (where a sign-in lands) or
+ *  `/assistant`. */
+export function missingPage(view: View | null): boolean {
+  return !view && !/^\/((me|assistant)\/?)?$/.test(window.location.pathname);
+}
+
 /** Why the sign-in gate is showing: a sign-in session's token the server no longer
  *  accepts is "expired" (SSO resumes by itself), any other stored token "ended"; a token a
  *  sign-in link brought that it refused is "refused"; a first visit carries null. */
@@ -620,6 +627,9 @@ export interface AppState {
   /** The namespace a link named that the account cannot read. The page says so, over the
    *  namespace a visit without the link opens, until a navigation or a pick leaves it. */
   deniedNamespace: string | null;
+  /** The address names no page (`missingPage`): the page says so in place of the view, and
+   *  the address stays as it came, until a navigation leaves it. */
+  pageMissing: boolean;
   /** The denied link's namespace when namespace.get, asked at boot for a token that reads
    *  past its claim (`readsOrg`), found no live one or refused it: its no-access page speaks
    *  to that reach. */
@@ -792,6 +802,7 @@ export const useStore = create<AppState>((set, get) => ({
   reachedNamespaces: [],
   orgNamespaces: [],
   deniedNamespace: null,
+  pageMissing: false,
   reachRefused: null,
   linkOpened: null,
   setLinkOpened: (linkOpened) => set({ linkOpened }),
@@ -888,6 +899,7 @@ export const useStore = create<AppState>((set, get) => ({
     if (!opts.query && urlParam("memory") !== null) setViewParam("memory", null, { loomInspect: null });
     set((s) => ({
       view,
+      pageMissing: false,
       inspectedMemoryKey: null,
       navSeq: s.navSeq + 1,
       sessionHandoff: linkedSessionHandoff(view),
@@ -898,7 +910,7 @@ export const useStore = create<AppState>((set, get) => ({
     }));
   },
   bootView: (view) => {
-    pushView(view, {}, false);
+    if (!get().pageMissing) pushView(view, {}, false);
     // What a link names belongs to its namespace: none of it opens on another, and nothing
     // opens under the page that says the account cannot read the link's namespace.
     const here = !get().deniedNamespace && entryHere(get().identity?.namespace ?? null);

@@ -180,7 +180,7 @@ async def _post_vetted(endpoint: str, body: Mapping[str, object], *, scope: tupl
             raise _NotCalled
         await endpoint_posture.check(endpoint, keyed=False, org=scope[0], namespace=scope[1])
         async with (
-            httpx.AsyncClient(follow_redirects=False, verify=webhooks.tls()) as client,
+            _http.new_client(follow_redirects=False, verify=webhooks.tls()) as client,
             client.stream(
                 "POST",
                 url,

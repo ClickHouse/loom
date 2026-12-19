@@ -766,21 +766,32 @@ export function Audit() {
           </span>
         )}
       </span>
-      {canCheck && (
-        <span className="flex shrink-0">
-          <Button type="secondary" htmlType="button" iconLeft="search" onClick={() => setChecking(true)}>
-            {CHECK_DOCUMENT}
-          </Button>
-        </span>
-      )}
     </>
   );
 
   return (
     <PageContainer>
       <div className="mb-6">
-        <PageHeader title="Audit log" tab={ACTIVITY_TABS[tab]}>
-          <ScopeBadge kind="namespace" value={identity.namespace} />
+        <PageHeader
+          title="Audit log"
+          tab={ACTIVITY_TABS[tab]}
+          // An action, not a filter.
+          actions={
+            tab === "events" &&
+            canCheck && (
+              <Button type="secondary" htmlType="button" iconLeft="search" onClick={() => setChecking(true)}>
+                {CHECK_DOCUMENT}
+              </Button>
+            )
+          }
+        >
+          {/* What the tab lists: an org-wide reader's events are the org's, Exposure is the
+              namespace's for every reader. */}
+          {tab === "events" && isPlatformAdmin ? (
+            <ScopeBadge kind="org" value={identity.org} />
+          ) : (
+            <ScopeBadge kind="namespace" value={identity.namespace} />
+          )}
         </PageHeader>
         <div className="text-sm text-text-muted max-w-[72ch]">
           Who did what and when: every delete, promotion, conflict resolution, erasure and redaction.{" "}

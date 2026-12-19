@@ -69,6 +69,7 @@ from server.erasure.domain.receipts import codes_only
 from server.erasure.domain.scopes import (
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
+    names_ignored_keys,
     names_purge,
     names_reserved,
     only_reserved,
@@ -87,6 +88,7 @@ from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
+from server.memory.app import read_receipts
 from server.memory.app.copy_rule_audit import readable_sources, scoped_ledger_row
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
@@ -181,13 +183,12 @@ async def require_session_rollout() -> None:
 async def require_speaker_rollout() -> None:
     """A `speaker` scope is written only once every live replica runs the migration that
     knows it (rolling-upgrade rule): a build before it reads no speaker scope and would
-    rewrite the row without its counts. Until then a retryable 503."""
-    if not await machines.fleet_at(ch.get_client(), SPEAKER_ERASURE_MIGRATION):
-        raise OverloadedError(
-            "Speaker erasure is not available until every Loom replica runs the same "
-            "version; retry in a minute.",
-            retry_after_s=30,
-        )
+    rewrite the row without its counts. It also waits for the migration of the read
+    receipts' person columns and private store: a build before it would resume the saga
+    without `speaker.receipts`, and its census would pass with the receipts left. Until
+    then a retryable 503."""
+    gate = max(SPEAKER_ERASURE_MIGRATION, read_receipts.MIGRATION_V2)
+    await machines.require_fleet(ch.get_client(), gate)
 
 
 async def require_reference_rollout() -> None:
@@ -215,7 +216,7 @@ def _require_encodable_names(input: ErasureRequestInput) -> None:
         scope = parse_speaker_scope(input.scope_value)
         names = [*scope.namespaces, *scope.emails, *scope.slack_user_ids, *scope.speaker_names]
         # Every address the scope names: the saga hashes each one before it writes.
-        for by_uri in (scope.selection, scope.preview_turns, scope.titles):
+        for by_uri in (scope.selection, scope.titles):
             names += [u for docs in by_uri.values() for u in docs]
         names += [
             x for docs in scope.selection.values() for labels in docs.values() for x in labels
@@ -303,7 +304,8 @@ async def _request_speaker(
     """A speaker erasure: authorized and checked against its preview before anything is
     written, then registered and run detached (it outlives any call); the answer is the
     saga's id, `in_progress`."""
-    ignored = _removed_purge(input)  # before prepare, which loses model_fields_set
+    # Before prepare, which loses model_fields_set and stores the scope without the keys.
+    ignored = [*_removed_purge(input), *names_ignored_keys(input.scope_value)]
     reach = await speaker_saga.authorize(input, auth)
     await require_speaker_rollout()
     report = None

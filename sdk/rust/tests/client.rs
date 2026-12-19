@@ -78,6 +78,9 @@ mod session_protection;
 #[path = "model_tools/mod.rs"]
 mod model_tools;
 
+#[path = "read_parity/mod.rs"]
+mod read_parity;
+
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
 mod blocking_cases;
@@ -1006,8 +1009,32 @@ async fn client_raises_when_coverage_missing() {
         failure.error
     );
 
-    let answer =
-        json!({"found": false, "verdict": "no_recorded_assertion", "coverage": {"complete": true}});
+    // search.query answers a coverage block on every request; with no clock it is today's.
+    let present = json!({
+        "results": [],
+        "coverage": {"complete": true, "summary": "Searched memory."}
+    });
+    let server = Server::new(vec![response(200, &present, "")]);
+    let failure = server
+        .client()
+        .call::<Value>(
+            "search.query",
+            &json!({"query": "q", "as_of": "2030-01-01T00:00:00Z"}),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(failure.error, Error::PastTimeNotAnswered { .. }),
+        "{}",
+        failure.error
+    );
+
+    let answer = json!({
+        "found": false,
+        "verdict": "no_recorded_assertion",
+        "coverage": {"clock": "record", "complete": true}
+    });
     let server = Server::new(vec![response(200, &answer, "")]);
     let asked = json!({"memory_key": "key", "version": 7});
     let served = server

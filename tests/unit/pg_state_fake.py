@@ -181,13 +181,33 @@ class FakePg:
         keys = sorted(self.rows)
         if sql == s.STATE:
             return [
-                {"namespace": ns, "slot": slot, "value": self.rows[(o, ns, slot)]["value"]}
+                {
+                    "namespace": ns,
+                    "slot": slot,
+                    "value": self.rows[(o, ns, slot)]["value"],
+                    "reason": self.rows[(o, ns, slot)]["detail"].get("reason"),
+                }
                 for o, ns, slot in keys
                 if o == args[0]
             ]
         if sql in (s.BUILD_STATES, s.ORG_BUILD_STATES, s.BUILD_STATE):
             scope = args
             return self._raw([k for k in keys if k[2] in build and k[: len(scope)] == scope])
+        if sql == s.GRAPH_BYTES_HELD:
+            held = [
+                (o, ns, vi.graph_bytes(row["detail"].get(vi.GRAPH_BYTES)))
+                for (o, ns, slot), row in self.rows.items()
+                if slot == vi.BUILD
+                and (row["value"] == vi.READY or vi.READY_AT in row["detail"])
+                and self.rows.get((o, ns, vi.METHOD), {}).get("value") == vi.HNSW
+            ]
+            return [
+                {
+                    "deployment": sum(n for _, _, n in held),
+                    "org_bytes": sum(n for o, _, n in held if o == args[0]),
+                    "namespace_bytes": sum(n for o, ns, n in held if (o, ns) == args),
+                }
+            ]
         if sql == s.PENDING_DROPS:
             return [
                 {"namespace": ns}
@@ -207,14 +227,6 @@ class FakePg:
                 and k[2] == slot
                 and (names is None or k[1] in names)
                 and vi.FILL_STARTED_AT in self.rows[k]["detail"]
-            ]
-        if sql == s.GRAPH_BYTES:
-            return [
-                {"org": o, "namespace": ns, "graph_bytes": row["detail"].get("graph_bytes")}
-                for (o, ns, slot), row in sorted(self.rows.items())
-                if slot == vi.BUILD
-                and (row["value"] == vi.READY or vi.READY_AT in row["detail"])
-                and self.rows.get((o, ns, vi.METHOD), {}).get("value") == vi.HNSW
             ]
         if sql in (s.SLOT_ROWS, s.ORG_SLOT_ROWS, s.NAMESPACE_SLOT_ROWS):
             slots, sample, *scope = args

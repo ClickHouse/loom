@@ -41,7 +41,12 @@ DECISION_PURGE_TABLES: Final = {
     "pg:loom.memory_redactions": "redaction rows of the ids, in delete_pg_memory_keys",
     # pinned to pg_followers.DELETE_CONTENT_KEYS_SQL in tests/unit/test_pg_authority.py
     "pg:loom.content_keys": "the ids' content keys, in delete_pg_memory_keys",
-    "pg:loom.jobs": "a transfer payload's copy of an id, scrubbed (jobs.scrub_memories)",
+    "pg:loom.records": "the extractor's decision heads of the keys, under each key's record lock",
+    "pg:loom.record_fields": "the heads' field rows (ON DELETE CASCADE)",
+    "pg:loom.jobs": (
+        "a transfer payload's copy of an id, and a record.publish payload's rows of the record"
+        " ids, scrubbed (jobs.scrub_memories)"
+    ),
     "loom.memory_embeddings": "lightweight delete by identity and key, then the vectors request",
     "loom.memory_vectors": (
         "request_purge_within or request_purge(MEMORY_INDEX), by `vectors`: a purge rebuild"
@@ -76,6 +81,7 @@ DECISION_PURGE_TABLES: Final = {
         "ALTER TABLE ... DELETE (projection by_key); never awaited; residue-checked before"
         " the edges"
     ),
+    "loom.decision_proposals": "every version of the keys' proposals, by identity and key",
     "loom.decision_reviews": (
         "review records of the purged decisions, by memory_id"
         " (decision_reviews.delete_by_memory_ids)"
@@ -182,6 +188,7 @@ _AFTER_GRAPH: Final = (
         "loom.memory_ask_precedents",
         _NS + " AND hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})",
     ),
+    ("loom.decision_proposals", _MINE),
 )
 # Each graph table, its key-link table and the columns of its graph key: constants, never
 # input.
@@ -430,8 +437,8 @@ async def delete_after_graph(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """The extractor's entity vectors, the by-id refs and the cached answers and
-    precedents citing a key. Answers the statements sent."""
+    """The extractor's entity vectors, the by-id refs, the cached answers and precedents
+    citing a key, and the keys' proposals. Answers the statements sent."""
     client = ch or _default_client()
     params = {**_scope(org, namespace, keys), "ids": _all_ids(ids)}
     sent = 0
