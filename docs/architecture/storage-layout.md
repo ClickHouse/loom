@@ -2212,7 +2212,7 @@ read it within one org (`refuse_empowered` in `server/auth/self_signup.py`, `_re
 `namespaces` keys by `(org, namespace)`, with indexes for the reads of one person's
 accounts, so sign-in, a refresh, the alias and grant-map reads and SCIM's owner checks read
 that person's rows, never the whole org
-(`schemas/pg_migrations/121_namespaces_person_indexes.sql`). Each index keys an email by its
+(`schemas/pg_migrations/122_namespaces_person_indexes.sql`). Each index keys an email by its
 first 256 characters (`loom.scim_key`), since an index entry holds about 2.7 kB and
 ClickHouse holds an email of any length, and each read compares the whole value beside the
 key (`equals` in `server/core/pg_registry.py`). The indexes: `contact_email` and
