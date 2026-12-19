@@ -22,6 +22,7 @@
 -- Counts: 277 tables + 6 views + 26 materialized views.
 -- Counts: 279 tables + 6 views + 26 materialized views.
 -- Counts: 280 tables + 6 views + 26 materialized views.
+-- Counts: 280 tables + 8 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
