@@ -2634,7 +2634,7 @@
         "code_search_rerank_top": {
           "default": 20,
           "type": "integer",
-          "description": "How many fused units the default rerank reads."
+          "description": "How many fused units the default rerank reads; builtin:local scores at most the first 30, the rest keeping their fused order."
         },
         "code_search_rrf_lexical_weight_responsibility": {
           "default": 1.0,
@@ -4291,7 +4291,7 @@
           "maximum": 100,
           "minimum": 2,
           "type": "integer",
-          "description": "How many fused hits a rerank reads (the legs fetch at least this many)."
+          "description": "How many fused hits a rerank reads (the legs fetch at least this many); builtin:local scores at most the first 30, the rest keeping their fused order."
         },
         "knowledge_source_absent_share_max": {
           "default": 0.1,

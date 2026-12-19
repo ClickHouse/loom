@@ -2662,7 +2662,8 @@ settings:
   # constrained searches are never default-reranked. [restart]
   # code_search_rerank_kinds: "responsibility"
 
-  # How many fused units the default rerank reads. [restart]
+  # How many fused units the default rerank reads; builtin:local scores at most the
+  # first 30, the rest keeping their fused order. [restart]
   # code_search_rerank_top: 20
 
   # Characters of each candidate shown to the default rerank (path and signature first,
@@ -3454,7 +3455,9 @@ settings:
   # builtin:local is logged once as not used. [live]
   # knowledge_search_rerank_default: ""
 
-  # How many fused hits a rerank reads (the legs fetch at least this many). [live]
+  # How many fused hits a rerank reads (the legs fetch at least this many);
+  # builtin:local scores at most the first 30, the rest keeping their fused order.
+  # [live]
   # knowledge_search_rerank_top: 30
 
   # Characters of each hit a reranker reads: its context (title, description,
