@@ -6,6 +6,7 @@ The registry, the lease table and the documents are in memory."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from typing import Any
 
@@ -138,23 +139,39 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
     versions: list[int] = []
     chunk_rows: list[dict[str, Any]] = []
     inside = most = 0
+    # Each upload plans its chunks in a worker thread (`writes.plan_text`), so the uploads
+    # reach their chunk insert and their document row apart, in the order their threads
+    # end, which also orders their versions: each step waits for the eight.
+    together, all_in = asyncio.Event(), asyncio.Event()
+    landed: dict[int, asyncio.Event] = {}
 
     async def insert_one(row: Any, **_: Any) -> None:
-        # The upload of revision r<n> waits 8 - n steps, so the last one sent lands first.
-        for _step in range(8 - int(json.loads(row["metadata"])["source_revision"][1:])):
-            await asyncio.sleep(0)
+        # The newest version lands first: each row waits for the next newer one to land.
+        version = int(row["version"])
+        landed[version] = asyncio.Event()
+        if len(landed) == len(uploads):
+            all_in.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(all_in.wait(), timeout=5)
+            newer = [v for v in landed if v > version]
+            if newer:
+                await asyncio.wait_for(landed[min(newer)].wait(), timeout=5)
         # As ReplacingMergeTree(version) reads it: the highest version is the live row.
         library.writes += 1
-        versions.append(int(row["version"]))
+        versions.append(version)
         held = library.docs.get(row["source_uri"])
-        if held is None or int(held["version"]) < int(row["version"]):
+        if held is None or int(held["version"]) < version:
             library.docs[row["source_uri"]] = dict(row)
+        landed[version].set()
 
     async def insert_chunks(batch: Any, *, ch: Any = None) -> int:
         nonlocal inside, most
         inside += 1
         most = max(most, inside)
-        await asyncio.sleep(0)  # the other uploads reach their chunk insert
+        if inside == len(uploads):
+            together.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(together.wait(), timeout=5)
         inside -= 1
         chunk_rows.extend(dict(row) for row in batch)
         return await library.insert_chunks(batch, ch=ch)
