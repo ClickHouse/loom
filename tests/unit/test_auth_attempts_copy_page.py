@@ -62,8 +62,8 @@ def test_a_page_carries_what_each_kind_still_counts_in_key_order() -> None:
 
 
 def test_pages_go_on_from_the_last_key_copied(tmp_path: Path) -> None:
-    # Kept, not replayed before each read: a replayed row's `now64()` bucket moves on when
-    # a read starts in the next 10 seconds, past the cursor the read before took.
+    # Kept, not replayed before each read: a read that starts past a 10-second boundary
+    # would replay each row a bucket later, after the cursor the read before took.
     ch = KeptCH(
         tmp_path,
         ddl("auth_attempts"),
