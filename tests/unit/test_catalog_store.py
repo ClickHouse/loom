@@ -137,6 +137,20 @@ async def test_read_cards_binds_every_value(monkeypatch: pytest.MonkeyPatch) -> 
     assert "acme" not in read.sql and "help-center" not in read.sql
 
 
+async def test_a_read_across_namespaces_binds_every_pair(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = RecordingCH().on(f"FROM {TABLE_CARDS} FINAL", [dict(_stored())]).install(monkeypatch)
+    pairs = [("support", "help-center"), ("archive", "repo:r1"), ("support", "help-center")]
+    rows = await store.read_cards_across("acme", pairs)
+    assert list(rows) == [("support", "help-center")]
+    (read,) = ch.statements(TABLE_CARDS)
+    assert "(namespace, card_key) IN {keys:Array(Tuple(String, String))}" in read.sql
+    assert read.params == {
+        "org": "acme",
+        "keys": [("archive", "repo:r1"), ("support", "help-center")],
+        "limit": 2,
+    }
+
+
 async def test_a_shown_read_takes_only_the_item_maps_asked_for(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -167,11 +181,21 @@ async def test_a_write_inserts_the_built_row(monkeypatch: pytest.MonkeyPatch) ->
     assert ch.inserted(TABLE_CARDS) == [dict(row)]
 
 
-async def test_the_link_hosts_read_binds_the_tag(monkeypatch: pytest.MonkeyPatch) -> None:
-    ch = RecordingCH().on("FROM loom.documents", [{"host": "wiki.example.com"}, {"host": ""}])
+async def test_the_link_hosts_read_asks_for_the_hosts_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = RecordingCH().on("FROM loom.documents", [{"host": "wiki.example.com"}])
     ch.install(monkeypatch)
-    hosts = await store.source_link_hosts("acme", "support", "source-id:s_1")
+    asked = ["wiki.example.com", "example.com", "wiki.example.com"]
+    hosts = await store.source_link_hosts("acme", "support", "source-id:s_1", asked)
     assert hosts == ["wiki.example.com"]
     (read,) = ch.statements("FROM loom.documents")
-    assert read.params == {"org": "acme", "ns": "support", "tag": "source-id:s_1"}
-    assert "LIMIT" in read.sql
+    assert read.params == {
+        "org": "acme",
+        "ns": "support",
+        "tag": "source-id:s_1",
+        "hosts": ["example.com", "wiki.example.com"],
+        "limit": 2,
+    }
+    assert "IN {hosts:Array(String)}" in read.sql and "LIMIT 1 BY host" in read.sql
+    assert "wiki.example.com" not in read.sql

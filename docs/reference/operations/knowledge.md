@@ -1385,7 +1385,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel is added its threads are also read; None for other kinds. |
 | `notice` | `str` | slack only: the notice to post in each channel before members_notified is sent: what Loom reads, who can see it, how long it is kept and how to exclude a thread. '' for other kinds, and when it could not be built. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
-| `card` | `SourceCardSummary \| None` | The source's card as stored after the call, with this call's lint advice; null when the call set no card field. |
+| `card` | `SourceCardSummary \| None` | The card the add stores, with this call's lint advice; a dry run answers the card it would store. |
 
 ## `knowledge.source.check`
 

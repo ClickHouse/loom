@@ -505,7 +505,10 @@ class CodeRepoSetDocumentsInput(BaseModel):
     # ones, `label` lists and labels it and sorts it last. None keeps the stored value.
     body_marks: BodyMarks | None = None
     # The card of the repository's document set: what its documents hold, what their dates
-    # mean and where they stop, at most 500 characters; '' clears it and None keeps it.
+    # mean and where they stop, at most 500 characters; '' clears it and None keeps it. A
+    # call that changes the card restates the option as stored: `enabled`, `paths` and
+    # `link_template` replace the stored values on every call, and the card's links are
+    # checked against this call's `link_template`.
     description: str | None = Field(default=None, max_length=DESCRIPTION_MAX)
     # The admin's tags of the document set, at most 8, each <prefix>:<value>; [] clears
     # them and None keeps them.

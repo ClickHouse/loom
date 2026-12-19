@@ -503,9 +503,10 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     rules, and a source's add, list, inspect and removal read or write its controls,
     changes, rules, governance row and card (`server.knowledge.store.source_controls`,
     `source_rules`, `source_governance`, `catalog`), and list and inspect read the
-    namespace's documents retention beside it. The unit fakes hold none of them: each read finds no
-    row and no namespace retention and each write is dropped, unless a test is marked
-    `source_controls` or patches the statement it runs. No `monkeypatch`, as above."""
+    namespace's documents retention beside it. The unit fakes hold none of them: each read
+    finds no row and no namespace retention and each write is dropped, unless a test is
+    marked `source_controls` or patches the statement it runs. No `monkeypatch`, as
+    above."""
     from server.knowledge.app import source_controls as controls_app
     from server.knowledge.store import catalog as cards
     from server.knowledge.store import source_controls as controls
@@ -586,6 +587,8 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
         },
         cards: {
             "read_cards": _no_map,
+            "read_cards_across": _no_map,
+            "read_shown_cards": _no_map,
             "card_next_version": _first,
             "write_card": _none,
             "delete_namespaces": _none,

@@ -34,12 +34,13 @@ _TEAM_ID_RE = re.compile(r"T[A-Z0-9]{6,20}")
 _GOOGLE_DOCS = {"document", "presentation"}
 
 # The hosts each kind's links live on; an entry with a leading dot names every subdomain
-# of it. Links read as items, and a source card's links, take these hosts.
+# of the domain after the dot, and not that domain itself. Links read as items, and a
+# source card's links, take these hosts.
 KIND_HOSTS: dict[str, tuple[str, ...]] = {
     "gdrive": ("drive.google.com", "docs.google.com"),
     "notion": ("notion.so", "www.notion.so", ".notion.site"),
     "linear": ("linear.app",),
-    "slack": (".slack.com", "app.slack.com"),
+    "slack": (".slack.com",),
 }
 
 MAX_SLACK_TEAMS = 20  # not a setting: the Slack workspaces one namespace's sources read

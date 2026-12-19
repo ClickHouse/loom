@@ -1897,20 +1897,29 @@ def test_item_tags_replace_an_items_tags_and_print_them(
     assert capsys.readouterr().err.splitlines()[-1] == "item tags now: channel:C1=none"
 
 
-def test_card_advice_and_a_refusals_findings_are_printed(
+def test_card_advice_hidden_texts_and_a_refusals_findings_are_printed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when an advisory finding of a saved card, or a refusing finding of a refused
-    one, is not named to the person who wrote it."""
+    """Fails when an advisory finding of a saved card, a stored text the saved card hides,
+    or a refusing finding of a refused one, is not named to the person who wrote it."""
+    hidden = {
+        "rule": "loom_word",
+        "action": "refuse",
+        "field": "item_descriptions.channel:C2",
+        "detail": "loom_query",
+    }
     advised = {
         "tags": [],
         "card_lint": [
-            {"rule": "imperative", "action": "advise", "field": "description", "detail": "do not"}
+            {"rule": "imperative", "action": "advise", "field": "description", "detail": "do not"},
+            hidden,
         ],
     }
     _card_answers(monkeypatch, {"tags": []}, advised)
     assert _run([*UPDATE, "--description", "Do not use for incidents"]) == 0
-    assert "advice: description: imperative" in capsys.readouterr().err
+    err = capsys.readouterr().err.splitlines()
+    assert "advice: description: imperative" in err
+    assert "hidden: item_descriptions.channel:C2: loom_word loom_query" in err
     finding = {
         "rule": "agent_phrase",
         "action": "refuse",

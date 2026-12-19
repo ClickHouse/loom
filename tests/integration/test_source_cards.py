@@ -106,6 +106,11 @@ def test_a_card_is_written_read_back_and_kept(
     wrote = _post(url, admin, UPDATE, {**at, **sent})
     assert wrote.status_code == 200, wrote.text[:300]
     assert wrote.json()["card"]["card_lint"] == []
+    # The answer carries the shared source's registration as inspect shows it.
+    inspected = _post(url, admin, "knowledge.source.inspect", at).json()
+    registration = ("items", "include", "config", "repo")
+    assert {k: wrote.json()[k] for k in registration} == {k: inspected[k] for k in registration}
+    assert wrote.json()["config"] != {}
 
     # The admin reads every field back, and the stored row holds each column.
     card = _card(url, admin, ns)

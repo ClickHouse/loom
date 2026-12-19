@@ -542,7 +542,13 @@ _SOURCE_PARTICIPANTS = (
 _MISSING_SCOPE = "With participants `unavailable`: the scope the credential lacks; '' otherwise."
 _CARD_WRITTEN = (
     "The source's card as stored after the call, with this call's lint advice; null when "
-    "the call set no card field."
+    "the call set no card field. A call that sets the card answers the items, `include`, "
+    "`config` and `recording_links` of a shared source, and leaves them empty for a "
+    "connected, crawl or worker source."
+)
+_CARD_ADDED = (
+    "The card the add stores, with this call's lint advice; a dry run answers the card it "
+    "would store. Null when the call set no card field."
 )
 _RECORDING_LINKS = (
     "Recording source only: whether citations of its transcripts carry the meeting's Zoom "
@@ -904,7 +910,7 @@ class KnowledgeSourceAssignment(BaseModel):
 # `none` (nothing is stored for the source); '' for a source that is not a worker source.
 _CARD = (
     "The source's card: the admin's description, tags and grade, and to a namespace admin "
-    "the lint findings on it; null when it could not be read."
+    "the lint findings on its description; null when it could not be read."
 )
 _CARD_INSPECTED = (
     "The source's card: the admin's description, tags and grade, and to a namespace admin "
@@ -1346,7 +1352,7 @@ class KnowledgeSourceAddOutput(BaseModel):
         "thread. '' for other kinds, and when it could not be built.",
     )
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
-    card: SourceCardSummary | None = Field(default=None, description=_CARD_WRITTEN)
+    card: SourceCardSummary | None = Field(default=None, description=_CARD_ADDED)
 
 
 class KnowledgeSourceUpdateInput(BaseModel):

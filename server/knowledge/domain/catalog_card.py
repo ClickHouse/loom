@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Literal, NamedTuple, get_args
 from urllib.parse import urlsplit
 
-from server.core.invisible_chars import FORMAT, HIDDEN
+from server.core.invisible_chars import FORMAT, HIDDEN, strip_invisible
 
 DESCRIPTION_MAX = 500  # not a setting: the card wire contract
 ITEM_DESCRIPTION_MAX = 300  # not a setting: the card wire contract
@@ -68,7 +68,7 @@ LintAction = Literal["refuse", "advise"]
 
 _URL_RE = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>()\"']+")
 _LOOM_WORD_RE = re.compile(r"(?i)\bloom_[a-z0-9_]+")
-_DOTTED_RE = re.compile(r"\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+\b")
+_DOTTED_RE = re.compile(r"(?i)\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+\b")
 # Every C0 and C1 control but a line break: a newline, or a carriage return before one.
 _CONTROL_RE = re.compile(r"[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)")
 # The format characters that render as nothing and that no script is written with: the
@@ -172,12 +172,12 @@ def link_host(link: str) -> str:
 
 
 def _allowed(host: str, origins: Sequence[str]) -> bool:
-    """`host` is an origin or a subdomain of one; a leading dot on an origin reads the same."""
-    for origin in origins:
-        bare = origin.lower().lstrip(".")
-        if host == bare or host.endswith("." + bare):
-            return True
-    return False
+    """`host` is an origin or a subdomain of one; an origin with a leading dot names its
+    subdomains only, as in `source_links.KIND_HOSTS`."""
+    return any(
+        host == origin or host.endswith(origin if origin.startswith(".") else "." + origin)
+        for origin in (o.lower() for o in origins)
+    )
 
 
 def hidden_char(text: str, *, prose: bool = True) -> str | None:
@@ -191,9 +191,20 @@ def hidden_char(text: str, *, prose: bool = True) -> str | None:
 
 
 def _read_as(text: str) -> str:
-    """`text` as the matching rules read it: without its format characters, so a joiner
-    or a soft hyphen inside a word hides no phrase, name or link."""
-    return text if text.isascii() else FORMAT.sub("", text)
+    """`text` as the matching rules read it: without the characters that render as
+    nothing, so a joiner, a soft hyphen or a filler inside a word hides no phrase, name or
+    link."""
+    return text if text.isascii() else strip_invisible(text)
+
+
+def _hosts_in(seen: str) -> tuple[str, ...]:
+    """The distinct hosts of the links in a text read as `seen`; '' for a link with none."""
+    return tuple(dict.fromkeys(link_host(m) for m in _URL_RE.findall(seen)))
+
+
+def link_hosts(text: str) -> tuple[str, ...]:
+    """The distinct hosts of the links in `text`, as `foreign_url` reads them."""
+    return _hosts_in(_read_as(text))
 
 
 def _refusals(
@@ -216,13 +227,13 @@ def _refusals(
         refuse("too_long", f"over {max_chars} characters")
     if hidden := hidden_char(text):
         refuse("control_chars", hidden)
-    for name in dict.fromkeys(_DOTTED_RE.findall(seen)):
+    for name in dict.fromkeys(m.lower() for m in _DOTTED_RE.findall(seen)):
         if name in registry_names:
             refuse("registry_name", name)
     for word in dict.fromkeys(m.lower() for m in _LOOM_WORD_RE.findall(seen)):
         refuse("loom_word", word)
     if origins is not None:
-        for host in dict.fromkeys(link_host(m) for m in _URL_RE.findall(seen)):
+        for host in _hosts_in(seen):
             if not host or not _allowed(host, origins):
                 refuse("foreign_url", host or "a link with no host")
     patterns = _phrase_patterns(tuple(phrases))
@@ -266,7 +277,7 @@ def lint(
     imperative (the text opens with a word telling its reader what to do), and on a text
     of PURPOSE_MIN_WORDS words or more that holds an ENGLISH_MARKERS word, missing_holds,
     missing_date_meaning and missing_limits. The rules after control_chars read the text
-    without its format characters. One finding a rule and match."""
+    without the characters that render as nothing. One finding a rule and match."""
     seen = _read_as(text)
     refused = _refusals(
         text,

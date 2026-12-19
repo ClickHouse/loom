@@ -183,17 +183,25 @@ def phrases() -> tuple[str, ...]:
     return tuple(dict.fromkeys(p.strip().lower() for p in raw if p.strip()))
 
 
-async def origins_for(src: KnowledgeSource) -> tuple[str, ...]:
-    """The hosts a source's card may link to: a native kind's own hosts; the hosts of the
-    links a worker source's copies in its namespace carry; none for a worker source
-    whose copies are mirrored, since an answer that depended on them would disclose
-    them."""
+def _with_parents(host: str) -> list[str]:
+    """`host` and every domain it is a subdomain of: a.b.c, b.c and c."""
+    labels = host.split(".")
+    return [".".join(labels[i:]) for i in range(len(labels))]
+
+
+async def origins_for(src: KnowledgeSource, linked: Sequence[str]) -> tuple[str, ...]:
+    """The hosts a source's card may link to, enough to judge texts that link to `linked`:
+    a native kind's own hosts; for a worker source whose copies stay in its namespace,
+    those of `linked` and their parent domains that its copies' links name, read only
+    when a text links somewhere; none for a worker source whose copies are mirrored,
+    since an answer that depended on them would disclose them."""
     if not domain.is_worker_source(src):
         return KIND_HOSTS.get(src.kind, ())
-    if src.access != domain.NAMESPACE_ACCESS:
+    if src.access != domain.NAMESPACE_ACCESS or not linked:
         return ()
+    asked = {parent for host in linked for parent in _with_parents(host)}
     hosts = await catalog_store.source_link_hosts(
-        src.org, src.namespace, domain.source_id_tag(src.source_id)
+        src.org, src.namespace, domain.source_id_tag(src.source_id), sorted(asked)
     )
     return tuple(hosts)
 
@@ -204,27 +212,37 @@ def origins_for_repository(git_remote: str, link_template: str) -> tuple[str, ..
     return tuple(dict.fromkeys(h for h in hosts if h))
 
 
+def _texts(fields: Mapping[str, Any]) -> list[tuple[str, str, int]]:
+    """(field, text, bound) of each text `fields` sends that is not empty."""
+    texts = [("description", fields.get("description") or "", card.DESCRIPTION_MAX)]
+    texts += [
+        (f"item_descriptions.{key}", text, card.ITEM_DESCRIPTION_MAX)
+        for key, text in (fields.get("item_descriptions") or {}).items()
+    ]
+    return [t for t in texts if t[1]]
+
+
+def linked_hosts(fields: Mapping[str, Any]) -> tuple[str, ...]:
+    """The hosts the texts in `fields` link to."""
+    hosts = (h for _, text, _ in _texts(fields) for h in card.link_hosts(text))
+    return tuple(dict.fromkeys(h for h in hosts if h))
+
+
 def _lint(fields: Mapping[str, Any], origins: Sequence[str] | None) -> list[LintFinding]:
     """The lint of the texts and tags in `fields`; an empty text is not linted."""
     names, said = registry_names(), phrases()
     found = card.check_tags(fields.get("tags") or (), field="tags")
     for key, tags in (fields.get("item_tags") or {}).items():
         found += card.check_tags(tags, field=f"item_tags.{key}")
-    texts = [("description", fields.get("description") or "", card.DESCRIPTION_MAX)]
-    texts += [
-        (f"item_descriptions.{key}", text, card.ITEM_DESCRIPTION_MAX)
-        for key, text in (fields.get("item_descriptions") or {}).items()
-    ]
-    for field, text, most in texts:
-        if text:
-            found += card.lint(
-                text,
-                field=field,
-                max_chars=most,
-                origins=origins,
-                registry_names=names,
-                phrases=said,
-            )
+    for field, text, most in _texts(fields):
+        found += card.lint(
+            text,
+            field=field,
+            max_chars=most,
+            origins=origins,
+            registry_names=names,
+            phrases=said,
+        )
     return found
 
 
@@ -282,8 +300,9 @@ def summary_for(
 ) -> SourceCardSummary:
     """The card as an answer shows it. Each stored text is linted again with the phrases
     and operation names in force (no origins: a link to a host the source later lost
-    stays served): a caught text is left out, and named to an admin in `card_lint`. Item
-    maps only when `items` and `admin`; `card_lint` only to an admin, with `advice`."""
+    stays served): a caught text is left out, and named to an admin in `card_lint`. The
+    item maps, and their findings, only when `items` and `admin`; `card_lint` only to an
+    admin, with `advice`."""
     shown = fields or CardFields()
     names, said = registry_names(), phrases()
 
@@ -300,16 +319,16 @@ def summary_for(
     )
     if not admin:
         return summary
-    texts: dict[str, str] = {}
-    for key, text in shown.item_descriptions.items():
-        found = caught_in(text, f"item_descriptions.{key}", card.ITEM_DESCRIPTION_MAX)
-        caught += found
-        if not found:
-            texts[key] = text
-    summary.card_lint = _wire([*caught, *advice])
     if items:
+        texts: dict[str, str] = {}
+        for key, text in shown.item_descriptions.items():
+            found = caught_in(text, f"item_descriptions.{key}", card.ITEM_DESCRIPTION_MAX)
+            caught += found
+            if not found:
+                texts[key] = text
         summary.item_descriptions = texts
         summary.item_tags = {key: list(tags) for key, tags in shown.item_tags.items()}
+    summary.card_lint = _wire([*caught, *advice])
     return summary
 
 
@@ -321,15 +340,15 @@ async def cards_of(
     items: bool = False,
 ) -> dict[str, SourceCardSummary]:
     """The cards of one namespace's sources by name, from one read per list of names a
-    parameter carries. `admin`, the caller's role check, runs first, so the item maps,
-    a card's largest columns, are read only for an admin: the descriptions to lint them,
-    and the tags too when `items`. A source with no card of its own (none, or a row
-    written for another source id) answers the blank card. {} when the cards could not
-    be read."""
+    parameter carries. `admin`, the caller's role check, runs first, so the item maps, a
+    card's largest columns, are read only where an admin is shown them (`items`): a list
+    reads no map, and its `card_lint` names the description's findings alone. A source
+    with no card of its own (none, or a row written for another source id) answers the
+    blank card. {} when the cards could not be read."""
     if not srcs:
         return {}
     shown = await admin()
-    maps = (catalog_store.ITEM_MAPS if items else ("item_descriptions",)) if shown else ()
+    maps = catalog_store.ITEM_MAPS if shown and items else ()
     try:
         rows = await catalog_store.read_shown_cards(
             srcs[0].org, srcs[0].namespace, [s.name for s in srcs], maps=maps
@@ -357,8 +376,8 @@ async def _write_card(
     changes: Mapping[str, Any],
 ) -> CardRow | None:
     """One row of `changes` over `stored`; nothing, and None, when no column changes. The
-    caller holds the namespace's sources lease and read `stored` under it with
-    `_stored_card`, so it is the row written for `source_id` or None."""
+    caller holds the namespace's sources lease and read `stored` under it: the row
+    written for `source_id`, or None."""
     base: Mapping[str, Any] = stored or CARD_DEFAULTS
     if all(base[column] == value for column, value in changes.items()):
         return None
@@ -407,13 +426,14 @@ async def update_card(
 ) -> KnowledgeSourceUpdateOutput:
     """`knowledge.source.update` with card fields, of a source of any kind: checked,
     linted, then written as one row under the namespace's sources lease."""
-    from server.knowledge.app.sources import sources_lease  # it imports this module
+    # It imports this module.
+    from server.knowledge.app.sources import card_update_registration, sources_lease
 
     require_card_alone(input)
     await _require_card_admin(input.org, input.namespace)
     await require_cards_fleet()
     sent = card_fields_sent(input)
-    advice = check_card(sent, origins=await origins_for(src))
+    advice = check_card(sent, origins=await origins_for(src, linked_hosts(sent)))
     async with sources_lease(input.org, input.namespace):
         with sequential_reads():
             live = await store.get_source(input.org, input.namespace, src.name)
@@ -425,7 +445,8 @@ async def update_card(
         stored = await _stored_card(live.org, live.namespace, live.name, live.source_id)
         row = await write_changes(live, stored, _changes(CardContext(live, stored), sent))
     shown = summary_for(_fields(row or stored), admin=True, items=True, advice=advice)
-    return KnowledgeSourceUpdateOutput(name=live.name, card=shown)
+    registration = await card_update_registration(live)
+    return KnowledgeSourceUpdateOutput(name=live.name, card=shown, **registration)
 
 
 async def check_add_card(kind: str, sent: Mapping[str, Any], *, dry_run: bool) -> SourceCardSummary:
@@ -468,6 +489,34 @@ async def repository_card(
         changes = _text_changes(CardContext(None, stored), sent)
         row = await _write_card(org, namespace, key, "", stored, changes)
     return summary_for(_fields(row or stored), admin=True, items=True, advice=advice)
+
+
+async def move_card(org: str, card_key: str, from_ns: str, to_ns: str) -> None:
+    """A repository set's card follows its documents to another namespace: `to_ns` takes
+    every registered column of the `from_ns` card, a later change's included, and the
+    `from_ns` card is written back blank. Under both namespaces' sources leases, taken in
+    name order so two moves that cross never each hold one and wait for the other;
+    nothing when `from_ns` holds no card."""
+    from server.knowledge.app.sources import sources_lease  # it imports this module
+
+    if from_ns == to_ns:
+        return
+    await require_cards_fleet()
+    first, second = sorted((from_ns, to_ns))
+    async with sources_lease(org, first), sources_lease(org, second):
+        with sequential_reads():
+            held = await catalog_store.read_cards_across(
+                org, [(from_ns, card_key), (to_ns, card_key)]
+            )
+        moved = held.get((from_ns, card_key))
+        if moved is None:
+            return
+        source_id = moved["source_id"]
+        there = held.get((to_ns, card_key))
+        stored = there if there is not None and there["source_id"] == source_id else None
+        changes = {column: value for column, value in moved.items() if column in CARD_DEFAULTS}
+        await _write_card(org, to_ns, card_key, source_id, stored, changes)
+        await _write_card(org, from_ns, card_key, source_id, moved, catalog_store.blank_changes())
 
 
 async def blank_card(src: KnowledgeSource) -> None:

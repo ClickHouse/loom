@@ -69,7 +69,9 @@ class SourceCardSummary(BaseModel):
     item_descriptions: dict[str, str] | None = None
     # Item tags by item key; inspect, to a namespace admin only.
     item_tags: dict[str, list[str]] | None = None
-    # Findings on the stored card, and this call's advice; to a namespace admin only.
+    # Findings on the stored card, and this call's advice; to a namespace admin only. A
+    # list names the description's alone; inspect and a card write add the item
+    # descriptions'.
     card_lint: list[CardLintFinding] | None = None
     # The admin's grade of the source: primary, authoritative, corroborating or unrated.
     authority: SourceAuthority = "unrated"

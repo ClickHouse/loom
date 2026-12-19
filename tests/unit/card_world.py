@@ -70,9 +70,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[CardWorld]:
     w = CardWorld()
 
     def cards(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            dict(w.cards[(params["ns"], k)]) for k in params["keys"] if (params["ns"], k) in w.cards
-        ]
+        # One namespace's keys, or (namespace, key) pairs read across namespaces.
+        ns = params.get("ns")
+        keys = [(ns, k) if ns is not None else tuple(k) for k in params["keys"]]
+        return [dict(w.cards[k]) for k in keys if k in w.cards]
 
     def version(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"v": 2}]

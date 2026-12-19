@@ -1970,26 +1970,36 @@ async def _update(
         and input.mine_decisions in (None, src.mine_decisions)
         and repo in (None, src.repo)
     ):
-        return KnowledgeSourceUpdateOutput(
-            name=src.name,
-            items=src.items,
-            include=_answered_include(src),
-            config=domain.id_list_config(src) or {},
-            repo=src.repo,
-            recording_links=links.value,
-        )
+        return KnowledgeSourceUpdateOutput(name=src.name, **_registration_answer(src, links.value))
     updated, change = await _commit_update(src, input, plan, repo, links)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
-        items=updated.items,
-        include=_answered_include(updated),
-        config=domain.id_list_config(updated) or {},
         added=change.added,
         removed=change.removed,
         probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
-        repo=updated.repo,
-        recording_links=links.value,
+        **_registration_answer(updated, links.value),
     )
+
+
+def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[str, Any]:
+    """What an update answers of the registration it leaves `src` with."""
+    return {
+        "items": src.items,
+        "include": _answered_include(src),
+        "config": domain.id_list_config(src) or {},
+        "repo": src.repo,
+        "recording_links": recording_links,
+    }
+
+
+async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
+    """What a card update answers of the registration it leaves as it was: all of it for a
+    shared source, whose details are the namespace's (`_source_access`), and only the
+    repository of a connected, crawl or worker source, whose details are its owner's,
+    operator's or worker's."""
+    if src.credential_mode == "shared" and not domain.is_worker_source(src):
+        return _registration_answer(src, await recording_links_in_force(src))
+    return {"repo": src.repo}
 
 
 async def recording_links_in_force(src: KnowledgeSource) -> bool:

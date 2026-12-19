@@ -1,7 +1,8 @@
 """Every registered card column through every card write: a stored row holds a value other
-than its default in each, a description edit keeps each of the others, and a removed
-source's card is written back with each at its default. A column added to CARD_DEFAULTS
-joins the cases here with a value in STORED."""
+than its default in each, a description edit keeps each of the others, a moved card takes
+each to its new namespace and leaves each at its default, and a removed source's card is
+written back with each at its default. A column added to CARD_DEFAULTS joins the cases
+here with a value in STORED."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import pytest
 
 from server.knowledge.app import catalog_admin
 from server.knowledge.store.catalog import CARD_DEFAULTS
-from tests.unit.card_world import NS, CardWorld, update
+from tests.unit.card_world import NS, ORG, CardWorld, update
 from tests.unit.card_world import world as world  # the fixture
 
 # The card table's own statements run, not the unit default's drop.
@@ -41,6 +42,19 @@ async def test_a_description_edit_keeps_every_other_column(world: CardWorld, col
     (row,) = world.written()
     assert row["description"] == "Holds the support team's handoffs"
     assert row[column] == STORED[column]
+
+
+@pytest.mark.parametrize("column", sorted(CARD_DEFAULTS))
+async def test_a_moved_card_takes_every_column_and_leaves_its_defaults(
+    world: CardWorld, column: str
+) -> None:
+    world.store(NS, "repo:r1", "", **STORED)
+    await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
+    moved, left = world.written()
+    assert (moved["namespace"], moved["card_key"], moved["source_id"]) == ("archive", "repo:r1", "")
+    assert moved[column] == STORED[column]
+    assert (left["namespace"], left["card_key"]) == (NS, "repo:r1")
+    assert left[column] == CARD_DEFAULTS[column]
 
 
 @pytest.mark.parametrize("column", sorted(CARD_DEFAULTS))

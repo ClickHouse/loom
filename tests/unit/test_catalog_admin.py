@@ -59,7 +59,7 @@ def test_a_default_value_or_another_card_field_is_not_another_change(
     catalog_admin.require_card_alone(update(description="Holds the chat", **other))
 
 
-def test_the_card_fields_are_every_entrys_and_fields_of_theupdate() -> None:
+def test_the_card_fields_are_every_entrys_fields_and_fields_of_the_update() -> None:
     union = tuple(f for u in catalog_admin.CARD_UPDATES for f in u.fields)
     assert catalog_admin.CARD_FIELDS == union
     assert set(union) <= set(KnowledgeSourceUpdateInput.model_fields)
@@ -90,8 +90,8 @@ async def test_a_card_write_waits_for_the_fleet_and_fails_closed(world: CardWorl
 
 
 async def test_a_native_source_links_to_its_kinds_hosts() -> None:
-    assert await catalog_admin.origins_for(src()) == (".slack.com", "app.slack.com")
-    assert await catalog_admin.origins_for(src(kind="unknown")) == ()
+    assert await catalog_admin.origins_for(src(), ()) == (".slack.com",)
+    assert await catalog_admin.origins_for(src(kind="unknown"), ("x.example.com",)) == ()
 
 
 async def test_a_mirrored_worker_source_links_nowhere(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,22 +100,52 @@ async def test_a_mirrored_worker_source_links_nowhere(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(catalog_store, "source_link_hosts", hosts)
     mirrored = src(kind="mcp", credential_mode="worker", access=domain.MIRRORED_ACCESS)
-    assert await catalog_admin.origins_for(mirrored) == ()
+    assert await catalog_admin.origins_for(mirrored, ("wiki.example.com",)) == ()
 
 
-async def test_a_namespace_worker_source_reads_its_copies_hosts(
+class _CopyHosts:
+    """The hosts a worker source's copies link to, and each read of them."""
+
+    def __init__(self, *hosts: str) -> None:
+        self.hosts = set(hosts)
+        self.asked: list[tuple[str, str, str, tuple[str, ...]]] = []
+
+    async def __call__(self, org: str, namespace: str, tag: str, hosts: Any) -> list[str]:
+        self.asked.append((org, namespace, tag, tuple(hosts)))
+        return [h for h in hosts if h in self.hosts]
+
+
+async def test_a_namespace_worker_source_asks_its_copies_for_the_hosts_linked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    asked: list[tuple[str, ...]] = []
-
-    async def hosts(org: str, namespace: str, tag: str) -> list[str]:
-        asked.append((org, namespace, tag))
-        return ["wiki.example.com"]
-
-    monkeypatch.setattr(catalog_store, "source_link_hosts", hosts)
+    copies = _CopyHosts("wiki.example.com")
+    monkeypatch.setattr(catalog_store, "source_link_hosts", copies)
     worker = src(kind="mcp", credential_mode="worker")
-    assert await catalog_admin.origins_for(worker) == ("wiki.example.com",)
-    assert asked == [(ORG, NS, "source-id:s_1")]
+    assert await catalog_admin.origins_for(worker, ()) == ()
+    assert copies.asked == []
+    linked = ("team.wiki.example.com",)
+    assert await catalog_admin.origins_for(worker, linked) == ("wiki.example.com",)
+    parents = ("com", "example.com", "team.wiki.example.com", "wiki.example.com")
+    assert copies.asked == [(ORG, NS, "source-id:s_1", parents)]
+
+
+async def test_a_worker_sources_card_reads_its_copies_only_for_a_link(
+    world: CardWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copies = _CopyHosts("wiki.example.com")
+    monkeypatch.setattr(catalog_store, "source_link_hosts", copies)
+    worker = world.sources["team-chat"] = src(kind="mcp", credential_mode="worker")
+    await catalog_admin.update_card(worker, update(tags=["team:a"]))
+    assert copies.asked == []
+    await catalog_admin.update_card(
+        worker, update(description="See https://team.wiki.example.com/a")
+    )
+    assert len(copies.asked) == 1
+    with pytest.raises(ValidationError) as e:
+        await catalog_admin.update_card(
+            worker, update(description="See https://other.example.org/a")
+        )
+    assert e.value.extra["findings"][0]["detail"] == "other.example.org"
 
 
 def test_a_repository_set_links_to_its_remote_and_template_hosts() -> None:
@@ -253,10 +283,10 @@ def test_an_admin_sees_a_caught_text_only_as_a_finding() -> None:
     }
 
 
-def test_the_item_maps_need_both_items_and_admin() -> None:
+def test_the_item_maps_and_their_findings_need_both_items_and_admin() -> None:
     listed = catalog_admin.summary_for(CAUGHT, admin=True)
     assert listed.item_descriptions is None and listed.item_tags is None
-    assert listed.card_lint  # the list's admin still sees the findings
+    assert listed.card_lint == []  # a list's admin sees the description's findings alone
 
 
 def test_a_caught_description_is_null_and_named() -> None:
@@ -313,7 +343,7 @@ def _read_columns(world: CardWorld) -> list[str]:
     ("admin", "items", "maps"),
     [
         (False, True, []),
-        (True, False, ["item_descriptions"]),
+        (True, False, []),
         (True, True, ["item_descriptions", "item_tags"]),
     ],
 )
@@ -382,6 +412,23 @@ async def test_an_update_writes_one_row_of_every_sent_field(world: CardWorld) ->
     assert out.card is not None and out.card.item_descriptions == {"channel:C1": "Handoffs"}
 
 
+async def test_a_card_update_answers_a_shared_sources_registration_alone(
+    world: CardWorld,
+) -> None:
+    shared = world.sources["team-chat"] = src(items=[{"type": "channel", "id": "C1"}], repo="r1")
+    out = await catalog_admin.update_card(shared, update(tags=["team:a"]))
+    assert (out.items, out.repo, out.recording_links) == (
+        [{"type": "channel", "id": "C1"}],
+        "r1",
+        False,
+    )
+    worker = world.sources["team-chat"] = src(
+        kind="mcp", credential_mode="worker", items=[{"id": "page-9"}], repo="r1"
+    )
+    out = await catalog_admin.update_card(worker, update(tags=["team:b"]))
+    assert (out.items, out.include, out.config, out.repo) == ([], [], {}, "r1")
+
+
 async def test_an_update_keeps_what_it_does_not_send(world: CardWorld) -> None:
     world.store(NS, "team-chat", "s_1", description="Holds the chat", authority="primary")
     await catalog_admin.update_card(world.sources["team-chat"], update(tags=["team:a"]))
@@ -448,6 +495,22 @@ async def test_an_add_starts_a_card_even_over_an_earlier_sources_row(world: Card
         "",
         "unrated",
     )
+
+
+async def test_a_move_takes_both_leases_in_name_order_and_needs_a_card(world: CardWorld) -> None:
+    await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
+    assert world.written() == []
+    assert world.leases == ["archive", NS]
+    await catalog_admin.move_card(ORG, "repo:r1", NS, NS)
+    assert world.leases == ["archive", NS]  # a move within one namespace does nothing
+
+
+async def test_a_move_waits_for_the_fleet(world: CardWorld) -> None:
+    world.store(NS, "repo:r1", "", description="Holds the design notes")
+    world.fleet_ready = False
+    with pytest.raises(OverloadedError):
+        await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
+    assert world.written() == [] and world.leases == []
 
 
 async def test_a_repository_set_without_card_fields_reads_its_card_only(world: CardWorld) -> None:

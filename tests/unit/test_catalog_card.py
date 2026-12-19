@@ -96,6 +96,18 @@ def test_a_link_to_the_sources_host_or_a_subdomain_passes() -> None:
     assert _rules("https://notslack.com/x", origins=("slack.com",)) == ["foreign_url"]
 
 
+def test_an_origin_with_a_leading_dot_names_its_subdomains_only() -> None:
+    assert _rules("https://slack.com/help", origins=(".slack.com",)) == ["foreign_url"]
+    assert _rules("https://slack.com/help", origins=("slack.com",)) == []
+
+
+def test_link_hosts_are_the_distinct_hosts_the_rules_read() -> None:
+    # A soft hyphen inside a host hides nothing.
+    text = "See https://Wiki.Example.com/a, https://wiki.example.com/b, www.docs.ex\u00adample.org"
+    assert card.link_hosts(text) == ("wiki.example.com", "www.docs.example.org")
+    assert card.link_hosts("No link here") == ()
+
+
 def test_no_origins_refuses_every_link_and_none_skips_the_rule() -> None:
     assert _rules("https://team.slack.com/x", origins=()) == ["foreign_url"]
     assert _lint("https://elsewhere.example/x", origins=None) == []
@@ -149,6 +161,9 @@ def test_an_operation_name_is_refused_and_other_dotted_words_are_not() -> None:
     assert _lint("Search it with knowledge.search") == [
         ("registry_name", "refuse", "knowledge.search")
     ]
+    # Read without regard to case, as the phrase placeholders read a name.
+    assert _lint("Memory.Set stores the facts") == [("registry_name", "refuse", "memory.set")]
+    assert _rules("Knowledge.search answers it") == ["registry_name"]
     assert _lint("e.g. v1.2 of the guide") == []
     assert _lint("see example.com") == []
 
@@ -178,6 +193,9 @@ def test_the_format_characters_ordinary_text_holds_are_kept() -> None:
 def test_the_rules_read_through_a_format_character() -> None:
     assert _rules("call loom\u200d_query") == ["loom_word", "agent_phrase", "imperative"]
     assert _rules("you mu\u00adst read") == ["agent_phrase"]
+    # The combining grapheme joiner and a Hangul filler render as nothing too.
+    assert _rules("call loo\u034fm_query") == ["loom_word", "agent_phrase", "imperative"]
+    assert _rules("you mu\u3164st read") == ["agent_phrase"]
 
 
 def test_an_identifier_holds_no_format_character_at_all() -> None:

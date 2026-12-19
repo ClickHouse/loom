@@ -49,7 +49,6 @@ ROW_COLUMNS = (
 CARD_COLUMNS = (*ROW_COLUMNS, *CARD_DEFAULTS)
 register(TABLE_CARDS, key=("org", "namespace", "card_key"), columns=CARD_COLUMNS)
 ITEM_MAPS = ("item_descriptions", "item_tags")  # a card's largest columns
-_LINK_HOSTS = 20  # not a setting: the origins one worker source's lint reads
 
 
 class CardRow(TypedDict):
@@ -118,22 +117,38 @@ def blank_changes() -> dict[str, Any]:
     return copy.deepcopy(CARD_DEFAULTS)
 
 
+async def _select[K: (str, tuple[str, str])](
+    columns: Sequence[str],
+    where: str,
+    params: Mapping[str, Any],
+    keys: Sequence[K],
+    ch: _CHClient | None,
+) -> list[dict[str, Any]]:
+    """`columns` of the cards `where` picks among `keys`, bound as `{keys:...}`: one
+    statement for each list of keys a parameter carries."""
+    client = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    for part in ch_params.chunks(sorted(set(keys))):
+        rows += await client.query_all(
+            f"SELECT {', '.join(columns)} FROM {TABLE_CARDS} FINAL "
+            f"WHERE {where} LIMIT {{limit:UInt32}}",
+            params={**params, "keys": part, "limit": len(part)},
+        )
+    return rows
+
+
 async def _read(
     org: str, namespace: str, keys: Sequence[str], columns: Sequence[str], ch: _CHClient | None
 ) -> dict[str, dict[str, Any]]:
-    """{card_key: `columns`} of the cards among `keys`: one statement for each list of keys
-    a parameter carries."""
-    client = ch or _default_client()
-    out: dict[str, dict[str, Any]] = {}
-    for part in ch_params.chunks(sorted(set(keys))):
-        rows = await client.query_all(
-            f"SELECT {', '.join(columns)} FROM {TABLE_CARDS} FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND card_key IN {keys:Array(String)} LIMIT {limit:UInt32}",
-            params={"org": org, "ns": namespace, "keys": part, "limit": len(part)},
-        )
-        out.update((str(r["card_key"]), dict(r)) for r in rows)
-    return out
+    """{card_key: `columns`} of the cards among `keys`."""
+    rows = await _select(
+        columns,
+        "org = {org:String} AND namespace = {ns:String} AND card_key IN {keys:Array(String)}",
+        {"org": org, "ns": namespace},
+        keys,
+        ch,
+    )
+    return {str(r["card_key"]): dict(r) for r in rows}
 
 
 async def read_cards(
@@ -142,6 +157,21 @@ async def read_cards(
     """{card_key: row} of the cards among `keys`, every column: the row a write starts
     from."""
     return cast("dict[str, CardRow]", await _read(org, namespace, keys, CARD_COLUMNS, ch))
+
+
+async def read_cards_across(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], CardRow]:
+    """{(namespace, card_key): row} of the cards among `keys`, every column, read across
+    the org's namespaces."""
+    rows = await _select(
+        CARD_COLUMNS,
+        "org = {org:String} AND (namespace, card_key) IN {keys:Array(Tuple(String, String))}",
+        {"org": org},
+        keys,
+        ch,
+    )
+    return {(str(r["namespace"]), str(r["card_key"])): cast("CardRow", dict(r)) for r in rows}
 
 
 async def read_shown_cards(
@@ -189,16 +219,23 @@ async def delete_namespaces(
 
 
 async def source_link_hosts(
-    org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, tag: str, hosts: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[str]:
-    """The hosts of the links a worker source's copies in `namespace` carry (its `tag`):
-    the origins its card may link to. No FINAL: the answer is a set of hosts, and an
-    older version's host is one the source used."""
-    rows = await (ch or _default_client()).query_all(
-        "SELECT DISTINCT lower(domain(source_link)) AS host FROM loom.documents "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL "
-        "AND has(tags, {tag:String}) AND source_link != '' "
-        f"LIMIT {_LINK_HOSTS}",
-        params={"org": org, "ns": namespace, "tag": tag},
-    )
-    return [str(r["host"]) for r in rows if r.get("host")]
+    """Those of `hosts` that the links of a worker source's copies in `namespace` (its
+    `tag`) name: the origins its card may link to, asked host by host, so the answer
+    never depends on which of many hosts a scan reached first. One statement for each
+    list of hosts a parameter carries. No FINAL: an older version's host is one the
+    source used."""
+    client = ch or _default_client()
+    found: list[str] = []
+    for part in ch_params.chunks(sorted(set(hosts))):
+        rows = await client.query_all(
+            "SELECT lower(domain(source_link)) AS host FROM loom.documents "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL "
+            "AND has(tags, {tag:String}) AND source_link != '' "
+            "AND lower(domain(source_link)) IN {hosts:Array(String)} "
+            "LIMIT 1 BY host LIMIT {limit:UInt32}",
+            params={"org": org, "ns": namespace, "tag": tag, "hosts": part, "limit": len(part)},
+        )
+        found += [str(r["host"]) for r in rows]
+    return found

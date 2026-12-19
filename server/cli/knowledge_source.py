@@ -1731,15 +1731,17 @@ def _card_body(
 
 
 def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
-    """The card an update answered, for a person: its advice, and the tags now stored after
-    a tag option. Nothing from an answer without a card, which the not-applied line names."""
+    """The card an update answered, for a person: its advice, the stored texts it hides,
+    and the tags now stored after a tag option. Nothing from an answer without a card,
+    which the not-applied line names."""
     card = out.get("card")
     if not isinstance(card, dict):
         return []
     lines = [
         f"advice: {f.get('field')}: {f.get('rule')}"
-        for f in card.get("card_lint") or []
         if f.get("action") == "advise"
+        else f"hidden: {f.get('field')}: {f.get('rule')} {f.get('detail')}"
+        for f in card.get("card_lint") or []
     ]
     if "tags" in body:
         lines.append(f"tags now: {', '.join(card.get('tags') or []) or 'none'}")

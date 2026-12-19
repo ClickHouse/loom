@@ -1488,17 +1488,23 @@ stored, and an item map changes only the keys it names.
 - `knowledge.source.update` sets the card of a source of any kind. The card fields go in
   a call of their own: one sent beside another change answers `BAD_CONFIG` with
   `reason` `card_alone`. A namespace admin sets them; a source owner who holds only
-  writer does not.
+  writer does not. The answer carries the card, and the items, `include`, `config` and
+  `recording_links` of a shared source; for a connected, crawl or worker source, whose
+  details are its owner's, operator's or worker's, those stay empty.
 - `knowledge.source.add` of a shared source can start with a card. A connected or crawl
   add answers `card_after_add`: set its card with `knowledge.source.update` once it is
   added.
 - `code.repo.set_documents` sets the description, tags and item descriptions of a
   repository's document set, by item key `path:<directory>`, and answers the stored card
-  on every call. A repository set takes no grade.
+  on every call. A repository set takes no grade. Each call restates the documents
+  option: `enabled` is required, and `paths` and `link_template` replace the stored
+  values, so a call that changes only the card sends them as stored. The card's links
+  are checked against the call's `link_template`.
 - `knowledge.source.list` and `knowledge.source.inspect` answer each source's `card`:
   the description, the tags and the grade to every reader, and to a namespace admin the
-  findings in `card_lint`. `inspect` adds the item maps for a namespace admin only. When
-  the cards cannot be read, `card` is null and `degraded` names `cards_unread`.
+  description's findings in `card_lint`. `inspect` adds the item maps and their findings
+  for a namespace admin only. When the cards cannot be read, `card` is null and
+  `degraded` names `cards_unread`.
 - Removing a source blanks its card, and erasing a namespace deletes its cards.
 
 ```bash
@@ -1512,7 +1518,7 @@ loom knowledge source update --namespace support --name team-chat \
 
 `--tag` replaces the stored tags, `--add-tag` and `--remove-tag` change them, and
 `--clear-tags` removes them all; the command prints the tags the card holds after the
-write, and each advisory finding.
+write, each advisory finding, and each stored text the card now hides.
 
 #### What the grades mean
 
@@ -1555,15 +1561,18 @@ refusals: `VALIDATION_FAILED` with no `detail.reason`, before the lint runs.
 | `reserved_prefix` | A tag of a prefix Loom writes itself.                                                                      | `source:help-center`                      |
 
 A text keeps the joiners, directional marks, soft hyphen and variation selectors that
-Persian, Indic, Arabic and Hebrew text and most emoji hold, and the other rules read the
-text without them, so one inside a word hides no phrase or name. A link's backslash reads
-as the slash a browser reads it as.
+Persian, Indic, Arabic and Hebrew text and most emoji hold. The other rules read the text
+without them and without the other characters that render as nothing (the combining
+grapheme joiner and the Hangul fillers), so one inside a word hides no phrase or name. A
+link's backslash reads as the slash a browser reads it as.
 
-The hosts a card may link to are the kind's own for a native source (Google Drive and
-Docs for `gdrive`, `notion.so` and `notion.site` for `notion`, `linear.app` for
-`linear`, `slack.com` for `slack`), the hosts of the links a worker source's copies in
-the namespace carry, and none for a worker source whose copies are mirrored. A
-repository set's card may link to its remote's host and its link template's host.
+A card may link to an allowed host or a subdomain of one. The allowed hosts are the
+kind's own for a native source (Google Drive and Docs for `gdrive`, `notion.so` and the
+sites under `notion.site` for `notion`, `linear.app` for `linear`, the workspaces under
+`slack.com` for `slack`); for a worker source whose copies stay in the namespace, the
+hosts its copies' links name, asked only for the hosts the card's texts link to; and
+none for a worker source whose copies are mirrored. A repository set's card may link to
+its remote's host and its link template's host.
 
 `catalog_lint_agent_phrases` is a live setting: comma-separated phrases matched without
 regard to case, at most 100, each 1-80 characters. In a phrase, `<op>` and `<tool>`
@@ -1589,7 +1598,8 @@ A stored text is linted again at every read, with the phrases and the operation 
 force then, and without the link check: a description that a phrase added later, or a new
 operation's name, now catches is left out of the card (`description` is null, and an item
 description is left out of its map) and named to a namespace admin in `card_lint` until
-the admin rewrites it.
+the admin rewrites it. A list reads no item map, so it names a caught description alone;
+`inspect` and a card write name caught item descriptions too.
 
 ### Excluding documents from a source
 
