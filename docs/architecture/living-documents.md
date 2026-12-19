@@ -537,9 +537,13 @@ A text write runs in two parts (`server/knowledge/app/writes.py`):
    the claim.
 2. **Under the claim** (`commit_text`): it reads the head again with sequential
    consistency (`heads_under_claim`: one read of every source's version, without its
-   text, and the whole row only for a source whose version moved), plans again over a
-   head that moved, then inserts the chunk rows and the document row, stamped with a
-   version past the head and the revision one past it.
+   text, and the whole row only for a source whose version moved or whose row, as read
+   before the claim, names a person as its publisher, protector or hidden-text
+   reviewer), plans again over a head that moved, then inserts the chunk rows and the
+   document row, stamped with a version past the head and the revision one past it. A
+   user erasure writes `<erased>` over such a name in place, which moves no version, so
+   the row read again is what gives the new version the names the source holds under the
+   claim; the write plans nothing again for it.
 
 `knowledge.bulk_add` does the same for its entries (`_store_bulk_under_claim`): one
 claim hold over every source it writes, one insert of every chunk and one of every row.
@@ -725,7 +729,8 @@ One claim is three statements of the lease table (a read and an insert to take i
 delete to release it), one key each, and the head read under it reads five narrow columns
 of each source by key. A write of many sources takes the same three statements per wave
 of 100 keys and one head read for all of them; the whole row is read again only for a
-source that moved. On a single-node ClickHouse a claim and the head read under it take
+source that moved and for one that names a person as its publisher, protector or
+hidden-text reviewer. On a single-node ClickHouse a claim and the head read under it take
 about 30 ms, 65 ms at the 99th percentile (`tests/integration/test_source_claim_cost.py`
 prints them), which the budgets of `knowledge.add`, `knowledge.upsert` and
 `knowledge.delete` include. The embedding, which the claim does not cover, takes longer
@@ -1122,19 +1127,54 @@ under the Postgres memory authority they trail a commit by its publication, whic
 next read corrects. Erasure deletes a draft whole, every version in one statement, for a
 namespace and for a user who wrote, decided or authorized it (`document_drafts.delete`,
 predicate `DRAFT_PERSON`); `loom erasure-re-verify` deletes the versions written before
-a completed erasure's census. A user erasure's `documents.tombstone` also rewrites the
+a completed erasure's census. A user erasure's `document_people.scrub` rewrites the
 documents other people wrote that name the user as `published_by`, `protected_by` or
 `hidden_visible_by` (`PERSON_COLUMNS`, predicate `DOCUMENT_PERSON`): `<erased>` stands
 in for the person on every version, in the Postgres authority's heads and owed rows
 first, so the document stays protected, its revision still reads as published from a
-draft and its reviewed hidden passages stay served. A note names no one for `<erased>`
+draft and its reviewed hidden passages stay served. The rewrite takes no claim and moves
+no version, so a write that read a name under its claim before the rewrite may store it
+after. The step therefore reads the addresses it rewrites (`documents_naming`, with the
+heads Postgres locked), waits for the writes that held the claim of one of them when the
+rewrite ended (until a read finds the claims free, and at most the claim's 60 seconds
+and a margin, since a claim is never renewed and one live after that was taken by a write
+that reads the rewritten row), then looks again and rewrites again until a read finds no
+version that names the user. The rewrite counts the versions it rewrites with sequential
+consistency, as the address read does. The erasure runs the step after its deletes and
+the external backends, and before it records its held documents and counts, and every
+run of the erasure runs it, a resumed one whose checkpoint names it too. While a
+document still names the user after three rewrites the step fails: the erasure's status
+names the step and counts the versions that still name the user, `erasure_recovery`
+retries it, the erasure ends abandoned after 5 attempts, and the server log
+names how many addresses still name the user and their namespaces. A run of the step
+that finds no name waits for no write, a resumed one too: where the run before it
+stopped during a rewrite or the wait after it, and the resume comes within the claim's
+60 seconds and the margin of that rewrite's end, a write the stopped run met can store
+the name after the erasure, and `loom erasure-re-verify --completed-since … --resume`
+rewrites it. A write reads the
+rewritten row with sequential consistency under the ClickHouse authority; under the
+Postgres authority the head, rewritten first, answers for the name, and a source with no
+head or with a row newer than its head is read again with sequential consistency
+([storage authority](storage-authority.md#knowledge-documents)). `knowledge.move` writes
+its copy and its tombstone, and `knowledge.restore` the row it brings back, from the rows
+read under their claims. A write that replaces a live document under another address (a
+repository file's document under a new repository id) holds the claim of that address
+with its own, from its read of the former document to its insert, so the step waits for
+it too. A note names no one for `<erased>`
 (`mark_notes.actor_label`): an agent's refusal says only that the document is protected,
 and only an admin of the namespace removes the protection. Both predicates read a
 principal column (`actor`, `decided_by` and the `PERSON_COLUMNS`) as the user under any
 of their spellings as a person, as an end user (`human:user:<id>`) and as a service
 account (`names_user`). The census counts a document version that still names the user,
-and `loom erasure-re-verify` rewrites the ones a completed erasure left before its
-census, in the Postgres authority's heads and owed rows first, as the step does.
+and `loom erasure-re-verify` counts the versions, and the Postgres authority's heads and
+owed rows, that name the user from before a completed erasure's census and rewrites
+them, the heads and owed rows first, as the step does. When `loom reconcile` runs a
+completed user erasure again after a Postgres restore, it runs the Postgres side of the
+rewrite alone: `<erased>` stands in for a name set up to the second the erasure
+completed in, in the restored heads and owed rows but those of a held document with a
+row of the user in ClickHouse (one the erasure skipped keeps the name until its release)
+and of a held head the erasure waits on that a delivery still owes, and a name set after
+that second stays.
 
 **What a person reviews.** Every lister reads the effective-open drafts in one
 statement (`document_drafts.open_rows`: no text, oldest first, at most 1,000 a read) for

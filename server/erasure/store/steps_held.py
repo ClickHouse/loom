@@ -492,6 +492,8 @@ async def held_scope(
         namespaces=tuple(held_ns),
         mirrors=tuple(sorted(owners.items())),
         docs=tuple(found),
+        # What `found` gained from the unpublished heads, past the rows ClickHouse lists.
+        unpublished=tuple((ns, uri) for ns, uri, _ in found[len(docs) :]),
         doc_keys=tuple(sorted(set(keys))),
         version_ids=tuple(sorted(set(version_ids))),
         blobs=tuple(sorted(kept)),

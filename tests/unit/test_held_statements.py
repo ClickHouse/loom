@@ -298,3 +298,35 @@ def test_an_unpublished_head_in_a_held_repositorys_document_set_is_held(
     assert asyncio.run(steps_held._unpublished(ORG, [NS], [], owners={})) == [(NS, uri, "", "", "")]
     [(sql, args)] = sent
     assert "starts_with(h.source_uri, p)" in sql and args[2:5] == ([], [], [f"repo-doc:{rid}:"])
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_held_scope_names_the_addresses_only_an_unpublished_head_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of a scope's held documents, the held scope names apart the addresses that only a
+    head not published yet lists. A held document ClickHouse lists is not among them,
+    with or without such a head, and no filter carries them."""
+    listed, owed = "doc://listed.md", "doc://owed.md"
+    heads = [(NS, listed, "plans", "", ""), (NS, owed, "plans", "", "")]
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "argMax(tags, version)" in sql:  # the held documents ClickHouse lists
+            return [{"namespace": NS, "source_uri": listed, "k": 11, "stag": "source:plans"}]
+        if "cityHash64(p.1, p.2)" in sql:
+            return [{"k": 12}]
+        return []
+
+    async def unpublished(*_a: Any, **_k: Any) -> list[tuple[str, str, str, str, str]]:
+        return heads
+
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    read = steps_held.held_scope(ORG, "namespace", NS, holders=([NS], {}), ch=_Recording(answer))  # type: ignore[arg-type]
+    held = asyncio.run(read)
+    assert held.docs == ((NS, listed, "plans"), (NS, owed, "plans"))
+    assert held.unpublished == ((NS, owed),)
+    for f in (held.exclusion(ch_params.chunks), held.by_address()):
+        assert f is not None and f.docs == ((NS, listed), (NS, owed))
+    heads.clear()
+    read = steps_held.held_scope(ORG, "namespace", NS, holders=([NS], {}), ch=_Recording(answer))  # type: ignore[arg-type]
+    assert asyncio.run(read).unpublished == ()

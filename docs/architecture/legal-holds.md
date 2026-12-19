@@ -325,10 +325,19 @@ holds before rolling back below it. The rules are in [rolling upgrades](rolling-
 An erasure never deletes a document a hold covers. Every step of an erasure that deletes
 a document's rows (`DOCUMENT_STEPS`: Postgres knowledge rows, chunks, chunk terms, the
 document index, documents and their originals, living documents with their marks and
-links, document drafts, discussion turns) runs beside the holds of its scope
+links, document drafts, discussion turns), and the step that rewrites a user's name on
+other writers' documents, runs beside the holds of its scope
 (`beside_holds`), for a namespace, a list of namespaces and a user alike, and the census
 leaves what the holds keep out of its counts. The erasure completes; the documents it
 skipped wait for their holds, and the release leg erases them once no hold keeps them.
+The step that records them (`erasure_hold_waits.record`) runs at every run of the saga,
+whatever its checkpoint names: a step that runs again beside a hold placed since the last
+run skips a document, and the record writes its `waiting` row. A replay after a restore
+(`loom reconcile`) runs the same steps beside the holds `loom.legal_holds` has then.
+After a ClickHouse restore it runs the record last, and its completed row names the
+step; after a Postgres restore it writes no wait row, since ClickHouse has them, and
+reads them for the held heads that only a delivery still owes (the filter by address,
+below).
 A mirror is a held namespace while its namespace has an active hold, and its held
 documents are the copies its namespace's source targets cover.
 
@@ -368,6 +377,19 @@ filter of its block (`doc_filter_sql`). A filter has three modes:
 Under `include` a table that holds no document of its own (rules, decision lineage,
 configuration) is left alone: a page erases its documents, never the namespace's other
 rows, which the `outside` run already erased.
+
+The Postgres statements of a user's name rewrite, in the replay after a Postgres restore
+and in `loom erasure-re-verify --completed-since`, and of that replay's two document
+steps leave the held documents out by address (`HeldScope.by_address`), however many
+they are: such an `exclude` filter carries no hashes and is for no ClickHouse statement.
+A held document with a row of the erasure's scope in ClickHouse is left out whatever the
+wait rows say. A held address that only a head not published yet lists
+(`HeldScope.unpublished`) is left out only where a `waiting` row of the erasure names
+it: ClickHouse holds no row of the scope there, so without that row the erasure kept
+nothing at the address, and the statement takes the head as it takes a document outside
+the holds. `held_by_address` reads those rows in one statement by the erasure's id
+(`hold_waits.waiting_addresses`), only when the scope has such an address, and wait rows
+that cannot be read fail the caller as unreadable holds do.
 
 **Links.** A link row (`loom.document_links`, `loom.document_link_targets`) belongs to the
 page that declares it. A held page of the scope keeps its edges, and an edge of another

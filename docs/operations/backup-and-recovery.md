@@ -631,24 +631,41 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   every step to run) less those its census reopened, or the Postgres steps the ledger
   row records in the transaction each committed in (a step a process of the previous
   build ran is not recorded, and runs again), which run again would delete what the user
-  wrote after them. Its restored ledger row reads completed once every step ran; until
-  then, after a ClickHouse restore, it reads `failed` with "replay after a restore
-  pending", a row neither the recovery worker nor `loom erasure-re-verify --resume`
-  runs. One whose restored row read completed before the point, or that an earlier run
-  completed, is not run again. Its replay answers' step drops the org's whole replay
-  cache in both stores, as any erasure does. An erasure with no terminal state is left
-  to the recovery worker, its checkpoint written again with the steps the restore undid
-  reopened; after a ClickHouse restore, one whose restored row shows it completed or
-  abandoned has its Postgres ledger row marked so instead. The resumed saga runs as any
-  does, its census included, which counts what the user wrote in its scope since; so
-  does one that completed after the point while its Postgres ledger row missed the
-  completion, an edge the recovery pass closes at its first pass ten minutes after the
-  request, or after the completion if that is later. An abandoned one is never run
-  (`loom erasure-re-verify` owns it). A session erasure runs again after a ClickHouse
-  restore, which holds the session's turns, and after a Postgres restore runs its
-  extraction jobs step and its thread and message head steps (`pg_cell_jobs.delete`,
-  `pg_threads.delete`, `pg_conversation_states.delete`) alone; `loom erasure-re-verify`
-  counts a failed one by its session, and `--resume` runs it again;
+  wrote after them. A replay after a ClickHouse restore runs a user erasure's rewrite of
+  the user's name on other writers' documents (`document_people.scrub`) whatever that
+  checkpoint lists, and rewrites only a name set up to the second the erasure completed
+  in, in Postgres's heads and owed rows and on ClickHouse's versions: a name set after
+  that second is a write the erasure did not cover. A replay keeps the documents a legal
+  hold covers, as every run of the erasure does: it reads the holds from
+  `loom.legal_holds`, which a ClickHouse restore brings back as of the point, and after a
+  ClickHouse restore it writes the erasure's `waiting` rows of `loom.erasure_hold_waits`
+  again as its last step. In the restored table a hold released after the point is in
+  force again, so the replay keeps its documents: release it again once the deployment
+  is started, and the release leg erases them. A hold placed after the point is not in
+  the restored table, and the replay reads no such hold: place it again after the start.
+  After a Postgres restore the replay reads the holds ClickHouse has, and its Postgres
+  document steps leave the held documents out by address: those with a row of the
+  erasure's scope in ClickHouse and, of the held heads that only a delivery still owes,
+  those the erasure waits on (a `waiting` row of the erasure names their address). Its
+  restored ledger row reads
+  completed once every step ran; until then, after a ClickHouse restore, it reads
+  `failed` with "replay after a restore pending", a row neither the recovery worker nor
+  `loom erasure-re-verify --resume` runs. One whose restored row read completed before
+  the point, or that an earlier run completed, is not run again. Its replay answers'
+  step drops the org's whole replay cache in both stores, as any erasure does. An
+  erasure with no terminal state is left to the recovery worker, its checkpoint written
+  again with the steps the restore undid reopened; after a ClickHouse restore, one
+  whose restored row shows it completed or abandoned has its Postgres ledger row marked
+  so instead. The resumed saga runs as any does, its census included, which counts what
+  the user wrote in its scope since; so does one that completed after the point while
+  its Postgres ledger row missed the completion, an edge the recovery pass closes at
+  its first pass ten minutes after the request, or after the completion if that is
+  later. An abandoned one is never run (`loom erasure-re-verify` owns it). A session
+  erasure runs again after a ClickHouse restore, which holds the session's turns, and
+  after a Postgres restore runs its extraction jobs step and its thread and message
+  head steps (`pg_cell_jobs.delete`, `pg_threads.delete`,
+  `pg_conversation_states.delete`) alone; `loom erasure-re-verify` counts a failed one
+  by its session, and `--resume` runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head
@@ -709,8 +726,23 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
   on the restored copy, and every redaction ClickHouse records after the point; a
   redacted version that is the copy's live head again (the write that replaced it was
-  lost) is scrubbed in place. What was written after the point is lost, as with any
-  point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
+  lost) is scrubbed in place. A user erasure's replay ends with the Postgres side of the
+  rewrite of the user's name on other writers' documents (`document_people.scrub`),
+  whatever the restored ledger row records: `<erased>` stands in for a name set up to
+  the second the erasure completed in, in the restored heads and owed rows but those of
+  a held document with a row of the user in ClickHouse (one the erasure skipped keeps
+  the name until its release) and of a held head the erasure waits on that a delivery
+  still owes. A name set after
+  that second stays, ClickHouse is sent no rewrite, and the erasure's restored ledger
+  row reads completed, and the reconcile reports the erasure completed, only once the
+  rewrite ran. A deployment whose Postgres restore an earlier build reconciled runs
+  `loom erasure-re-verify --completed-since <a time before the restore point> --resume`,
+  which counts those rows and rewrites them ([maintenance](maintenance.md#erasure)). The
+  command selects an erasure by the time of its census, which precedes its completion,
+  so pass a time well before the point: an earlier time only re-verifies more erasures,
+  oldest first.
+  What was written after the point is lost, as with any point-in-time restore;
+  ClickHouse still holds copies of it. Search serves none under a
   key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
   can show the lost rewrite
   ([storage authority](../architecture/storage-authority.md#erasure));

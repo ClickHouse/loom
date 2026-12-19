@@ -2082,7 +2082,13 @@ stores an answer) and records when in `loom.idempotency_fences`, holding the org
 lock for those two statements only; a request that meets the lock answers
 `IDEMPOTENT_IN_PROGRESS` and retries. It then deletes the answers claimed before that
 time, which the census also counts; a retry that takes over a fenced claim restarts its
-`created_at`, so its answer is not residue.
+`created_at`, so its answer is not residue. A user erasure's rewrite of the user's name
+on other writers' documents (`document_people.scrub`) marks nothing: the replay after a
+Postgres restore runs its Postgres side whatever the restored row marks, on the heads
+and owed rows that name the user with a name set up to the second the erasure completed
+in, but those of a held document with a row of the user in ClickHouse and of a held head
+the erasure waits on that a delivery still owes
+([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
 
 The audit trail outlives the memory, and the erasure does not wait for ClickHouse to
 take it: the delivery pass publishes the outbox once no publisher of those rows can
@@ -2602,8 +2608,14 @@ serves a commit ClickHouse does not have yet, and ClickHouse a row a build that 
 no heads wrote (one written before the namespace had heads, or by an older replica
 during a [rolling upgrade](rolling-upgrades.md)). At one version ClickHouse's copy
 answers: it differs from the head only by a stamp made in place, such as an older
-build's erasure tombstone or an erased original. The source's next commit inserts or
-replaces the head over that row: a commit is refused only by a head newer than what its
+build's erasure tombstone or an erased original. Three columns are the head's there:
+a person's name in `published_by`, `protected_by` or `hidden_visible_by` that the head
+holds as `<erased>`. A user erasure rewrites the head before ClickHouse, and a replica
+read without sequential consistency may not hold that rewrite yet, so a write under its
+source's claim would store the name again. A source with no head, and a row newer than
+its head, take no name from a head: a read that must see the caller's own write reads
+each of them again with sequential consistency (below). The source's next commit inserts
+or replaces the head over that row: a commit is refused only by a head newer than what its
 writer read, and of two concurrent first commits the second is refused. A head that owes
 ClickHouse nothing while ClickHouse holds no row at its version (an erasure can leave
 older writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse
@@ -2636,7 +2648,14 @@ that already confirms a head ClickHouse does not show.
 Every document read that must see the caller's own write reads the same way (`own_write`
 in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a
 get, a delete or a restore of a document, a write's read of the heads under its source's
-claim, the heads a proposal cites. A delete or a restore still reads the document's
+claim, the heads a proposal cites. Such a read of rows (`get_one`, `get_many_by_uris`,
+the read of a protection) reads again, in that same statement, every source its first
+statement found with no head, a deleted one too, and every source whose ClickHouse row
+is newer than its head, and answers what that statement holds: a write under the
+source's claim stores the names its row holds, a restore writes a deleted row back, and
+a user erasure replaces a name in place. It costs one statement more only for a read
+that found such a source and had no other source to confirm; a read that need not see
+the caller's own write sends none. A delete or a restore still reads the document's
 chunks and parse record, and a delete its datasets, with sequential consistency, since
 Postgres holds no copy of them. Under the ClickHouse authority each of these reads is
 sequentially consistent.
@@ -2645,9 +2664,10 @@ A namespace costs at most four ClickHouse statements and two Postgres reads, plu
 head delete for each head that confirmation does not find. A request costs at most 16
 ClickHouse statements, 8 of them sequential.
 
-A source with no head that a lagging replica shows deleted or absent is not read again
-and answers `missing`, even when it has an earlier live row: `missing` grants nothing,
-and the window is that replica's lag.
+A source with no head that a lagging replica shows absent is not read again and
+answers `missing`, even when it has an earlier live row, and so does one it shows
+deleted to a read of heads alone or to a read that need not see the caller's own write:
+`missing` grants nothing, and the window is that replica's lag.
 
 `knowledge.inspect`'s document sections (the totals by format and scheme, the chunks,
 the listed documents) read ClickHouse, so they can miss a commit it does not have yet.

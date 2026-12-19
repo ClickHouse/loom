@@ -117,6 +117,11 @@ class _TraceCH:
         # A resting page's decision mark row: its parts hold the read's needle.
         if "AS mark_id, parts FROM" in sql:
             return [_AnyRow(parts=_decision_parts(params["needles"][0]))]
+        # A user saga's name rewrite reads the addresses with a version that names the
+        # user: one, until the step's rewrite of the names ran, so the step rewrites once.
+        if sql.startswith("SELECT DISTINCT namespace, source_uri FROM loom.documents"):
+            rewrote = any(" UPDATE published_by = if(" in done for done in self.executed)
+            return [] if rewrote else [_AnyRow()]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
         if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows

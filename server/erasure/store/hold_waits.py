@@ -61,6 +61,29 @@ async def stored_rows(
     return {str(r["source_uri"]): r for r in _texts(rows)}
 
 
+async def waiting_addresses(
+    org: str,
+    erasure_id: str,
+    addresses: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """Of `addresses` (namespace, source_uri), in any namespace, those the erasure waits
+    on: the ones whose row of it reads `waiting`."""
+    if not addresses:
+        return set()
+    with sequential_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            f"SELECT namespace, source_uri FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND erasure_id = {eid:UUID} AND state = 'waiting' "
+            "AND (namespace, source_uri) IN {pairs:Array(Tuple(String, String))}",
+            {"org": org, "eid": erasure_id, "pairs": list(addresses)},
+            "pairs",
+        )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
+
+
 async def write(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None) -> None:
     """Whole version rows, a batch at a time."""
     for i in range(0, len(rows), INSERT_BATCH):

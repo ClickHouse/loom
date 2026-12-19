@@ -789,9 +789,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # The knowledge plane: chunk text, and the whole documents with their uploaded
     # originals, every version. A user's are the ones they wrote (`user_id`), and the
     # documents that name them as the person who published a revision from a draft,
-    # protected it or showed its hidden passages (`PERSON_COLUMNS`), whose names the step
-    # blanks; an original shared with another writer's document stays, so originals are
-    # counted by namespace only.
+    # protected it or showed its hidden passages (`PERSON_COLUMNS`), whose names
+    # `document_people.scrub` blanks; an original shared with another writer's document
+    # stays, so originals are counted by namespace only.
     Substrate("loom.chunks", UID, "chunks.supersede", "chunks.supersede"),
     # The postings of loom.chunks: the words of each chunk's text and, on its chunk row,
     # its address and writer. A namespace counts every row; a user the chunk rows that
@@ -975,6 +975,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # blocking keys and the identity decisions) and fails while any of the rows it deleted
     # is still stored.
     "entity_names.prune": (),
+    # Rewrites a user's name on rows of `loom.documents`, which `documents.tombstone`
+    # owns in the census and whose count includes the versions that name the user, and
+    # fails while a version still names them.
+    "document_people.scrub": (),
     "agent_events.scrub": (
         "loom.agent_events",
         "loom.agent_events_private",
