@@ -7,9 +7,10 @@ site not listed fails, and so does a listed one that no longer matches.
 1. Clear-on-full: an `if` or `while` whose test calls `len(E)` and whose body calls
    `E.clear()`. A full cache that empties itself sends every key's next request to its
    miss read at once.
-2. Maps with no bound: a module-level empty dict or set that a function writes into,
-   in a module that never calls `len()` on it. Each listed one carries a reason that
-   starts with a tag saying why it stays small.
+2. Maps with no bound: a module-level empty dict or set that a function writes into, or
+   hands to a helper of `WRITES_ITS_ARGUMENT` that writes into it, in a module that never
+   calls `len()` on it. Each listed one carries a reason that starts with a tag saying why
+   it stays small.
 3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
    one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
    other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
@@ -23,10 +24,12 @@ site not listed fails, and so does a listed one that no longer matches.
 from __future__ import annotations
 
 import ast
+import inspect
 from pathlib import Path
 
 import pytest
 
+from server.core.slots import org_shared_slot
 from server.core.ttl_cache import CACHE_NAMES, OWN_SETTING_CAPS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -163,6 +166,7 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,
     "server/identity/workers/org_usage_recount.py::_passed_over": "per-org: an org's recount that timed out, dropped when its retry is due",
     "server/insights/app/analysis.py::_running": _PER_ORG,
+    "server/insights/app/cost.py::_GROUP_READS_BY_ORG": _IN_FLIGHT,
     "server/insights/app/provider_barrier.py::_sweep_stale": "in-flight: a sweep pass's blockers, emptied when the pass ends",
     "server/insights/workers/usage_cost_rollup.py::_retry_at": "owed: an hour still to roll up, dropped once rolled up or past LOOKBACK",
     "server/knowledge/app/anchor_reconcile.py::_DECISIONS_QUEUED": _PER_ORG,
@@ -171,6 +175,7 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/decision_link_pass.py::_THROUGH": "replaced: a bound per target the probes list, pruned to them at each pass's end (an org whose probe failed keeps its last)",
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
+    "server/knowledge/app/grep.py::_ORG_SLOTS": _IN_FLIGHT,
     "server/knowledge/app/hold_release.py::_EVALUATORS": "code-keyed: a (kind, cause) each module of EVALUATOR_MODULES registers at import",
     "server/knowledge/app/hold_release.py::_loaded": "code-keyed: the names of EVALUATOR_MODULES",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
@@ -236,6 +241,14 @@ UNBOUNDED: dict[str, str] = {
     "server/workers/pg_publish_jobs.py::_after": "code-keyed: one org per publish kind",
     "server/workers/pg_publish_jobs.py::_partitions": "code-keyed: one entry per projection",
     "source_worker/loom_source_worker/sync.py::_claim_failed_logged_at": _CODE_KEYED,
+}
+
+# Census 2. Helpers that write into a map their caller passes, with the parameter that takes
+# it: a module-level map handed to one counts as written by the module that hands it.
+WRITES_ITS_ARGUMENT = {org_shared_slot: "held"}
+_MAP_PARAMETER = {
+    helper.__name__: (list(inspect.signature(helper).parameters).index(param), param)
+    for helper, param in WRITES_ITS_ARGUMENT.items()
 }
 
 # Census 4.
@@ -358,6 +371,15 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
                 and isinstance(node.func.value, ast.Name)
             ):
                 written.add(node.func.value.id)
+            if isinstance(node, ast.Call):
+                func = node.func
+                callee = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+                if callee in _MAP_PARAMETER:
+                    at, param = _MAP_PARAMETER[callee]
+                    handed = node.args[at : at + 1] + [
+                        k.value for k in node.keywords if k.arg == param
+                    ]
+                    written.update(arg.id for arg in handed if isinstance(arg, ast.Name))
     return {f"{rel}::{name}" for name in (maps & written) - measured}
 
 
@@ -517,6 +539,9 @@ def test_a_planted_clear_on_full_is_found(source: str) -> None:
     [
         "_X: dict[tuple[str, str], int] = {}\ndef f(k):\n    _X[k] = 1\n",
         "_X = set()\ndef f(k):\n    _X.add(k)\n",
+        "_X: dict[str, int] = {}\ndef f(org):\n    return org_shared_slot(_X, org, 2, s, 'x')\n",
+        "_X = {}\nasync def f(org):\n    async with slots.org_shared_slot(org=org, held=_X):\n"
+        "        pass\n",
     ],
 )
 def test_a_planted_unbounded_map_is_found(source: str) -> None:
