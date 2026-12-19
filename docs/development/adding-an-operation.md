@@ -212,7 +212,7 @@ CI fails when a generated file is stale. The generated SDK files give every clie
 - [ ] Toolset placement and, if listed, a description.
 - [ ] For an op in the surface census: its row, its dashboard and MCP placement, its
       feature page bullet and a row for each dedicated command ([step 5](#5-check-reach-and-maturity)).
-- [ ] Tests named above pass; generated files and the SDK surface snapshot regenerated.
+- [ ] Tests named above pass; generated files and the SDK surface snapshot (`tests/unit/snapshots/sdk_public_api.json`) regenerated.
 - [ ] The feature page that owns the op links its anchor in the
       [operations reference](../reference/operations.md).
 
