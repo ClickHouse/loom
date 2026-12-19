@@ -625,11 +625,15 @@ def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | No
     if named is None or Path(named).expanduser().resolve() != target.resolve():
         if not choice:
             return False  # its settings come from a file this command does not edit
-        where = f"LOOM_ENV_FILE names {named}" if named else "LOOM_ENV_FILE is empty"
+        where, there = (
+            (f"LOOM_ENV_FILE names {named}", "in the file it names")
+            if named
+            else ("LOOM_ENV_FILE is empty", "in Lite's environment")
+        )
         lines = local_llm_preset.preset(local_llm_preset.LITE_BASE_URL).items()
         print(
             f"✗ {where}, and loom lite writes the local-LLM preset only into {target}: "
-            "unset LOOM_ENV_FILE, or set these lines in the file it names:\n"
+            f"unset LOOM_ENV_FILE, or set these lines {there}:\n"
             + "\n".join(f"  {k}={v}" for k, v in lines),
             file=sys.stderr,
         )

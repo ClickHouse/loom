@@ -377,7 +377,7 @@ embedder, nothing leaves the machine.
 A new install run from a terminal offers this when Ollama answers on `localhost:11434`;
 `LOOM_LOCAL_MODELS=ollama` in front of `sh loom-install.sh` sets it without asking, on a
 new install or an existing one, and `LOOM_LOCAL_MODELS=off` never offers it. Loom Lite
-offers and writes the same preset ([on Loom Lite](#on-loom-lite)). It writes:
+offers and writes the same preset ([on Loom Lite](#on-loom-lite)). The installer writes:
 
 ```dotenv
 LOOM_LLM_PROVIDER=local

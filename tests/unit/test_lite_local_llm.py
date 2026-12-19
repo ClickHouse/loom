@@ -497,6 +497,7 @@ def test_a_settings_file_lite_does_not_own_is_never_written(
     assert (started, code) == ([], 2)
     err = capsys.readouterr().err
     assert f"only into {data / lite.SETTINGS_FILE}" in err
+    assert ("in the file it names" if named else "in Lite's environment") in err
     assert f"  LOOM_LLM_MODEL={MODEL}" in err
     assert other.read_text() == "LOOM_LLM_PROVIDER=openai\n"
     assert not (data / lite.SETTINGS_FILE).exists()
