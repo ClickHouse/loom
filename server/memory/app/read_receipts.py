@@ -443,9 +443,7 @@ def _request_reader(input: Any) -> store.Reader:
     from server.observability.run_context import ledger_run_for
 
     auth = current_auth()
-    # Under private work the receipt names nothing from the transport's identity, the one
-    # its spans carry and that work publishes nowhere: the input, the token's subject and
-    # its read scope still name the reader.
+    # Private work publishes the transport's identity nowhere, so the receipt takes none of it.
     named_to_transport = {} if codes_only() else admitted_identity()
     subject = _caller_subject()
     user_id, session_id = _read_as(input, subject, named_to_transport)

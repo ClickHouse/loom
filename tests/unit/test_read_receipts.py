@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import uuid
@@ -560,6 +561,34 @@ def test_a_document_read_names_the_reader_the_request_named(
     _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)), input)
     [[row]] = written
     assert (row["agent"], row["user_id"], row["session_id"]) == ("planner", "carol", "s1")
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_a_receipt_made_under_private_work_takes_nothing_from_the_transports_identity(
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    private: bool,
+) -> None:
+    from server.observability import genai
+
+    async def _go() -> None:
+        genai.set_identity(
+            org="o",
+            namespace="n",
+            agent="planner",
+            user_id="carol",
+            session_id="s1",
+            operation="knowledge.get",
+        )
+        op = _op(lambda: rr.note_document("n", "doc://a", revision=1))
+        with private_work() if private else contextlib.nullcontext():
+            await op(SimpleNamespace(org="o", namespace="n"))  # its input names no reader
+        await after_write.drain()
+
+    asyncio.run(_go())  # the identity is set in the run's own context: nothing leaks
+    [[row]] = private_written if private else written
+    named = (row["agent"], row["user_id"], row["session_id"])
+    assert named == (("-", "-", "-") if private else ("planner", "carol", "s1"))
 
 
 def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(

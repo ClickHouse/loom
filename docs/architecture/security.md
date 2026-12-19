@@ -3354,17 +3354,18 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   minutes.
 - **The rule.** A plain-HTTP or keyless call for a restricted scope goes only when its
   host is loopback (`localhost` or a loopback address literal, never resolved; a name
-  under `localhost` is not, since a resolver may send it upstream) or `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason.
-  Otherwise nothing is sent: a request answers 503 `MODEL_ENDPOINT_INSECURE` (category
-  `configuration`, never retried) naming the endpoint's setting and the allowance, and
-  the host only to a platform admin; a background job leaves the scope's rows for five
-  minutes with no attempt spent, as for any held model call; a reranker keeps its input
-  order and a classifier the caller's type, and a knowledge search serves its hits
-  unnarrowed, naming `spans_unnarrowed` in `degraded`. A namespace's own classifier off
-  the gateway sends no key, so a restricted namespace's text reaches it only at a loopback
-  or allowed host. Outside [private work](live-broker.md#private-work), a hold is logged
-  once a minute per host and scope, with the host, org and namespace, never the URL's
-  path or the text; under it nothing is logged.
+  under `localhost` is not, since a resolver may send it upstream) or
+  `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason. Otherwise nothing
+  is sent: a request answers 503 `MODEL_ENDPOINT_INSECURE` (category `configuration`,
+  never retried) naming the endpoint's setting and the allowance, and the host only to a
+  platform admin; a background job leaves the scope's rows for five minutes with no
+  attempt spent, as for any held model call; a reranker keeps its input order and a
+  classifier the caller's type, and a knowledge search serves its hits unnarrowed, naming
+  `spans_unnarrowed` in `degraded`. A namespace's own classifier off the gateway sends no
+  key, so a restricted namespace's text reaches it only at a loopback or allowed host.
+  Outside [private work](live-broker.md#private-work), a hold is logged once a minute per
+  host and scope, with the host, org and namespace, never the URL's path or the text;
+  under it nothing is logged.
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
   that is plain HTTP and each host this process called plain or keyless in the last
