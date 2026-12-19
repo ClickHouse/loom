@@ -384,9 +384,12 @@ and a map naming more than 10,000 orgs, counting those prefixes.
     address SCIM deactivated, whatever account it reaches; one whose active account (the
     row naming it as its contact) is revoked by its name or owner; and, where no active
     row names it, one a revoked row names, deleted rows too, in any org of the source,
-    as the export cannot tell which org single sign-on makes accounts in there. An
-    enforced cell with SCIM on also refuses an address SCIM never provisioned; the
-    bundle does not carry that rule, so the target's own provisioning decides.
+    as the export cannot tell which org single sign-on makes accounts in there. An org's own
+    SCIM token revokes and deactivates in that org alone, and so does the bundle: an account
+    it revoked, an address it deactivated and an address whose account in the org it revoked
+    are refused in that org of the bundle and nowhere else. An enforced cell with SCIM on
+    also refuses an address SCIM never provisioned; the bundle does not carry that rule, so
+    the target's own provisioning decides.
   - **Revoked after a landing.** When the source revoked an account after an earlier
     bundle landed it as one that signs in, the plan refuses, whatever the map now does
     with it, until the target revokes that account

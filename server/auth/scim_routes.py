@@ -29,7 +29,7 @@ from fastapi.routing import APIRoute
 from server.auth import org_host, org_scim_tokens, scim
 from server.auth.bearer import bearer_token
 from server.auth.jwt import AuthUnavailable, TokenError
-from server.auth.public_url import public_base_url
+from server.auth.public_url import own_origin
 from server.core import admission, pg
 from server.core.ch import set_query_tag
 from server.core.datetimes import as_aware_utc
@@ -556,7 +556,7 @@ def _resource(request: Request, row: dict[str, Any]) -> dict[str, Any]:
             "resourceType": "User",
             "created": _utc(row["created_at"]),
             "lastModified": _utc(row["updated_at"]),
-            "location": f"{public_base_url(request)}/scim/v2/Users/{row['id']}",
+            "location": f"{own_origin(request)}/scim/v2/Users/{row['id']}",
         },
     }
 

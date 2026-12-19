@@ -225,19 +225,23 @@ async def _section(
                 sink.write(r)
 
 
-async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
+async def revocations(ch: Any, keys: list[str], orgs: Sequence[str]) -> list[dict[str, Any]]:
     """The deployment's outright revocations of `keys` (lower-cased), and each email
     among them its single sign-on refuses, read as its sign-in reads them
     (`server.auth.oauth._account_for`); "Revoked accounts" in
     docs/operations/consolidation.md lists the cases. Every org is read: single sign-on
-    may make the account in one the export cannot know (`jit._provision_jit`). The export
-    carries the source's (`_revocation_keys`); the import reads the target's."""
+    may make the account in one the export cannot know (`jit._provision_jit`). Under the
+    Postgres authority an org of `orgs` also revokes and deactivates in itself alone, with
+    its own SCIM token: such a refusal is named `<org>/<key>` (`instance_plan.in_org`). The
+    export carries the source's (`_revocation_keys`); the import reads the target's."""
     from server.auth import scim
-    from server.cli.instance_plan import is_email
+    from server.auth.revocation import scim_org
+    from server.cli.instance_plan import in_org, is_email
     from server.core.ch_params import chunks
 
     emails = [k for k in keys if is_email(k)]
-    naming: dict[str, list[tuple[bool, set[str]]]] = {}
+    own_scim = [org for org in orgs if scim_org(org)]
+    naming: dict[str, list[tuple[bool, str, set[str]]]] = {}
     found: list[Mapping[str, Any]] = []
     if pg.enabled():
         # Folded here: Postgres' lower() under the "C" collation folds ASCII letters only.
@@ -251,35 +255,53 @@ async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
             found += await ch.query_all(_NAMING, params={"emails": part})
     for r in found:
         subjects = {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""}
-        naming.setdefault(str(r["email"]), []).append((bool(r["active"]), subjects))
-    reached = set().union(*(s for rows in naming.values() for _, s in rows))
-    revoked = await revoked_among(ch, sorted(set(keys) | reached))
+        naming.setdefault(str(r["email"]), []).append(
+            (bool(r["active"]), str(r.get("org", "")), subjects)
+        )
+    scoped = {in_org(org, k) for org in own_scim for k in keys}
+    reached: set[str] = set()
+    for rows in naming.values():
+        for _, org, s in rows:
+            reached |= s
+            if org in own_scim:
+                reached |= {in_org(org, x) for x in s}
+    revoked = await revoked_among(ch, sorted(set(keys) | scoped | reached))
     gone = {str(r["subject"]) for r in revoked}
     reasons: dict[str, str] = {}
     by_id = {scim.user_id(e): e for e in emails}
     for uid in await _deactivated(ch, sorted(by_id)):
         reasons[by_id[uid]] = "deactivated by SCIM"
+    for org in own_scim:
+        own = {scim.user_id(e, org): e for e in emails}
+        for uid in await _deactivated(ch, sorted(own), org):
+            reasons[in_org(org, own[uid])] = "deactivated by the org's SCIM"
     for email, rows in naming.items():
         # Two active rows naming one address: either one revoked refuses it.
-        deciding = [s for active, s in rows if active] or [s for _, s in rows]
-        if any(s & gone for s in deciding):
+        deciding = [(org, s) for active, org, s in rows if active] or [
+            (org, s) for _, org, s in rows
+        ]
+        if any(s & gone for _, s in deciding):
             reasons.setdefault(email, "the contact of a revoked row")
-    wanted = set(keys)
+        for org, s in deciding:
+            # Its org's own SCIM revoked the row: the address is refused in that org alone.
+            if org in own_scim and {in_org(org, x) for x in s} & gone:
+                reasons.setdefault(in_org(org, email), "the contact of a revoked row")
+    wanted = set(keys) | scoped
     return [r for r in revoked if r["subject"] in wanted] + [
         {"subject": e, "reason": reasons[e]} for e in sorted(reasons.keys() - gone)
     ]
 
 
-async def _deactivated(ch: Any, ids: Sequence[str]) -> list[str]:
+async def _deactivated(ch: Any, ids: Sequence[str], org: str = "") -> list[str]:
     """`_DEACTIVATED` over `ids`, in parts one form field carries; from Postgres under the
-    Postgres authority, `PG_PAGE` ids a statement."""
+    Postgres authority, `PG_PAGE` ids a statement, of `org`'s own users when given."""
     from server.core.ch_params import chunks
 
     if pg.enabled():
         return [
             uid
             for start in range(0, len(ids), PG_PAGE)
-            for uid in await pg_scim.deactivated_among(ids[start : start + PG_PAGE])
+            for uid in await pg_scim.deactivated_among(ids[start : start + PG_PAGE], org)
         ]
     return [
         str(r["id"])
@@ -847,7 +869,7 @@ async def _export(
         # No grant of a subject the source revoked lands, and an account it revoked lands with
         # no password (`instance_import._grants`, `_land`).
         keys = _revocation_keys(rows, grants, users, actors | writers)
-        _write(w, "revoked", await revocations(ch, keys))
+        _write(w, "revoked", await revocations(ch, keys, orgs))
         left = await _left_behind(ch, orgs, None if namespaces is None else content)
         # After the last read: one requested while the export read may have deleted rows
         # the bundle holds.

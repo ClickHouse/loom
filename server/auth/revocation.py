@@ -125,8 +125,9 @@ SCIM_PREFIX = "\x00scim:"
 ORG_ADMIN_PREFIX = "\x00org_admin:"
 # A deactivation by an org's own SCIM token (server/auth/org_scim_tokens.py) revokes the
 # subject in that org alone, under ORG_SCIM_PREFIX + "<org>/<subject>": the token check
-# compares it with the token's org (`jwt._check_org_scim`), as for an org admin removal.
-# Written only under the Postgres authority, where org SCIM tokens exist.
+# compares it with the token's org (`jwt._check_org_scim`), as for an org admin removal, and
+# a reader given the org takes it as the subject's own row (`_own_keys`). Written only under
+# the Postgres authority, where org SCIM tokens exist.
 ORG_SCIM_PREFIX = "\x00org_scim:"
 # The kinds of key that name an org, `<org>/<subject>` past the prefix.
 _ORG_KINDS = ((CUTOFF_PREFIX + ORG_ADMIN_PREFIX, "org_admin"), (ORG_SCIM_PREFIX, "org_scim"))
@@ -298,47 +299,37 @@ def org_scim_key(org: str, subject: str) -> str:
     return f"{ORG_SCIM_PREFIX}{org}/{subject}"
 
 
-def org_scim_keys(org: str, subjects: Sequence[str]) -> list[str]:
-    """The keys of `org`'s SCIM revocations of `subjects`, for a store read to take beside
-    theirs (`subjects_revoked`, `cutoffs`), where each counts as an outright revocation of
-    its own: none for no one org, and under ClickHouse-only."""
-    if org in ("", "*", "-") or not pg.enabled():
-        return []
-    return [org_scim_key(org, s) for s in subjects]
+def scim_org(org: str) -> str:
+    """The org whose own SCIM token can revoke a subject in `org`: `org` itself under the
+    Postgres authority, '' for no one org ('', `*` or `-`) and under ClickHouse-only, where
+    no org holds a token."""
+    return org if org not in ("", "*", "-") and pg.enabled() else ""
 
 
-def revoked_in_org(org: str, subject: str, *, issued_at: int | None = None) -> bool:
-    """`is_revoked` of `org`'s SCIM revocation of `subject`: False for no one org ('' or
-    `*`) and under ClickHouse-only, where no org holds a SCIM token. Sync, hot-path safe."""
-    if org in ("", "*") or not pg.enabled():
-        return False
-    return is_revoked(org_scim_key(org, subject), issued_at=issued_at)
+def _own_keys(subject: str, org: str) -> tuple[str, ...]:
+    """The keys that revoke `subject` as its own row does: its own, SCIM's and, for an org
+    `scim_org` names, that org's own SCIM's."""
+    if in_org := scim_org(org):
+        return subject, SCIM_PREFIX + subject, org_scim_key(in_org, subject)
+    return subject, SCIM_PREFIX + subject
 
 
-def revoked_in_org_any_case(org: str, subject: str) -> bool:
-    """`revoked_outright_any_case` of `org`'s SCIM revocation of `subject`."""
-    if org in ("", "*") or not pg.enabled():
-        return False
-    return org_scim_key(org, subject.lower()).lower() in _revoked_folded
+def revoked_outright_any_case(subject: str, org: str = "") -> bool:
+    """True if `subject` is revoked outright, on its own key or SCIM's (`org`'s own SCIM's
+    too, `_own_keys`), under any case: a subject's grants are read case-folded, so a
+    revocation written as `Bob` covers `bob`. Sync, hot-path safe."""
+    return any(k.lower() in _revoked_folded for k in _own_keys(subject.lower(), org))
 
 
-def revoked_outright_any_case(subject: str) -> bool:
-    """True if `subject` is revoked outright, on its own key or SCIM's, under any
-    case: a subject's grants are read case-folded, so a revocation written as
-    `Bob` covers `bob`. Sync, hot-path safe."""
-    key = subject.lower()
-    return key in _revoked_folded or SCIM_PREFIX + key in _revoked_folded
-
-
-def is_revoked(jti: str, *, issued_at: int | None = None) -> bool:
+def is_revoked(jti: str, *, issued_at: int | None = None, org: str = "") -> bool:
     """True if `jti` (a jti or a sub) is revoked outright, or revoked for
     tokens issued before a cutoff and `issued_at` (the token's `iat`, unix
     seconds) is before it. A cutoff row never matches a caller that passes
-    no `issued_at`. SCIM's revocation of `jti` counts as its own row does.
-    Sync, hot-path safe."""
+    no `issued_at`. SCIM's revocation of `jti` counts as its own row does, and
+    with `org` so does that org's own SCIM's (`_own_keys`). Sync, hot-path safe."""
     if not jti:
         return False
-    keys = (jti, SCIM_PREFIX + jti)
+    keys = _own_keys(jti, org)
     if any(key in _revoked_jtis for key in keys):
         return True
     if issued_at is None:
@@ -861,25 +852,32 @@ def kills(cutoff: int | None, issued_at: int) -> bool:
     return cutoff is None or issued_at < cutoff
 
 
-async def subjects_revoked(subjects: list[str], *, issued_at: int) -> bool:
-    """`is_revoked` for any of `subjects`, read from the store in one query:
+async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
+    """`is_revoked` for any of `subjects` (in `org`), read from the store in one query:
     a token minting path cannot wait for this process's snapshot to see a
     `revoke-token`."""
-    return any(kills(c, issued_at) for c in (await cutoffs(subjects)).values())
+    return any(kills(c, issued_at) for c in (await cutoffs(subjects, org=org)).values())
 
 
-async def cutoffs(subjects: list[str], *, permanent: bool = False) -> dict[str, int | None]:
+async def cutoffs(
+    subjects: list[str], *, permanent: bool = False, org: str = ""
+) -> dict[str, int | None]:
     """Each of `subjects` that is revoked, read from the store as `refresh`
     reads it: None when outright, else the cutoff (unix seconds) a token must
-    be issued at or after to live. `permanent` excludes temporary suspensions."""
+    be issued at or after to live. `permanent` excludes temporary suspensions.
+    With `org`, that org's own SCIM revocation of a subject counts as its own row
+    does (`_own_keys`)."""
     found: dict[str, int | None] = {}
     if not subjects:
         return found
-    for r in await _read_revocations(_keys_of(subjects)):
+    in_org = scim_org(org)
+    for r in await _read_revocations(_keys_of(subjects, org)):
         if permanent and not never_lapses(r):
             continue
         key, cutoff = str(r["jti"]), _cutoff_seconds(r.get("issued_before"))
         subject = key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX)
+        if in_org:
+            subject = subject.removeprefix(org_scim_key(in_org, ""))
         if cutoff is None and not key.startswith(CUTOFF_PREFIX):
             found[subject] = None  # its own row or SCIM's, outright
         elif found.get(subject, 0) is not None:
@@ -898,9 +896,9 @@ async def scim_revocations(subjects: list[str], *, org: str = "") -> dict[str, d
     return {str(r["jti"]).removeprefix(prefix): r for r in rows}
 
 
-def _keys_of(subjects: list[str]) -> list[str]:
-    """Every key a revocation of `subjects` is stored under."""
-    return sorted({k for s in subjects for k in (s, CUTOFF_PREFIX + s, SCIM_PREFIX + s)})
+def _keys_of(subjects: list[str], org: str = "") -> list[str]:
+    """Every key a revocation of `subjects` is stored under, in `org`."""
+    return sorted({k for s in subjects for k in (CUTOFF_PREFIX + s, *_own_keys(s, org))})
 
 
 async def _read_revocations(keys: list[str]) -> list[dict[str, Any]]:

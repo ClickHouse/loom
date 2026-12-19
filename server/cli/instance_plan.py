@@ -89,7 +89,8 @@ class TargetOrg:
     landed: Mapping[tuple[str, str], str] = field(default_factory=dict)
     merged: frozenset[tuple[str, str]] = frozenset()  # (target namespace, source) merged into
     done: frozenset[tuple[str, str]] = frozenset()  # the landings an earlier run finished
-    # The landed names the target revoked outright, lower-cased: a revocation spans orgs.
+    # The landed names the target revoked outright, lower-cased: a subject's own revocation
+    # spans orgs, one by this org's own SCIM holds in it alone.
     revoked: frozenset[str] = frozenset()
 
     def holds(self, name: str, key: str) -> bool:
@@ -212,13 +213,18 @@ def landed_row(row: Mapping[str, Any], created_at: Any) -> bool:
     )
 
 
+def in_org(org: str, subject: str) -> str:
+    """The revocation key of `subject` in `org` alone, lower-cased: `<org>/<subject>`, the
+    key an end user's tokens are revoked by (`end_user_revocation_subject`) and the one a
+    bundle names a subject or an address under when the org's own SCIM revoked or
+    deactivated it there."""
+    return end_user_revocation_subject(org, subject).lower()
+
+
 def revoked_subject(revoked: set[str] | frozenset[str], org: str, subject: str) -> bool:
     """Whether the source revoked `subject` of `org` outright, by `revoked` (lower-cased):
-    under its own name, or an end user's under the key its tokens are revoked by."""
-    s = subject.lower()
-    return s in revoked or (
-        s.startswith(USER) and end_user_revocation_subject(org, s).lower() in revoked
-    )
+    under its own name, or in `org` alone (`in_org`)."""
+    return subject.lower() in revoked or in_org(org, subject) in revoked
 
 
 def _collection_only(subject: str) -> bool:
@@ -349,7 +355,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     key = f"{o.org}/{name}"
     rule = o.rules.subjects.get(key)
     # Revoked on the source: it lands with no password, email or link, so none is checked.
-    revoked = name.lower() in o.revoked
+    revoked = revoked_subject(o.revoked, o.org, name)
     email = "" if revoked else str(row.get("contact_email") or "").strip().lower()
     sso = not row.get("password_hash")
     kind = "sso" if sso else "claim"
@@ -599,7 +605,7 @@ def _plan_subject(o: _Org, subject: str) -> None:
             )
         return
     if is_email(subject):
-        if subject.lower() in o.revoked:
+        if revoked_subject(o.revoked, o.org, subject):
             # Single sign-on on the source refuses the address; on the target nothing would.
             if action == "keep":
                 o.problem(

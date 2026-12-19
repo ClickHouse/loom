@@ -1,7 +1,7 @@
 """Bounded active-person decisions for a cell's complete admission ancestry.
 
 A decision is for one org (the sign-in's, the token's or the request's) and reads the
-cell's SCIM users and, under the Postgres authority, that org's own (`scim.decision_org`),
+cell's SCIM users and, under the Postgres authority, that org's own (`revocation.scim_org`),
 never another org's: an inactive or deleted user in either refuses. Where provisioning is
 required, an email counts as provisioned by the cell's active user, or by the org's own
 active user while the org holds a live SCIM token (`org_scim_tokens`): an org without one
@@ -15,10 +15,11 @@ import asyncio
 import json
 import math
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.auth import org_scim_tokens, pg_machines, pg_scim
+from server.auth import org_scim_tokens, pg_machines, pg_scim, revocation
 from server.core import cell, ch, pg, pg_grants, pg_registry
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
@@ -344,7 +345,7 @@ class _Decision:
         mandatory, witnesses = await self.account_emails(subject)
         if not witnesses:
             return True
-        scope = scim.decision_org(self.org)
+        scope = revocation.scim_org(self.org)
         by_id = {scim.user_id(email): email for email in mandatory}
         own_ids = {scim.user_id(email, scope): email for email in mandatory} if scope else {}
         found, own_found = set(), set()
@@ -356,31 +357,33 @@ class _Decision:
             else:
                 found.add(by_id[row["id"]])
         missing = mandatory - found
-        if missing & own_found and await self.holds_token(scope):
+        if missing & own_found and await self.holds_token():
             missing -= own_found
         if not missing:
             return False
         ids = [scim.user_id(email) for email in witnesses]
-        own = [scim.user_id(email, scope) for email in witnesses]
-        own = own if scope and await self.holds_token(scope) else []
+        own: list[str] = []
+        if scope and await self.holds_token():
+            own = [scim.user_id(email, scope) for email in witnesses]
         qualified = await self.qualified(ids, sorted(witnesses), sorted(missing), scope, own)
         return not missing.issubset(qualified)
 
-    async def holds_token(self, org: str) -> bool:
-        """Whether `org` holds a live SCIM token of its own, read once a decision."""
+    async def holds_token(self) -> bool:
+        """Whether the decision's org holds a live SCIM token of its own, read once a
+        decision."""
         if self.holds is None:
-            self.holds = await org_scim_tokens.holds_token(org)
+            self.holds = await org_scim_tokens.holds_token(revocation.scim_org(self.org))
         return self.holds
 
     async def scim_rows(
-        self, ids: list[str], org: str = "", org_ids: list[str] | None = None
+        self, ids: list[str], org: str = "", org_ids: Sequence[str] = ()
     ) -> list[Any]:
         """The id, `active` and `deleted` of the cell's SCIM users `ids`, and with `org` the
         org, id, `active` and `deleted` of its own users `org_ids` too."""
         if pg.enabled():
             if org:
                 self.bounded({"ids": ids, "org": org, "org_ids": org_ids})
-                return await pg_scim.states_in(ids, org, org_ids or [], 2 * MAX_ITEMS)
+                return await pg_scim.states_in(ids, org, org_ids, 2 * MAX_ITEMS)
             self.bounded({"ids": ids})
             return await pg_scim.states(ids, MAX_ITEMS)
         rows: list[Any] = await self.query(
@@ -397,7 +400,7 @@ class _Decision:
         witnesses: list[str],
         missing: list[str],
         org: str = "",
-        org_ids: list[str] | None = None,
+        org_ids: Sequence[str] = (),
     ) -> set[str]:
         """The addresses of `missing` among the work entries of the cell's live SCIM users
         `ids`, and of `org`'s own live users `org_ids`, whose email is one of

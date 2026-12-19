@@ -11,7 +11,13 @@ from pydantic import TypeAdapter, ValidationError
 
 from server.auth import aliases, authz, org_host, revocation, scim, tenancy
 from server.auth.context import current_auth
-from server.auth.jwt import AuthInfo, AuthorizationClaims, SigningAuthority, _check_not_revoked
+from server.auth.jwt import (
+    AuthInfo,
+    AuthorizationClaims,
+    SigningAuthority,
+    _check_not_revoked,
+    _check_org_scim,
+)
 from server.auth.reader_identity import resolve_reader
 from server.core import cell, grant_cache
 from server.core.ch import own_write_reads
@@ -165,18 +171,18 @@ class Approval:
 
     async def _revocations(self) -> None:
         claims = self.claims
-        _check_not_revoked(
-            {
-                "sub": claims.subject,
-                "iat": claims.issued_at,
-                "jti": claims.token_id,
-                "sid": claims.session_id,
-                "parents": list(claims.parents),
-                "creator": claims.creator,
-                "parent_subjects": list(claims.parent_subjects),
-                "parent_iats": list(claims.parent_iats),
-            }
-        )
+        decoded = {
+            "sub": claims.subject,
+            "iat": claims.issued_at,
+            "jti": claims.token_id,
+            "sid": claims.session_id,
+            "parents": list(claims.parents),
+            "creator": claims.creator,
+            "parent_subjects": list(claims.parent_subjects),
+            "parent_iats": list(claims.parent_iats),
+        }
+        _check_not_revoked(decoded)
+        _check_org_scim(decoded, claims.org)
         # The worker checks current storage, not only the request verifier's bounded snapshot.
         ids = [v for v in (claims.token_id, claims.session_id, *claims.parents) if v]
         oldest = (
@@ -196,7 +202,8 @@ class Approval:
             subjects += [(revocation.org_admin_key(claims.org, s), iat) for s, iat in own]
         if claims.impersonated_by:
             subjects.append((claims.impersonated_by, claims.issued_at))
-        cutoffs = await revocation.cutoffs([*ids, *(s for s, _ in subjects)])
+        # The org's own SCIM revocation of a subject counts as its own row, as at verify.
+        cutoffs = await revocation.cutoffs([*ids, *(s for s, _ in subjects)], org=claims.org)
         if any(key in cutoffs for key in ids) or any(
             subject in cutoffs and (issued is None or revocation.kills(cutoffs[subject], issued))
             for subject, issued in subjects

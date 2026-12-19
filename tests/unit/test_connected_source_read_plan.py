@@ -98,7 +98,7 @@ class _World(_AuthorityWorld):
     async def deactivated(self, email: str, *, org: str = "") -> bool:
         if email == "reader@example.com":
             return False
-        return await super().deactivated(email)
+        return await super().deactivated(email, org=org)
 
     async def mirrors(self, org: str, namespaces: list[str], **kw: Any):
         assert org == "team" and kw == {"live_only": True}

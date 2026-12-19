@@ -381,10 +381,13 @@ _BELOW = (
 )
 
 
-async def revoke_created_by(subjects: list[str], *, revoked_by: str) -> set[str]:
+async def revoke_created_by(
+    subjects: list[str], *, revoked_by: str, org: str | None = None
+) -> set[str]:
     """Mark revoked each token any of `subjects` made, directly or through
     their tokens, whose token the revocations kill, so its name comes free;
-    one made after a cutoff stays live. A retry finds only what an earlier
+    one made after a cutoff stays live. With `org`, only that org's tokens, judged by its
+    own SCIM revocations too (`revocation.cutoffs`). A retry finds only what an earlier
     try left. Returns the `sa:` subjects of every unexpired token found dead,
     those an earlier try marked included."""
     from server.auth import revocation
@@ -412,14 +415,16 @@ async def revoke_created_by(subjects: list[str], *, revoked_by: str) -> set[str]
                         f"WHERE {_MADE_BY} AND {_UNEXPIRED}",
                         params={"subs": chunk},
                     )
+            if org is not None:
+                rows = [r for r in rows if r["org"] == org]
             # Read after the list, so it tells whether each token listed is dead.
-            revoked = await revocation.cutoffs(chunk, permanent=True)
+            revoked = await revocation.cutoffs(chunk, permanent=True, org=org or "")
             # Only those still dead: a row listed revoked is judged again, as the gate would.
             dead |= {
                 str(r["sa_subject"]) for r in rows if not r["live"] and _is_dead(r, revoked, dead)
             }
             live = [r for r in rows if r["live"]]
-            dead |= await _revoke_all(live, chunk, revoked, dead, revoked_by)
+            dead |= await _revoke_all(live, chunk, revoked, dead, revoked_by, org or "")
             # Revoked ones too: a retry still reaches what their tokens made.
             made |= {str(r["sa_subject"]) for r in rows}
         made -= seen
@@ -458,6 +463,7 @@ async def _revoke_all(
     revoked: dict[str, int | None],
     dead: set[str],
     revoked_by: str,
+    in_org: str,
 ) -> set[str]:
     """Revoke those of the rows `found` whose token is dead, each name claimed
     as a create claims it and read again under it: a revoked copy of a row
@@ -494,7 +500,8 @@ async def _revoke_all(
             # A token made since the list may postdate `revoked` (a reactivation's).
             now_revoked = revoked
             if row["sa_subject"] not in listed:
-                now_revoked = await revocation.cutoffs(sorted(_above(row)), permanent=True)
+                above = sorted(_above(row))
+                now_revoked = await revocation.cutoffs(above, permanent=True, org=in_org)
             if not _is_dead(row, now_revoked, dead):
                 return None
             now = naive_utc_now_seconds()

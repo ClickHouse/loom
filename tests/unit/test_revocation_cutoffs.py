@@ -167,6 +167,7 @@ def test_the_list_shows_an_operator_cutoff_and_scims_without_the_nul(capsys, mon
                     "jti": revocation.CUTOFF_PREFIX + revocation.org_admin_key("acme", "a/b"),
                     "issued_before": "2026-10-17",
                 },
+                {"jti": revocation.org_scim_key("acme", "ana"), "issued_before": None},
             ]
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Rows())
@@ -175,11 +176,13 @@ def test_the_list_shows_an_operator_cutoff_and_scims_without_the_nul(capsys, mon
         {"jti": "sa:bot", "issued_before": "2026-10-16", "kind": "cutoff"},
         {"jti": "lee", "issued_before": None, "kind": "scim"},
         {"jti": "a/b", "issued_before": "2026-10-17", "kind": "org_admin", "org": "acme"},
+        {"jti": "ana", "issued_before": None, "kind": "org_scim", "org": "acme"},
     ]
     for as_json in (False, True):
         _print_revocations(rows, as_json=as_json)
     out = capsys.readouterr().out
     assert "cutoff→sa:bot" in out and "scim→lee" in out and "org_admin→acme/a/b" in out
+    assert "org_scim→acme/ana" in out
     assert "\x00" not in out and "\\u0000" not in out
 
 

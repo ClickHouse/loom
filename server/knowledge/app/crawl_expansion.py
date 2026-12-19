@@ -41,7 +41,7 @@ async def expand(
     standing: Standing,
     limits: Limits,
     deadline: float,
-    org: str = "",
+    org: str,
 ) -> Expansion:
     """Resolve all selected people/groups under one source observation, for the source's
     `org`, whose own SCIM users decide beside the cell's."""
@@ -59,7 +59,7 @@ class _Expansion:
         standing: Standing,
         limits: Limits,
         deadline: float,
-        org: str = "",
+        org: str,
     ) -> None:
         self.options, self.account, self.org = options, account, org
         self.standing, self.limits = standing, limits

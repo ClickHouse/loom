@@ -49,5 +49,6 @@ OPERATIONS: list[Operation] = [
         OrgScimRevokeOutput,
         h.handle_revoke,
         idempotent=True,
+        audit_subject=h.revoke_audit_subject,
     ),
 ]

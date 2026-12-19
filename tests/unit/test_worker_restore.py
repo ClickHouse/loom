@@ -278,7 +278,7 @@ class _Directory:
     async def named(self, subjects: list[str], *, org: str = "") -> set[str]:
         return self.deleted.intersection(subjects)
 
-    async def revoked(self, spellings: list[str]) -> dict[str, int | None]:
+    async def revoked(self, spellings: list[str], *, org: str = "") -> dict[str, int | None]:
         return {s: self.cutoffs[s] for s in spellings if s in self.cutoffs}
 
     async def erase(self, org: str, subject: str, *, before: int | None = None) -> int:

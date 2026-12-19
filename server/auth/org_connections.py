@@ -162,10 +162,13 @@ def deployment_refusal() -> str:
 
 
 async def serve_refusal(org: str) -> str:
-    """Why `org`'s connection does not serve; '' when it does. On a cell that requires SCIM
-    provisioning, an org's connection serves once the org holds a live SCIM token."""
-    if refusal := deployment_refusal():
-        return refusal
+    """Why `org`'s connection does not serve; '' when it does."""
+    return deployment_refusal() or await _scim_refusal(org)
+
+
+async def _scim_refusal(org: str) -> str:
+    """`SCIM_REFUSAL` for an org that holds no live SCIM token of its own on a cell that
+    requires SCIM provisioning, where only such an org's connection serves; else ''."""
     if scim_people.requires_provisioning() and org not in await org_scim_tokens.holding_orgs():
         return SCIM_REFUSAL
     return ""
@@ -208,7 +211,7 @@ async def serving(org: str) -> Connection | None:
     org the index does not list."""
     if not org or deployment_refusal() or org not in await _enabled_orgs():
         return None
-    if await serve_refusal(org):
+    if await _scim_refusal(org):
         return None
     return next((c for c in await rows(org) if c.enabled), None)
 
@@ -221,7 +224,7 @@ async def sso_only(org: str) -> bool:
         return True
     if not org or deployment_refusal() or org not in await _enabled_orgs():
         return False
-    return not await serve_refusal(org)
+    return not await _scim_refusal(org)
 
 
 async def closed_orgs() -> frozenset[str]:

@@ -369,9 +369,10 @@ class AuthSettings(BaseModel):
     # Seconds an issuer's signing keys keep verifying after their last successful fetch
     # while its JWKS cannot be fetched; past it that issuer's tokens answer 503.
     identity_provider_keys_stale_s: Annotated[float, LIVE] = Field(default=86400.0, ge=60)
-    # Seconds a process keeps an org's sign-in connection rows and token issuer rows, and the
-    # sets of orgs that have an enabled one, before it reads them again (Postgres authority
-    # only); a change made anywhere takes effect everywhere within it.
+    # Seconds a process keeps an org's sign-in connection rows and token issuer rows, the
+    # sets of orgs that have an enabled one, and the set of orgs that hold a live SCIM token
+    # of their own, before it reads them again (Postgres authority only); a change made
+    # anywhere takes effect everywhere within it.
     org_identity_cache_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=120)
     # Orgs whose sign-in connection rows, and orgs whose token issuer rows, a process keeps
     # at once, none included; also how many identity providers' discovery documents and

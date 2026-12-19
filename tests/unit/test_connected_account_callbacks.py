@@ -187,7 +187,7 @@ class _World:
     async def deactivated(self, _email: str, *, org: str = "") -> bool:
         return False
 
-    async def cutoffs(self, subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(self, subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         return {key: self.revocations[key] for key in subjects if key in self.revocations}
 
     async def claim_get(self, _ch: Any, key: str) -> str | None:

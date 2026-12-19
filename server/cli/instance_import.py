@@ -196,8 +196,7 @@ async def load_target(
     # revoked outright, in any case, and an address SCIM deactivated or whose account is
     # revoked. A map names none of them, as it names no deleted account.
     keys = sorted({n.lower() for ns in named.values() for n in ns} | set(lowered))
-    barred = {str(r["subject"]) for r in await revocations(ch, keys)}
-    gone = frozenset(barred & set(lowered))
+    barred = {str(r["subject"]) for r in await revocations(ch, keys, orgs)}
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
@@ -223,7 +222,9 @@ async def load_target(
         out[org] = TargetOrg(
             namespaces=names,
             subjects=frozenset(
-                s for s in named[org] if gate_fold(s) not in deleted and s.lower() not in barred
+                s
+                for s in named[org]
+                if gate_fold(s) not in deleted and not revoked_subject(barred, org, s)
             ),
             landed={
                 (str(r["name"]), str(r["source"])): str(r["created_at"])
@@ -232,7 +233,7 @@ async def load_target(
             },
             merged=pairs(MERGED),
             done=pairs(DONE),
-            revoked=gone,
+            revoked=frozenset(n for n in lowered if revoked_subject(barred, org, n)),
         )
     signs_in: dict[str, list[tuple[str, str]]] = {}
     if pg.enabled():
@@ -837,7 +838,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> int:
         new["tags"] = [t for t in new.get("tags") or [] if t != JIT_TAG]
         if takes_approval(d, None):
             new["join_policy"] = "approval"
-        if not d.account or d.source.lower() in run.revoked:
+        if not d.account or revoked_subject(run.revoked, d.source_org, d.source):
             # Only an account the source did not revoke keeps a hash and an email: another
             # row's email would name its owner, and a revoked one's would sign someone in.
             new.update(password_hash="", contact_email="")
@@ -1141,7 +1142,7 @@ async def _links(run: _Run) -> None:
         if (
             d is None
             or not d.account
-            or d.source.lower() in run.revoked
+            or revoked_subject(run.revoked, link["org"], d.source)
             # One the target holds in any state, unlinked included, is the target's.
             or (link["email"], d.target_org, d.target) in linked
         ):

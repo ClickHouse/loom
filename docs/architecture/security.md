@@ -2176,12 +2176,14 @@ org's, so one email has another id in each org and in the cell. A find, a page, 
 change or a delete never reaches another org's user or the cell's, and the groups routes
 answer the token an empty list, as they answer the cell's. A deactivation or a delete
 revokes the subjects the email reaches in that org alone, outright, under the kind
-`org_scim` keyed `<org>/<subject>`, which the token check compares with the token's org
-(`jwt._check_org_scim`) as it compares an org admin removal, and stops their connected
-accounts in that org. The same subject name in another org is another account and is
-untouched. A reactivation narrows the revocations to the tokens issued before it, as the
-cell's does. The cell's token keeps its users under org '', and its deactivation still
-reaches every org.
+`org_scim` keyed `<org>/<subject>`, stops their connected accounts in that org and revokes
+the tokens they made there. Every reader of a subject's revocations for that org takes the
+row as it takes the subject's own (`revocation.scim_org`): the token check, which compares
+it with the token's org (`jwt._check_org_scim`) as it compares an org admin removal, and the
+sign-in, invite, acted-for, steward, copy rule and source checks. The same subject name in
+another org is another account and is untouched. A reactivation narrows the revocations to
+the tokens issued before it, as the cell's does. The cell's token keeps its users under org
+'', and its deactivation still reaches every org.
 
 A person decision for an org reads the cell's users and that org's own, never another org's,
 and an inactive or deleted user in either refuses: neither scope lets back in whom the other

@@ -20,7 +20,7 @@ import jwt
 
 from server.auth import org_host
 from server.auth.authz import Role, grant_role
-from server.core import claim_conditions, pg
+from server.core import claim_conditions
 from server.core.principals import BLANK_SUBJECT, subject_refusal
 from server.settings import EndUserIssuer, settings
 
@@ -956,11 +956,12 @@ def _check_org_scim(decoded: dict[str, Any], org: str) -> None:
     """Refuse a token of `org` issued to any of its holders (`_holders`) before the org's
     own SCIM token deactivated that subject (`revocation.org_scim_key`). The same subject
     name in another org is another account, untouched. Nothing under ClickHouse-only."""
-    from server.auth.revocation import revoked_in_org
+    from server.auth.revocation import is_revoked, org_scim_key, scim_org
 
-    if org in ("", "*") or not pg.enabled():
+    if not (in_org := scim_org(org)):
         return
-    if any(s and revoked_in_org(org, s, issued_at=iat) for s, iat in _holders(decoded)):
+    held = _holders(decoded)
+    if any(s and is_revoked(org_scim_key(in_org, s), issued_at=iat) for s, iat in held):
         raise TokenError(
             f"this token's subject was deprovisioned in its org{REVOKED_PRINCIPAL_NEXT}",
             reason="revoked",

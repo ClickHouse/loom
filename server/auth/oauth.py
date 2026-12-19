@@ -1670,7 +1670,7 @@ async def _dashboard_signed_in(
 ) -> Response:
     """Deliver a short-lived token at `/me`, which never redirects to another origin."""
     from server.auth.login import roles_at_issue
-    from server.auth.revocation import org_scim_keys, subjects_revoked
+    from server.auth.revocation import subjects_revoked
 
     subject, org, namespaces, roles = identity
     if refused := await _refused_sign_in(
@@ -1683,8 +1683,7 @@ async def _dashboard_signed_in(
     from_connection = bool(org_connections.Via.from_pending(pending).connection_id)
     roles, issued_at = await roles_at_issue(subject, org, roles, from_connection=from_connection)
     try:
-        named = [subject, *org_scim_keys(org, [subject])]
-        revoked = await subjects_revoked(named, issued_at=issued_at)
+        revoked = await subjects_revoked([subject], issued_at=issued_at, org=org)
     except Exception as e:  # noqa: BLE001 — unchecked, nobody is signed in: the user retries
         log.warning("dashboard sign-in: revocations not read: %s", e)
         return sign_in_unavailable(restart_url(pending))
@@ -1768,7 +1767,7 @@ async def issue_tokens(
     no call the gate checks."""
     from server.auth.device import DEVICE_CLIENT_ID
     from server.auth.login import roles_at_issue
-    from server.auth.revocation import org_scim_keys, subjects_revoked
+    from server.auth.revocation import subjects_revoked
 
     await _refuse_unadmitted_org(grant["org"])
     if await scim.refuses_subject(
@@ -1786,8 +1785,7 @@ async def issue_tokens(
         read_must_answer=True,
         from_connection=from_connection,
     )
-    named = [grant["subject"], *org_scim_keys(grant["org"], [grant["subject"]])]
-    if await subjects_revoked(named, issued_at=since):
+    if await subjects_revoked([grant["subject"]], issued_at=since, org=grant["org"]):
         raise _invalid_grant("this account's tokens are revoked")
     access = mint_token(
         subject=grant["subject"],

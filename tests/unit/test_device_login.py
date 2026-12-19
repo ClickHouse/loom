@@ -64,7 +64,7 @@ def _world(monkeypatch):
 
     monkeypatch.setattr(revocation, "revoke", revoke)
 
-    async def subjects_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return any(revocation.is_revoked(s, issued_at=issued_at) for s in subjects)
 
     monkeypatch.setattr(revocation, "subjects_revoked", subjects_revoked)
@@ -2602,7 +2602,7 @@ def test_a_first_issue_past_its_deadline_puts_its_credential_back(
         _approve(c, grant["user_code"], _sign_in(c, grant["user_code"]).text)
     monkeypatch.setattr(oauth, "_REFRESH_DEADLINE_S", 0.05)
 
-    async def slow(subjects: list[str], *, issued_at: int) -> bool:
+    async def slow(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         await asyncio.sleep(1)
         return False
 

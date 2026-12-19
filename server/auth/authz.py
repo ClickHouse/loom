@@ -355,9 +355,7 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
         raise ActedForRefused(_ACTED_FOR_NO_BOT)
     if bot:
         spellings.add(machines.subject(bot))  # a revoked bot refuses its agents, as their mint does
-    if any(revocation.revoked_outright_any_case(s) for s in spellings):
-        raise ActedForRefused(_ACTED_FOR_REVOKED)
-    if any(revocation.revoked_in_org_any_case(acting_org, s) for s in spellings):
+    if any(revocation.revoked_outright_any_case(s, acting_org) for s in spellings):
         raise ActedForRefused(_ACTED_FOR_REVOKED)
     for email in {s.lower() for s in spellings if "@" in s}:
         if await _scim_deactivated(email, acting_org):

@@ -186,22 +186,22 @@ class _SignIn:
         self.seeded, self.email, self.subject, self.rng = seeded, email, subject, rng
         self.accounts_read, self.made = asyncio.Event(), asyncio.Event()
 
-    async def accounts(self, email: str) -> dict[str, str]:
+    async def accounts(self, email: str, org: str = "") -> dict[str, set[str]]:
         """`scim._subjects`, for the deactivation."""
-        found = await _ACCOUNTS(email)
+        found = await _ACCOUNTS(email, org)
         self.accounts_read.set()
         await self.made.wait()
         return found
 
     async def __call__(self) -> int | None:
         """The session's `iat`; None when refused."""
-        if await scim.deactivated(self.email):
+        if await scim.deactivated(self.email, org=""):
             return None
         await self.accounts_read.wait()
         await self.seeded.account(self.email, self.subject)
         self.made.set()
         await asyncio.sleep(self.rng.random() * 0.02)
-        if await scim.deactivated(self.email):
+        if await scim.deactivated(self.email, org=""):
             return None
         return int(time.time())
 

@@ -58,3 +58,9 @@ def issue_audit_subject(input: OrgScimIssueInput, output: Any) -> dict[str, Any]
     """What org.scim.issue's audit row records: the org and the token's id, never the
     token."""
     return {"org": input.org, "token_id": output["token_id"]}
+
+
+def revoke_audit_subject(input: OrgScimRevokeInput, output: Any) -> dict[str, Any]:
+    """What org.scim.revoke's audit row records: the org and the id it named, in clear as
+    the issue's row records it, '' for every token of the org."""
+    return {"org": input.org, "token_id": input.token_id}

@@ -17,11 +17,9 @@ import hashlib
 import logging
 import secrets
 
-from server.auth import org_host
+from server.auth import org_host, org_rows
 from server.core import pg
-from server.core.errors import BackendUnavailableError
 from server.core.polled_copy import PolledCopy
-from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -33,9 +31,17 @@ _LIVE = (
     "WHERE org = $1 AND token_hash = $2 AND revoked_at IS NULL)"
 )
 _LIVE_ORGS = "SELECT DISTINCT org FROM loom.org_scim_tokens WHERE revoked_at IS NULL"
+_REVOKE_ONE = (
+    "UPDATE loom.org_scim_tokens SET revoked_at = clock_timestamp() "
+    "WHERE org = $1 AND token_hash = $2 AND revoked_at IS NULL"
+)
+_REVOKE_ALL = (
+    "UPDATE loom.org_scim_tokens SET revoked_at = clock_timestamp() "
+    "WHERE org = $1 AND revoked_at IS NULL"
+)
 
 
-def token_id(token: str) -> str:
+def id_of(token: str) -> str:
     """The id a token is stored and revoked under: the SHA-256 of its text."""
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -48,15 +54,9 @@ _INDEX: PolledCopy[frozenset[str]] = PolledCopy("org SCIM token index", _read_li
 
 
 async def holding_orgs() -> frozenset[str]:
-    """The orgs that hold a live token. Raises 503 when the set is older than
-    `org_identity_cache_s`: a stale set never honours a token past that bound."""
-    ttl = settings.org_identity_cache_s
-    orgs = await _INDEX.get(refresh_s=ttl / 2, max_stale_s=ttl)
-    if orgs is None:
-        raise BackendUnavailableError(
-            "the orgs' SCIM tokens could not be read; retry shortly", retry_after_s=5
-        )
-    return orgs
+    """The orgs that hold a live token, kept as the org identity index is
+    (`org_rows.kept_orgs`)."""
+    return await org_rows.kept_orgs(_INDEX, "SCIM tokens")
 
 
 async def holds_token(org: str) -> bool:
@@ -70,7 +70,7 @@ async def org_of(presented: str) -> str | None:
     org = org_host.current()
     if not org or not pg.enabled() or not presented.startswith(PREFIX):
         return None
-    live = await pg.fetchval(_LIVE, org, token_id(presented))
+    live = await pg.fetchval(_LIVE, org, id_of(presented))
     return org if live else None
 
 
@@ -79,34 +79,28 @@ async def issue(org: str) -> tuple[str, str]:
     from server.auth import authz
 
     token = PREFIX + secrets.token_hex(32)
+    token_id = id_of(token)
     with authz.identity_write(org):  # the org's person decisions read its users from now on
         try:
             await pg.execute(
-                "INSERT INTO loom.org_scim_tokens (org, token_hash) VALUES ($1, $2)",
-                org,
-                token_id(token),
+                "INSERT INTO loom.org_scim_tokens (org, token_hash) VALUES ($1, $2)", org, token_id
             )
         finally:
             _INDEX.note_change()
-    return token, token_id(token)
+    return token, token_id
 
 
-async def revoke(org: str, token_id_: str) -> int:
-    """Revoke `org`'s live token `token_id_`, or every live token of the org when it is '':
+async def revoke(org: str, token_id: str) -> int:
+    """Revoke `org`'s live token `token_id`, or every live token of the org when it is '':
     how many it revoked."""
     from server.auth import authz
 
-    where = "org = $1 AND revoked_at IS NULL"
-    args = [org]
-    if token_id_:
-        where += " AND token_hash = $2"
-        args.append(token_id_)
     with authz.identity_write(org):  # its active users admit nobody once none is live
         try:
-            done = await pg.execute(
-                f"UPDATE loom.org_scim_tokens SET revoked_at = clock_timestamp() WHERE {where}",
-                *args,
-            )
+            if token_id:
+                done = await pg.execute(_REVOKE_ONE, org, token_id)
+            else:
+                done = await pg.execute(_REVOKE_ALL, org)
         finally:
             _INDEX.note_change()
     return int(done.split()[-1])

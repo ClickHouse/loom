@@ -2,25 +2,27 @@
 org.scim.revoke), over an in-memory token table: a token is answered once and stored as its
 hash, taken on its org's host alone and refused there at once once revoked; its requests
 read and write the org's own users alone, under ids of the org's; a deactivation by it
-revokes the subject in that org alone, at the token check; and with ClickHouse alone the ops
-answer 503, nothing reads a token, and the person checks send the statements they sent
-before. The rows against a real Postgres: tests/integration/test_org_scim_pg.py."""
+revokes the subject in that org alone, at the token check and at every reader of a
+subject's revocations; and with ClickHouse alone the ops answer 503, nothing reads a token,
+and the person checks and revocation reads send the statements they sent before. The rows
+against a real Postgres: tests/integration/test_org_scim_pg.py."""
 
 from __future__ import annotations
 
 import hashlib
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from server.auth import jwt, org_host, org_scim_tokens, revocation, scim, scim_routes
-from server.core import pg
+from server.auth import jwt, org_host, org_scim_tokens, revocation, scim, scim_people, scim_routes
+from server.core import ch, pg
 from server.core.errors import OrgRegistryUnavailableError, PreconditionFailedError
 from server.identity.api.models_org_scim import OrgScimIssueInput, OrgScimRevokeInput
-from server.identity.app import org_scim, scim_groups
+from server.identity.app import invites, org_scim, scim_groups
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
@@ -106,6 +108,9 @@ async def test_a_token_is_answered_once_stored_as_its_hash_and_revoked(tokens: _
     second = await org_scim.handle_issue(body)
     revoke = org_scim.handle_revoke
     one = OrgScimRevokeInput(org="acme", token_id=issued.token_id)
+    # The revoke's audit row names the id in clear, as the issue's does, so the two match.
+    assert OPERATIONS_BY_NAME["org.scim.revoke"].audit_subject is org_scim.revoke_audit_subject
+    assert org_scim.revoke_audit_subject(one, {"revoked": 1}) == audited
     assert (await revoke(one)).revoked == 1
     assert (await revoke(one)).revoked == 0
     assert tokens.rows[("acme", second.token_id)]
@@ -156,7 +161,20 @@ def client(tokens: _Tokens, monkeypatch: pytest.MonkeyPatch) -> Any:
         asked.append(("delete", org))
         return False
 
+    async def create(user_name: str, email: str, *, org: str, **_: Any) -> dict[str, Any]:
+        asked.append(("create", org))
+        at = datetime(2026, 1, 1, tzinfo=UTC)
+        return {
+            "id": "u1",
+            "user_name": user_name,
+            "active": 1,
+            "emails": "[]",
+            "created_at": at,
+            "updated_at": at,
+        }
+
     monkeypatch.setattr(scim, "page", page)
+    monkeypatch.setattr(scim, "create", create)
     monkeypatch.setattr(scim, "get", get)
     monkeypatch.setattr(scim, "delete", delete)
     monkeypatch.setattr(settings, "scim_token", CELL_TOKEN)
@@ -188,7 +206,16 @@ async def test_an_org_tokens_requests_read_and_write_the_orgs_users_alone(
     assert call("GET", "/Users", "acme.loom.example") == 200
     assert call("GET", "/Users/u1", "acme.loom.example") == 404
     assert call("DELETE", "/Users/u1", "acme.loom.example") == 404
-    assert asked == [("page", "acme"), ("get", "acme"), ("delete", "acme")]
+    # A new user's location is on the org's host, where alone the token is taken.
+    created = c.post(
+        "/scim/v2/Users",
+        json={"userName": "ana@example.com", "emails": [{"value": "ana@example.com"}]},
+        headers={"Authorization": f"Bearer {token}", "Host": "acme.loom.example"},
+    )
+    location = "https://acme.loom.example/scim/v2/Users/u1"
+    assert created.status_code == 201 and created.headers["location"] == location
+    assert created.json()["meta"]["location"] == location
+    assert asked == [("page", "acme"), ("get", "acme"), ("delete", "acme"), ("create", "acme")]
     # Groups take it as they take the cell's token: an empty list, and nothing written.
     r = c.get(
         "/scim/v2/Groups", headers={"Authorization": f"Bearer {token}", "Host": "acme.loom.example"}
@@ -238,8 +265,35 @@ def test_a_deactivation_by_an_org_token_refuses_the_subjects_tokens_in_that_org_
         jwt._check_org_scim({"sub": "sa:bot", "creator": "ana@example.com", "iat": now}, "acme")
     check("beta")  # the same name in another org is another account
     check("*")
-    assert revocation.revoked_in_org_any_case("acme", "Ana@Example.com")
-    assert not revocation.revoked_in_org_any_case("beta", "ana@example.com")
+    # Every reader that takes SCIM's revocation as the subject's own row takes the org's in
+    # that org: an invite's maker, a steward, an acted-for subject.
+    assert revocation.is_revoked("ana@example.com", issued_at=now, org="acme")
+    assert revocation.revoked_outright_any_case("Ana@Example.com", "acme")
+    for org in ("", "beta", "-"):
+        assert not revocation.is_revoked("ana@example.com", issued_at=now, org=org)
+        assert not revocation.revoked_outright_any_case("ana@example.com", org)
+    assert invites._revoked("acme", "ana@example.com", now)
+    assert not invites._revoked("beta", "ana@example.com", now)
+
+
+async def test_a_store_read_of_a_subjects_revocations_takes_the_orgs_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[list[str]] = []
+
+    async def stored(keys: list[str]) -> list[dict[str, Any]]:
+        asked.append(keys)
+        key = revocation.org_scim_key("acme", "ana")
+        return [{"jti": key, "issued_before": None}] if key in keys else []
+
+    monkeypatch.setattr(revocation, "_read_revocations", stored)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert await revocation.cutoffs(["ana"], org="acme") == {"ana": None}
+    assert await revocation.subjects_revoked(["ana"], issued_at=1, org="acme")
+    assert await revocation.cutoffs(["ana"], org="beta") == {}
+    assert await revocation.cutoffs(["ana"]) == {}
+    # One statement each: an org's key is read beside the subject's own.
+    assert [len(keys) for keys in asked] == [4, 4, 4, 3]
 
 
 async def test_clickhouse_alone_answers_503_and_reads_no_token(
@@ -258,9 +312,14 @@ async def test_clickhouse_alone_answers_503_and_reads_no_token(
         await org_scim.handle_revoke(OrgScimRevokeInput(org="acme"))
     assert await _on_host("acme", "lsco_" + "a" * 64) is None
     assert not await org_scim_tokens.holds_token("acme")
-    assert scim.decision_org("acme") == ""
-    assert revocation.org_scim_keys("acme", ["ana@example.com"]) == []
-    assert not revocation.revoked_in_org("acme", "ana@example.com")
+    assert revocation.scim_org("acme") == ""
+    # No org's key is read, not even one this process holds.
+    key = revocation.org_scim_key("acme", "ana@example.com")
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({key}))
+    monkeypatch.setattr(revocation, "_revoked_folded", frozenset({key}))
+    assert not revocation.is_revoked("ana@example.com", issued_at=1, org="acme")
+    assert not revocation.revoked_outright_any_case("ana@example.com", "acme")
+    assert revocation._keys_of(["ana"], "acme") == revocation._keys_of(["ana"])
     jwt._check_org_scim({"sub": "ana@example.com", "iat": 1}, "acme")
     # With no cell token the routes are not mounted: no org token can reach them.
     monkeypatch.setattr(settings, "scim_token", "")
@@ -272,23 +331,38 @@ async def test_clickhouse_alone_answers_503_and_reads_no_token(
 async def test_clickhouse_alone_sends_the_person_checks_statements_it_sent_before(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Every ClickHouse statement of the reads that now take an org: the deactivation and
+    delete checks, the reach of an email, an enforced cell's person decision and the
+    revocation reads."""
     sent: list[tuple[str, Any]] = []
 
     class Recorder:
-        async def query_one(self, sql: str, *, params: Any = None, **_: Any) -> None:
+        async def query_one(self, sql: str, *, params: Any = None, **_: Any) -> Any:
             sent.append((sql, params))
+            return {"qualified": []} if "qualified" in sql else None
 
         async def query_all(self, sql: str, *, params: Any = None, **_: Any) -> list[Any]:
             sent.append((sql, params))
             return []
 
+    async def addresses(self: Any, subject: str) -> tuple[set[str], set[str]]:
+        return {"ana@example.com"}, {"ana@example.com"}
+
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(scim, "get_client", lambda: Recorder())
+    monkeypatch.setattr(ch, "get_client", lambda: Recorder())
+    monkeypatch.setattr(scim_people._Decision, "account_emails", addresses)
     emails = ["ana@example.com", "bo@example.com"]
-    assert not await scim.any_deactivated(emails)
-    assert not await scim.deleted_subjects(["ana"])
-    cell = list(sent)
-    sent.clear()
-    assert not await scim.any_deactivated(emails, org="acme")
-    assert not await scim.deleted_subjects(["ana"], org="acme")
-    assert sent == cell
+
+    async def checks(org: str) -> list[tuple[str, Any]]:
+        sent.clear()
+        assert not await scim.any_deactivated(emails, org=org)
+        assert not await scim.deleted_subjects(["ana"], org=org)
+        assert await scim._subjects("ana@example.com", org) == {}
+        decision = scim_people._Decision(org, "ana", "", time.monotonic() + 10)
+        assert await decision.person_refused("ana")
+        assert await revocation.cutoffs(["ana"], org=org) == {}
+        assert not await revocation.subjects_revoked(["ana"], issued_at=1, org=org)
+        return list(sent)
+
+    assert await checks("acme") == await checks("")

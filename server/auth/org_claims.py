@@ -745,7 +745,7 @@ async def _redeem_for_email(
             )
         # The checks a sign-in makes: an offboarded person's account can still be active,
         # and a subject that cannot sign in gets no org admin row either.
-        if await subjects_revoked([subject], issued_at=int(time.time())) or (
+        if await subjects_revoked([subject], issued_at=int(time.time()), org=org) or (
             await scim.refuses_subject(subject, org=org, verified_email=ident)
         ):
             return _page(

@@ -204,8 +204,8 @@ async def test_clickhouse_only_sends_mains_statements_and_no_postgres_one(
     await scim.find(" Alice@X.io ")
     await scim.page(1, 10)
     await scim.page(2, 10, email="Alice@X.io", work=True)
-    await scim.any_deactivated(["alice@x.io"])
-    await scim.deleted_subjects(["bob"])
+    await scim.any_deactivated(["alice@x.io"], org="")
+    await scim.deleted_subjects(["bob"], org="")
     await scim._row(scim.user_id("alice@x.io"))
     await scim._held_by_another_inactive("uid-1", "bob")
     await scim._write(_user("alice@x.io", emails='[{"value": "Alice@X.io", "type": "work"}]'))
@@ -235,8 +235,8 @@ async def test_every_read_goes_to_postgres(postgres: _Postgres) -> None:
     assert (await scim.find(" Alice@X.io ") or {})["id"] == alice
     assert await scim.page(3, 10, email=" Alice@X.io ", work=True) == (1, [_user("alice@x.io")])
     assert await scim.page(1, 5) == (1, [_user("alice@x.io")])
-    assert await scim.any_deactivated(["alice@x.io"])
-    assert await scim.deleted_subjects(["bob", "carol", "bob"]) == {"bob"}
+    assert await scim.any_deactivated(["alice@x.io"], org="")
+    assert await scim.deleted_subjects(["bob", "carol", "bob"], org="") == {"bob"}
     sent = [(sql, args) for sql, args in postgres.sent]
     by_id, folded, count, page, count_all, page_all, deactivated, deleted = sent
     assert by_id[1] == ("", alice)
@@ -298,7 +298,7 @@ async def test_a_push_that_changes_nothing_writes_nothing(postgres: _Postgres) -
 async def test_a_lookup_escapes_its_parameters(postgres: _Postgres) -> None:
     await scim.find("Al\x00ice")
     await scim.page(1, 1, email="a\ud800@x.io")
-    await scim.deleted_subjects(["b\x00ob"])
+    await scim.deleted_subjects(["b\x00ob"], org="")
     assert await scim.get("not\x00an-id") is None  # an id from the path: no statement
     params = [args for _, args in postgres.sent]
     assert params[0][1] == pg.escape_text("al\x00ice")
@@ -318,7 +318,7 @@ async def test_a_find_folds_a_capital_past_ascii_in_python(postgres: _Postgres) 
 async def test_a_failed_deactivation_read_refuses_the_sign_in(postgres: _Postgres) -> None:
     postgres.answers["SELECT EXISTS"] = pg.PostgresUnavailableError("down")
     with pytest.raises(login.SignInUnavailable):
-        await scim.any_deactivated(["alice@x.io"])
+        await scim.any_deactivated(["alice@x.io"], org="")
 
 
 async def test_another_inactive_user_is_read_in_postgres_with_the_accounts_reaching(

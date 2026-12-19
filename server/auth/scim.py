@@ -167,13 +167,6 @@ def user_id(email: str, org: str = "") -> str:
     return str(uuid.uuid5(namespace, normalized(email)))
 
 
-def decision_org(org: str) -> str:
-    """The org whose own SCIM users a decision for `org` reads beside the cell's: `org`
-    under the Postgres authority, '' for no one org and under ClickHouse-only, where the
-    cell's token alone provisions."""
-    return org if pg.enabled() and org not in ("", "*", "-") else ""
-
-
 async def get(uid: str, *, org: str = "") -> dict[str, Any] | None:
     """The SCIM user `uid` of `org` ('' the cell's), unless absent or deleted."""
     row = await _row(uid, org)
@@ -221,7 +214,7 @@ async def page(
     return int((total or {}).get("n") or 0), [dict(r) for r in rows]
 
 
-async def deactivated(email: str, *, org: str = "") -> bool:
+async def deactivated(email: str, *, org: str) -> bool:
     """One address's `any_deactivated`: the sign-in check."""
     return await any_deactivated([email], org=org)
 
@@ -231,20 +224,20 @@ async def remembered_deactivated(email: str, org: str) -> bool:
     side by side join one read."""
     from server.auth import authz
 
-    scope = decision_org(org)
+    scope = revocation.scim_org(org)
     return await authz._remembered(
         ("scim", scope, email), lambda address: deactivated(address, org=scope)
     )
 
 
-async def any_deactivated(emails: list[str], *, org: str = "") -> bool:
+async def any_deactivated(emails: list[str], *, org: str) -> bool:
     """Whether SCIM has deactivated any of `emails` for `org`, deleted users included,
     also once SCIM is turned off: a deactivated email with no account has no revocation,
     only this row, to keep it out. The cell's users decide in every org, and under the
-    Postgres authority `org`'s own users decide in it too (`decision_org`). Reads at most
-    `_IDS_PER_READ` emails per statement and stops at the first hit. Raises
+    Postgres authority `org`'s own users decide in it too (`revocation.scim_org`). Reads at
+    most `_IDS_PER_READ` emails per statement and stops at the first hit. Raises
     `SignInUnavailable` when it cannot read: a sign-in must not pass unchecked."""
-    scope = decision_org(org)
+    scope = revocation.scim_org(org)
     ids = sorted({user_id(email) for email in emails})
     own = sorted({user_id(email, scope) for email in emails}) if scope else []
     for start in range(0, len(ids), _IDS_PER_READ):
@@ -269,7 +262,7 @@ async def any_deactivated(emails: list[str], *, org: str = "") -> bool:
     return False
 
 
-async def deleted_subjects(subjects: Sequence[str], *, org: str = "") -> set[str]:
+async def deleted_subjects(subjects: Sequence[str], *, org: str) -> set[str]:
     """Those of `subjects` a deleted SCIM user's row names: a cell's user, or for `org`
     under the Postgres authority one of the org's own too."""
     named: set[str] = set()
@@ -277,7 +270,7 @@ async def deleted_subjects(subjects: Sequence[str], *, org: str = "") -> set[str
         wanted = sorted(set(subjects))
         for start in range(0, len(wanted), _IDS_PER_READ):
             part = wanted[start : start + _IDS_PER_READ]
-            named |= await pg_scim.deleted_subjects(part, decision_org(org))
+            named |= await pg_scim.deleted_subjects(part, revocation.scim_org(org))
         return named
     with own_write_reads():  # a delete may have landed a moment ago on another replica
         for part in ch_params.chunks(sorted(set(subjects))):
@@ -504,26 +497,20 @@ async def _revoke_tokens(row: dict[str, Any], *, previous_subjects: Sequence[str
     # reactivation's or an operator's cutoff stays live.
     from server.auth.account_lifecycle import stop_connections
 
-    if org := _org(row):
-        # An org's own user: its connections in the org stop, whatever their age, as no
-        # token of the subject's there is live. Its tokens, its service accounts' included,
-        # end at the token check (`revocation.revoked_in_org`).
-        await stop_connections(
-            sorted(set(row["subjects"]) | set(previous_subjects)),
-            erase_owner=bool(row["deleted"]),
-            org=org,
-        )
-        return
+    # An org's own user's connections and service accounts are stopped in that org alone,
+    # the connections whatever their age, as no token of the subject's there is live.
+    org = _org(row)
     try:
         await stop_connections(
             sorted(set(row["subjects"]) | set(previous_subjects)),
             erase_owner=bool(row["deleted"]),
-            respect_cutoff=True,
+            respect_cutoff=not org,
+            org=org or None,
         )
     finally:
         # Service accounts are revoked even when the connection stop or an owner's
         # erasure fails.
-        await service_accounts.revoke_created_by(row["subjects"], revoked_by=_BY)
+        await service_accounts.revoke_created_by(row["subjects"], revoked_by=_BY, org=org or None)
 
 
 async def _repair_failed_connections(row: dict[str, Any], *, erase_owner: bool) -> None:

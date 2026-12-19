@@ -16,7 +16,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -27,15 +27,18 @@ from server.auth import (
     org_host,
     org_scim_tokens,
     pg_scim,
+    pg_service_accounts,
     revocation,
     scim,
     service_accounts,
     sso_links,
 )
+from server.cli import instance_export
 from server.core import cell, mode_steps, pg
 from server.core.ch import query_tag
 from server.core.datetimes import as_aware_utc
 from server.erasure.store import org_scope
+from server.identity.app import invites
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import register_rows, unique_org
@@ -136,6 +139,31 @@ async def _account(ch: Any, org: str, owner: str, email: str) -> None:
     )
 
 
+def _service_account(org: str, maker: str) -> dict[str, Any]:
+    """A live token `maker` made in `org` yesterday."""
+    made = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=1)
+    name = f"ci-{uuid.uuid4().hex[:6]}"
+    return {
+        "org": org,
+        "name": name,
+        "sa_subject": f"sa:{name}",
+        "namespaces": ["docs"],
+        "roles": ["writer"],
+        "ttl_days": 0,
+        "created_by": maker,
+        "created_at": made,
+        "expires_at": None,
+        "revoked_at": None,
+        "revoked_by": "",
+        "kind": "service_account",
+        "client": "",
+        "inherit_creator_grants": True,
+        "ns_roles": "{}",
+        "lineage": [maker],
+        "saves_to": "",
+    }
+
+
 async def _create(email: str, org: str = "", **kw: Any) -> dict[str, Any]:
     entry = [{"value": email, "type": "work", "primary": True}]
     return await scim.create(email, email, active=kw.pop("active", True), emails=entry, org=org)
@@ -210,6 +238,14 @@ async def test_an_org_tokens_deactivation_revokes_the_subject_in_that_org_alone(
     for org, owner in owners.items():
         await _account(ch, org, owner, email)
     issued_at = int(time.time()) - 5
+    # The person's token in each org, and one of the same name in the other org.
+    tokens = {
+        (org, maker): _service_account(org, maker)
+        for org in (acme, beta)
+        for maker in (owners[acme], owners[beta])
+    }
+    for row in tokens.values():
+        await pg_service_accounts.upsert(row)
 
     made = await _create(email, acme, active=False)
     assert made["subjects"] == [owners[acme]]
@@ -217,12 +253,31 @@ async def test_an_org_tokens_deactivation_revokes_the_subject_in_that_org_alone(
     assert set(rows) == {owners[acme]} and rows[owners[acme]]["issued_before"] is None
     # Nothing under the cell's key, and nothing of the same person in another org.
     assert await revocation.scim_revocations(list(owners.values())) == {}
-    assert revocation.revoked_in_org(acme, owners[acme], issued_at=issued_at)
-    assert not revocation.revoked_in_org(beta, owners[beta], issued_at=issued_at)
+    assert revocation.is_revoked(owners[acme], issued_at=issued_at, org=acme)
+    assert not revocation.is_revoked(owners[beta], issued_at=issued_at, org=beta)
     assert not revocation.is_revoked(owners[acme], issued_at=issued_at)
     assert await scim.deactivated(email, org=acme)
     assert not await scim.deactivated(email, org=beta)
-    assert not await scim.deactivated(email)
+    assert not await scim.deactivated(email, org="")
+    # Every reader of a subject's revocations takes the org's in that org alone: a store
+    # read, an invite's maker, a steward or an acted-for subject.
+    for org, owner, revoked in ((acme, owners[acme], True), (beta, owners[acme], False)):
+        assert await revocation.subjects_revoked([owner], issued_at=issued_at, org=org) is revoked
+        assert invites._revoked(org, owner, issued_at) is revoked
+        assert revocation.revoked_outright_any_case(owner.upper(), org) is revoked
+    assert not await revocation.subjects_revoked([owners[acme]], issued_at=issued_at)
+    # The person's token in the org is revoked for good, as the cell's deactivation does; a
+    # token of the same name in another org is another account's and stays.
+    for (org, maker), row in tokens.items():
+        stored = await pg_service_accounts.get(org, row["name"])
+        assert stored is not None
+        assert (stored["revoked_by"] == "scim") is ((org, maker) == (acme, owners[acme]))
+    # An export names the refusals in the org alone, the account's and the address's.
+    keys = sorted({*(o.lower() for o in owners.values()), email})
+    assert await instance_export.revocations(ch, keys, [acme, beta]) == [
+        {"subject": f"{acme}/{owners[acme]}".lower(), "reason": scim.DEACTIVATED},
+        {"subject": f"{acme}/{email}".lower(), "reason": "deactivated by the org's SCIM"},
+    ]
 
     # A reactivation narrows the revocation to the tokens issued before it.
     await scim.update(made["id"], active=True, org=acme)
@@ -231,8 +286,8 @@ async def test_an_org_tokens_deactivation_revokes_the_subject_in_that_org_alone(
     assert cutoff is not None
     after = int(as_aware_utc(cutoff).timestamp()) + 1
     await revocation.refresh()
-    assert revocation.revoked_in_org(acme, owners[acme], issued_at=issued_at)
-    assert not revocation.revoked_in_org(acme, owners[acme], issued_at=after)
+    assert revocation.is_revoked(owners[acme], issued_at=issued_at, org=acme)
+    assert not revocation.is_revoked(owners[acme], issued_at=after, org=acme)
 
 
 async def test_an_orgs_deletion_leaves_none_of_its_tokens_and_users(admin: Any) -> None:
@@ -319,7 +374,7 @@ async def test_without_required_provisioning_an_orgs_deactivation_keeps_the_emai
     await _create(email, acme, active=False)  # no account of hers in acme: nothing to revoke
     assert await _refused(email, acme)  # a first sign-in's JIT into acme is refused
     assert not await _refused(email, beta)
-    assert not await scim.deactivated(email)
+    assert not await scim.deactivated(email, org="")
 
 
 async def _statements(call: Callable[[], Awaitable[Any]]) -> list[tuple[str, tuple[Any, ...]]]:
