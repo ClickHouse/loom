@@ -1750,9 +1750,10 @@ class CodeSettings(BaseModel):
     # lists in its group, by the rendezvous hash among the pods of that group. 1 to 32
     # lower-case letters, digits, `.`, `_` or `-`. Restart-only.
     code_shard_group: Annotated[str, Field(pattern=r"^(?:[a-z0-9][a-z0-9._-]{0,31})?$")] = ""
-    # The same on every process: a JSON object of shard group -> the code namespaces it runs,
-    # e.g. {"heavy": ["code-loom"]}. A namespace no group lists is in the default group; one
-    # listed twice, or a bad group name, is refused at startup. Restart-only.
+    # Postgres mode, with workers pods: the code namespaces each shard group runs, a JSON
+    # object, e.g. {"heavy": ["code-loom"]}; set one value on every process. A namespace no
+    # group lists is in the default group; one listed twice, or a bad group name, is refused
+    # at startup. Restart-only.
     code_shard_group_namespaces: Annotated[str, JsonObject] = ""
 
     @field_validator("code_shard_group_namespaces")

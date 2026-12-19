@@ -438,6 +438,13 @@ namespaces it runs. */}}
 {{- toJson $out -}}
 {{- end }}
 
+{{/* How many pods the workers groups run in all. */}}
+{{- define "loom.groupPods" -}}
+{{- $n := 0 -}}
+{{- range .Values.workers.groups | default list }}{{ $n = add $n (default 1 .replicaCount) }}{{ end -}}
+{{- $n -}}
+{{- end }}
+
 {{/* The Postgres connections the release's pods can open, from its values
 (docs/operations/postgres.md#connection-budget). One process opens at most its pool, its
 two session caps and one retirement proof session, and a web process 4 more: 2 for the
@@ -456,13 +463,6 @@ figure counts it and the budget counts it once. `pods` is
 the web pods `web` counts. Beside
 postgres.host the sizes are rendered, so they are refused below the floors boot
 refuses (server/settings/catalog.py), which the figures would otherwise miscount. */}}
-{{/* How many pods the workers groups run in all. */}}
-{{- define "loom.groupPods" -}}
-{{- $n := 0 -}}
-{{- range .Values.workers.groups | default list }}{{ $n = add $n (default 1 .replicaCount) }}{{ end -}}
-{{- $n -}}
-{{- end }}
-
 {{- define "loom.pgFigures" -}}
 {{- $s := include "loom.pgSizes" . | fromYaml -}}
 {{- $w := .Values.workers | default dict -}}

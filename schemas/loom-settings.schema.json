@@ -2727,7 +2727,7 @@
         "code_shard_group_namespaces": {
           "default": "",
           "type": "string",
-          "description": "The same on every process: a JSON object of shard group -> the code namespaces it runs, e.g. {\"heavy\": [\"code-loom\"]}. A namespace no group lists is in the default group; one listed twice, or a bad group name, is refused at startup. Restart-only."
+          "description": "Postgres mode, with workers pods: the code namespaces each shard group runs, a JSON object, e.g. {\"heavy\": [\"code-loom\"]}; set one value on every process. A namespace no group lists is in the default group; one listed twice, or a bad group name, is refused at startup. Restart-only."
         },
         "code_shell_chunk_target_chars": {
           "default": 2000,
