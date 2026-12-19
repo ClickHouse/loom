@@ -1,5 +1,6 @@
 """`loom restore-cleanup` runs the worker-source step, then the connected-account and
-crawl restore cleanup, names a refusal, and only the type of any other error."""
+crawl restore cleanup, names a refusal, an unreachable ClickHouse's address and the
+authority to set, and only the type of any other error."""
 
 from __future__ import annotations
 
@@ -97,3 +98,39 @@ def test_a_clickhouse_it_cannot_reach_still_says_to_keep_the_deployment_stopped(
     err = capsys.readouterr().err
     assert "restore cleanup failed: could not connect to ClickHouse at ch:8123" in err
     assert "keep the deployment stopped" in err
+
+
+def test_a_store_for_another_authority_names_the_setting_and_keeps_the_deployment_stopped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A shell set up for another memory authority reaches no store and cleans nothing:
+    the line says which setting to change, as every other command does, and that the
+    restored authority is still there."""
+    from server.core.pg import AuthorityMismatch
+
+    def mismatched(run: Any, *, org_free: Any) -> int:
+        raise AuthorityMismatch("set LOOM_STORAGE_AUTHORITY to match")
+
+    monkeypatch.setattr(restore, "run_connected", mismatched)
+    assert app.main(["restore-cleanup", "--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert "restore check failed: set LOOM_STORAGE_AUTHORITY to match" in err
+    assert "keep the deployment stopped" in err
+
+
+def test_a_cleanup_whose_shutdown_did_not_complete_says_so_and_not_that_it_failed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The cleanup ran and said so: a shutdown that did not complete afterwards is the
+    one line `loom` prints for any command's, with its remedy, never a failed cleanup."""
+    from server.core.retirement import UNFINISHED
+
+    def unfinished(run: Any, *, org_free: Any) -> int:
+        error = RuntimeError("buffers not flushed")
+        error.add_note(UNFINISHED)
+        raise error
+
+    monkeypatch.setattr(restore, "run_connected", unfinished)
+    assert app.main(["restore-cleanup", "--apply"]) == 1
+    err = capsys.readouterr().err
+    assert "its shutdown did not complete" in err and "keep the deployment stopped" not in err

@@ -38,6 +38,8 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import ClickHouseUnreachable, OrgFree, reads, run_connected, writes
+from server.core.pg import AuthorityMismatch
+from server.core.retirement import unfinished
 
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
@@ -132,10 +134,13 @@ def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
     step = "check" if args.dry_run else "cleanup"
     try:
         return run_connected(_go, org_free=_restore_cleanup_org_free(args))
-    except ClickHouseUnreachable as e:
-        # An exit, which `except Exception` would not catch: the line names the address.
+    except (ClickHouseUnreachable, AuthorityMismatch) as e:
+        # Nothing ran. Loom's own text, the address tried or the authority to set, as
+        # every command prints it; a connect exit is no Exception, which the next misses.
         reason = str(e).strip().removeprefix("✗ ")
-    except Exception as e:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
+    except Exception as e:  # maintenance errors must not print credentials or stored metadata
+        if unfinished(e):
+            raise  # the cleanup ran; `loom` prints the shutdown's one line and its remedy
         from server.knowledge.app.connected_restore import failure_text
 
         reason = failure_text(e)
