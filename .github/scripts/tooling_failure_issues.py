@@ -92,7 +92,10 @@ def select_workflows() -> list[str]:
 
 def recent_runs(api: Api, workflow: str) -> list[dict[str, Any]]:
     endpoint = f"actions/workflows/{workflow}/runs"
-    query = urlencode({"branch": "main", "status": "completed", "per_page": 5})
+    # A push to main that waits behind a running ci.yml run is cancelled by the next
+    # push, so the newest completed runs are mostly cancelled ones, which report
+    # nothing: one page of 50 reaches past them to the last finished runs.
+    query = urlencode({"branch": "main", "status": "completed", "per_page": 50})
     # Ask for each trusted event directly so PR runs cannot crowd out a scheduled run.
     matches: list[dict[str, Any]] = []
     for event in EVENTS:
@@ -102,7 +105,11 @@ def recent_runs(api: Api, workflow: str) -> list[dict[str, Any]]:
             if exc.code == 404:
                 return []
             raise
-        matches.extend(run for run in page["workflow_runs"] if trusted(run))
+        matches.extend(
+            run
+            for run in page["workflow_runs"]
+            if trusted(run) and run.get("conclusion") != "cancelled"
+        )
     # Compare original run dates so rerunning older commits does not revive stale failures.
     return sorted(matches, key=lambda run: (run["created_at"], run["id"]), reverse=True)
 

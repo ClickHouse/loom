@@ -14,10 +14,10 @@ on:
         type: string
 
 # A new push to a pull request cancels its superseded run. On main or a
-# release/X.Y line one run goes at a time and runs to completion, and the newest
-# waiting push replaces an older waiting one: a run per merge commit queues
-# faster than runners finish them, so a failure names the merges since the last
-# finished run instead. A dispatched run checks its own commit.
+# release/X.Y line one run at a time runs to completion, and the newest waiting
+# push replaces an older waiting one, so runs keep pace with the merge rate and a
+# failure names the merges since the last finished run. A dispatched run checks
+# its own commit.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
