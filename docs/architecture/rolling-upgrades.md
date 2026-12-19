@@ -6574,7 +6574,7 @@ in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these thirty-nine steps:
+     the start runs them first. N names these steps, in this order:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6614,7 +6614,14 @@ in ClickHouse as before.
      `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
      the ClickHouse tables (rule 446), `head_copied:namespace_grants`, which copies the
      namespace grants into their Postgres head and leaves the ClickHouse rows frozen (rule
-     496), `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
+     496), `head_copied:principal_groups` and `head_copied:collections`, which copy the
+     groups with their members and the collection tree into their Postgres heads and leave
+     the ClickHouse rows frozen, `table_copied:runtime_overrides`, which copies the rate
+     limits, budgets and live settings and leaves the ClickHouse table unread,
+     `table_copied:provider_configuration`, which copies the provider configuration unless
+     a `loom migrate` the migration fence admitted already has, and keeps the ClickHouse
+     table, `table_copied:org_model_calls`, which copies each org's model-call switch but
+     those of orgs deleting or deleted, `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
      `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
