@@ -10486,17 +10486,16 @@ in ClickHouse as before.
      (`machines.fleet_at`; an unread fleet refuses), so no job or archived copy can exist
      while an N-1 sweep or turn runs. N-1 answers the op as unknown, and its
      `knowledge.source.inspect` answers no `archive_imports`, which the SDKs read as
-     empty. A job state or
-     decision a later build writes counts as active, open and holding until it stalls, so
-     the caps and the hold fail closed. A rollback past N is supported only while no job
-     is open and no archived copy has been written: N-1's sweep holds no part, and its
-     turns guard no archived copy. An erasure an N-1 build runs skips
-     `archive_imports.delete`, and nothing repairs that afterwards; the table holds the
-     deciding principals' names, no memory content
+     empty. A job state or decision a later build writes counts as active, open and
+     holding until it stalls, so the caps and the hold fail closed. A rollback past N is
+     supported only while no job is open and no archived copy has been written: N-1's
+     sweep holds no part, and its turns guard no archived copy. An erasure an N-1 build
+     runs skips `archive_imports.delete`, and nothing repairs that afterwards; the table
+     holds the deciding principals' names, no memory content
      ([document sources](document-sources.md#archive-import)). The mixed-version gate
      checks the op's side: beside a base build without migration 280, N answers an empty
-     dry run 503 `rollout_incomplete`, and once every process runs it, 422
-     `MODE_REQUIRED`.
+     dry run 503 `OVERLOADED` `rollout_incomplete` with `retry_after_s` 30, and once every
+     process runs it, 422 `MODE_REQUIRED` with a positive `max_bytes` and `max_parts`.
 511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
      N removes the copies of a Slack source whose token stayed revoked past
      `knowledge_source_revoked_purge_days` as privacy removals with the cause
@@ -10740,10 +10739,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `knowledge.schema_checks.get` beside either base, and a base build with the table
   serves the list;
 - while a base build without the archive import job table serves, this build answers
-  `knowledge.source.import_archive`, an empty dry run included, with a 503 and a
-  30-second retry, and the base build answers it as 404; once the base build has
-  stopped, this build answers the empty dry run 422 `MODE_REQUIRED` with its limits, and
-  beside a base build with the table it does so at once (rule 510);
+  `knowledge.source.import_archive`, an empty dry run included, with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, and the base build answers it as 404; once
+  the base build has stopped, this build answers the empty dry run 422 `MODE_REQUIRED`
+  with a positive `max_bytes` and `max_parts`, and beside a base build with the table it
+  does so at once (rule 510);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
