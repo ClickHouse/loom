@@ -316,8 +316,9 @@ runs none.
   `rate_limited`, and the turn's bounds end it `deadline`.
 - **What the pass keeps.** A pass the revalidator ended early moves the cursor only over
   the copies it got through, so the first copy it did not reach is handed first next
-  time. A pass the turn's bounds stop before a page read moves the cursor over every
-  page it read. Either pass is recorded `partial`. A copy reported gone or moved is
+  time. A pass the turn's bounds stop before a page read still hands over the copies it
+  picked, and the revalidator ends it as above; one that picked none moves the cursor
+  over every page it read. Each is recorded `partial`. A copy reported gone or moved is
   counted and kept as stored: the pass retires nothing and writes no alias. A kind with
   a complete listing retires an absent copy through that listing.
 - **Failures.** A failure that is not one copy's, such as a store failure, is logged with

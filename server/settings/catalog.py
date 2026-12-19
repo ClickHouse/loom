@@ -3325,8 +3325,7 @@ class KnowledgeSettings(BaseModel):
     # of fewer than 20 copies is not held; 1 never holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
     # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
-    # re-reads at most, oldest-checked first; 0 turns it off. At most 20,000, the copies one
-    # pass scans.
+    # re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most.
     knowledge_revalidate_items_per_pass: Annotated[int, LIVE] = Field(default=1000, ge=0, le=20_000)
     # Days after its last check or write before the revalidation pass re-reads a copy.
     knowledge_revalidate_age_days: Annotated[int, LIVE] = Field(default=7, ge=1, le=90)

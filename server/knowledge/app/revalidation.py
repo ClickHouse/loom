@@ -25,7 +25,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 from server.clients import upstream_draw
 from server.core.ch import current_query_tag, query_tag
@@ -188,11 +188,9 @@ async def run_phase(
             source_draw.sync_scope(src, deadline=source_sync._pass_end(run)),
             query_tag(f"{current_query_tag()} {QUERY_TAG}".lstrip()),
         ):
-            picked, scanned_to, ended, cut = await _pick(
-                src, rv, r, run, now=now, age=age, limit=limit
-            )
-            if picked:
-                result = await rv.revalidate(src, picked, RevalidationRun(turn, run))
+            scan = await _pick(src, rv, r, run, now=now, age=age, limit=limit)
+            if scan.picked:
+                result = await rv.revalidate(src, scan.picked, RevalidationRun(turn, run))
     except source_sync.SourceGone:
         raise  # the turn stops and records nothing
     except Exception as e:  # noqa: BLE001 — the turn's own work is recorded; the pass retries next turn
@@ -203,11 +201,11 @@ async def run_phase(
     if result.stopped:
         # Past the copies the revalidator got through: the first it did not reach is
         # handed first next time.
-        n = _processed(picked, result)
-        r = advance(r, picked[n - 1].source_uri if n else r.after, ended=False, now=now)
+        n = _processed(scan.picked, result)
+        r = advance(r, scan.picked[n - 1].source_uri if n else r.after, ended=False, now=now)
     else:
-        r = advance(r, scanned_to, ended=ended, now=now)
-    partial = bool(result.stopped or cut)
+        r = advance(r, scan.scanned_to, ended=scan.ended, now=now)
+    partial = bool(result.stopped) or scan.cut
     outcome = "partial" if partial else "complete"
     _record(turn, stored, r, outcome, result)
     record_revalidation(
@@ -240,6 +238,17 @@ def _ends_ok(turn: TurnResult) -> bool:
     return turn.status == "ok" and not (draws is not None and draws.unavailable)
 
 
+class _Scan(NamedTuple):
+    """What `_pick` read: the due copies it picked, in address order; the last address
+    the read is done with; whether it reached the source's last address; and whether the
+    turn's bounds stopped it before a page read."""
+
+    picked: list[RevalidationCopy]
+    scanned_to: str
+    ended: bool = False
+    cut: bool = False
+
+
 async def _pick(
     src: KnowledgeSource,
     rv: Revalidator,
@@ -249,35 +258,33 @@ async def _pick(
     now: datetime,
     age: timedelta,
     limit: int,
-) -> tuple[list[RevalidationCopy], str, bool, str]:
+) -> _Scan:
     """The due copies `rv` selects past the rotation's cursor, in address order, at most
     `limit` from at most `SCAN_PAGES` pages, each read while the turn's bounds are not
-    reached; the last address the read is done with; whether it reached the source's
-    last address; and the turn's bound that stopped it before a page read, '' when none
-    did."""
+    reached."""
     namespace, tag = home(src)
     slack_s = settings.knowledge_source_sync_max_pass_seconds
     picked: list[RevalidationCopy] = []
     scanned_to = r.after
     for _ in range(SCAN_PAGES):
-        if cut := run.cut_by():
-            return picked, scanned_to, False, cut  # the next pass reads on from here
+        if run.cut_by():
+            return _Scan(picked, scanned_to, cut=True)  # the copies picked are still handed
         rows, last = await store.revalidation_page(src.org, namespace, tag, scanned_to, PAGE)
         if not last:
-            return picked, scanned_to, True, ""
+            return _Scan(picked, scanned_to, ended=True)
         for row in rows:
             uri, written_at = row["source_uri"], as_aware_utc(row["ingested_at"])
             verdict = due(r, uri, written_at, now=now, age=age, slack_s=slack_s)
             if verdict == "young_check":
-                return picked, scanned_to, False, ""  # every later copy was checked later still
+                return _Scan(picked, scanned_to)  # every later copy was checked later still
             # Metadata is parsed for a due copy alone: a long scan reads mostly young ones.
             if verdict == "due" and rv.selects(copy := _copy(row, written_at)):
                 picked.append(copy)
             scanned_to = uri
             if len(picked) == limit:
-                return picked, scanned_to, False, ""
+                return _Scan(picked, scanned_to)
         scanned_to = last  # past the page's retired addresses too
-    return picked, scanned_to, False, ""
+    return _Scan(picked, scanned_to)
 
 
 def _processed(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> int:
