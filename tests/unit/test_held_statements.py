@@ -301,32 +301,51 @@ def test_an_unpublished_head_in_a_held_repositorys_document_set_is_held(
 
 
 @pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
-def test_a_held_scope_names_the_addresses_only_an_unpublished_head_lists(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("scope_type", "spellings", "bound_at"), [("user_id", ["Ana"], "$7"), ("namespace", [], "$6")]
+)
+def test_a_bound_on_commit_time_reaches_the_read_of_the_heads_a_delivery_still_owes(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, spellings: list[str], bound_at: str
 ) -> None:
-    """Of a scope's held documents, the held scope names apart the addresses that only a
-    head not published yet lists. A held document ClickHouse lists is not among them,
-    with or without such a head, and no filter carries them."""
-    listed, owed = "doc://listed.md", "doc://owed.md"
-    heads = [(NS, listed, "plans", "", ""), (NS, owed, "plans", "", "")]
+    """A held scope read with a bound takes, of the heads a delivery still owes, those
+    committed before it: the read compares the head's commit time with the bound, its
+    last argument, in UTC. With no bound the read sends the same statement less that
+    condition."""
+    from datetime import UTC, datetime
 
-    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if "argMax(tags, version)" in sql:  # the held documents ClickHouse lists
-            return [{"namespace": NS, "source_uri": listed, "k": 11, "stag": "source:plans"}]
-        if "cityHash64(p.1, p.2)" in sql:
-            return [{"k": 12}]
+    from server.core import pg
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
         return []
 
-    async def unpublished(*_a: Any, **_k: Any) -> list[tuple[str, str, str, str, str]]:
-        return heads
+    async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
+        return {NS: HeldSet({"plans": (1,)}, {})}
 
-    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
-    read = steps_held.held_scope(ORG, "namespace", NS, holders=([NS], {}), ch=_Recording(answer))  # type: ignore[arg-type]
-    held = asyncio.run(read)
-    assert held.docs == ((NS, listed, "plans"), (NS, owed, "plans"))
-    assert held.unpublished == ((NS, owed),)
-    for f in (held.exclusion(ch_params.chunks), held.by_address()):
-        assert f is not None and f.docs == ((NS, listed), (NS, owed))
-    heads.clear()
-    read = steps_held.held_scope(ORG, "namespace", NS, holders=([NS], {}), ch=_Recording(answer))  # type: ignore[arg-type]
-    assert asyncio.run(read).unpublished == ()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(steps_held, "held_sets", held_sets)
+
+    def read(**bound: Any) -> Any:
+        return steps_held.held_scope(
+            ORG,
+            scope_type,
+            "ana" if spellings else NS,
+            user_id="ana" if spellings else "",
+            spellings=spellings,
+            holders=([NS], {}),
+            ch=_Recording(lambda _sql, _params: []),  # type: ignore[arg-type]
+            **bound,
+        )
+
+    asyncio.run(read())
+    asyncio.run(read(committed_before=datetime(2026, 3, 1, 12, 0, 1)))
+    (plain, plain_args), (bounded, bounded_args) = sent
+    condition = f" AND h.committed_at < {bound_at}"
+    assert "committed_at" not in plain and bounded.count(condition) == 1
+    assert bounded.replace(condition, "") == plain
+    assert bounded_args == (*plain_args, datetime(2026, 3, 1, 12, 0, 1, tzinfo=UTC))
+    assert len(bounded_args) == int(bound_at[1:])

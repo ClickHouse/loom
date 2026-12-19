@@ -196,8 +196,9 @@ WHERE status != 'completed' ORDER BY requested_at DESC LIMIT 20;
 census of its scope, read-only (`--id` for one saga). `--resume` re-runs failed sagas
 from their checkpoint, past the recovery worker's attempts budget; a step that owns a
 table the last census found rows in runs again even if the checkpoint lists it as done,
-and so does a user erasure's rewrite of the user's name on other writers' documents
-(`document_people.scrub`).
+and so do a user erasure's rewrite of the user's name on other writers' documents
+(`document_people.scrub`) and the record of the documents the steps skipped under a
+legal hold (`erasure_hold_waits.record`).
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
 `--completed-since` and `--purge`) finishes the Loom tables when an external backend
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose
@@ -219,12 +220,10 @@ runs again, so data written after the erasure stays, even once `memory.delete` h
 tombstoned it. For a user saga it also counts the documents of other writers that name
 the user as their publisher, protector or hidden-passage reviewer with a name set before
 the census: ClickHouse's versions, but those of every document under legal hold, and,
-under the Postgres authority, the heads and owed rows, but those of a held document
-with a row of the user in ClickHouse (a version that names them is one) and of a held
-head the erasure waits on that a delivery still owes. With `--resume` it rewrites them
-to `<erased>` under the
-saga's `document_people.scrub`, the heads and owed rows first, when either store counts
-one. The line's `rewrote` adds ClickHouse's versions and the values rewritten in
+under the Postgres authority, the heads and owed rows, but those of a held document the
+erasure waits on. With `--resume` it rewrites them to `<erased>` under the saga's
+`document_people.scrub`, the heads and owed rows first, when either store counts one.
+The line's `rewrote` adds ClickHouse's versions and the values rewritten in
 Postgres, one per person column of a head or owed row, so it can be larger than the
 count. A user saga's receipt count reads every receipt of
 the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with

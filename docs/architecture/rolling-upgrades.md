@@ -10500,10 +10500,9 @@ in ClickHouse as before.
      name): N's replay of a completed user erasure runs the Postgres side of
      `document_people.scrub` after the erasure's Postgres steps, whatever the restored
      ledger row marks. `<erased>` stands in for a name set up to the second the erasure
-     completed in, in the restored heads and owed rows but those of a held document with
-     a row of the user in ClickHouse (one the erasure skipped keeps the name until its
-     release) and of a held head the erasure waits on that a delivery still owes, and a
-     name set after that second stays. N's
+     completed in, in the restored heads and owed rows but those of a held document
+     the erasure waits on (one it skipped keeps the name until its release), and a name
+     set after that second stays. N's
      `loom erasure-re-verify --completed-since` counts, for a user erasure under the
      Postgres authority, the heads and owed rows that name the user with a name set
      before the erasure's census, beside ClickHouse's versions, and with `--resume`

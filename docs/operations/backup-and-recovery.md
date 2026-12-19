@@ -639,18 +639,24 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   hold covers, as every run of the erasure does: it reads the holds from
   `loom.legal_holds`, which a ClickHouse restore brings back as of the point, and after a
   ClickHouse restore it writes the erasure's `waiting` rows of `loom.erasure_hold_waits`
-  again as its last step. In the restored table a hold released after the point is in
+  again as its last step. Every head committed since the point is owed to ClickHouse
+  again by then, so of the held documents whose head a delivery still owes it records
+  those committed up to the second the erasure completed in: a later one is a write the
+  erasure did not cover. In the restored table a hold released after the point is in
   force again, so the replay keeps its documents: release it again once the deployment
   is started, and the release leg erases them. A hold placed after the point is not in
-  the restored table, and the replay reads no such hold: place it again after the start.
-  After a Postgres restore the replay reads the holds ClickHouse has, and its Postgres
-  document steps leave the held documents out by address: those with a row of the
-  erasure's scope in ClickHouse and, of the held heads that only a delivery still owes,
-  those the erasure waits on (a `waiting` row of the erasure names their address). Its
-  restored ledger row reads
-  completed once every step ran; until then, after a ClickHouse restore, it reads
-  `failed` with "replay after a restore pending", a row neither the recovery worker nor
-  `loom erasure-re-verify --resume` runs. One whose restored row read completed before
+  the restored table: the replay keeps no document for it, and erases from the restored
+  store the documents of its scope that hold alone covers. Place it again after the
+  start for the documents it still covers. After a Postgres restore the replay reads the
+  holds ClickHouse has, and its Postgres document steps leave out, by address, the held
+  documents of the erasure's scope that the erasure waits on (a `waiting` row of the
+  erasure names their address), and no other: a held address with no such row holds no
+  document the erasure kept, so its restored head is deleted, and ClickHouse's rows at
+  that address stay as they are. The deletion evidence names no version of a document
+  the replay keeps. Its restored ledger row reads completed once every step ran; until
+  then, after a ClickHouse restore, it reads `failed` with "replay after a restore
+  pending", a row neither the recovery worker nor `loom erasure-re-verify --resume`
+  runs. One whose restored row read completed before
   the point, or that an earlier run completed, is not run again. Its replay answers'
   step drops the org's whole replay cache in both stores, as any erasure does. An
   erasure with no terminal state is left to the recovery worker, its checkpoint written
@@ -730,9 +736,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   rewrite of the user's name on other writers' documents (`document_people.scrub`),
   whatever the restored ledger row records: `<erased>` stands in for a name set up to
   the second the erasure completed in, in the restored heads and owed rows but those of
-  a held document with a row of the user in ClickHouse (one the erasure skipped keeps
-  the name until its release) and of a held head the erasure waits on that a delivery
-  still owes. A name set after
+  a held document the erasure waits on (one it skipped keeps the name until its
+  release). A name set after
   that second stays, ClickHouse is sent no rewrite, and the erasure's restored ledger
   row reads completed, and the reconcile reports the erasure completed, only once the
   rewrite ran. A deployment whose Postgres restore an earlier build reconciled runs

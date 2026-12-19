@@ -1042,21 +1042,19 @@ async def test_a_postgres_restore_replay_rewrites_a_users_name_on_a_head_its_era
     _release(api, "H-1")
 
 
-# The ClickHouse tables one org's documents, legal holds and wait rows live in.
-_CH_DOCUMENT_TABLES = ("documents", "chunks", "chunk_terms", "legal_holds", "erasure_hold_waits")
+def _ch_document_tables() -> tuple[str, ...]:
+    """The ClickHouse tables one org's documents, legal holds and wait rows live in:
+    every table that lists a document's address, as a restore puts them all back."""
+    from server.erasure.store.steps_held import ADDRESS_TABLES
+
+    listed = tuple(t.removeprefix("loom.") for t in ADDRESS_TABLES)
+    return (*listed, "legal_holds", "erasure_hold_waits")
 
 
-async def _held_and_free(
-    control_plane_url: str, mint_test_token: Any, stores: Any, monkeypatch: Any, prefix: str
-) -> tuple[Any, str, str, str, str, str]:
-    """(admin, namespace, user, own, kept, free): the user's documents `own` and `free`,
-    and the admin's document `kept` that the user protected. Hold H-1 covers `own` and
-    `kept`."""
-    from tests.integration.test_erasure_legal_holds import _admin, _Api, _place, _protect
+def _author(control_plane_url: str, mint_test_token: Any, org: str, ns: str, user: str) -> Any:
+    """`user` as a writer of the namespace."""
+    from tests.integration.test_erasure_legal_holds import _Api
 
-    org, tag = unique_org(prefix), uuid.uuid4().hex[:6]
-    ns, user = f"rh-{tag}", f"u-{tag}@acme.com"
-    own, kept, free = (f"doc://{name}-{tag}.md" for name in ("own", "kept", "free"))
     writer = mint_test_token(
         org=org,
         namespaces=[ns],
@@ -1065,7 +1063,45 @@ async def _held_and_free(
         read_user_id=user,
         is_service_account=False,
     )
-    author = _Api(control_plane_url, writer, org, ns)
+    return _Api(control_plane_url, writer, org, ns)
+
+
+def _versions(ch_sync: Any, org: str, ns: str, *uris: str) -> set[tuple[str, int]]:
+    """Every version ClickHouse holds at the addresses: (document id, version)."""
+    rows = ch_sync.query(
+        "SELECT DISTINCT toString(doc_id), version FROM loom.documents WHERE org = {o:String}"
+        " AND namespace = {n:String} AND source_uri IN {u:Array(String)}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "n": ns, "u": list(uris)},
+    ).result_rows
+    return {(str(doc_id), int(version)) for doc_id, version in rows}
+
+
+def _newer(now: set[tuple[str, int]], before: set[tuple[str, int]]) -> bool:
+    """Whether `now` holds a version above every one of `before`."""
+    return max(v for _, v in now) > max(v for _, v in before)
+
+
+async def _evidence(org: str) -> set[str]:
+    """The document ids the org's deletion evidence names."""
+    from server.core import pg
+
+    rows = await pg.fetch("SELECT doc_id FROM loom.erased_documents WHERE org = $1", org)
+    return {str(r["doc_id"]) for r in rows}
+
+
+async def _held_and_free(
+    control_plane_url: str, mint_test_token: Any, stores: Any, monkeypatch: Any, prefix: str
+) -> tuple[Any, str, str, str, str, str]:
+    """(admin, namespace, user, own, kept, free): the user's documents `own` and `free`,
+    and the admin's document `kept` that the user protected. Hold H-1 covers `own` and
+    `kept`."""
+    from tests.integration.test_erasure_legal_holds import _admin, _place, _protect
+
+    org, tag = unique_org(prefix), uuid.uuid4().hex[:6]
+    ns, user = f"rh-{tag}", f"u-{tag}@acme.com"
+    own, kept, free = (f"doc://{name}-{tag}.md" for name in ("own", "kept", "free"))
+    author = _author(control_plane_url, mint_test_token, org, ns, user)
     author.add(own)
     author.add(free)
     api = _admin(control_plane_url, mint_test_token, org, ns)
@@ -1096,21 +1132,28 @@ async def test_a_clickhouse_restore_replay_keeps_the_held_documents_and_records_
     hold covers, the user's own and the one the user protected, with the user's name on
     the second in both stores. It erases the user's other document again, writes the
     erasure's wait rows again, and `erasure.status` counts the two held documents. After
-    the release the leg erases the user's held document and the name on the other."""
-    from tests.integration.test_erasure_legal_holds import _leg, _release, _rows
+    the release the leg erases the user's held document and the name on the other. A
+    held document the user wrote in a later second than the one the erasure completed
+    in gets no wait row, and the release of its hold leaves it stored."""
+    from tests.integration.test_erasure_legal_holds import _leg, _place, _release, _rows
 
     api, ns, user, own, kept, free = await _held_and_free(
         control_plane_url, mint_test_token, stores, monkeypatch, "restorechheld"
     )
     org, name, erased = api.org, f"human:{user}", "<erased>"
     assert _rows(ch_client, "loom.documents", org, ns, free) > 0
+    # Another writer's document under a hold of its own, which the backup holds.
+    later = own.replace("own", "later")
+    api.add(later)
+    assert _place(api, later) == "H-2"
+    backed_up = _versions(ch_client, org, ns, later)
     backup = {
         t: ch_client.query(
             f"SELECT * FROM loom.{t} WHERE org = {{o:String}}",
             settings=_SEQUENTIAL,
             parameters={"o": org},
         )
-        for t in (*_CH_TABLES, *_CH_DOCUMENT_TABLES)
+        for t in (*_CH_TABLES, *_ch_document_tables())
     }
     point = datetime.now(UTC)
     await asyncio.sleep(1)  # the point is before the erasure, at a second's grain
@@ -1119,6 +1162,22 @@ async def test_a_clickhouse_restore_replay_keeps_the_held_documents_and_records_
     waiting = {(own, "waiting"), (kept, "waiting")}
     assert _waits(ch_client, org) == waiting
     assert _rows(ch_client, "loom.documents", org, ns, free) == 0
+    # The user writes that document a second after the erasure completed: a head of the
+    # user's that the erasure did not cover, and that the reconcile owes ClickHouse again.
+    await asyncio.sleep(1.1)
+    author = _author(control_plane_url, mint_test_token, org, ns, user)
+    author.ok(
+        "knowledge.upsert",
+        source_uri=later,
+        title=later,
+        content="Notes written after the erasure.\n\nThey name the next launch date.",
+    )
+    from server.core import pg
+
+    written_by = await pg.fetchval(
+        "SELECT user_id FROM loom.knowledge_heads WHERE org = $1 AND source_uri = $2", org, later
+    )
+    assert written_by == user
 
     # The restore: the org's rows as the backup held them.
     for t, rows in backup.items():
@@ -1135,27 +1194,37 @@ async def test_a_clickhouse_restore_replay_keeps_the_held_documents_and_records_
     assert _rows(ch_client, "loom.documents", org, ns, free) == 0
     assert _ch_protector(ch_client, org, ns, kept) == [(name,)]
     assert (await _protectors(org, "knowledge_heads"))[kept] == name
-    assert _waits(ch_client, org) == waiting
+    assert _waits(ch_client, org) == waiting  # and none for the document written later
     assert api.ok("erasure.status", erasure_id=out["erasure_id"])["held_skipped"] == 2
+    written_later = _versions(ch_client, org, ns, later)
+    assert _newer(written_later, backed_up)  # the reconcile published the user's version
 
     _release(api, "H-1")
     assert await _leg(org, ns) == 2
     assert _rows(ch_client, "loom.documents", org, ns, own) == 0
     assert _ch_protector(ch_client, org, ns, kept) == [(erased,)]
     assert _waits(ch_client, org) == {(own, "done"), (kept, "done")}
+    _release(api, "H-2")
+    assert await _leg(org, ns) == 0
+    assert _versions(ch_client, org, ns, later) == written_later
 
 
 async def test_a_postgres_restore_replay_keeps_the_head_of_a_held_document(
     control_plane_url: str,
     mint_test_token: Any,
     stores: Any,
+    ch_client: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The replay of a user erasure after a Postgres restore keeps the heads of the
     documents a legal hold covers, the user's own and the one the user protected, and
     deletes the head of the user's other document again; the release leg then deletes the
-    head of the user's held document."""
-    from tests.integration.test_erasure_legal_holds import _leg, _release
+    head of the user's held document. The deletion evidence names no version of a
+    document the replay keeps, so a write built from one is stored. An address the
+    erasure erased that the user wrote again under a hold has no wait row of the
+    erasure: its restored head is deleted, ClickHouse's rows of the later document stay
+    as they are, and no wait row is written."""
+    from tests.integration.test_erasure_legal_holds import _leg, _place, _release
 
     api, ns, user, own, kept, free = await _held_and_free(
         control_plane_url, mint_test_token, stores, monkeypatch, "restorepgheld"
@@ -1166,14 +1235,36 @@ async def test_a_postgres_restore_replay_keeps_the_head_of_a_held_document(
     out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
     assert out["status"] == "completed", out
     assert set(await _protectors(org, "knowledge_heads")) == {own, kept}
+    waiting = {(own, "waiting"), (kept, "waiting")}
+    assert _waits(ch_client, org) == waiting
+    assert _versions(ch_client, org, ns, free) == set()
+    # The user writes a document at the erased address, and a hold covers it.
+    author = _author(control_plane_url, mint_test_token, org, ns, user)
+    author.add(free)
+    assert _place(api, free) == "H-2"
+    written_again = _versions(ch_client, org, ns, free)
+    assert len(written_again) == 1
 
     await _put_back(org, copy)
     assert set(await _protectors(org, "knowledge_heads")) == {own, kept, free}
 
     assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
     heads = await _protectors(org, "knowledge_heads")
-    assert set(heads) == {own, kept}
+    assert set(heads) == {own, kept}  # the restored head of the erased document is gone
     assert heads[kept] == name
+    assert _versions(ch_client, org, ns, free) == written_again
+    assert _waits(ch_client, org) == waiting
+    kept_own = _versions(ch_client, org, ns, own)
+    held_ids = {doc_id for doc_id, _ in kept_own | _versions(ch_client, org, ns, kept)}
+    assert len(held_ids) == 2 and not held_ids & await _evidence(org)
+    # A write built from the user's held document: its commit names that document's id.
+    author.ok(
+        "knowledge.upsert",
+        source_uri=own,
+        title=own,
+        content=f"Planning notes of {own}, revised.\n\nThey name a later launch date.",
+    )
+    assert _newer(_versions(ch_client, org, ns, own), kept_own)
 
     _release(api, "H-1")
     assert await _leg(org, ns) == 2
@@ -1181,6 +1272,9 @@ async def test_a_postgres_restore_replay_keeps_the_head_of_a_held_document(
     heads = await _protectors(org, "knowledge_heads")
     assert set(heads) == {kept}
     assert heads[kept] == "<erased>"
+    _release(api, "H-2")
+    assert await _leg(org, ns) == 0
+    assert _versions(ch_client, org, ns, free) == written_again
 
 
 def _twin_rows(ch_sync: Any, org: str) -> set[tuple[Any, ...]]:

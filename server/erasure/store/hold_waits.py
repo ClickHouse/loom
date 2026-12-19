@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from server.core import ch_params
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import delete_scoped
 from server.erasure.store.steps_held import held_params_of
@@ -69,10 +69,9 @@ async def waiting_addresses(
     ch: _CHClient | None = None,
 ) -> set[tuple[str, str]]:
     """Of `addresses` (namespace, source_uri), in any namespace, those the erasure waits
-    on: the ones whose row of it reads `waiting`."""
-    if not addresses:
-        return set()
-    with sequential_reads():
+    on: the ones whose row of it reads `waiting`. A decision read: its answer says
+    which heads a replay of the erasure keeps."""
+    with sequential_reads(), decision_reads():
         rows = await query_all_sliced(
             _ch(ch),
             f"SELECT namespace, source_uri FROM {TABLE} FINAL WHERE org = {{org:String}} "

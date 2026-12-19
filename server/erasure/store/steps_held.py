@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from server.core import pg
@@ -321,12 +322,14 @@ async def _unpublished(
     spellings: Sequence[str],
     *,
     owners: Mapping[str, str],
+    committed_before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, str, str, str]]:
     """Under the Postgres authority, the heads committed in Postgres whose loom.documents
     row is not published yet and that a hold covers: (namespace, source_uri, source
     name, blob_path, artifact_sha256). HELD_DOCUMENTS_SQL reads loom.documents, so a new
-    document of a held source is invisible to it until its delivery lands."""
+    document of a held source is invisible to it until its delivery lands. With
+    `committed_before`, only the heads committed before it."""
     if not pg.enabled() or not held_ns:
         return []
     from server.erasure.store import steps_pg
@@ -339,7 +342,13 @@ async def _unpublished(
         return []
     try:
         rows = await steps_pg.held_unpublished_heads(
-            org, list(held_ns), tags, uris, prefixes, spellings=[s.lower() for s in spellings]
+            org,
+            list(held_ns),
+            tags,
+            uris,
+            prefixes,
+            spellings=[s.lower() for s in spellings],
+            committed_before=committed_before,
         )
     except Exception as e:  # an unread head may be held
         raise HoldsUnreadable(type(e).__name__) from e
@@ -427,12 +436,17 @@ async def held_scope(
     user_id: str = "",
     spellings: Sequence[str] = (),
     holders: tuple[Sequence[str], Mapping[str, str]] | None = None,
+    committed_before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> HeldScope:
     """The held documents of the scope with a row in it, their keys, chunk versions and
     originals, and the originals of the held namespaces only erasable documents name: a
     tiny read when nothing is held, four bounded ones when something is. `holders`: the
-    scope's `scope_holders`, when the caller already read them."""
+    scope's `scope_holders`, when the caller already read them. `committed_before`: of
+    the held heads a delivery still owes, only those committed before it are held, for
+    a replay's record after a ClickHouse restore, where every head committed since the
+    restore point is owed again; the documents ClickHouse lists are held whatever it
+    is."""
     if holders is None:
         holders = await scope_holders(org, scope_type, scope, ch=ch)
     held_ns, owners = holders
@@ -470,7 +484,14 @@ async def held_scope(
     keys = [int(r["k"]) for r in docs]
     version_ids = [int(r["version_id"]) for r in versions]
     kept = {(str(r["namespace"]), str(r["sha"])) for r in blobs}
-    unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
+    unpublished = await _unpublished(
+        org,
+        held_ns,
+        spellings if user else (),
+        owners=owners,
+        committed_before=committed_before,
+        ch=ch,
+    )
     if unpublished:
         known = {(ns, uri) for ns, uri, _ in found}
         fresh = [u for u in unpublished if (u[0], u[1]) not in known]
@@ -492,8 +513,6 @@ async def held_scope(
         namespaces=tuple(held_ns),
         mirrors=tuple(sorted(owners.items())),
         docs=tuple(found),
-        # What `found` gained from the unpublished heads, past the rows ClickHouse lists.
-        unpublished=tuple((ns, uri) for ns, uri, _ in found[len(docs) :]),
         doc_keys=tuple(sorted(set(keys))),
         version_ids=tuple(sorted(set(version_ids))),
         blobs=tuple(sorted(kept)),

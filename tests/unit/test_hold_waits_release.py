@@ -548,7 +548,9 @@ def _wait_row(namespace: str, erasure_id: str, uri: str, state: str, version: in
 def test_an_erasure_waits_on_the_asked_addresses_that_hold_a_waiting_row_of_it() -> None:
     """Of the addresses asked, in any namespace, an erasure waits on those whose newest
     row of it reads `waiting`: not one whose row is `done`, one only another erasure
-    waits on, one with no row, or one that was not asked."""
+    waits on, one with no row, or one that was not asked. The `done` version is a part
+    of its own, as the release leg writes it: a read of the parts as they lie would
+    answer its `waiting` version."""
     from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
     if CLICKHOUSE is None:
@@ -557,14 +559,17 @@ def test_an_erasure_waits_on_the_asked_addresses_that_hold_a_waiting_row_of_it()
         _wait_row(NS, E1, "doc://waiting", "waiting", 1),
         _wait_row("open", E1, "doc://waiting", "waiting", 1),
         _wait_row(NS, E1, "doc://finished", "waiting", 1),
-        _wait_row(NS, E1, "doc://finished", "done", 2),
         _wait_row(NS, E2, "doc://of-another", "waiting", 1),
         _wait_row(NS, E1, "doc://not-asked", "waiting", 1),
     ]
+    insert = (
+        "INSERT INTO loom.erasure_hold_waits (org, namespace, erasure_id, source_uri, "
+        "scope_type, hold_ids, state, version) VALUES "
+    )
     ch = LocalCH(
         ddl("erasure_hold_waits"),
-        "INSERT INTO loom.erasure_hold_waits (org, namespace, erasure_id, source_uri, "
-        f"scope_type, hold_ids, state, version) VALUES {', '.join(rows)}",
+        insert + ", ".join(rows),
+        insert + _wait_row(NS, E1, "doc://finished", "done", 2),
     )
     asked = [
         (NS, "doc://waiting"),

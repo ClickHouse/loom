@@ -76,7 +76,8 @@ HELD_SCOPE = HeldScope(
     doc_keys=(11,),
     version_ids=(21,),
 )
-HELD_BY_ADDRESS = DocFilter(mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",))
+HELD = ("legal", "doc://held")
+HELD_BY_ADDRESS = DocFilter(mode="exclude", docs=(HELD,), namespaces=("legal",))
 CUT = datetime(2026, 1, 2, 0, 0, 1)
 
 
@@ -559,6 +560,29 @@ def _held_by_address(spellings: list[str], **kw: Any) -> Any:
     )
 
 
+ANOTHER_ERASURE = "00000000-0000-0000-0000-0000000000e2"
+# The wait rows of ERASURE once it completed beside HELD_SCOPE: it waits on the held one.
+WAITED = {ERASURE: [HELD]}
+
+
+def _wait_reads(monkeypatch: pytest.MonkeyPatch, waiting: Any = WAITED) -> list[tuple[Any, ...]]:
+    """The reads of the wait rows `held_by_address` makes: (org, erasure, the addresses
+    asked, client). Each answers the asked addresses `waiting` holds for its erasure
+    (erasure -> addresses), or raises `waiting` when it is an error."""
+    reads: list[tuple[Any, ...]] = []
+
+    async def waiting_addresses(
+        org: str, erasure_id: str, addresses: Any, *, ch: Any = None
+    ) -> set[tuple[str, str]]:
+        reads.append((org, erasure_id, list(addresses), ch))
+        if isinstance(waiting, Exception):
+            raise waiting
+        return set(waiting.get(erasure_id, ())) & set(addresses)
+
+    monkeypatch.setattr(wait_store, "waiting_addresses", waiting_addresses)
+    return reads
+
+
 def _pg_people(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """Each rewrite and count of the Postgres heads and owed rows `saga_steps` makes:
     which, the org, the spellings, the bound and the legal-hold filter it ran under. A
@@ -602,6 +626,7 @@ def test_the_postgres_people_scrub_leaves_out_the_held_addresses_however_many(
     their pages: after a completed erasure no page names the user, so the other heads of
     a held namespace would keep the name."""
     calls = _pg_people(monkeypatch)
+    _wait_reads(monkeypatch)
     scope["held"] = HELD_SCOPE
     scope["fits"] = fits
     held = asyncio.run(_held_by_address(["u"]))
@@ -616,6 +641,7 @@ def test_the_postgres_people_count_reads_under_the_held_addresses(
     scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = _pg_people(monkeypatch)
+    _wait_reads(monkeypatch)
     scope["held"] = HELD_SCOPE
     scope["fits"] = False
     held = asyncio.run(_held_by_address(["u", "U@x"]))
@@ -628,8 +654,9 @@ def test_the_postgres_people_scrub_with_nothing_held_runs_under_no_filter(
     scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = _pg_people(monkeypatch)
+    wait_reads = _wait_reads(monkeypatch)
     held = asyncio.run(_held_by_address(["u", "v"]))
-    assert held is None
+    assert held is None and wait_reads == []  # no held namespace: no wait row is read
     scrub = saga_steps.scrub_pg_document_people_beside_holds("o", ["u", "v"], held, before=CUT)
     assert asyncio.run(scrub) == 3
     assert calls == [("scrub", "o", ["u", "v"], CUT, None)]
@@ -659,7 +686,8 @@ def test_the_held_addresses_are_read_through_the_callers_client(
 ) -> None:
     """Fails when a hold read of the filter by address goes through another client than
     its caller's, or reads the held scope under other spellings or holders than the ones
-    its caller and its first read gave."""
+    its caller and its first read gave. The wait rows are read last, under the erasure's
+    id, at every held address."""
     from server.erasure.store import steps_pg
 
     reads: list[tuple[Any, ...]] = []
@@ -676,6 +704,7 @@ def test_the_held_addresses_are_read_through_the_callers_client(
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
     monkeypatch.setattr(steps_held, "scope_holders", scope_holders)
     monkeypatch.setattr(steps_held, "held_scope", held_scope)
+    wait_reads = _wait_reads(monkeypatch)
     client = object()
     held = _held_by_address(["u", "U@x"], ch=client)
     assert asyncio.run(held) == HELD_BY_ADDRESS
@@ -684,95 +713,61 @@ def test_the_held_addresses_are_read_through_the_callers_client(
         ("holders", "o", "user_id", "u", client),
         ("scope", "o", "user_id", "u", client, read_under),
     ]
+    assert wait_reads == [("o", ERASURE, [HELD], client)]
 
 
-# A held scope whose second document only a head a delivery still owes lists.
-OWED = ("legal", "doc://owed")
-OWED_SCOPE = HeldScope(
+# A held scope of two documents.
+SECOND = ("legal", "doc://second")
+TWO_HELD = HeldScope(
     namespaces=("legal",),
-    docs=(("legal", "doc://held", "plans"), (*OWED, "plans")),
+    docs=((*HELD, "plans"), (*SECOND, "plans")),
     doc_keys=(11, 12),
-    unpublished=(OWED,),
 )
-ANOTHER_ERASURE = "00000000-0000-0000-0000-0000000000e2"
-
-
-def _wait_reads(monkeypatch: pytest.MonkeyPatch, waiting: Any) -> list[tuple[Any, ...]]:
-    """The reads of the wait rows `held_by_address` makes: (org, erasure, the addresses
-    asked, client). Each answers the asked addresses `waiting` holds for its erasure
-    (erasure -> addresses), or raises `waiting` when it is an error."""
-    reads: list[tuple[Any, ...]] = []
-
-    async def waiting_addresses(
-        org: str, erasure_id: str, addresses: Any, *, ch: Any = None
-    ) -> set[tuple[str, str]]:
-        reads.append((org, erasure_id, list(addresses), ch))
-        if isinstance(waiting, Exception):
-            raise waiting
-        return set(waiting.get(erasure_id, ())) & set(addresses)
-
-    monkeypatch.setattr(wait_store, "waiting_addresses", waiting_addresses)
-    return reads
 
 
 @pytest.mark.legal_holds
 @pytest.mark.parametrize(
-    ("waiting", "left_out"),
+    ("waiting", "kept"),
     [
-        ({}, False),
-        ({ERASURE: [OWED]}, True),
-        ({ANOTHER_ERASURE: [OWED]}, False),
-        # A held document ClickHouse lists is left out with or without a row.
-        ({ERASURE: [("legal", "doc://held")]}, False),
+        ({}, ()),
+        ({ERASURE: [SECOND]}, (SECOND,)),
+        ({ANOTHER_ERASURE: [HELD, SECOND]}, ()),
+        ({ERASURE: [HELD, SECOND], ANOTHER_ERASURE: [HELD]}, (HELD, SECOND)),
     ],
-    ids=["no-row", "a-row-of-the-erasure", "a-row-of-another-erasure", "a-row-of-the-listed"],
+    ids=["no-row", "a-row-of-the-erasure", "rows-of-another-erasure", "rows-at-both"],
 )
-def test_a_head_a_delivery_owes_is_left_out_by_address_only_where_the_erasure_waits_on_it(
-    scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch, waiting: Any, left_out: bool
+def test_a_held_address_is_left_out_by_address_only_where_the_erasure_waits_on_it(
+    scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch, waiting: Any, kept: Any
 ) -> None:
-    """Fails when the filter by address leaves out a held address that only a head a
-    delivery still owes lists while no `waiting` row of the erasure names it (a Postgres
-    statement under the filter would then keep a row of a document that erasure erased),
-    drops one the erasure waits on, drops a held document ClickHouse lists whatever the
-    wait rows say, or reads the wait rows of another erasure or at another address than
-    the ones only such a head lists."""
+    """The filter by address leaves out the held addresses of the scope that a `waiting`
+    row of the erasure names, and no other, whichever store lists the held document
+    there. The wait rows are read under the erasure's id, at every held address of the
+    scope, through the caller's client."""
     from server.erasure.store import steps_pg
 
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
     reads = _wait_reads(monkeypatch, waiting)
-    scope["held"] = OWED_SCOPE
+    scope["held"] = TWO_HELD
     client = object()
     held = asyncio.run(_held_by_address(["u"], ch=client))
-    kept = (("legal", "doc://held"), *((OWED,) if left_out else ()))
     assert held == DocFilter(mode="exclude", docs=kept, namespaces=("legal",))
-    assert reads == [("o", ERASURE, [OWED], client)]
-
-
-@pytest.mark.legal_holds
-def test_a_scope_whose_held_documents_clickhouse_lists_reads_no_wait_row(
-    scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from server.erasure.store import steps_pg
-
-    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
-    reads = _wait_reads(monkeypatch, {})
-    scope["held"] = HELD_SCOPE
-    assert asyncio.run(_held_by_address(["u"])) == HELD_BY_ADDRESS
-    assert reads == []
+    assert reads == [("o", ERASURE, [HELD, SECOND], client)]
 
 
 @pytest.mark.legal_holds
 def test_unread_wait_rows_fail_the_read_of_the_held_addresses(
     scope: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when wait rows that cannot be read answer a filter, which would let a
-    statement run: a head the erasure waits on would be deleted or lose the name."""
-    calls = _pg_people(monkeypatch)
+    """Wait rows that cannot be read fail the read of the filter with `HoldsUnreadable`,
+    before any statement runs under it."""
+    from server.erasure.store import steps_pg
+
+    monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
     _wait_reads(monkeypatch, ConnectionError("no route to the store"))
-    scope["held"] = OWED_SCOPE
+    scope["held"] = HELD_SCOPE
     with pytest.raises(HoldsUnreadable) as e:
         asyncio.run(_held_by_address(["u"]))
-    assert str(e.value) == "ConnectionError" and calls == []
+    assert str(e.value) == "ConnectionError"
 
 
 # ---- a release runner leaves the rows that are not its documents' ----
