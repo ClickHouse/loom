@@ -24,6 +24,15 @@ from server.cli._paths import write_private
 _UNIT = "loom-lite.service"
 _TIMEOUT = int(lite._STOP_S) + 5
 _MANUAL = "Run clickhouse-loom-lite in a terminal to serve in the foreground."
+# `loom lite` flags of a start in the foreground, or of no start at all.
+_FOREGROUND_FLAGS = (
+    "open",
+    "apply",
+    "restore_cleanup",
+    "ephemeral",
+    "ready_file",
+    "stop_on_stdin_close",
+)
 
 
 class ServiceError(Exception):
@@ -369,8 +378,9 @@ def _manage(manager: _Manager, args: argparse.Namespace) -> int | _Config:
 
 def run(args: argparse.Namespace) -> int:
     lite._configure_output()
-    if args.open or args.apply or args.restore_cleanup:
-        print("Run service without --open, --apply or --restore-cleanup", file=sys.stderr)
+    if any(getattr(args, flag, None) for flag in _FOREGROUND_FLAGS):
+        named = ", ".join(f"--{flag.replace('_', '-')}" for flag in _FOREGROUND_FLAGS)
+        print(f"Run service without {named}", file=sys.stderr)
         return 2
     try:
         manager = _manager()

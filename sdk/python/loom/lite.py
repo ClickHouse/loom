@@ -122,7 +122,11 @@ def start(
     `port` (0: a free one) and waited
     for (a first start downloads the local embedding model and applies the schema).
     Raises RuntimeError when it exits instead, with its log named, and TimeoutError
-    past `timeout_s`, with the checks it still failed."""
+    past `timeout_s`, with the checks it still failed.
+
+    Port 0 needs a Loom Lite that takes `--port 0`. `uvx` runs this SDK's release,
+    which does; an installed `clickhouse-loom-lite` from an older release serves a port
+    it does not name, so the call ends at `timeout_s`."""
     data = Path(path or os.environ.get("LOOM_CHDB_PATH") or DEFAULT_PATH).expanduser().resolve()
     log = data / LOG_FILE
     proc: subprocess.Popen[bytes] | None = None
@@ -179,8 +183,8 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
     asks its supervisor, whatever launcher (uvx) stands before it, to drain the server
     and extractor and remove the directory. A Lite still running `_STOP_S` later has
     not seen the pipe close: it looks while it waits and serves, not during a model
-    download, and a process forked from this one holds the pipe open too. It is sent a
-    termination signal, which stops it the same way, and killed `_STOP_S` after that."""
+    download. It is sent a termination signal, which stops it the same way, and
+    killed `_STOP_S` after that."""
     if proc.stdin is not None:
         proc.stdin.close()
     try:
@@ -199,15 +203,17 @@ def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
     """The URL of a Loom Lite that keeps nothing, for a test or a one-off run: it serves
     a new temporary directory on a free port (or `port`), and leaving the block stops
     it, which removes the directory. It stops the same way when this process ends
-    without leaving the block (a kill, a crash): Lite holds a pipe from it. Two of them
-    run side by side.
+    without leaving the block (a kill, a crash): Lite holds a pipe from it. Only this
+    process's own temporary directory, which holds Lite's output, then stays. Two of
+    them run side by side.
 
     It reads no `loom.env`: its settings come from the environment, and it sends no
     adoption report unless `LOOM_ADOPTION_TELEMETRY_ENABLED` is set. The local embedding
     model stays in the directory every Lite shares (`LOOM_LOCAL_EMBEDDING_MODEL_DIR`,
     by default `~/.loom/models`), so only the first start on a machine downloads it.
-    Raises RuntimeError when Lite exits instead of serving and TimeoutError past
-    `timeout_s`, each with the end of Lite's output."""
+    Raises RuntimeError when Lite exits instead of serving (an installed
+    `clickhouse-loom-lite` from an older release refuses `--ephemeral`) and TimeoutError
+    past `timeout_s`, each with the end of Lite's output."""
     with tempfile.TemporaryDirectory(prefix="loom-lite-sdk-") as scratch:
         ready, log = Path(scratch, "ready.json"), Path(scratch, LOG_FILE)
         argv = [*command(), "--ephemeral", "--stop-on-stdin-close"]
@@ -225,6 +231,9 @@ def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
                 start_new_session=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+        if proc.stdin is not None and hasattr(os, "register_at_fork"):
+            # A process forked from this one would hold the pipe open after it.
+            os.register_at_fork(after_in_child=proc.stdin.close)
         try:
             deadline = time.monotonic() + timeout_s
             while not (url := str(_ready(ready).get("url", ""))):

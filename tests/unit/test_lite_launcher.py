@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -1278,6 +1279,28 @@ def test_a_missing_ready_file_directory_is_made_owner_only(
         assert ready.parent.stat().st_mode & 0o777 == 0o700
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a link needs a privilege there")
+def test_a_link_at_the_ready_file_is_replaced_and_its_target_left_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data, ready, target = tmp_path / "lite", tmp_path / "ready.json", tmp_path / "kept"
+    target.write_text("a file of the user's")
+    ready.symlink_to(target)
+    linked: list[bool] = []
+
+    class _Watching(_Proc):
+        def poll(self) -> int | None:
+            if "server.cli" in self.argv and (data / "lite.json").exists():
+                linked.append(ready.is_symlink())
+            return super().poll()
+
+    _, shown, code = _lite(
+        monkeypatch, data, health=[None, _UP], proc=_Watching, flags={"ready_file": str(ready)}
+    )
+    assert code == 0 and len(shown) == 1 and linked and not any(linked)
+    assert target.read_text() == "a file of the user's" and not ready.is_symlink()
+
+
 def test_a_ready_file_another_start_replaced_is_left_to_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1316,9 +1339,9 @@ def test_an_ephemeral_start_names_no_directory_and_a_service_is_never_one(
     ran: list[argparse.Namespace] = []
     monkeypatch.setattr(lite, "run", lambda args: ran.append(args) or 0)
     monkeypatch.setattr(lite, "restore_cleanup", lambda args: ran.append(args) or 0)
-    monkeypatch.setattr(lite_service, "run", lambda args: ran.append(args) or 0)
+    monkeypatch.setattr(lite_service, "_manager", lambda: pytest.fail("a service was reached"))
     assert app.main(["lite", *argv]) == 2 and ran == []
-    assert "--ephemeral" in capsys.readouterr().err
+    assert argv[0] in capsys.readouterr().err
 
 
 def test_the_lite_command_passes_its_flags_to_the_start(
@@ -1341,17 +1364,16 @@ def test_the_lite_command_passes_its_flags_to_the_start(
     ]
 
 
-def _stdin(monkeypatch: pytest.MonkeyPatch, *looks: bool) -> list[bool]:
-    """What each look at standard input finds (closed or not; the last repeats); the
-    looks taken."""
-    taken: list[bool] = []
+def _stdin(monkeypatch: pytest.MonkeyPatch, closed: Callable[[], bool]) -> list[bool]:
+    """Standard input is at its end once `closed()` says so; what each look found."""
+    looks: list[bool] = []
 
-    def closed() -> bool:
-        taken.append(looks[min(len(taken), len(looks) - 1)])
-        return taken[-1]
+    def look() -> bool:
+        looks.append(closed())
+        return looks[-1]
 
-    monkeypatch.setattr(lite, "_stdin_closed", closed)
-    return taken
+    monkeypatch.setattr(lite, "_stdin_closed", look)
+    return looks
 
 
 _PIPED = {"stop_on_stdin_close": True}
@@ -1361,23 +1383,52 @@ def test_a_start_stops_when_its_standard_input_closes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     data = tmp_path / "lite"
-    # Open before the fetch, before the children, while the server starts and for two
-    # looks while it serves; then the caller is gone.
-    looks = _stdin(monkeypatch, *[False] * 6, True)
+    # The caller goes once Lite serves.
+    looks = _stdin(monkeypatch, lambda: (data / "lite.json").exists())
     (extractor, server), shown, code = _lite(
         monkeypatch, data, health=[None, _UP], server_polls=1000, flags=_PIPED
     )
-    assert code == 0 and len(shown) == 1 and looks[-1] and len(looks) == 7
+    assert code == 0 and len(shown) == 1 and looks[-1] and looks.count(True) == 1
     assert server.terminated and extractor.terminated and not server.killed
     assert not (data / "lite.json").exists()
     assert "Standard input closed (--stop-on-stdin-close)." in capsys.readouterr().out
+
+
+def test_a_caller_that_took_standard_output_with_it_still_stops_the_children(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A caller that held both pipes and exited: no notice can be written."""
+    data = tmp_path / "lite"
+
+    class _Gone:
+        def write(self, text: str) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self) -> None:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def fileno(self) -> int:
+            raise ValueError("no descriptor")
+
+    def closed() -> bool:
+        if not (data / "lite.json").exists():
+            return False
+        monkeypatch.setattr(sys, "stdout", _Gone())
+        return True
+
+    _stdin(monkeypatch, closed)
+    (extractor, server), _, code = _lite(
+        monkeypatch, data, health=[None, _UP], server_polls=1000, flags=_PIPED
+    )
+    assert code == 0 and server.terminated and extractor.terminated
+    assert not (data / "lite.json").exists()
 
 
 def test_standard_input_closed_before_the_server_starts_stops_an_ephemeral_start(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     scratch = _ephemeral(monkeypatch, tmp_path)
-    _stdin(monkeypatch, True)  # a start given no pipe: a null device, say
+    _stdin(monkeypatch, lambda: True)  # a start given no pipe: a null device, say
     started, _, code = _lite(monkeypatch, scratch, health=[None, _UP], flags=_EPHEMERAL | _PIPED)
     assert (started, code) == ([], 130) and not scratch.exists()
 
@@ -1386,7 +1437,8 @@ def test_standard_input_is_not_looked_at_while_the_children_stop(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Once a stop began, the pipe is left alone: nothing cuts the drain short."""
-    looks = _stdin(monkeypatch, *[False] * 6, True)
+    data = tmp_path / "lite"
+    looks = _stdin(monkeypatch, lambda: (data / "lite.json").exists())
     seen: list[int] = []
 
     class _Draining(_Proc):
@@ -1400,20 +1452,20 @@ def test_standard_input_is_not_looked_at_while_the_children_stop(
 
     _, _, code = _lite(
         monkeypatch,
-        tmp_path / "lite",
+        data,
         health=[None, _UP],
         server_polls=1000,
         proc=_Draining,
         flags=_PIPED,
     )
     # Both children were asked and waited for, with no look after the one that stopped it.
-    assert code == 0 and seen == [7, 7, 7, 7] and len(looks) == 7
+    assert code == 0 and len(seen) == 4 and set(seen) == {len(looks)}
 
 
 def test_a_start_without_the_flag_never_looks_at_standard_input(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    looks = _stdin(monkeypatch, True)
+    looks = _stdin(monkeypatch, lambda: True)
     _, shown, code = _lite(monkeypatch, tmp_path / "lite", health=[None, _UP])
     assert code == 0 and len(shown) == 1 and looks == []
 
@@ -1426,7 +1478,8 @@ def test_standard_input_closing_ends_the_wait_for_another_start(
     other = lite._lock(data)
     assert other is not None
     monkeypatch.setattr(lite, "_already_running", lambda d: None)
-    looks = _stdin(monkeypatch, False, True)
+    open_once = iter([False])
+    looks = _stdin(monkeypatch, lambda: next(open_once, True))
     try:
         started, _, code = _lite(monkeypatch, data, health=[None], flags=_PIPED)
     finally:
@@ -1464,13 +1517,19 @@ def test_windows_peeks_at_the_pipe_and_a_broken_one_is_closed(
     class _Broken(Exception):
         winerror = 109
 
-    api, pipe = Mock(error=_Broken), Mock()
+    api, pipe, file = Mock(error=_Broken), Mock(), Mock()
     api.GetStdHandle.return_value = 7
-    monkeypatch.setitem(sys.modules, "win32api", api)
-    monkeypatch.setitem(sys.modules, "win32pipe", pipe)
+    for name, module in (("win32api", api), ("win32pipe", pipe), ("win32file", file)):
+        monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(sys, "platform", "win32")
+    pipe.PeekNamedPipe.return_value = (b"", 0, 0)
     assert not lite._stdin_closed()
     api.GetStdHandle.assert_called_with(-10)
-    pipe.PeekNamedPipe.assert_called_with(7, 0)  # nothing is read from it
+    pipe.PeekNamedPipe.assert_called_with(7, 0)
+    file.ReadFile.assert_not_called()  # a read of nothing would wait
+    # What a caller wrote is read off, so the pipe's end shows once the caller is gone.
+    pipe.PeekNamedPipe.return_value = (b"", 5, 0)
+    assert not lite._stdin_closed()
+    file.ReadFile.assert_called_once_with(7, 5)
     pipe.PeekNamedPipe.side_effect = _Broken()
     assert lite._stdin_closed()

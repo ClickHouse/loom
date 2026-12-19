@@ -163,6 +163,9 @@ can stop both when it receives Ctrl-C.
   - It does not look during a model download, which finishes first, or while it stops
     its children, so a pipe that closes after another stop request does not cut the
     stop short.
+  - What a caller writes to the pipe is read and dropped.
+  - A caller that also held standard output takes it along: the stop notices then go
+    nowhere, and the children are stopped all the same.
   - A start given no pipe (a null device, a closed descriptor) stops at once.
 - On Windows the server writes its process ID to `lite.pid`. A virtual environment
   can start an intermediary whose process ID differs from the one in the health response.
@@ -196,8 +199,9 @@ side by side and none meets the Lite on `~/.loom/lite`.
 
 - The supervisor removes the directory when it stops: on Ctrl-C, on a termination
   signal (during the model download and the server's start too), when the server exits
-  and when the start fails. A stop signal that arrives as the removal begins or during
-  it is ignored, so a repeated stop request leaves no half of the directory.
+  and when the start fails. A stop signal during the removal is ignored, so a repeated
+  stop request leaves no half of the directory. One in the instant before the removal
+  begins can still skip it.
 - A termination signal during the model download ends the download, which can leave
   its unfinished `.partial` file in the model directory. A supervisor that is killed
   removes nothing and stops no child.
@@ -221,12 +225,17 @@ application holds and in a session of its own:
 - Leaving the block closes the pipe, and the block waits until Lite has stopped and
   removed its directory.
 - An application that ends without leaving the block (a kill, a crash) closes the
-  pipe too, so Lite stops then as well.
+  pipe too, so Lite stops then as well. What stays is the application's own temporary
+  directory, which holds Lite's output.
+- A process forked from the application closes its copy of the pipe, so a worker
+  that outlives the application does not keep Lite running.
 - A terminal's Ctrl-C reaches Lite as the block ends, so code in the block can use
   Lite until then.
-- A Lite still running 60 s after the pipe closed (it downloads the model, or a
-  process forked from the application holds the pipe open) is sent a termination
-  signal, and is killed 60 s after that.
+- A Lite still running 60 s after the pipe closed (it downloads the model) is sent
+  a termination signal, and is killed 60 s after that.
+- `uvx` runs the Lite of the SDK's release. An installed `clickhouse-loom-lite` from
+  an older release refuses `--ephemeral`, and `loom.lite.start(port=0)` on it ends at
+  its timeout: that Lite serves a port it does not name.
 
 ```python
 import pytest

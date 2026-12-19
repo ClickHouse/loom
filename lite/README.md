@@ -69,9 +69,9 @@ kill "$lite"; wait "$lite"    # Lite stops, then removes its directory and ./loo
 ```
 
 `--ready-file` is written once Loom serves and holds `url`, `port`, `path`, `pid` and
-`server_pid`. `--port 0` gives a start on a directory you keep a free port too. From
-Python, `loom.lite.ephemeral()` starts one for a block and stops it with the block, as
-in this pytest fixture:
+`server_pid`. `--port 0` takes a free port without `--ephemeral`, for a directory you
+keep. From Python, `loom.lite.ephemeral()` starts one for a block and stops it with
+the block, as in this pytest fixture:
 
 ```python
 import asyncio

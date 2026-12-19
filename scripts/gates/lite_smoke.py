@@ -26,9 +26,8 @@ import sys
 import tempfile
 import time
 import urllib.request
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 from loom import Agent, lite
 
@@ -78,22 +77,6 @@ async def exercise_pair(first: str, second: str) -> None:
         assert "harbour_rule" not in other, other
 
 
-@contextmanager
-def environment(own: dict[str, str]) -> Iterator[None]:
-    """`own` in this process's environment for the block: a Lite started in it inherits
-    them, and one started after it does not."""
-    before = {name: os.environ.get(name) for name in own}
-    os.environ.update(own)
-    try:
-        yield
-    finally:
-        for name, value in before.items():
-            if value is None:
-                del os.environ[name]
-            else:
-                os.environ[name] = value
-
-
 def ephemeral_pair() -> None:
     """Two ephemeral Lites side by side. Their temporary directories go under a directory
     of this run's, and on Linux and macOS their home is another, with the embedding model
@@ -106,7 +89,8 @@ def ephemeral_pair() -> None:
         own = {"TMPDIR": str(tmp), "LOOM_LOCAL_EMBEDDING_MODEL_DIR": str(Path(models).expanduser())}
         if sys.platform != "win32":
             own["HOME"] = str(home)
-        with environment(own), lite.ephemeral() as first, lite.ephemeral() as second:
+        # In the environment for the block alone: the two Lites inherit it.
+        with patch.dict(os.environ, own), lite.ephemeral() as first, lite.ephemeral() as second:
             assert first != second, f"both ephemeral instances serve {first}"
             asyncio.run(exercise_pair(first, second))
         left = sorted(str(p.relative_to(scratch)) for d in (home, tmp) for p in d.iterdir())
@@ -167,7 +151,7 @@ def main(data: Path) -> None:
     restore_cleanup(copy)
     restore_cleanup(copy, "--apply")
     # Workers off for the copy alone (the re-issue pass of the restore).
-    with environment({"LOOM_BACKGROUND_WORKERS": "off"}):
+    with patch.dict(os.environ, {"LOOM_BACKGROUND_WORKERS": "off"}):
         url = lite.start(copy, port=PORT + 1)
     try:
         asyncio.run(exercise_copy(url, ingestion_id))

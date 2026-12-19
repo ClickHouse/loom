@@ -1,7 +1,8 @@
 """`loom lite --ephemeral` as real processes: this tree's supervisor, with a stand-in
 for the server it starts, is stopped by its pipe closing, by a termination signal, and
 by the death of the application that started it through `loom.lite.ephemeral`. Each
-time it leaves no directory, no ready file and no server."""
+time Lite leaves no directory, no ready file and no server. A killed application
+leaves its own temporary directory, which holds Lite's output."""
 
 from __future__ import annotations
 
@@ -66,14 +67,27 @@ lite._child = child
 raise SystemExit(app.main(["lite", *sys.argv[2:]]))
 """
 
-# An application that holds an ephemeral Lite and never leaves the block.
+# An application that holds an ephemeral Lite and never leaves the block. Given a file,
+# it forks a worker first, which writes its process ID there and outlives it.
 _APPLICATION = """
-import sys, time
+import os, sys, time
 from loom import lite
 
 lite.command = lambda: [sys.executable, *sys.argv[1:3]]
 with lite.ephemeral() as url:
-    time.sleep(600)
+    if sys.argv[3:] and os.fork() == 0:
+        with open(sys.argv[3], "w") as said:
+            said.write(str(os.getpid()))
+        time.sleep(120)
+        os._exit(0)
+    time.sleep(120)
+"""
+
+# What `uvx` is to Lite: a process that starts the command and waits for it.
+_LAUNCHER = """
+import subprocess, sys
+
+raise SystemExit(subprocess.call([sys.executable, *sys.argv[1:]]))
 """
 
 
@@ -104,12 +118,16 @@ class _Run:
             "STAND_IN_READY": "1" if ready else "0",
         }
 
-    def start(self, script: list[str], *flags: str) -> subprocess.Popen[bytes]:
+    def start(
+        self, script: list[str], *flags: str, piped_output: bool = False
+    ) -> subprocess.Popen[bytes]:
+        """`script` on a pipe this test holds, its output in the log, or its standard
+        output on a second pipe."""
         with self.log.open("ab") as out:
             return subprocess.Popen(
                 [sys.executable, *script, *flags],
                 stdin=subprocess.PIPE,
-                stdout=out,
+                stdout=subprocess.PIPE if piped_output else out,
                 stderr=out,
                 env=self.env,
                 cwd=self.home,
@@ -149,21 +167,32 @@ def _answers(url: str) -> bool:
         return False
 
 
-def _kill(*procs: subprocess.Popen[bytes]) -> None:
+def _end(*procs: subprocess.Popen[bytes]) -> None:
+    """End what a failed test left running: by a termination first, on which a
+    supervisor stops its server."""
     for proc in procs:
         if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+            proc.terminate()
+            try:
+                proc.wait(_WAIT_S)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
-@pytest.mark.parametrize("stop", ["its pipe closes", "a termination signal"])
+_STOPS = ["its pipe closes", "its pipe and its output close", "a termination signal"]
+
+
+@pytest.mark.parametrize("stop", _STOPS)
 def test_a_real_ephemeral_start_serves_and_leaves_nothing_once_stopped(
     tmp_path: Path, stop: str
 ) -> None:
     run = _Run(tmp_path)
     ready = tmp_path / "ready.json"
     flags = ["--ephemeral", "--ready-file", str(ready)]
-    lite = run.start(run.lite, *flags, *(["--stop-on-stdin-close"] if "pipe" in stop else []))
+    if "pipe" in stop:
+        flags.append("--stop-on-stdin-close")
+    lite = run.start(run.lite, *flags, piped_output="output" in stop)
     try:
         known = run.until("Lite did not serve", lambda: _serving(ready), lite)
         data = Path(known["path"])
@@ -171,18 +200,26 @@ def test_a_real_ephemeral_start_serves_and_leaves_nothing_once_stopped(
         assert (data / "loom.key").exists() and known["pid"] == lite.pid
         assert _answers(known["url"])
         assert lite.stdin is not None
+        if lite.stdout is not None:
+            # A caller that read the banner from its pipe, then went with both pipes.
+            banner = b""
+            while b"Ctrl-C" not in banner:
+                assert (line := lite.stdout.readline()), run.said()
+                banner += line
+            assert known["url"].encode() in banner
+            lite.stdout.close()
         if "pipe" in stop:
             lite.stdin.close()
         else:
             lite.send_signal(signal.SIGTERM)
         assert lite.wait(_WAIT_S) == 0, run.said()
-        assert run.directories() == [] and list(run.home.iterdir()) == []
+        assert list(run.tmp.iterdir()) == [] and list(run.home.iterdir()) == []
         assert not ready.exists() and not _answers(known["url"])
         with pytest.raises(ProcessLookupError):
             os.kill(known["server_pid"], 0)
-        assert ("Standard input closed" in run.said()) == ("pipe" in stop)
+        assert ("Standard input closed" in run.said()) == (stop == "its pipe closes")
     finally:
-        _kill(lite)
+        _end(lite)
 
 
 def test_a_real_ephemeral_start_stops_by_its_pipe_before_it_serves(tmp_path: Path) -> None:
@@ -197,31 +234,66 @@ def test_a_real_ephemeral_start_stops_by_its_pipe_before_it_serves(tmp_path: Pat
         assert lite.stdin is not None
         lite.stdin.close()
         assert lite.wait(_WAIT_S) == 0, run.said()
-        assert run.directories() == [] and list(run.home.iterdir()) == []
+        assert list(run.tmp.iterdir()) == [] and list(run.home.iterdir()) == []
         assert not ready.exists() and "Standard input closed" in run.said()
     finally:
-        _kill(lite)
+        _end(lite)
 
 
-def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
-    tmp_path: Path,
-) -> None:
+def test_a_pipe_closing_reaches_the_supervisor_through_a_launcher(tmp_path: Path) -> None:
     run = _Run(tmp_path)
-    application = tmp_path / "stand_in_application.py"
+    launcher, ready = tmp_path / "stand_in_launcher.py", tmp_path / "ready.json"
+    launcher.write_text(_LAUNCHER)
+    flags = ["--ephemeral", "--stop-on-stdin-close", "--ready-file", str(ready)]
+    launched = run.start([str(launcher), *run.lite], *flags)
+    try:
+        known = run.until("Lite did not serve", lambda: _serving(ready), launched)
+        assert known["pid"] != launched.pid and _answers(known["url"])
+        assert launched.stdin is not None
+        launched.stdin.close()
+        assert launched.wait(_WAIT_S) == 0, run.said()
+        assert list(run.tmp.iterdir()) == [] and not ready.exists()
+        assert not _answers(known["url"])
+    finally:
+        _end(launched)
+
+
+@pytest.mark.parametrize("forks", [False, True])
+def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
+    tmp_path: Path, forks: bool
+) -> None:
+    """With `forks`, a worker forked from the application lives on: it holds no end of
+    Lite's pipe."""
+    run = _Run(tmp_path)
+    application, worker = tmp_path / "stand_in_application.py", tmp_path / "worker.pid"
     application.write_text(_APPLICATION)
-    holder = run.start([str(application), *run.lite])
+    holder = run.start([str(application), *run.lite, *([str(worker)] if forks else [])])
+    forked = 0
     try:
         ready = run.until("the SDK started no Lite", lambda: list(run.tmp.glob("*/ready.json")))
         known = run.until("Lite did not serve", lambda: _serving(ready[0]), holder)
         (data,) = run.directories()
         assert data == Path(known["path"]) and _answers(known["url"])
+        if forks:
+            forked = int(
+                run.until(
+                    "no worker was forked", lambda: worker.exists() and worker.read_text(), holder
+                )
+            )
         holder.kill()  # no `finally` of the application runs
         holder.wait()
         run.until("Lite outlived the application", lambda: not run.directories())
         assert not ready[0].exists() and not _answers(known["url"])
         assert list(run.home.iterdir()) == []
+        # What stays is the application's own: the directory that holds Lite's output.
+        assert [p.name for p in run.tmp.glob("*/*")] == ["lite.log"]
+        if forks:
+            os.kill(forked, 0)  # still running
     finally:
-        _kill(holder)
+        _end(holder)
+        if forked:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(forked, signal.SIGKILL)
         for left in run.tmp.glob("*/ready.json"):  # a Lite the application left behind
             with contextlib.suppress(ProcessLookupError):
                 os.kill(_serving(left).get("pid", os.getpid()), signal.SIGTERM)

@@ -68,17 +68,8 @@ def _cmd_lite(args: argparse.Namespace) -> int:
 
 
 def _cmd_lite_service(args: argparse.Namespace) -> int:
-    import sys
-
     from server.cli import lite, lite_service
 
-    if args.ephemeral or args.ready_file or args.stop_on_stdin_close:
-        print(
-            "loom lite service: --ephemeral, --ready-file and --stop-on-stdin-close go with "
-            "a start in the foreground",
-            file=sys.stderr,
-        )
-        return 2
     args.port = lite.port_of(args)
     return lite_service.run(args)
 

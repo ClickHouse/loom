@@ -17,6 +17,7 @@ directory, on a free port unless one is named, and removes it on the way out.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import secrets
@@ -340,7 +341,7 @@ def _stop(procs: list[subprocess.Popen[bytes] | None]) -> None:
         signal.signal(signum, escalate)
     live = [p for p in children if p.poll() is None]
     if live:
-        print("\nStopping Loom Lite…", flush=True)
+        _say("\nStopping Loom Lite…")
     for p in live:
         if _WINDOWS and p.stdin is not None:
             p.stdin.close()
@@ -353,6 +354,18 @@ def _stop(procs: list[subprocess.Popen[bytes] | None]) -> None:
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait()
+
+
+def _say(notice: str) -> None:
+    """Print a notice on the way out. Standard output can be a pipe the caller closed,
+    or that closed with the caller: a notice that cannot be written must not keep the
+    stop from reaching the children."""
+    try:
+        print(notice, flush=True)
+    except OSError:
+        # Python flushes what is buffered once more as it exits: point that nowhere.
+        with contextlib.suppress(OSError, ValueError), open(os.devnull, "w") as null:
+            os.dup2(null.fileno(), sys.stdout.fileno())
 
 
 def _interrupted(signum: int, frame: object) -> None:
@@ -555,8 +568,9 @@ def run(args: argparse.Namespace) -> int:
 
 def _ignore_stop_signals() -> None:
     """Ignore Ctrl-C and the termination signals from here on, so a repeated stop
-    request leaves no half of an ephemeral directory behind. One that arrives before
-    it is ignored raises here, and is dropped."""
+    request leaves no half of an ephemeral directory behind. One that arrives while
+    they are being ignored raises here and is dropped; the instant on either side of
+    that stays open."""
     while True:
         try:
             for signum in (signal.SIGINT, *_TERMINATION):
@@ -640,7 +654,8 @@ def _ready_file(args: argparse.Namespace) -> Path | None:
     named = getattr(args, "ready_file", None)
     if not named:
         return None
-    ready = Path(named).expanduser().resolve()
+    # Not resolved: a link at FILE is replaced, and what it points to is left alone.
+    ready = Path(named).expanduser().absolute()
     try:
         ready.unlink(missing_ok=True)
         ready.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -684,7 +699,7 @@ def _check_stdin(stdin: bool) -> None:
     foreground Ctrl-C does. It is looked at where a start waits, never while it stops,
     so a pipe closed after another stop request does not cut the drain short."""
     if stdin and _stdin_closed():
-        print("Standard input closed (--stop-on-stdin-close).", flush=True)
+        _say("Standard input closed (--stop-on-stdin-close).")
         raise KeyboardInterrupt
 
 
@@ -694,11 +709,15 @@ def _stdin_closed() -> bool:
     at its end from the first look."""
     if sys.platform == "win32":
         import win32api
+        import win32file
         import win32pipe
 
         try:
-            # Peeked, never read: a pending read can stall a child that inherits the handle.
-            win32pipe.PeekNamedPipe(win32api.GetStdHandle(-10), 0)  # STD_INPUT_HANDLE
+            pipe = win32api.GetStdHandle(-10)  # STD_INPUT_HANDLE
+            # Peeked first: a read that waits can stall a child that inherits the handle.
+            written = win32pipe.PeekNamedPipe(pipe, 0)[1]
+            if written:
+                win32file.ReadFile(pipe, written)  # dropped, so the end shows behind it
         except win32api.error:
             return True
         return False

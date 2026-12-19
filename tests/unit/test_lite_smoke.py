@@ -108,23 +108,6 @@ def test_the_ephemeral_pair_runs_under_its_own_home_and_restores_the_environment
     assert _MODELS not in os.environ and not Path(first["TMPDIR"]).exists()
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_a_block_s_environment_is_as_it_was_once_the_block_ends(
-    monkeypatch: pytest.MonkeyPatch, fails: bool
-) -> None:
-    """The restored copy runs with its workers off, and the ephemeral pair after it with
-    the workers the run was given."""
-    monkeypatch.setenv("LOOM_BACKGROUND_WORKERS", "on")
-    monkeypatch.delenv("LOOM_SMOKE_UNSET", raising=False)
-    own = {"LOOM_BACKGROUND_WORKERS": "off", "LOOM_SMOKE_UNSET": "set"}
-    with pytest.raises(ZeroDivisionError) if fails else nullcontext():
-        with lite_smoke.environment(own):
-            assert {name: os.environ[name] for name in own} == own
-            if fails:
-                1 / 0  # noqa: B018 — the block fails
-    assert os.environ["LOOM_BACKGROUND_WORKERS"] == "on" and "LOOM_SMOKE_UNSET" not in os.environ
-
-
 def test_the_ephemeral_pair_fails_when_one_instance_holds_the_others_memory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
