@@ -12,6 +12,7 @@ from server.auth import tenancy
 from server.core import write_deadline
 from server.core.ch import set_query_tag
 from server.core.errors import ORG_REFUSED, OverloadedError
+from server.core.naming import sent_name_refusal
 from server.knowledge.app.source_push import receive
 from server.knowledge.domain.source_push import MAX_BODY_BYTES, DeliveryRefused
 
@@ -24,6 +25,10 @@ async def notification(
     request: Request, org: str, namespace: str, source_id: UUID, generation: UUID
 ) -> Response:
     set_query_tag("knowledge.source.push")
+    # A name past the bound a call may send is the name of no source a call registers:
+    # refused as any delivery no source takes, before a read is keyed by it.
+    if sent_name_refusal("org", org) or sent_name_refusal("namespace", namespace):
+        return Response(status_code=403)
     deadline = asyncio.timeout(CALLBACK_TIMEOUT_S)
     try:
         async with deadline:

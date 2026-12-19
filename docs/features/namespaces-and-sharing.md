@@ -2282,6 +2282,20 @@ and [configuration: context](../reference/configuration.md#context).
   under it ([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)).
   A namespace of another name that already holds rows or a grant is still read, written,
   shared, erased and kept as a default.
+- A call that names a namespace of more than 128 characters in `namespace`,
+  `from_namespace`, `to_namespace` or `target_namespace` is refused 422
+  `VALIDATION_FAILED` on HTTP and MCP, with auth on and off, and so is a call whose
+  `org` or `from_org` is longer than 2,048 UTF-8 bytes; `field` names the argument and
+  the message gives the size sent and the bound. The bound counts length only, for a new
+  name and for one in use. A name past the bound is refused by the bound, before anything
+  is read, whatever its characters; a name within the bound follows the rule for new
+  names above, must still encode as UTF-8 and is still subject to the reserved names. The
+  value is measured as sent, so padding counts. No call can name a longer namespace in
+  `namespace`, `from_namespace`, `to_namespace` or `target_namespace`; an erasure names
+  it in `scope_value`, which is how its rows are removed
+  ([who each erasure call answers](memory/retention-and-erasure.md#a-namespace-longer-than-128-characters)),
+  and with auth off its export is served. No call names a longer org, `erasure.request`
+  included.
 - `*` names every namespace a token reaches, never one namespace. A call that files
   something new under `*` is refused; rows already under `*` can be read, settled,
   finished, removed or moved out. An op that needs the `writer` role or above, below

@@ -43,6 +43,7 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
+from server.core.naming import sent_name_refusal
 from server.core.ratelimit import admit_route
 from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.caller_home import default_namespace
@@ -147,7 +148,11 @@ class _Row:
     """The answer's one ledger row, written once, when it ends however it ends."""
 
     def __init__(self, auth: AuthInfo, org: str, namespace: str, request_id: str) -> None:
-        self.auth, self.org, self.namespace = auth, org, namespace
+        self.auth, self.org = auth, org
+        # `sent` is the header as it arrived. The row is filed under it only within the
+        # bound a call may send, so the row of no refusal holds a name past it.
+        self.sent = namespace
+        self.namespace = "" if sent_name_refusal("namespace", namespace) else namespace
         self.request_id = request_id
         self.started = request_work.request_began()
         self.written = False
@@ -329,6 +334,16 @@ def _charge(
     return charge
 
 
+def _sent_namespace(row: _Row) -> str:
+    """The namespace the header names, refused past the bound a call may send
+    (`naming.sent_name_refusal`) once the call is charged and before the name is
+    authorized or bound: `no_read`, as no caller reads a namespace of that length. The
+    row is filed under no such name (`_Row.sent`)."""
+    if told := sent_name_refusal("namespace", row.sent):
+        raise AuthInsufficientError(told, reason="no_read")
+    return row.sent
+
+
 @router.post("/v1/assistant/chat/completions")
 async def chat_completions(request: Request) -> Any:
     """One answer from the Loom assistant. Body: OpenAI's chat request (`messages`,
@@ -352,8 +367,8 @@ async def chat_completions(request: Request) -> Any:
         admission.identify(auth.org)  # the org holds the body's bytes as they arrive
         payload = await _body(request)
         org = auth.org
-        charge = _charge(auth, row.namespace, payload, slots)
-        namespace = row.namespace or await default_namespace(auth, org)
+        charge = _charge(auth, row.sent, payload, slots)
+        namespace = _sent_namespace(row) or await default_namespace(auth, org)
         if not namespace:
             raise ValidationError("name a namespace (X-Loom-Namespace)")
         row.bind_identity(auth, org, namespace)

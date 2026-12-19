@@ -46,6 +46,7 @@ from typing import Any
 from server.core import admission, pg, tenant_pool
 from server.core import runtime_overrides as ro
 from server.core.errors import RateLimitedError
+from server.core.listed_names import quoted_name
 from server.settings import settings
 
 log = logging.getLogger("loom.tenant_slots")
@@ -151,7 +152,7 @@ def _refuse_when_full(slots: dict[str, int], org: str, cap: int, what: str) -> N
     use; a `cap` of 0 refuses nothing."""
     if cap and slots.get(org, 0) >= cap:
         raise RateLimitedError(
-            f"org {org!r} already has {cap} {what} on this server; retry shortly",
+            f"org {quoted_name(org)} already has {cap} {what} on this server; retry shortly",
             retry_after_s=1,
         )
 

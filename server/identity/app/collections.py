@@ -355,7 +355,8 @@ async def _create_titled(input: CollectionCreateInput, caller: str) -> Collectio
                         namespace=namespace, parent=parent, created=False, title=shown
                     )
     raise CollectionNameTakenError(
-        f"no free name derives from the title {title!r} in {org}; give the collection a name"
+        f"no free name derives from the title {title!r} in {quoted_name(org)}; "
+        "give the collection a name"
     )
 
 

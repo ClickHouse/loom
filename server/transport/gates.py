@@ -515,7 +515,7 @@ async def authorize(
             raise
         if auth.org not in ("*", target.org):
             raise PermissionError(
-                f"token of org {auth.org!r} cannot act in org {target.org!r}"
+                f"token of org {quoted_name(auth.org)} cannot act in org {quoted_name(target.org)}"
             ) from None
         raise refused from None
     except PermissionError as e:

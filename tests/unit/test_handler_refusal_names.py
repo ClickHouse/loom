@@ -2,12 +2,15 @@
 """A role refusal an operation words itself names the org and namespace of the check that
 refused as one quoted name, a namespace alone and the caller each as a quoted name, and a
 pair or a name that cannot be listed as `(name not shown)`: on HTTP and MCP and through
-`loom_op`. The error line (`args.error`) of the ledger row of such a call shows a
+`loom_op`. A call that names a namespace longer than a call may send is refused for the
+length before its handler runs, by the field's name. The error line (`args.error`) of the ledger row of such a call shows a
 placeholder where a name stood, and a row that keeps no error line keeps none; a row the
 gate placed keeps `from_namespace` by the ledger's identifier rule. The index refusal over
 MCP writes the token's subject the same way. The code fan-out lists the namespaces it
 refused between brackets, or gives their count. A text that wrote a plain name between
-quotes reads the same.
+quotes reads the same. A text that names an org alone writes it as a quoted name, and the
+`loom_op` refusal of a key it does not read lists its keys as quoted names, or names none
+when they cannot be listed together.
 
 `memory.copy_to`, `memory.cross_promote` and `procedure.fork` run behind the real router,
 the real MCP tool call and the real `/mcp` endpoint (`tests.unit.nesting_transports`),
@@ -26,7 +29,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -37,24 +42,39 @@ import server.auth.authz as authz
 import server.auth.bearer as bearer_mod
 import server.code.app.member_writes as member_writes
 from server.assistant.app import runtime
-from server.auth import delegation
+from server.auth import delegation, grant_claims, local_orgs
 from server.auth.jwt import AuthInfo
 from server.code.app import coverage_watch, repo_admin, search_fanout
 from server.code.app.index import maintainers
-from server.core.errors import AuthInsufficientError, register_exception_handler
+from server.core import instances, org_names, scan_slots, tenant_slots
+from server.core.errors import (
+    AuthInsufficientError,
+    GrantBusyError,
+    LoomServerError,
+    OrgNameRetiredError,
+    OrgNotFoundError,
+    OrgSuspendedError,
+    RateLimitedError,
+    ValidationError,
+    WrongCellError,
+    register_exception_handler,
+)
 from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.erasure.app import speaker_preview, speaker_saga
 from server.identity.api.models_collections import CollectionCreateInput, CollectionMoveInput
+from server.identity.api.models_org import OrgUpdateInput
 from server.identity.api.models_skills import SkillUsageInput
 from server.identity.app import (
     collections,
     conversation_logging,
     namespace_membership,
+    org_admin,
     registration,
     skill_usage,
     token_grants,
 )
 from server.identity.app import namespace as namespace_app
+from server.identity.app import orgs as org_ops
 from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.app import conversations
 from server.memory.api.models_crud import MemoryVerifyInput
@@ -62,8 +82,11 @@ from server.memory.app import verify
 from server.observability.event_args import bounded_error
 from server.operations import registry
 from server.operations.base import Operation, Role
+from server.router import directory as router_directory
+from server.router import identity as router_identity
+from server.router import orgs as router_orgs
 from server.settings import settings
-from server.transport import access_refusal
+from server.transport import access_refusal, mcp_op
 from server.transport import mcp as mcp_mod
 from tests.unit import test_copy_rule_ops as rule_ops
 from tests.unit import test_copy_rule_preview as rule_preview
@@ -84,6 +107,8 @@ from tests.unit.test_refusal_scope_names import (
     _holds_nothing_unseen,
     _Named,
     _Out,
+    _refused_for_its_length,
+    _row_of_a_length_refusal,
 )
 
 ORG = "o"
@@ -149,6 +174,13 @@ _CALLS: dict[str, tuple[str, Callable[[str], dict[str, Any]], str, str]] = {
     ),
 }
 _EVERY_CALL = pytest.mark.parametrize("call", sorted(_CALLS))
+# The field in which each call sends the name its handler's check refuses.
+_FIELD = {
+    "copy-source": "from_namespace",
+    "copy-target": "to_namespace",
+    "cross-promote": "from_namespace",
+    "fork": "from_namespace",
+}
 
 
 def _row_line(message: str, *names: str) -> str:
@@ -259,15 +291,14 @@ def test_a_handlers_role_refusal_names_the_scope_quoted_or_not_shown(
     name = _NAMES[name_id]
     _, _, before, after = _CALLS[call]
     refused = env.over_http(call, name)
+    if _refused_for_its_length(name, refused, field=_FIELD[call]):
+        assert len(refused.content) < 2_000
+        return
     assert refused.status_code == 403
     detail = refused.json()["detail"]
     assert detail["code"] == "AUTH_INSUFFICIENT"
     assert detail["message"] == f"{before}{quoted_scope(ORG, name)}{after}"
     assert _holds_nothing_unseen(detail["message"])
-    if name_id in _UNLISTED:
-        assert NAME_NOT_SHOWN in detail["message"]
-        assert _holds_no_run_of(detail["message"], name, 32)
-        assert len(refused.content) < 2_000
 
 
 def test_a_plain_scope_gains_only_the_quotes(env: _Env) -> None:
@@ -286,17 +317,23 @@ def test_a_handlers_role_refusal_over_mcp_names_the_scope_the_same_way(
 ) -> None:
     """Fails when the MCP refusal of a handler's own role check differs from the HTTP
     message after its `AUTH_INSUFFICIENT: ` lead, or is larger than a refusal for a scope
-    that cannot be listed."""
+    that cannot be listed. A namespace longer than a call may send is refused over HTTP
+    for its length; the tool call run past `/mcp` reaches the handler, whose check hides
+    the scope."""
     name = _NAMES[name_id]
-    over_http = env.over_http(call, name).json()["detail"]["message"]
+    refused = env.over_http(call, name)
     result = env.over_mcp(call, name)
     body = result["structuredContent"]
     assert result["isError"] is True and body["code"] == "AUTH_INSUFFICIENT"
+    if _refused_for_its_length(name, refused, field=_FIELD[call]):
+        _, _, before, after = _CALLS[call]
+        assert body["message"] == f"{before}{NAME_NOT_SHOWN}{after}"
+        assert len(json.dumps(result)) < 2_000
+        return
+    over_http = refused.json()["detail"]["message"]
     assert body["message"] == over_http
     assert quoted_scope(ORG, name) in over_http and _holds_nothing_unseen(over_http)
     assert result["content"][0]["text"].removesuffix(_MCP_TAIL) == f"AUTH_INSUFFICIENT: {over_http}"
-    if name_id in _UNLISTED:
-        assert len(json.dumps(result)) < 2_000
 
 
 @_ALL
@@ -308,14 +345,18 @@ def test_a_fork_refused_through_the_mcp_endpoint_names_the_scope_the_same_way(
     `loom_op`, is not `AUTH_INSUFFICIENT: `, the HTTP message and the transport's own
     last line, or is larger than a refusal for a scope that cannot be listed."""
     name = _NAMES[name_id]
-    over_http = env.over_http("fork", name).json()["detail"]["message"]
+    refused = env.over_http("fork", name)
     result = env.over_mcp("fork", name, how)
+    if _refused_for_its_length(name, refused, field="from_namespace"):
+        assert _refused_for_its_length(name, result)
+        assert result["structuredContent"]["field"] == "from_namespace"
+        assert len(json.dumps(result)) < 2_000
+        return
+    over_http = refused.json()["detail"]["message"]
     assert result["isError"] is True
     assert result["structuredContent"]["message"] == over_http
     assert quoted_scope(ORG, name) in over_http and _holds_nothing_unseen(over_http)
     assert result["content"][0]["text"] == f"AUTH_INSUFFICIENT: {over_http}{_MCP_TAIL}"
-    if name_id in _UNLISTED:
-        assert len(json.dumps(result)) < 2_000
 
 
 # ------------------------------------------------------------------ the row's error line
@@ -331,7 +372,10 @@ def test_the_error_line_of_a_refused_forks_ledger_row_shows_a_placeholder(
     that can be listed reads `'…'`, one that cannot reads `(name not shown)`."""
     name = _NAMES[name_id]
     if over == "http":
-        assert env.over_http("fork", name).status_code == 403
+        refused = env.over_http("fork", name)
+        if _refused_for_its_length(name, refused, field="from_namespace"):
+            return _row_of_a_length_refusal(env.rows[0], name)
+        assert refused.status_code == 403
     else:
         assert env.over_mcp("fork", name)["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
     (row,) = env.rows
@@ -346,10 +390,14 @@ def test_the_error_line_of_a_refused_forks_ledger_row_shows_a_placeholder(
 def test_a_refused_copy_keeps_no_error_line(env: _Env, name_id: str) -> None:
     """Fails when the row of a refused `memory.copy_to`, which no check placed in a
     namespace, keeps an error line: it keeps the class and no text."""
-    assert env.over_http("copy-source", _NAMES[name_id]).status_code == 403
+    name = _NAMES[name_id]
+    refused = env.over_http("copy-source", name)
     (row,) = env.rows
-    assert row.args["error_class"] == "AuthInsufficientError"
     assert "error" not in row.args
+    if _refused_for_its_length(name, refused, field="from_namespace"):
+        return _row_of_a_length_refusal(row, name)
+    assert refused.status_code == 403
+    assert row.args["error_class"] == "AuthInsufficientError"
 
 
 # ------------------------------------------------------------------ every other text
@@ -812,3 +860,518 @@ def test_a_plain_name_in_a_text_that_quoted_reads_as_before(
     assert _join_refused(monkeypatch, name) == (
         f"namespace {name!r} is closed to self-join; ask an admin for a grant"
     )
+
+
+def _slots_full(org: str) -> LoomServerError:
+    """The refusal of a call in an org whose one slot is in use."""
+    with pytest.raises(RateLimitedError) as refused:
+        tenant_slots._refuse_when_full({org: 1}, org, 1, "requests in flight")
+    return refused.value
+
+
+# Each refusal that names an org alone, built for an org.
+_ORG_ERRORS: dict[str, Callable[[str], LoomServerError]] = {
+    "tenant-slots": _slots_full,
+    "scan-slots": scan_slots._full,
+    "suspended": lambda org: OrgSuspendedError(org, "suspended"),
+    "not-found": OrgNotFoundError,
+    "retired": OrgNameRetiredError,
+    "wrong-cell": WrongCellError,
+    "wrong-cell-placed": lambda org: WrongCellError(org, cell="cell-b"),
+}
+# The refusals of `_ORG_ERRORS` that carry the org as a field.
+_ORG_FIELD = {"suspended", "not-found", "retired", "wrong-cell", "wrong-cell-placed"}
+# An org with both quote marks, one with characters that render as nothing and one that
+# cannot be listed.
+_EACH_ORG = pytest.mark.parametrize("org_id", ["both-marks", "invisible", "long"])
+
+
+def _names_the_org(message: str, org: str) -> None:
+    """`message` holds `org` as the rule writes it, not as sent, and nothing a reader
+    cannot see; an org that cannot be listed is not shown, in a text of under 2,000
+    characters."""
+    assert quoted_name(org) in message and org not in message, message[:300]
+    assert _holds_nothing_unseen(message), message[:300]
+    if quoted_name(org) == NAME_NOT_SHOWN:
+        assert len(message) < 2_000 and _holds_no_run_of(message, org, 32), message[:300]
+
+
+@_EACH_ORG
+@pytest.mark.parametrize("text", sorted(_ORG_ERRORS))
+def test_an_org_only_text_names_the_org_through_the_rule(text: str, org_id: str) -> None:
+    """Fails when a refusal that names an org alone writes the org another way than the
+    rule does, or when its `org` field stops holding the org as sent."""
+    org = _NAMES[org_id]
+    error = _ORG_ERRORS[text](org)
+    _names_the_org(error.message, org)
+    assert ("org" in error.extra) == (text in _ORG_FIELD)
+    assert error.extra.get("org", org) == org
+
+
+# What the creator of a delegated token lacks in the org, and the words before the org.
+_CREATOR = {
+    "inactive": "the account that created this token is not active in ",
+    "no-grant": "role WRITER required; the account that created this token holds no grant in ",
+}
+
+
+def _creator_refused(monkeypatch: pytest.MonkeyPatch, lacks: str, org: str) -> str:
+    """The refusal of a delegated token's write that names no namespace in `org`, where
+    its creator's account is not active or holds no grant."""
+
+    async def _provisioned(auth: Any, org: str) -> None:
+        return None
+
+    async def _active(org: str, creator: str) -> bool:
+        return lacks != "inactive"
+
+    async def _best(org: str, creator: str) -> Role | None:
+        return None
+
+    monkeypatch.setattr(authz, "_check_provisioning", _provisioned)
+    monkeypatch.setattr(delegation, "creator_account_active", _active)
+    monkeypatch.setattr(delegation, "creator_best_grant", _best)
+    token = AuthInfo(
+        subject="sa:cli",
+        org=org,
+        namespaces=("n",),
+        roles=(),
+        is_service_account=True,
+        creator="alice",
+    )
+    with pytest.raises(PermissionError) as refused:
+        asyncio.run(authz._check_creator(token, Role.WRITER, org, None))
+    return str(refused.value)
+
+
+@_EACH_ORG
+@pytest.mark.parametrize("lacks", sorted(_CREATOR))
+def test_a_delegated_tokens_creator_refusal_names_the_org_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, lacks: str, org_id: str
+) -> None:
+    """Fails when the refusal of a delegated token whose creator's account is not active
+    in the org, or holds no grant in it, writes the org another way than the rule does."""
+    org = _NAMES[org_id]
+    message = _creator_refused(monkeypatch, lacks, org)
+    assert message == f"{_CREATOR[lacks]}{quoted_name(org)}"
+    _names_the_org(message, org)
+
+
+def test_a_plain_org_in_a_text_that_quoted_reads_as_before() -> None:
+    """Fails when a text that wrote an org between quotes changes a byte for a plain
+    org: each reads as `repr` writes `team-alpha`."""
+    org = "team-alpha"
+    assert repr(org) == quoted_name(org)
+    assert _slots_full(org).message == (
+        f"org {org!r} already has 1 requests in flight on this server; retry shortly"
+    )
+    assert scan_slots._full(org).message == (
+        f"org {org!r} holds all its search slots and the cell's pool; retry shortly"
+    )
+    assert OrgSuspendedError(org, "suspended").message == (
+        f"org {org!r} is suspended, not active: this cell refuses calls in it"
+    )
+    assert OrgNotFoundError(org).message == (
+        f"this cell's org registry, which is required here, has no row for org {org!r}: "
+        "a platform admin creates it with org.create"
+    )
+    assert OrgNameRetiredError(org).message == f"org {org!r} was deleted, and its name is retired"
+    assert WrongCellError(org).message == (
+        f"org {org!r} is not held by this cell. An org reaches a cell through a request "
+        "with a token of that org."
+    )
+    assert WrongCellError(org, cell="cell-b").message == (
+        f"org {org!r} is not held by this cell: it is placed in cell 'cell-b'. Call that cell."
+    )
+
+
+def test_the_refusal_of_an_empty_org_shows_no_name() -> None:
+    """Fails when the refusal of a call that names an empty org writes the empty name
+    between quotes: a name that is empty is not shown."""
+    with pytest.raises(ValidationError) as refused:
+        org_admin.one_org("")
+    assert refused.value.message == f"org must name one org, got {NAME_NOT_SHOWN}"
+
+
+# A plain org beside the orgs of `_EACH_ORG`: a text that wrote the org between quotes
+# reads the same for it.
+_EACH_ORG_AND_PLAIN = pytest.mark.parametrize(
+    "org_id", ["plain", "both-marks", "invisible", "long"]
+)
+
+
+def _reads(message: str, expected: str, org: str) -> None:
+    """`message` is `expected`, and where the rule writes `org` another way than as sent
+    it holds the org by the rule alone (`_names_the_org`)."""
+    assert message == expected, message[:300]
+    if quoted_name(org) != f"'{org}'":
+        _names_the_org(message, org)
+
+
+# One row of the deployment's own org directory, as a change reads it under the org's
+# lease.
+_ROW = {
+    "version": 1,
+    "state": "active",
+    "owner_claim_version": 1,
+    "request_hash": "00",
+    "suspended_at": None,
+}
+_SUSPENDED_AT = local_orgs._now()
+_DELETABLE_AT = local_orgs._iso(_SUSPENDED_AT + timedelta(days=1))
+_CLAIM = (b"", 5, 60)
+
+
+def _created(org: str, origin: org_names.OrgOrigin) -> Any:
+    return local_orgs.create(org, "Acme", origin, "admin", nonce="", claim_hash=b"", claim_ttl_s=60)
+
+
+def _deleted(org: str) -> Any:
+    return local_orgs.delete(org, "admin", grace_s=86_400, immediate=False, reason="")
+
+
+# Each refusal of the deployment's own org directory that names its org: the row the
+# change reads, the change, and the text for the org as the rule writes it.
+_DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] = {
+    "created-by-another-request": (
+        _ROW,
+        lambda org: _created(org, "admin"),
+        "org {org} exists: another request created it",
+    ),
+    "in-use": (
+        None,
+        lambda org: _created(org, "self_service"),
+        "org {org} exists: it is in use",
+    ),
+    "update-of-no-row": (
+        None,
+        lambda org: local_orgs.update(org, 1, "admin"),
+        "the org directory has no org {org}",
+    ),
+    "update-at-another-version": (
+        _ROW,
+        lambda org: local_orgs.update(org, 2, "admin"),
+        "org {org} is at version 1, not 2: read it again",
+    ),
+    "update-of-a-deleting-org": (
+        {**_ROW, "state": "deleting"},
+        lambda org: local_orgs.update(org, 1, "admin"),
+        "org {org} is deleting: only an active or suspended org changes",
+    ),
+    "reissue-at-another-claim-version": (
+        _ROW,
+        lambda org: local_orgs.update(org, 1, "admin", claim=_CLAIM),
+        "org {org} is at claim version 1, so a reissue is claim version 2",
+    ),
+    "delete-of-no-row": (None, _deleted, "the org directory has no org {org}"),
+    "delete-of-an-active-org": (
+        _ROW,
+        _deleted,
+        "org {org} is active: suspend it with org.update before deleting it",
+    ),
+    "delete-inside-the-grace": (
+        {**_ROW, "state": "suspended", "suspended_at": _SUSPENDED_AT},
+        _deleted,
+        "org {org} was suspended less than its grace ago: delete it after "
+        f"{_DELETABLE_AT}, or now with immediate and a reason",
+    ),
+    "close-of-no-row": (None, local_orgs.mark_deleted, "the org directory has no org {org}"),
+    "close-of-an-active-org": (_ROW, local_orgs.mark_deleted, "org {org} is active, not deleting"),
+    "claim-spent": (
+        None,
+        lambda org: local_orgs.claimed(org, 1, b""),
+        "org {org}'s owner claim is spent, expired or reissued",
+    ),
+}
+
+
+@_EACH_ORG_AND_PLAIN
+@pytest.mark.parametrize("text", sorted(_DIRECTORY))
+def test_the_org_directory_names_the_org_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, text: str, org_id: str
+) -> None:
+    """Fails when a refusal of the deployment's own org directory writes the org another
+    way than the rule does, or changes a byte for a plain org. The name rule, which
+    answers before a create reads the directory, is stubbed."""
+    row, change, words = _DIRECTORY[text]
+
+    @asynccontextmanager
+    async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
+        yield row
+
+    async def _in_use(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(local_orgs, "_changing", _changing)
+    monkeypatch.setattr(local_orgs, "in_use", _in_use)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
+    monkeypatch.setattr(org_names, "chosen_refusal", lambda *args, **kwargs: "")
+    org = _NAMES[org_id]
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(change(org))
+    _reads(refused.value.message, words.format(org=quoted_name(org)), org)
+
+
+class _RouterRows:
+    """The router's directory as the statements of one change read it: `row` answers each
+    read of one row, `value` each read of one value, and nothing is written."""
+
+    def __init__(self, row: dict[str, Any] | None = None, value: Any = None) -> None:
+        self.row, self.value = row, value
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[_RouterRows]:
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        yield
+
+    async def execute(self, statement: str, *args: Any) -> None:
+        return None
+
+    async def fetch(self, statement: str, *args: Any) -> list[Any]:
+        return []
+
+    async def fetchrow(self, statement: str, *args: Any) -> dict[str, Any] | None:
+        return self.row
+
+    async def fetchval(self, statement: str, *args: Any) -> Any:
+        return self.value
+
+
+_CELL = "cell-a"
+# One row of the router's directory, placed on `_CELL`, which has read the directory to
+# its end.
+_PLACED = {**_ROW, "cell": _CELL, "reconciled_generation": 1, "mutation_generation": 1}
+_NO_ROWS = _RouterRows()
+_ROUTER_DELETABLE_AT = datetime.now(UTC) + timedelta(days=1)
+
+
+def _router_created(org: str) -> Any:
+    return router_orgs.create(
+        _CELL,
+        "credential",
+        name=org,
+        display_name="Acme",
+        origin="admin",
+        actor="admin",
+        refusal=lambda cell: "",
+    )
+
+
+def _router_updated(org: str, version: int, **change: Any) -> Any:
+    return router_orgs.update(_CELL, "credential", name=org, version=version, actor="a", **change)
+
+
+def _router_deleted(org: str) -> Any:
+    return router_orgs.delete(
+        _CELL, "credential", name=org, actor="admin", grace_s=86_400, immediate=False, reason=""
+    )
+
+
+# Each refusal of the router's org directory that names its org: the row and the value
+# its statements read, the change, and the text for the org as the rule writes it.
+_ROUTER: dict[str, tuple[_RouterRows, Callable[[str], Any], str]] = {
+    "created-by-another-request": (
+        _RouterRows({**_PLACED, "request_hash": b"\x00"}),
+        _router_created,
+        "org {org} exists: another request created it, or it was registered",
+    ),
+    "retired": (
+        _RouterRows({**_PLACED, "state": "deleted"}),
+        _router_created,
+        "org {org} was deleted, and its name is retired",
+    ),
+    "another-spelling": (
+        _RouterRows(),
+        _router_created,
+        "org {org} exists: another spelling of org {spelling}",
+    ),
+    "no-row": (
+        _RouterRows(),
+        lambda org: router_orgs.get(_CELL, "credential", org),
+        "the org directory has no org {org}",
+    ),
+    "update-at-another-version": (
+        _RouterRows(_PLACED),
+        lambda org: _router_updated(org, 2),
+        "org {org} is at version 1, not 2: read it again",
+    ),
+    "update-of-a-deleting-org": (
+        _RouterRows({**_PLACED, "state": "deleting"}),
+        lambda org: _router_updated(org, 1),
+        "org {org} is deleting: only an active or suspended org changes",
+    ),
+    "reissue-at-another-claim-version": (
+        _RouterRows(_PLACED),
+        lambda org: _router_updated(org, 1, claim=_CLAIM),
+        "org {org} is at claim version 1, so a reissue is claim version 2, not 5",
+    ),
+    "delete-of-an-active-org": (
+        _RouterRows(_PLACED),
+        _router_deleted,
+        "org {org} is active: suspend it with org.update before deleting it",
+    ),
+    "delete-inside-the-grace": (
+        _RouterRows({**_PLACED, "state": "suspended"}, _ROUTER_DELETABLE_AT),
+        _router_deleted,
+        "org {org} was suspended less than its grace ago: delete it after "
+        f"{_ROUTER_DELETABLE_AT.isoformat()}, or now with immediate and a reason",
+    ),
+    "close-of-an-active-org": (
+        _RouterRows(_PLACED),
+        lambda org: router_orgs.deleted(_CELL, "credential", org),
+        "org {org} is active, not deleting",
+    ),
+    "claim-spent": (
+        _RouterRows(_PLACED),
+        lambda org: router_orgs.claimed(
+            _CELL, "credential", name=org, claim_version=1, claim_hash=b""
+        ),
+        "org {org}'s owner claim is spent, expired or reissued",
+    ),
+    "not-placed": (
+        _NO_ROWS,
+        lambda org: router_identity._refuse_unplaced(_NO_ROWS, _CELL, {org}, lock=False),
+        "org {org} is not placed on cell 'cell-a', or is deleted",
+    ),
+}
+
+
+@_EACH_ORG_AND_PLAIN
+@pytest.mark.parametrize("text", sorted(_ROUTER))
+def test_the_routers_org_directory_names_the_org_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, text: str, org_id: str
+) -> None:
+    """Fails when a refusal of the router's org directory writes the org, or the other
+    spelling of it that is placed, another way than the rule does, or changes a byte for
+    a plain org."""
+    rows, change, words = _ROUTER[text]
+
+    async def _first_cell(conn: Any, cell_name: str, presented: str, **kwargs: Any) -> Any:
+        return {"is_first": True}
+
+    async def _spelling(conn: Any, org: str) -> str:
+        return org.swapcase()
+
+    monkeypatch.setattr(router_directory, "session", rows.session)
+    monkeypatch.setattr(router_directory, "case_variant", _spelling)
+    monkeypatch.setattr(router_orgs, "calling_cell", _first_cell)
+    org = _NAMES[org_id]
+    with pytest.raises(router_orgs.OrgRefused) as refused:
+        asyncio.run(change(org))
+    expected = words.format(org=quoted_name(org), spelling=quoted_name(org.swapcase()))
+    _reads(refused.value.reason, expected, org)
+
+
+# The words of each busy refusal that names an org alone, before the org.
+_BUSY: dict[str, tuple[Callable[[str], Any], str]] = {
+    "collections": (grant_claims.collections_change, "the collections of "),
+    "model-calls": (grant_claims.model_calls_change, "the model-call switch of "),
+    "retention": (grant_claims.org_retention_change, "the default retention of "),
+}
+
+
+@_EACH_ORG_AND_PLAIN
+@pytest.mark.parametrize("change", sorted(_BUSY))
+def test_a_busy_refusal_of_an_orgs_change_names_the_org_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, change: str, org_id: str
+) -> None:
+    """Fails when the refusal of a change of an org's collection tree, model-call switch
+    or default retention, while another change holds it, writes the org another way than
+    the rule does."""
+
+    async def _held_by_another(name: str, **kwargs: Any) -> None:
+        return None
+
+    async def _attempt(claim: Any) -> None:
+        async with claim:
+            raise AssertionError("the claim was taken")
+
+    monkeypatch.setattr(grant_claims, "take", _held_by_another)
+    claimed, words = _BUSY[change]
+    org = _NAMES[org_id]
+    with pytest.raises(GrantBusyError) as busy:
+        asyncio.run(_attempt(claimed(org)))
+    expected = f"another change to {words}{quoted_name(org)} is running; retry shortly"
+    _reads(busy.value.message, expected, org)
+
+
+# An org of the longest name an op's input admits, which no answer lists.
+_ORG_AT_THE_INPUT_BOUND = "x" * 2_048
+_UPDATES: dict[str, tuple[dict[str, Any], str]] = {
+    "suspension-by-its-own-token": (
+        {"state": "suspended"},
+        "this token acts in org {org}, so it could not reactivate it: suspend it with a "
+        "token of another org",
+    ),
+    "admin-change-at-another-version": (
+        {"add_org_admin": "bob"},
+        "org {org} is at version 3, not 1: read it again",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "org",
+    ["team-alpha", _NAMES["both-marks"], _NAMES["invisible"], _ORG_AT_THE_INPUT_BOUND],
+    ids=["plain", "both-marks", "invisible", "past-bound"],
+)
+@pytest.mark.parametrize("text", sorted(_UPDATES))
+def test_an_org_update_refusal_names_the_org_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, text: str, org: str
+) -> None:
+    """Fails when `org.update` refuses a suspension by a token of the org itself, or an
+    org admin change at another version, in a text that writes the org another way than
+    the rule does."""
+
+    async def _row(name: str) -> dict[str, Any]:
+        return {"version": 3}
+
+    monkeypatch.setattr(org_ops, "_admin", lambda **kwargs: "admin")
+    monkeypatch.setattr(org_ops, "current_caller", lambda: ("alice", org))
+    monkeypatch.setattr(org_ops.org_admin_changes, "org_here", _row)
+    change, words = _UPDATES[text]
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(org_ops.handle_update(OrgUpdateInput(name=org, version=1, **change)))
+    _reads(refused.value.message, words.format(org=quoted_name(org)), org)
+
+
+@_EACH_ORG
+def test_the_org_name_rule_names_a_refused_name_through_the_rule(org_id: str) -> None:
+    """Fails when the refusal of a name no new org may take writes the name another way
+    than the rule does."""
+    org = _NAMES[org_id]
+    message = org_names.chosen_refusal(org, frozenset())
+    assert message == (
+        f"org name {quoted_name(org)} is not a DNS label: 1 to 63 of a-z, 0-9 and '-', "
+        "starting and ending with a letter or digit"
+    )
+    _names_the_org(message, org)
+
+
+def test_the_loom_op_refusal_lists_its_keys_together_or_names_none() -> None:
+    """Fails when the refusal of a `loom_op` call that carries a key whose quoted form is
+    past the bound on a listed name writes `(name not shown)` between the names of its
+    other keys, or when `ignored_args` stops holding keys that can be listed as sent."""
+    keys = ["'" * 600, "plain"]
+    body = mcp_op._envelope_refusal(keys, "loom_op reads only op and arguments", "")
+    assert body["error"] == (
+        "loom_op reads only op and arguments; a key beside them is too large or invalid "
+        "to name; nothing ran"
+    )
+    assert body["ignored_args"] == keys
+
+
+def test_the_loom_op_refusal_of_a_key_it_does_not_read_writes_each_key_quoted() -> None:
+    """Fails when the refusal of a `loom_op` call that carries a key beside the ones it
+    reads writes a key that holds a character that renders as nothing as it is, or when
+    `ignored_args` stops holding the keys as sent."""
+    keys = ["a\u3164b", "plain"]
+    body = mcp_op._envelope_refusal(keys, "loom_op reads only op and arguments", "")
+    assert body["error"] == (
+        "loom_op reads only op and arguments, not 'a\\u3164b', 'plain'; nothing ran"
+    )
+    assert _holds_nothing_unseen(body["error"])
+    assert body["ignored_args"] == keys

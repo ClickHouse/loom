@@ -38,6 +38,7 @@ from server.core.listed_names import (
     bounded_json_string_size,
     names_fit,
     quoted_name,
+    quoted_names,
     shown_name,
 )
 from server.observability import invocation
@@ -567,12 +568,15 @@ def hidden_refusal(
 
 
 def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
-    """The refusal of a `loom_op` call carrying `keys` beside the ones it `reads`. The keys
-    are named only when they can be listed (`names_fit`)."""
+    """The refusal of a `loom_op` call carrying `keys` beside the ones it `reads`. Its text
+    lists the keys together or names none (`quoted_names`), and `ignored_args` holds them
+    as sent when they can be listed (`names_fit`)."""
     body: dict[str, Any] = {"code": "UNKNOWN_ARGUMENT", "hint": hint}
     if names_fit(keys):
-        named = ", ".join(repr(k) for k in keys)
-        return {"error": f"{reads}, not {named}; nothing ran", **body, "ignored_args": keys}
+        body["ignored_args"] = keys
+    named = quoted_names(keys)
+    if named is not None:
+        return {"error": f"{reads}, not {named}; nothing ran", **body}
     return {
         "error": f"{reads}; a key beside them is too large or invalid to name; nothing ran",
         **body,
@@ -670,6 +674,16 @@ def op_of(req: Any) -> tuple[Operation | None, Any]:
     if name == LOOM_OP_TOOL_NAME and isinstance(args, dict):
         return _named(str(args.get("op") or "").strip()), args.get("arguments")
     return TOOLS_BY_NAME.get(str(name or "")), args
+
+
+def envelope_of(req: Any) -> Any:
+    """The arguments of a `loom_op` call itself, which hold the op's own (`op_of`): on an
+    assistant connection `route` leaves the call as it is, and the screen reads their
+    `org` and `namespace`. None for any other call."""
+    params = req.get("params") if isinstance(req, dict) else None
+    if isinstance(params, dict) and params.get("name") == LOOM_OP_TOOL_NAME:
+        return params.get("arguments")
+    return None
 
 
 def route(

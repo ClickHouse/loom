@@ -764,6 +764,12 @@ _WIDE_KEY = "\U0001f600" * 63 + "\n"
         (("rules",), "no rule a\r\nb", "rules: 'no rule a\\r\\nb'"),
         (("filter", _WIDE_KEY), "Field required", f"filter.{_WIDE_KEY!r}: Field required"),
         (("rules",), "é" * 499 + "\n", "rules: (name not shown)"),
+        (
+            ("filter", "team\u3164al\ufe0fpha"),
+            "Field required",
+            "filter.'team\\u3164al\\ufe0fpha': Field required",
+        ),
+        (("rules",), "no rule a\u034fb", "rules: 'no rule a\\u034fb'"),
     ],
     ids=[
         "names-and-indexes",
@@ -772,11 +778,14 @@ _WIDE_KEY = "\U0001f600" * 63 + "\n"
         "a-line-break-in-the-message",
         "a-key-at-its-length-bound",
         "a-message-that-cannot-be-listed",
+        "a-key-that-renders-as-nothing",
+        "a-message-that-renders-as-nothing",
     ],
 )
 def test_an_error_is_one_line_of_the_text(loc: tuple[Any, ...], msg: str, line: str) -> None:
-    """Fails when an error makes more than one line of the text, or when a path or a
-    message whose characters are all printable is not written as it is."""
+    """Fails when an error makes more than one line of the text, when a path or a
+    message that holds a character that renders as nothing is written as it is, or when
+    one whose characters all print and render is not."""
     op = OPERATIONS_BY_NAME["memory.get"]
     arguments = {"org": "o", "namespace": "n", "agent": "a", "memory_key": "k"}
     message, _ = feedback(op, arguments, [{"type": "invalid", "loc": loc, "msg": msg}])
@@ -787,6 +796,17 @@ def test_an_error_is_one_line_of_the_text(loc: tuple[Any, ...], msg: str, line: 
         "required: memory_key",
     ]
     assert [text.partition(":")[0] for text in lines[3:]] == ["optional"]
+
+
+def test_an_unknown_key_is_written_as_a_quoted_name() -> None:
+    """Fails when the `unknown` line writes a key that holds a character that renders as
+    nothing as it is, or when the `unknown` field stops holding the key as sent."""
+    op = OPERATIONS_BY_NAME["memory.get"]
+    key = "memory_ke\u3164y2"
+    message, data = feedback(op, {"org": "o", "namespace": "n", "agent": "a", key: "k"}, [])
+    assert "unknown 'memory_ke\\u3164y2' — did you mean 'memory_key'?" in message.splitlines()
+    assert key not in message
+    assert data["unknown"] == {key: "memory_key"}
 
 
 def test_hidden_and_filled_identity_fields_are_never_named() -> None:
