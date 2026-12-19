@@ -102,7 +102,7 @@ async def _rerank(mp: pytest.MonkeyPatch) -> Any:
     hit = SimpleNamespace(
         _context="", _stored_at=None, namespace="", source_uri="u", content="text", similarity=0.5
     )
-    return await ks._rerank("http://rerank", "q", [hit, hit], 2)  # type: ignore[list-item]
+    return await ks._rerank("http://rerank", "q", [hit, hit], 2, org="o")  # type: ignore[list-item]
 
 
 async def _spans(mp: pytest.MonkeyPatch) -> Any:

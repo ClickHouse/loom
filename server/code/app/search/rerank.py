@@ -31,6 +31,8 @@ async def _rerank_stage(
     ranked: list[CodeUnit],
     work: dict[str, Any],
     result: Any,
+    *,
+    org: str,
 ) -> tuple[list[CodeUnit], frozenset[str]]:
     """The rerank seam: the reranker of `plan` (see `_rerank_plan`) over the head of the
     ranking, or its listwise pick (`_pick_units`). Fail-open; the fused order is kept on
@@ -59,6 +61,7 @@ async def _rerank_stage(
                         rerank_endpoint,
                         query,
                         ranked,
+                        org=org,
                         top=top,
                         excerpt_chars=chars,
                     )
@@ -151,6 +154,7 @@ async def _rerank_units(
     query: str,
     units: list[CodeUnit],
     *,
+    org: str,
     top: int = 50,
     excerpt_chars: int = 300,
 ) -> tuple[list[CodeUnit], int]:
@@ -183,6 +187,7 @@ async def _rerank_units(
                 prompt_template="",
                 query=query,
                 candidates=candidates,
+                org=org,
                 excerpt_chars=excerpt_chars,
             )
     except customer.HOLDS:
