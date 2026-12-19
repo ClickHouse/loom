@@ -1124,7 +1124,7 @@ def test_a_pinned_token_cannot_write_as_another_user(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str]
 ) -> None:
     ident = {"org": seed.org, "namespace": seed.ns, "agent": "a", "user_id": V}
-    exact = {**ident, "memory_key": seed.keys_v[0], "session_id": "sess-1"}
+    exact = {**ident, "memory_key": seed.keys_v[0], "session_id": _SESSIONS[0]}
     version = _write(control_plane_url, tokens["namespace"], "memory.get", exact)["version"]
     for op, body in [
         ("memory.set", {**ident, "memory_key": seed.keys_v[0], "value": "poisoned"}),

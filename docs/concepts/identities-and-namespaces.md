@@ -399,10 +399,10 @@ than `namespace`:
 - `policy.decisions` lists only the caller's own decisions. `memory.unlock` and
   `memory.unpin` (admin) reach only the caller's own rows, like `memory.lock`.
 - `memory.delete_version` reads the version it ends inside the scope, so a pinned token ends
-  only a version of its own user's row, an expired one included, as `memory.delete` does.
-  The cleanup either op then runs works by key, not by user, so it can change or delete
-  other users' rows derived from the key (consolidated summaries, records, run ledgers,
-  shared chunks), and the answer counts the summaries.
+  only a version of its own user's row, as `memory.delete` does. The cleanup either op then
+  runs works by key, not by user, so it can change or delete other users' rows derived from
+  the key (consolidated summaries, records, run ledgers, shared chunks), and the answer
+  counts the summaries.
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,
