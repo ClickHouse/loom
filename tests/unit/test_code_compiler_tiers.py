@@ -16,6 +16,7 @@ from server.code.app import index_status
 from server.code.domain.index.compiler_tiers import (
     SUFFIXES,
     TIERS,
+    build_input,
     compiler_tiers,
     normalize_producer,
     owned_suffixes,
@@ -77,6 +78,27 @@ def test_one_tier_owns_a_file_for_its_watermark_its_runs_and_the_reads_in_sql(pa
         assert (low.endswith(suffixes) is owned) is (t.producer == tier), t.producer
     assert owns_path("cpp", path) is owns_path("scip-clang", path) is (tier == "clang")
     assert not owns_path("", path) and owned_suffixes("") == ((), True)
+
+
+@pytest.mark.parametrize(
+    ("producer", "inputs", "others"),
+    [
+        (
+            "scip-typescript",
+            ["web/tsconfig.json", "config/base.JSON", "pkg/package.json", "yarn.lock"],
+            ["web/app.ts", "README.md", "go.mod"],
+        ),
+        ("scip-go", ["svc/go.mod", "go.sum", "go.work"], ["svc/main.go", "package.json"]),
+        ("scip-python", ["pyrightconfig.json"], ["lib/run.py", "pyproject.toml", "a.json"]),
+        ("scip-clang", ["src/CMakeLists.txt", "cmake/deps.cmake"], ["src/core.cpp", "go.mod"]),
+        ("scip-java", [], ["pom.xml", "build.gradle"]),
+    ],
+)
+def test_a_build_input_is_a_file_its_tiers_harness_reads_beside_its_sources(
+    producer: str, inputs: list[str], others: list[str]
+) -> None:
+    assert all(build_input(producer, p) for p in inputs)
+    assert not any(build_input(producer, p) for p in others)
 
 
 def test_normalize_producer_folds_tool_names() -> None:

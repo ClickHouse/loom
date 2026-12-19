@@ -2540,6 +2540,117 @@ async def test_a_late_batch_applies_the_files_no_later_build_wrote(
     assert await repo.scip_stale_marks(org, ns, "typescript") == {skipped}
 
 
+def _commits(root: Path, steps: list[tuple[str, dict[str, str]]]) -> dict[str, str]:
+    """A mirror at `root` whose `main` runs `steps`, each a commit's name and the files it
+    writes, by path and text. Returns the commits by name."""
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    commits: dict[str, str] = {}
+    for name, files in steps:
+        for path, text in files.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "--allow-empty", "-m", name)
+        commits[name] = _git(root, "rev-parse", "HEAD")
+    return commits
+
+
+@pytest.mark.asyncio
+async def test_a_batch_past_a_window_that_changed_a_config_marks_the_files_it_does_not_list(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` changes only `web/tsconfig.json`, so `web/app.ts`, whose bytes stay, calls
+    `lib.g` from `a` on; `b` changes only another project's file. The batch of `b`, built
+    from `a`, applies before the one of `a`: the window between, which no batch applied,
+    lists the config alone. The config may move the rows of any file of the tier, so `b`'s
+    move marks each one it does not list, and `web/app.ts` reads stale until the batch of
+    `a`, late, applies it with the call."""
+    other, config = "pkg/b.ts", "web/tsconfig.json"
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            ("base", {TS: "f()\n", other: "// base\n", config: '{"compilerOptions": {}}\n'}),
+            ("a", {config: '{"compilerOptions": {"paths": {"lib": ["lib"]}}}\n'}),
+            ("b", {other: "// b\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-config-gap"), "code-ts-config-gap"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [TS, other]
+    blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
+    seeded = ScipDelta(
+        commit=c["base"], files=[_symbol_file(TS, "app.f"), _symbol_file(other, "b")]
+    )
+    await _stage(repo, org, ns, seeded, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    later = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(other, "b.b")])
+    await _stage(repo, org, ns, later, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
+    assert await repo.scip_stale_paths(org, ns, paths) == {TS}
+    call = ScipEdge(from_qualified_name="app.f", to_qualified_name="lib.g", line=1)
+    caller = ScipFile(path=TS, symbols=_symbol_file(TS, "app.f").symbols, edges=[call])
+    await _stage(
+        repo,
+        org,
+        ns,
+        ScipDelta(commit=c["a"], base=c["base"], files=[caller]),
+        producer="scip-typescript",
+    )
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert len(await repo.live_edges_for_path(org, ns, TS, "scip")) == 1
+    assert TS not in await repo.scip_stale_marks(org, ns, "typescript")
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_leaves_a_file_with_no_rows_where_a_later_window_changed_a_config(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`web/extra.ts` keeps its bytes; `base` leaves it out of the project, `a`'s config
+    takes it in and `b`'s leaves it out again. The batch of `b` deletes it, with no rows
+    to retire, before the late batch of `a` applies its symbol: a later build may have
+    dropped any file with no rows past a config change, so `a`'s batch leaves it, with no
+    rows, marked stale at `a`, from which the tier's next build lists it."""
+    extra, config = "web/extra.ts", "web/tsconfig.json"
+    root = tmp_path / "mirror"
+    out, into = '{"files": ["app.ts"]}\n', '{"files": ["app.ts", "extra.ts"]}\n'
+    c = _commits(
+        root,
+        [
+            ("base", {TS: "f()\n", extra: "x()\n", config: out}),
+            ("a", {config: into}),
+            ("b", {config: out}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-config-out"), "code-ts-config-out"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [TS, extra]
+    blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
+    await _stage(
+        repo,
+        org,
+        ns,
+        ScipDelta(commit=c["base"], files=[_symbol_file(TS, "app.f")]),
+        producer="scip-typescript",
+    )
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    dropped = ScipDelta(commit=c["b"], base=c["a"], deleted_files=[extra])
+    await _stage(repo, org, ns, dropped, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    taken = ScipDelta(commit=c["a"], base=c["base"], files=[_symbol_file(extra, "extra.x")])
+    await _stage(repo, org, ns, taken, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    assert await _names(repo, org, ns, extra) == set()
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) >= {extra}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("record", ["replaced", "kept", "unread"])
 async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_polled_commit(

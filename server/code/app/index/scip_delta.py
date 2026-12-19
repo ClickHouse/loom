@@ -43,6 +43,7 @@ from server.code.domain.index.compiler_tiers import (
     CLOCK_MARGIN,
     INDEXED_AT_TIERS,
     TIERS,
+    build_input,
     owns_path,
 )
 from server.code.domain.index.state import MARKS_PAGE, REVISION_MARK, SCIP_STALE_PREFIX
@@ -427,7 +428,7 @@ async def _restored(
 
 
 async def _written_past(
-    repo: CodeRepo, org: str, ns: str, commit: str, files: list[ScipFile], later: str
+    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, files: list[ScipFile], later: str
 ) -> set[str]:
     """Of the paths of `files`, those a build wrote at a commit after `commit` and up to
     `later`, which follows it (`watermark_past`), by the entry's mirror: a later build,
@@ -439,9 +440,13 @@ async def _written_past(
     symbol the path's document holds is the build's, at any path (`scip_key_commits`): the
     key holds no path, so a build that moved the symbol to another file wrote the row the
     document would replace. A row of a commit `later` does not contain, as a retirement
-    at a commit a push rewrote away, is no build the watermark stood for. Raises where no
-    mirror here holds `commit`, which `watermark_past` read: the batch fails, its files
-    marked; `OrderUnread` where a read of the mirror fails, and the batch waits."""
+    at a commit a push rewrote away, is no build the watermark stood for. A path with no
+    compiler row counts too where the window from `commit` to `later` changes a file the
+    tier's build reads beside its sources (`build_input`): a later build past that change
+    may have left the file out, as a tsconfig that stops naming it does, and its deletion
+    retired nothing to read. Raises where no mirror here holds `commit`, which
+    `watermark_past` read: the batch fails, its files marked; `OrderUnread` where a read of
+    the mirror fails, and the batch waits."""
     from server.code.app.index import gitrepo
 
     if not files:
@@ -458,18 +463,24 @@ async def _written_past(
         for path in holders[key]:
             at.setdefault(path, set()).add(written)
     others = {c for commits in at.values() for c in commits if c and c != commit}
-    if not others:
+    rowless = {f.path for f in files if not f.deleted} - set(at)
+    if not others and not rowless:
         return set()
+    beyond: set[str] = set()
     try:
         git_dir = await _mirror_here(org, ns, commit)
-        if git_dir:
+        if git_dir and others:
             beyond = await gitrepo.not_contained(git_dir, others, commit)
             beyond -= await gitrepo.not_contained(git_dir, beyond, later)
+        if git_dir and rowless:
+            window = await gitrepo.diff_name_only(git_dir, commit, later, limit=sys.maxsize)
+            if not any(build_input(tier, p) for p in window):
+                rowless = set()
     except _unread_mirror() as e:
         raise OrderUnread(f"no read of the rows' commits past {commit[:12]}: {e}") from e
     if not git_dir:
         raise RuntimeError(f"no mirror here holds {commit[:12]}, which the watermark follows")
-    return {p for p, commits in at.items() if commits & beyond}
+    return {p for p, commits in at.items() if commits & beyond} | rowless
 
 
 async def _apply_rounds(
@@ -515,7 +526,9 @@ async def _apply_rounds(
                 if not (f.deleted and (f.path in skipped_paths or not owns_path(tier, f.path)))
             ]
             batch = await _with_rows_to_retire(repo, org, ns, batch, marked)
-            if late and (newer := await _written_past(repo, org, ns, delta.commit, batch, late)):
+            if late and (
+                newer := await _written_past(repo, org, ns, tier, delta.commit, batch, late)
+            ):
                 written = [f for f in batch if f.path in newer]
                 newer -= await _agreeing(repo, org, ns, delta.commit, written)
                 stats.files_skipped_later += len(newer)
@@ -720,6 +733,9 @@ async def window_unbuilt(
     where no mirror here holds the batch's commit, the watermark's and the base, or one of
     them is no full commit id. A file the batch's own window changes is its build's, or
     that of another batch of the same build, as each Go module's is, and is not marked.
+    Where the window between changes a file the tier's build reads beside its sources (a
+    tsconfig, a go.mod: `build_input`), every file of the tier holding compiler rows that
+    the batch does not list is one: that change can move a file's rows and leave its bytes.
     `OrderUnread` when a read of the mirror fails: the batch waits for one that works."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.compiler_tiers import moved_detail_of
@@ -769,7 +785,14 @@ async def window_unbuilt(
     except _unread_mirror() as e:
         raise OrderUnread(f"no read of the window {held[:12]}..{base[:12]}: {e}") from e
     listed = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)
-    asked = sorted(p for p in (changed | since_kept) - own - listed if owns_path(tier, p))
+    gap = (changed | since_kept) - own
+    if any(build_input(tier, p) for p in gap):
+        # a config or manifest whose change its build did not read can move the rows of any
+        # file of the tier, its bytes kept: each one it does not list
+        with own_write_reads():
+            rowed = await repo.live_scip_rowed_paths(org, ns)
+        return sorted(p for p in rowed - listed if owns_path(tier, p))
+    asked = sorted(p for p in gap - listed if owns_path(tier, p))
     if not kept or not asked:
         return asked
     with own_write_reads():

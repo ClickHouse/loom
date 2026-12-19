@@ -223,6 +223,32 @@ SUFFIXES: dict[str, tuple[str, ...]] = {
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
+# The files beside its sources that each tier's harness reads to decide what its build
+# compiles and how it resolves a name, by name and by ending: a TypeScript config (a
+# tsconfig, a jsconfig, any config one extends, a manifest, each a `.json` file) or
+# lockfile (`scip_ts_projects.py`), a Go module's go.mod or go.sum, the config scip-python
+# reads (`run_python_delta.sh`), and what cmake configures the compilation database from
+# (`run_delta.sh`). A window that changes one can change the rows of a file whose bytes it
+# leaves. The JVM tier's batches read no window: their watermark is dated by indexed_at.
+_BUILD_INPUTS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {
+    "typescript": (
+        frozenset({"yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml", "bun.lock", "bun.lockb"}),
+        (".json",),
+    ),
+    "go": (frozenset({"go.mod", "go.sum", "go.work", "go.work.sum"}), ()),
+    "python": (frozenset({"pyrightconfig.json", "scip-pyrightconfig.json"}), ()),
+    "clang": (frozenset({"cmakelists.txt", "compile_commands.json"}), (".cmake",)),
+}
+
+
+def build_input(producer: str, path: str) -> bool:
+    """Whether `path` is a file `producer`'s tier reads beside its sources to build them
+    (`_BUILD_INPUTS`), its name's ASCII letters folded."""
+    names, endings = _BUILD_INPUTS.get(normalize_producer(producer), (frozenset(), ()))
+    low = path.translate(_ASCII_LOWER)
+    return low.rsplit("/", 1)[-1] in names or low.endswith(endings)
+
+
 def path_tier(path: str) -> str:
     """The tier that owns `path`: the one with a suffix it ends in, in either case of an
     ASCII letter, else the C++ tier. That tier's watermark vouches for the file's compiler
@@ -329,6 +355,7 @@ __all__ = [
     "TIER_PRODUCERS",
     "WATERMARK_KEYS",
     "TierSpec",
+    "build_input",
     "compiler_tiers",
     "state_value",
     "normalize_producer",
