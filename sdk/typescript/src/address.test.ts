@@ -44,7 +44,7 @@ describe("serverShown", () => {
     "//ci%40git.example",
     // `URL` skips every slash and backslash before the authority: the host part starts after them.
     "https://\\ci:made-up%40git.example",
-    "https:///ci:made-up%40git.example",
+    "https:////ci:made-up%40git.example",
   ])("shows the placeholder for %s, which it cannot tell an address in", (given) => {
     expect(serverShown(given)).toBe(SERVER_PLACEHOLDER);
   });
