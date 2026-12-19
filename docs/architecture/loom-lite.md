@@ -143,6 +143,27 @@ can stop both when it receives Ctrl-C.
   a kernel without Landlock, a data directory that holds the Python it loads, a setting it
   refuses) would refuse again, so `loom lite` says once that documents are stored but not
   extracted and leaves it stopped.
+- `--port 0` serves on a free loopback port. The supervisor picks it last, as it starts
+  the server, and `lite.json` and the banner name it. A service takes a fixed port.
+- `--ready-file FILE` is for a caller that does not know the data directory or the
+  port. Once the server is ready the supervisor writes `lite.json`'s content and the
+  directory (`path`) to FILE (`0600`, replaced whole). On the way out it removes FILE
+  while FILE still names it. Each start takes a FILE of its own.
+  - Once the start holds its directory, and before any child starts, it removes a FILE
+    an earlier start left and checks that FILE's directory takes a file. From then on
+    FILE names this start or none.
+  - Until then a FILE that a killed start left still names that start. A caller removes
+    it before the start, or names a path that does not exist.
+  - A start that finds Lite already serving its directory leaves FILE alone.
+- `--stop-on-stdin-close` ties a start in the foreground to the caller that holds a
+  pipe to its standard input. Once the pipe is at its end, because the caller closed it
+  or exited in any way, a kill included, the supervisor stops as on Ctrl-C.
+  - It looks at the pipe wherever it waits: for another start on the directory, for
+    the server to become ready, and while it serves.
+  - It does not look during a model download, which finishes first, or while it stops
+    its children, so a pipe that closes after another stop request does not cut the
+    stop short.
+  - A start given no pipe (a null device, a closed descriptor) stops at once.
 - On Windows the server writes its process ID to `lite.pid`. A virtual environment
   can start an intermediary whose process ID differs from the one in the health response.
   Creating `lite.stop` in the data directory requests a clean stop without a console,
@@ -164,6 +185,59 @@ can stop both when it receives Ctrl-C.
 The settings refuse what would open the directory from a second process:
 `LOOM_WEB_WORKERS` above 1, and workers in a child process
 (`LOOM_WORKERS_PROCESS=child` with `auto` workers in a deployment).
+
+### An ephemeral start
+
+`loom lite --ephemeral` is for a test, a CI job or an evaluation run that keeps
+nothing. The supervisor makes a directory (`0700`) under the system's temporary
+directory (`TMPDIR`), serves it on a free port unless `--port` names one, and removes it
+when it stops. Each start has its own directory, lock, key and port, so any number run
+side by side and none meets the Lite on `~/.loom/lite`.
+
+- The supervisor removes the directory when it stops: on Ctrl-C, on a termination
+  signal (during the model download and the server's start too), when the server exits
+  and when the start fails. A stop signal that arrives as the removal begins or during
+  it is ignored, so a repeated stop request leaves no half of the directory.
+- A termination signal during the model download ends the download, which can leave
+  its unfinished `.partial` file in the model directory. A supervisor that is killed
+  removes nothing and stops no child.
+- It sends no [adoption report](../features/observability/telemetry.md) unless
+  `LOOM_ADOPTION_TELEMETRY_ENABLED` is set, in the environment or in the file
+  `LOOM_ENV_FILE` names: every new directory would count as one more installation.
+- The start reads the environment and no `loom.env`: a new directory has none.
+  `LOOM_ENV_FILE` names one to read. `LOOM_CHDB_PATH` is not read.
+- `--ephemeral` goes without `--path` and `--restore-cleanup`, so it removes only a
+  directory it made, and a service is never ephemeral.
+- The local embedding model stays where every Lite reads it
+  (`LOOM_LOCAL_EMBEDDING_MODEL_DIR`, `~/.loom/models`), so only the first start on a
+  machine downloads it. A run with a home directory of its own sets that variable to a
+  directory that outlives the run, or downloads the model each time.
+- The caller reads the URL from `--ready-file`, or from the banner.
+
+`loom.lite.ephemeral()` in the Python SDK is the same start as a context manager. It
+yields the URL once Lite serves. Lite runs with `--stop-on-stdin-close`, on a pipe the
+application holds and in a session of its own:
+
+- Leaving the block closes the pipe, and the block waits until Lite has stopped and
+  removed its directory.
+- An application that ends without leaving the block (a kill, a crash) closes the
+  pipe too, so Lite stops then as well.
+- A terminal's Ctrl-C reaches Lite as the block ends, so code in the block can use
+  Lite until then.
+- A Lite still running 60 s after the pipe closed (it downloads the model, or a
+  process forked from the application holds the pipe open) is sent a termination
+  signal, and is killed 60 s after that.
+
+```python
+import pytest
+from loom import lite
+
+
+@pytest.fixture(scope="session")
+def loom_url():
+    with lite.ephemeral() as url:
+        yield url
+```
 
 ## User service
 

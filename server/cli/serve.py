@@ -55,6 +55,10 @@ def _cmd_lite(args: argparse.Namespace) -> int:
 
     from server.cli import lite
 
+    if args.ephemeral and (args.path or args.restore_cleanup):
+        # An ephemeral start makes the directory it removes: it never removes a named one.
+        print("loom lite: --ephemeral goes without --path and --restore-cleanup", file=sys.stderr)
+        return 2
     if args.restore_cleanup:
         return lite.restore_cleanup(args)
     if args.apply:
@@ -64,13 +68,25 @@ def _cmd_lite(args: argparse.Namespace) -> int:
 
 
 def _cmd_lite_service(args: argparse.Namespace) -> int:
-    from server.cli import lite_service
+    import sys
 
+    from server.cli import lite, lite_service
+
+    if args.ephemeral or args.ready_file or args.stop_on_stdin_close:
+        print(
+            "loom lite service: --ephemeral, --ready-file and --stop-on-stdin-close go with "
+            "a start in the foreground",
+            file=sys.stderr,
+        )
+        return 2
+    args.port = lite.port_of(args)
     return lite_service.run(args)
 
 
-def _lite_location(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--port", type=int, help="Loopback port to serve on (default: 7777)")
+def _lite_location(parser: argparse.ArgumentParser, *, free_port: str = "") -> None:
+    parser.add_argument(
+        "--port", type=int, help=f"Loopback port to serve on (default: 7777){free_port}"
+    )
     parser.add_argument("--path", help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)")
 
 
@@ -204,9 +220,27 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "lite",
         help="Run Loom Lite: the server on embedded chDB, for one user on this machine.",
     )
-    _lite_location(p_lite)
+    _lite_location(p_lite, free_port=". 0 takes a free port, for a start in the foreground")
     p_lite.add_argument(
         "--open", action="store_true", help="Open the dashboard in a browser once it is up"
+    )
+    p_lite.add_argument(
+        "--ephemeral",
+        action="store_true",
+        help="Serve a new temporary directory, removed when Lite stops, on a free port "
+        "unless --port names one: for a test or a run that keeps nothing",
+    )
+    p_lite.add_argument(
+        "--ready-file",
+        metavar="FILE",
+        help='Once Lite serves, write {"pid", "server_pid", "port", "url", "path"} to FILE, '
+        "and remove it when Lite stops. A FILE an earlier start left is removed first",
+    )
+    p_lite.add_argument(
+        "--stop-on-stdin-close",
+        action="store_true",
+        help="Stop Lite when its standard input closes, for a caller that holds a pipe to "
+        "it: Lite then stops when the caller closes the pipe or exits",
     )
     p_lite.add_argument(
         "--restore-cleanup",
@@ -219,7 +253,7 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
     p_lite.add_argument(
         "--apply", action="store_true", help="With --restore-cleanup: apply the cleanup"
     )
-    p_lite.set_defaults(func=_cmd_lite, port=7777)
+    p_lite.set_defaults(func=_cmd_lite)
     _add_lite_service(p_lite)
 
     p_migrate = sub.add_parser(

@@ -11,6 +11,15 @@ this SDK's version, the newest for a candidate SDK), so its pinned dependencies 
 meet the application's. It outlives the application: the next `start()` on the same
 directory finds it through the file it keeps there while it runs, and `loom lite` in a
 terminal finds it too.
+
+A test, or a run that keeps nothing, takes `ephemeral()` instead: a Loom Lite on a new
+temporary directory and a free port, stopped and removed when the block ends, or when
+the application ends any other way.
+
+    @pytest.fixture(scope="session")
+    def loom_url():
+        with lite.ephemeral() as url:
+            yield url
 """
 
 from __future__ import annotations
@@ -19,9 +28,12 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +47,8 @@ LOG_FILE = "lite.log"
 # The interpreters Lite's pinned wheels are built and tested for.
 PYTHON = ">=3.12,<3.14"
 _POLL_S = 0.25
+# Lite gives its server and extractor 30 s to stop, then removes an ephemeral directory.
+_STOP_S = 60.0
 
 
 def _get(url: str) -> tuple[int, Any]:
@@ -105,7 +119,7 @@ def start(
     """The URL of Loom Lite on the data directory `path` (default: the environment's
     `LOOM_CHDB_PATH`, else `~/.loom/lite`; Loom Lite reads that directory's `loom.env`,
     not the application's `.env`): the one already serving there, else one started on
-    `port` and waited
+    `port` (0: a free one) and waited
     for (a first start downloads the local embedding model and applies the schema).
     Raises RuntimeError when it exits instead, with its log named, and TimeoutError
     past `timeout_s`, with the checks it still failed."""
@@ -132,10 +146,97 @@ def start(
         elif url is None and proc is not None and proc.poll() is not None:
             if _named(data):  # another start on this directory won
                 continue
+            taken = f", or port {port} is taken" if port else ""
             raise RuntimeError(
                 f"Loom Lite exited with {proc.returncode} without serving {data}; {log} says "
-                f"why (Lite could not be installed, or port {port} is taken)"
+                f"why (Lite could not be installed{taken})"
             )
         time.sleep(_POLL_S)
     waiting = f" (failing: {', '.join(failing)})" if failing else ""
     raise TimeoutError(f"Loom Lite did not serve {data} within {timeout_s:g} s{waiting}; see {log}")
+
+
+def _ready(file: Path) -> dict[str, Any]:
+    """What Loom Lite wrote to its `--ready-file`: {} until it serves."""
+    try:
+        known = json.loads(file.read_text())
+    except (OSError, ValueError):
+        return {}
+    return known if isinstance(known, dict) else {}
+
+
+def _tail(log: Path, lines: int = 20) -> str:
+    """The end of Lite's output, for an error raised after its directory is gone."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")  # Lite writes UTF-8
+        return "\n".join(text.splitlines()[-lines:])
+    except OSError:
+        return ""
+
+
+def _stop(proc: subprocess.Popen[bytes]) -> None:
+    """Stop the Loom Lite `ephemeral` started, and wait until it has. Closing its pipe
+    asks its supervisor, whatever launcher (uvx) stands before it, to drain the server
+    and extractor and remove the directory. A Lite still running `_STOP_S` later has
+    not seen the pipe close: it looks while it waits and serves, not during a model
+    download, and a process forked from this one holds the pipe open too. It is sent a
+    termination signal, which stops it the same way, and killed `_STOP_S` after that."""
+    if proc.stdin is not None:
+        proc.stdin.close()
+    try:
+        proc.wait(_STOP_S)
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        try:
+            proc.wait(_STOP_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+@contextmanager
+def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
+    """The URL of a Loom Lite that keeps nothing, for a test or a one-off run: it serves
+    a new temporary directory on a free port (or `port`), and leaving the block stops
+    it, which removes the directory. It stops the same way when this process ends
+    without leaving the block (a kill, a crash): Lite holds a pipe from it. Two of them
+    run side by side.
+
+    It reads no `loom.env`: its settings come from the environment, and it sends no
+    adoption report unless `LOOM_ADOPTION_TELEMETRY_ENABLED` is set. The local embedding
+    model stays in the directory every Lite shares (`LOOM_LOCAL_EMBEDDING_MODEL_DIR`,
+    by default `~/.loom/models`), so only the first start on a machine downloads it.
+    Raises RuntimeError when Lite exits instead of serving and TimeoutError past
+    `timeout_s`, each with the end of Lite's output."""
+    with tempfile.TemporaryDirectory(prefix="loom-lite-sdk-") as scratch:
+        ready, log = Path(scratch, "ready.json"), Path(scratch, LOG_FILE)
+        argv = [*command(), "--ephemeral", "--stop-on-stdin-close"]
+        argv += ["--port", str(port), "--ready-file", str(ready)]
+        with log.open("ab") as out:
+            proc = subprocess.Popen(
+                argv,
+                # Lite stops when this pipe closes: `_stop` closes it, and so does the
+                # end of this process, however it comes.
+                stdin=subprocess.PIPE,
+                stdout=out,
+                stderr=out,
+                # The pipe is its one stop request: a terminal's Ctrl-C reaches it as the
+                # block ends, after the code in the block has used it for the last time.
+                start_new_session=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        try:
+            deadline = time.monotonic() + timeout_s
+            while not (url := str(_ready(ready).get("url", ""))):
+                if proc.poll() is not None:
+                    raise RuntimeError(
+                        f"Loom Lite exited with {proc.returncode} without serving:\n{_tail(log)}"
+                    )
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"Loom Lite did not serve within {timeout_s:g} s:\n{_tail(log)}"
+                    )
+                time.sleep(_POLL_S)
+            yield url
+        finally:
+            _stop(proc)
