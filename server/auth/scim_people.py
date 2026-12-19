@@ -131,7 +131,7 @@ _PG_HOLDER = f"""SELECT DISTINCT
     octet_length({_OWNER}) > $3::bigint AS oversized
 FROM loom.namespaces AS n
 WHERE n.org = $1 AND n.active
-  AND {_CONTACT} = ANY($2::text[]) AND {pg_grants.VERIFIED_EMAIL}
+  AND {pg_registry.equals_any(_CONTACT, "$2::text[]")} AND {pg_grants.VERIFIED_EMAIL}
 LIMIT 2"""
 _WITHIN = "count(*) <= $3::bigint AND coalesce(sum(octet_length(n.contact_email)), 0) <= $4::bigint"
 _PG_CONTACTS = f"""SELECT count(*) AS account_count,

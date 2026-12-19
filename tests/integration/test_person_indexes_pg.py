@@ -166,6 +166,7 @@ def _reads(person: str) -> dict[str, Read]:
             lambda: _decision(person).contacts(ORG, person, set(), set()),
             {owner},
         ),
+        "SCIM holder": (lambda: _decision(person).holder([person]), {contact}),
     }
 
 
