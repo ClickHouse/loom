@@ -288,7 +288,8 @@ def _parsed(src: KnowledgeSource, i: int, r: RuleInput) -> Rule:
     try:
         kind, value, keys = parse_rule(src.kind, r.kind, r.value, note)
         if kind == "document":
-            reason, requester = r.reason or "privacy", requester_of(r.requester, writer_actor())
+            reason = asked_reason(kind, r.reason)
+            requester = requester_of(r.requester, writer_actor())
     except BadConfigError as e:
         raise BadConfigError(f"add[{i}]: {e.message}", **{**e.extra, "index": i}) from None
     return Rule(f"add:{i}", kind, value, keys, note, "", utc_now(), reason, requester)

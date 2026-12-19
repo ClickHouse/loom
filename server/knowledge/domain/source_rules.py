@@ -76,9 +76,10 @@ def rule_number(rule_id: str) -> int:
 
 
 def asked_reason(kind: str, reason: str | None) -> str:
-    """Why a person asked a rule's removals, as its audit row and the removals metric name
-    it: a `document` rule's reason, privacy when none is stored (a row written before
-    reasons were recorded); '' for another kind, which carries no reason."""
+    """Why a person asked a rule's removals: a `document` rule's reason or privacy, the
+    default a document rule takes when none is sent, which also stands for a row stored
+    before reasons were recorded; '' for another kind, which carries no reason. A new rule
+    is stored with it, and the removals metric and the admins' email name it."""
     return (reason or "privacy") if kind == "document" else ""
 
 

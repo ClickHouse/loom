@@ -1226,8 +1226,8 @@ async def _remove(
     leg: RuleLeg,
     pass_id: str,
 ) -> None:
-    """The rule's copies at `uris` removed for good, counted with the reason its audit row
-    names: a `document` rule is one a person asked for."""
+    """The rule's copies at `uris` removed for good, counted with the reason a person asked
+    them for (`asked_reason`): a `document` rule's, privacy for a rule stored without it."""
     if not uris:
         return
     rule_id = rule.rule_id

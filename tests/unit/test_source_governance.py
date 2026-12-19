@@ -625,12 +625,12 @@ def test_an_applied_rule_change_sweeps_the_rules_matches(w: GovWorld) -> None:
     ("kind", "value", "stored", "counted"),
     [
         ("document", {"address": "https://drive/0"}, "legal", "legal"),
-        # Stored before reasons were recorded: privacy, as the rule's audit row says.
+        # Stored before reasons were recorded: privacy, the default a document rule takes.
         ("document", {"address": "https://drive/0"}, "", "privacy"),
         ("title_contains", {"text": "salary"}, "", ""),  # no person's reason
     ],
 )
-def test_a_rule_s_sweep_is_counted_with_the_reason_its_audit_row_names(
+def test_a_rule_s_sweep_is_counted_with_the_rule_s_reason(
     w: GovWorld, kind: str, value: dict[str, str], stored: str, counted: str
 ) -> None:
     """Fails when the pass counts a `document` rule's removal, one a person asked for,
