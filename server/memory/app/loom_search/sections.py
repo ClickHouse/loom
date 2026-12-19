@@ -113,8 +113,8 @@ class Deadline(Protocol):
 class BudgetDeadline:
     """What is left of `op`'s latency budget less `reserve_s`, and never less than what is
     left of `min_window_s` from when it was made, after the request's preparation; with no
-    request bound there is no deadline. Read again on every call, it never rises short of
-    an operator raising the op's budget. The budget leaves out provider waits, one still in
+    request bound there is no deadline. Read again on every call, it never rises unless an
+    operator raises the op's budget. The budget leaves out provider waits, one still in
     flight included, so its part stops falling during one; the window counts wall time, so
     while what is left of the window exceeds what is left of the budget less `reserve_s`,
     the deadline falls during a provider wait too, down to the budget's part."""
