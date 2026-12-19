@@ -627,6 +627,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     (
+        "source_rules.blank_requester",
+        ((U, "loom.knowledge_source_rules"), (U, "loom.knowledge_source_changes")),
+    ),
+    (
         "schema_checks.scrub",
         (
             ("OTHER", "INSERT"),  # the schema checks' write fence

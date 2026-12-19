@@ -47262,6 +47262,8 @@ pub enum KnowledgeRestoreOutputPurgeCause {
     Erasure,
     #[serde(rename = "credential_revoked")]
     CredentialRevoked,
+    #[serde(rename = "source_removed")]
+    SourceRemoved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48266,6 +48268,19 @@ pub enum RuleInputKind {
     Document,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RuleInputReason {
+    #[serde(rename = "privacy")]
+    Privacy,
+    #[serde(rename = "legal")]
+    Legal,
+    #[serde(rename = "quality")]
+    Quality,
+    #[serde(rename = "other")]
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RuleInput {
@@ -48277,6 +48292,18 @@ pub struct RuleInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reason: Option<Option<RuleInputReason>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub requester: Option<String>,
 }
 impl RuleInput {
     pub fn new(kind: RuleInputKind, value: std::collections::HashMap<String, String>) -> Self {
@@ -48284,10 +48311,24 @@ impl RuleInput {
             kind,
             value,
             note: None,
+            reason: None,
+            requester: None,
         }
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn reason(mut self, reason: RuleInputReason) -> Self {
+        self.reason = Some(Some(reason));
+        self
+    }
+    pub fn reason_null(mut self) -> Self {
+        self.reason = Some(None);
+        self
+    }
+    pub fn requester(mut self, requester: impl Into<String>) -> Self {
+        self.requester = Some(requester.into());
         self
     }
 }
@@ -48736,6 +48777,28 @@ pub struct KnowledgeSourceExcludeOutput {
     pub retired: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceExcludeInputMode {
+    #[serde(rename = "restorable")]
+    Restorable,
+    #[serde(rename = "privacy")]
+    Privacy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceExcludeInputReason {
+    #[serde(rename = "privacy")]
+    Privacy,
+    #[serde(rename = "legal")]
+    Legal,
+    #[serde(rename = "quality")]
+    Quality,
+    #[serde(rename = "other")]
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceExcludeInput {
@@ -48764,6 +48827,24 @@ pub struct KnowledgeSourceExcludeInput {
         deserialize_with = "present_value"
     )]
     pub remove: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mode: Option<KnowledgeSourceExcludeInputMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reason: Option<Option<KnowledgeSourceExcludeInputReason>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub requester: Option<String>,
 }
 impl KnowledgeSourceExcludeInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -48773,6 +48854,9 @@ impl KnowledgeSourceExcludeInput {
             name: name.into(),
             add: None,
             remove: None,
+            mode: None,
+            reason: None,
+            requester: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -48790,6 +48874,22 @@ impl KnowledgeSourceExcludeInput {
     }
     pub fn remove(mut self, remove: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.remove = Some(remove.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn mode(mut self, mode: KnowledgeSourceExcludeInputMode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+    pub fn reason(mut self, reason: KnowledgeSourceExcludeInputReason) -> Self {
+        self.reason = Some(Some(reason));
+        self
+    }
+    pub fn reason_null(mut self) -> Self {
+        self.reason = Some(None);
+        self
+    }
+    pub fn requester(mut self, requester: impl Into<String>) -> Self {
+        self.requester = Some(requester.into());
         self
     }
     pub async fn send(
@@ -50117,6 +50217,23 @@ pub struct KnowledgeSourceRemoveOutput {
     pub documents_on_hold: Integer,
     #[serde(default = "default_knowledge_source_remove_output_copies")]
     pub copies: String,
+    #[serde(default = "default_knowledge_source_remove_output_documents_withheld")]
+    pub documents_withheld: bool,
+    #[serde(default = "default_knowledge_source_remove_output_change_id")]
+    pub change_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceRemoveInputReason {
+    #[serde(rename = "privacy")]
+    Privacy,
+    #[serde(rename = "legal")]
+    Legal,
+    #[serde(rename = "quality")]
+    Quality,
+    #[serde(rename = "other")]
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50142,6 +50259,18 @@ pub struct KnowledgeSourceRemoveInput {
         deserialize_with = "present_value"
     )]
     pub delete_documents: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reason: Option<Option<KnowledgeSourceRemoveInputReason>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub requester: Option<String>,
 }
 impl KnowledgeSourceRemoveInput {
     pub fn new(name: impl Into<String>, confirm: impl Into<String>) -> Self {
@@ -50151,6 +50280,8 @@ impl KnowledgeSourceRemoveInput {
             name: name.into(),
             confirm: confirm.into(),
             delete_documents: None,
+            reason: None,
+            requester: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -50163,6 +50294,18 @@ impl KnowledgeSourceRemoveInput {
     }
     pub fn delete_documents(mut self, delete_documents: bool) -> Self {
         self.delete_documents = Some(delete_documents);
+        self
+    }
+    pub fn reason(mut self, reason: KnowledgeSourceRemoveInputReason) -> Self {
+        self.reason = Some(Some(reason));
+        self
+    }
+    pub fn reason_null(mut self) -> Self {
+        self.reason = Some(None);
+        self
+    }
+    pub fn requester(mut self, requester: impl Into<String>) -> Self {
+        self.requester = Some(requester.into());
         self
     }
     pub async fn send(
@@ -112349,6 +112492,12 @@ fn default_knowledge_source_remove_output_documents_on_hold() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_remove_output_copies() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_remove_output_documents_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_remove_output_change_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_rotate_output_crawl_proof() -> Option<KnowledgeSourceCrawlProof> {

@@ -37,6 +37,7 @@ import {
   rulesInOrder,
 } from "./sourceRules";
 import { ApiError } from "./errors";
+import { ROLLOUT_LINE } from "./errorWords";
 
 const RULE = (over: Partial<RuleOut> = {}): RuleOut => ({
   rule_id: "r_14",
@@ -332,5 +333,24 @@ describe("a Slack source's opt-out reaction and rules in words", () => {
     const e = new ApiError({ status: 422, code: "RULE_UNCHECKABLE", message, detail: {} });
     expect(rulesErrorLine(e, "slack")).toBe(message);
     expect(rulesErrorLine(e, "recording")).toBe(RULE_WORDS.uncheckable);
+  });
+
+  // Fails when the fleet gate's refusal reads as load, or load that asks for the same wait
+  // reads as an upgrade: the reason tells them apart, not the wait.
+  it("words the fleet gate by its reason", () => {
+    const gate = new ApiError({
+      status: 503,
+      code: "OVERLOADED",
+      message: "rollout",
+      detail: { reason: "rollout_incomplete", retry_after_s: 30 },
+    });
+    expect(rulesErrorLine(gate)).toBe(ROLLOUT_LINE);
+    const busy = new ApiError({
+      status: 503,
+      code: "OVERLOADED",
+      message: "busy",
+      detail: { retry_after_s: 30 },
+    });
+    expect(rulesErrorLine(busy)).toMatch(/^Loom is busy right now/);
   });
 });

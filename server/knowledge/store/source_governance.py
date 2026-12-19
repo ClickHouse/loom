@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core import ch_params
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ScopeTooLargeError
 from server.core.repo_base import _CHClient, _default_client
@@ -398,6 +398,21 @@ async def stored_items(
         ),
     )
     return [_stored_item(r) for r in rows]
+
+
+async def stored_addresses(
+    org: str, namespace: str, tag: str, *, after: str, page: int, ch: _CHClient | None = None
+) -> list[str]:
+    """One keyset page of the addresses of the source's live copies, as `stored_items`
+    pages them. A decision statement: a short page leaves a copy a removal for good
+    should reach."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT source_uri {OWN_COPIES} "
+            "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
+            params=own_params(org, namespace, tag, after=after, page=max(0, int(page))),
+        )
+    return [str(r["source_uri"]) for r in rows]
 
 
 async def stored_copies(

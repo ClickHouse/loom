@@ -475,6 +475,8 @@ async def test_removal_leaves_no_live_copy_and_no_hit(
             "documents_pending": 0,
             "documents_on_hold": 0,
             "copies": "retiring",
+            "documents_withheld": False,
+            "change_id": "",
         }
         # No read answers a copy once the call returned; the member's document stays.
         assert not set(copies) & hits() and not any(held(uri) for uri in copies)

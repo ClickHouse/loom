@@ -40,7 +40,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -668,6 +668,90 @@ async def sub_prefixes(bucket: str, prefix: str) -> AsyncGenerator[list[str], No
 async def keys_under(bucket: str, prefix: str) -> list[str]:
     """Every key under `prefix`: for a prefix known to hold few."""
     return [k async for keys in _pages(bucket, prefix) for k in keys]
+
+
+# The permission each read of `bucket_rules` needs, named when the store refuses it.
+_VERSIONING = "s3:GetBucketVersioning"
+_LIFECYCLE = "s3:GetLifecycleConfiguration"
+
+
+@dataclass(frozen=True, slots=True)
+class BucketRules:
+    """What a bucket does with a deleted object: whether it keeps it as a noncurrent
+    version (`versioned`, suspended versioning included), and the fewest days after which
+    an Enabled rule expires every noncurrent version under the prefix (`days`, None when
+    no rule does). `error` is the store's code, or the error's type, of the first read that
+    failed, and `refused` the permission it needs when the store denied it (AccessDenied);
+    both '' when every read answered."""
+
+    versioned: bool
+    days: int | None
+    error: str = ""
+    refused: str = ""
+
+
+def covering_days(lifecycle: Mapping[str, Any], prefix: str) -> int | None:
+    """The fewest NoncurrentDays of an Enabled rule that expires every noncurrent version
+    under `prefix`: NoncurrentDays of 1 or more and no NewerNoncurrentVersions (which keeps
+    versions with no bound), and a filter that is empty, a Prefix, or an And holding only
+    a Prefix (a tag or size filter covers some objects only), whose prefix `prefix` starts
+    with. A rule's top-level Prefix counts as a filter's."""
+    found: int | None = None
+    for rule in lifecycle.get("Rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("Status") != "Enabled":
+            continue
+        expiry = rule.get("NoncurrentVersionExpiration") or {}
+        days = expiry.get("NoncurrentDays")
+        if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+            continue
+        if "NewerNoncurrentVersions" in expiry:
+            continue
+        scope = _rule_prefix(rule)
+        if scope is None or not prefix.startswith(scope):
+            continue
+        found = days if found is None else min(found, days)
+    return found
+
+
+def _rule_prefix(rule: Mapping[str, Any]) -> str | None:
+    """The prefix under which a lifecycle rule covers every object; None for a filter that
+    covers some objects only."""
+    if "Filter" not in rule:
+        return str(rule.get("Prefix") or "")
+    given = rule.get("Filter") or {}
+    if "And" in given and set(given) == {"And"}:
+        given = given.get("And") or {}
+    if set(given) <= {"Prefix"}:
+        return str(given.get("Prefix") or "")
+    return None
+
+
+def bucket_rules(bucket: str, prefix: str) -> BucketRules:
+    """Read the bucket's versioning and, for a versioned bucket, its lifecycle rules
+    (NoSuchLifecycleConfiguration: none), with the document store's client. Never raises
+    for a failed read: it sets `error`, and `refused` when the store denied it, and the
+    caller grades it."""
+    client = _client()
+    errors = _store_errors()
+
+    def failed(versioned: bool, e: Exception, permission: str) -> BucketRules:
+        code = _code(e)
+        refused = permission if code == "AccessDenied" else ""
+        return BucketRules(versioned, None, code or type(e).__name__, refused)
+
+    try:
+        status = str(client.get_bucket_versioning(Bucket=bucket).get("Status") or "")
+    except errors as e:
+        return failed(False, e, _VERSIONING)
+    if status not in ("Enabled", "Suspended"):
+        return BucketRules(False, None)
+    try:
+        lifecycle = client.get_bucket_lifecycle_configuration(Bucket=bucket)
+    except errors as e:
+        if _code(e) == "NoSuchLifecycleConfiguration":
+            return BucketRules(True, None)
+        return failed(True, e, _LIFECYCLE)
+    return BucketRules(True, covering_days(lifecycle, prefix))
 
 
 async def count_under(bucket: str, prefix: str) -> int:

@@ -9159,7 +9159,7 @@ export interface KnowledgeRestoreOutput {
   restored: boolean;
   reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged" | "moved";
   moved_to?: string;
-  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure" | "credential_revoked";
+  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure" | "credential_revoked" | "source_removed";
   purged_at?: string | null;
   doc_id?: string;
   revision?: number | null;
@@ -9513,8 +9513,12 @@ export interface RuleInput {
   kind: "title_contains" | "participant" | "meeting" | "occurrence" | "thread" | "document";
   /** The kind's typed value: {text}, {email} | {slack_user_id} | {speaker_name}, {meeting_id}, {meeting_id, date, timezone}, {permalink} | {channel_id, thread_ts}, o */
   value: Record<string, string>;
-  /** Why the rule exists, for namespace admins; default none. */
+  /** Why the rule exists, for namespace admins; default none, and a mirrored source's rule keeps none. */
   note?: string;
+  /** Why: privacy, legal, quality or other; default privacy, on a document rule only. */
+  reason?: "privacy" | "legal" | "quality" | "other" | null;
+  /** Who asked: an email address or a Loom principal (user:<id>); default the caller. Erased with that user. */
+  requester?: string;
 }
 
 export interface KnowledgeSourceAddInput {
@@ -9664,6 +9668,12 @@ export interface KnowledgeSourceExcludeInput {
   add?: string[];
   /** Addresses of excluded documents to let back in; default none. */
   remove?: string[];
+  /** restorable (default). privacy is refused here: a removal for good is a document rule (knowledge.source.set_rules) with its dry run and confirm. */
+  mode?: "restorable" | "privacy";
+  /** Why: privacy, legal, quality or other; default other. */
+  reason?: "privacy" | "legal" | "quality" | "other" | null;
+  /** Who asked: an email address or a Loom principal (user:<id>); default the caller. Erased with that user. */
+  requester?: string;
 }
 
 export interface KnowledgeSourceExcludeOutput {
@@ -9961,7 +9971,7 @@ export interface RuleOut {
   rule_id: string;
   /** The rule's kind; unreadable for a rule this server cannot read. */
   kind: string;
-  /** The rule's typed value; {} when unreadable. */
+  /** The rule's typed value; {} when unreadable, and for a mirrored source's rule, whose address names a copy only the readers its access admits may know of. */
   value: Record<string, string>;
   /** Why the rule exists; a document rule's note is its title. */
   note?: string;
@@ -10292,8 +10302,12 @@ export interface KnowledgeSourceRemoveInput {
   name: string;
   /** Type the source name to confirm. */
   confirm: string;
-  /** Retire a namespace source's documents (default keep); implied for a mirrored source and for one assigned to a worker subject. */
+  /** Remove every copy of the source's documents for good (default false); MCP refuses it. */
   delete_documents?: boolean;
+  /** Why: privacy, legal, quality or other; default privacy, with delete_documents only. */
+  reason?: "privacy" | "legal" | "quality" | "other" | null;
+  /** Who asked: an email address or a Loom principal (user:<id>); default the caller. Erased with that user. */
+  requester?: string;
 }
 
 export interface KnowledgeSourceRemoveOutput {
@@ -10302,6 +10316,8 @@ export interface KnowledgeSourceRemoveOutput {
   documents_on_hold?: number;
   /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
   copies?: string;
+  documents_withheld?: boolean;
+  change_id?: string;
 }
 
 export interface KnowledgeSourceRotateInput {

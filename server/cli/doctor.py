@@ -283,6 +283,44 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
     return ("signing_keyring", PASS, f"signs as {st['signing_kid']}; {len(rows)} row(s)")
 
 
+def _doctor_bucket_lifecycle_check(settings: Any) -> tuple[str, str, str]:
+    """The `document_bucket_lifecycle` line: whether an erased or removed original's last
+    version leaves the document bucket. Loom deletes the current object; a versioned
+    bucket keeps it as a noncurrent version until a lifecycle rule expires it. A missing
+    rule fails and a refused read warns, since Loom cannot tell then. Never prints the
+    bucket's name."""
+    name = "document_bucket_lifecycle"
+    bucket = settings.document_s3_bucket
+    if not bucket:
+        return (name, PASS, "no document bucket")
+    from server.core import object_store
+
+    try:
+        rules = object_store.bucket_rules(bucket, object_store.root_prefix())
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return (name, WARN, f"bucket rules unreadable ({type(e).__name__})")
+    if rules.refused:
+        return (
+            name,
+            WARN,
+            f"bucket rules unreadable ({rules.error}): grant {rules.refused} to check that "
+            "erased originals expire",
+        )
+    if rules.error:
+        return (name, WARN, f"bucket rules unreadable ({rules.error})")
+    if not rules.versioned:
+        return (name, PASS, "not versioned: a delete is final")
+    if rules.days is None:
+        return (
+            name,
+            FAIL,
+            "versioned with no noncurrent-version expiry under the document prefix: erased "
+            "originals stay as noncurrent versions; add NoncurrentVersionExpiration "
+            "(NoncurrentDays 1)",
+        )
+    return (name, PASS, f"noncurrent versions expire after {rules.days} day(s)")
+
+
 # The attempt kinds keyed by the caller's address (`server.auth.attempts.client_address`).
 _ADDRESS_KINDS = ("login.address", "signup.human", "signup.agent")
 # Fewer address-keyed attempts than this in the window is too little to judge by.
@@ -987,7 +1025,11 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     # 4b. The OTel erasure index and the signing keyring: only once ClickHouse answered.
     checks += _doctor_ch_read_checks(settings if settings_ok and ch_ok else None)
 
-    # 4c. A cell's state, its tenancy marker and its org triggers (LOOM_CELL set only).
+    # 4c. The document bucket's noncurrent-version expiry; a bucket read, no ClickHouse.
+    if settings_ok:
+        checks.append(_doctor_bucket_lifecycle_check(settings))
+
+    # 4d. A cell's state, its tenancy marker and its org triggers (LOOM_CELL set only).
     if settings_ok and ch_ok and settings.cell:
         from server.cli import doctor_cell
 

@@ -94,7 +94,13 @@ A versioned bucket keeps every deleted object as a noncurrent version, and repli
 does not replicate deletes by default, so erased and swept originals stay in the bucket
 (or its replica) until a lifecycle rule (`NoncurrentVersionExpiration`, and expiry on the
 replica) removes them. That rule's window is how long an erased original can still be
-restored, as a ClickHouse backup's retention is for rows.
+restored, as a ClickHouse backup's retention is for rows. `loom doctor` checks it on its
+`document_bucket_lifecycle` line: `FAIL` for a versioned bucket with no rule that expires
+noncurrent versions under `LOOM_DOCUMENT_S3_PREFIX` (add `NoncurrentVersionExpiration`,
+`NoncurrentDays` 1), `WARN` when the bucket refuses the read (`AccessDenied`), naming the
+permission to grant (`s3:GetBucketVersioning` or `s3:GetLifecycleConfiguration`), and
+`WARN` with the store's error for any other failed read. The line never prints the
+bucket's name.
 
 A dump carries no original's bytes for such rows, so it cannot move them: rows restored
 into another deployment still name the source bucket, its erasure refuses them as outside
