@@ -59,20 +59,22 @@ class DocFilter:
     # Chunks of loom.chunk_terms version ids, sipHash64(namespace, source_uri, doc_version).
     version_ids: tuple[tuple[int, ...], ...] = ()
     # Chunks of (namespace, sha): under `exclude` the erasable originals of held
-    # namespaces, under `include` exactly the filter's documents' originals.
+    # namespaces, under `include` exactly the filter's originals: its documents', or with
+    # no document a page of a user's erasable originals.
     blobs: tuple[tuple[tuple[str, str], ...], ...] = ()
     # (namespace, source_uri): Postgres, bucket keys and anchor cursors; every include
     # filter carries its documents.
     docs: tuple[tuple[str, str], ...] = ()
     namespaces: tuple[str, ...] = ()  # exclude and outside: the held namespaces
-    # (namespace, sha) of the originals the held heads name, whole: Postgres alone, where a
-    # user's upload records of them stay. Every `exclude` and `outside` filter sets it: one
-    # built without it keeps no upload record. For a user it is every original the held
-    # heads of the org's held namespaces name, of any writer and whatever the user
-    # uploaded. It is not cut to fit as the lists above are: the statement binds it whole
-    # with every page of its delete, and the census once per count, and Postgres
-    # anti-joins the user's records with it. A list the store refuses, as one past what a
-    # message carries, fails the step with nothing more deleted, and the census with it.
+    # (namespace, sha) of the originals the held documents name, whole: Postgres alone,
+    # where a user's upload records of them stay. Every `exclude` and `outside` filter sets
+    # it: one built without it keeps no upload record. For a user it is every original a
+    # stored version of a held document of the org's held namespaces names, of any writer
+    # and whatever the user uploaded. It is not cut to fit as the lists above are: the
+    # statement binds it whole with every page of its delete, and the census once per
+    # count, and Postgres anti-joins the user's records with it. A list the store refuses,
+    # as one past what a message carries, fails the step with nothing more deleted, and the
+    # census with it.
     held_blobs: tuple[tuple[str, str], ...] = ()
     # `blobs` as one set: a bucket listing asks `keeps_object` once per key.
     _blob_set: frozenset[tuple[str, str]] = field(init=False, repr=False, compare=False)
@@ -131,9 +133,12 @@ class HeldScope:
     docs: tuple[tuple[str, str, str], ...] = ()  # (namespace, source_uri, source_name)
     doc_keys: tuple[int, ...] = ()  # cityHash64(namespace, source_uri) of `docs`, read with them
     version_ids: tuple[int, ...] = ()  # chunk versions of the held documents
-    blobs: tuple[tuple[str, str], ...] = ()  # originals the held heads name
-    # Originals in held namespaces an erasable head names and no held head does: the only
-    # originals of a held namespace the erasure deletes.
+    # Originals the held documents name: at their heads, and for a user's scope in every
+    # stored version.
+    blobs: tuple[tuple[str, str], ...] = ()
+    # The only originals of a held namespace the erasure deletes. A namespace's scope:
+    # those an erasable head names and no held head does. A user's: the user's own that
+    # no stored version of a held document names, whether a head names them or not.
     erasable_blobs: tuple[tuple[str, str], ...] = ()
     _erasable_set: frozenset[tuple[str, str]] = field(init=False, repr=False, compare=False)
 
@@ -145,14 +150,15 @@ class HeldScope:
 
     def keeps_object(self, namespace: str, sha: str) -> bool:
         """Whether the erasure keeps a bucket object of the original (namespace, sha):
-        in a held namespace, every original but those only erasable documents name."""
+        in a held namespace, every original but the erasable ones."""
         return namespace in self.namespaces and (namespace, sha) not in self._erasable_set
 
     def exclusion(self, chunk: Chunker) -> DocFilter | None:
         """The `exclude` filter of the held documents, each list cut into bound parameters
         by `chunk` (`ch_params.chunks`); None when a list needs more than HELD_PARAMS of
-        them (about 10,000 held documents or 2,800 erasable originals): the step then runs
-        `outside` and a page at a time."""
+        them (about 10,000 held documents or 2,800 erasable originals, which for a user
+        are their own in the held namespaces that no held version names): the step then
+        runs `outside` and a page at a time."""
         keys = _fitting(chunk, sorted(set(self.doc_keys)))
         versions = _fitting(chunk, sorted(set(self.version_ids)))
         blobs = _fitting(chunk, sorted(set(self.erasable_blobs)))

@@ -389,3 +389,79 @@ def test_waiting_rows_in_a_held_repositorys_document_set_are_counted_by_the_repo
             ("team", ERASURE, "R-1", "a", "", "", 1, 1),
         ]
     )
+
+
+def _o(letter: str) -> str:
+    """A made-up hash of an original."""
+    return letter * 64
+
+
+# In team, ana's documents: docs://old-held, whose first version is a row of an older
+# month, and docs://held, both under H-1, and docs://free, written twice in one month.
+# docs://theirs is another writer's. An original's letter: o and h the two versions of
+# docs://old-held, k docs://held's, r and f the two versions of docs://free, t docs://theirs's.
+_USERS_DOCUMENTS = f"""
+INSERT INTO loom.documents
+  (org, namespace, source_uri, title, version, superseded_at, ingested_at, user_id, blob_path)
+SETTINGS optimize_on_insert = 0 VALUES
+  ('acme', 'team', 'docs://old-held', 'Old', 1, '2026-12-01 10:00:00', '2026-10-01 10:00:00',
+   'ana', '{_o("o")}'),
+  ('acme', 'team', 'docs://old-held', 'New', 2, NULL, '2026-12-01 10:00:00', 'ana', '{_o("h")}'),
+  ('acme', 'team', 'docs://held', 'Held', 1, NULL, '2026-12-01 10:00:00', 'ana', '{_o("k")}'),
+  ('acme', 'team', 'docs://free', 'First', 1, NULL, '2026-12-01 10:00:00', 'ana', '{_o("r")}'),
+  ('acme', 'team', 'docs://free', 'Second', 2, NULL, '2026-12-02 10:00:00', 'ana', '{_o("f")}'),
+  ('acme', 'team', 'docs://theirs', 'Theirs', 1, NULL, '2026-12-01 10:00:00', 'bo', '{_o("t")}')
+"""
+# ana's upload record of each of her originals, and of one no document names (u).
+_USERS_UPLOADS = "INSERT INTO loom.blob_uploads (org, namespace, sha256, user_id) VALUES " + (
+    ", ".join(f"('acme', 'team', '{_o(letter)}', 'ana')" for letter in "ohkrfu")
+)
+_USERS_HOLD = """
+INSERT INTO loom.legal_holds
+  (org, namespace, hold_no, state, reason, targets, placed_by, placed_at, version)
+VALUES ('acme', 'team', 1, '{state}', 'M',
+        [('document', 'docs://old-held', ''), ('document', 'docs://held', '')],
+        'human:ana@acme.com', '2026-12-03 09:30:00', {version})
+"""
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_users_erasure_reads_their_originals_no_held_version_names(tmp_path: Path) -> None:
+    """Beside a hold a user's erasure keeps the originals every stored version of a held
+    document names, an older month's among them, and erases the user's others in the
+    namespace: one a version of an unheld document names, one whose version merged away,
+    one no document names. Once the hold is released a user's runner maps both originals
+    of the held document to it."""
+    from server.erasure.store import steps_held
+
+    tables = [t.removeprefix("loom.") for t in steps_held.ADDRESS_TABLES]
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        *map(clickhouse_local.ddl, (*tables, "legal_holds", "knowledge_mirrors", "blob_uploads")),
+    )
+    for rows in (_USERS_DOCUMENTS, _USERS_UPLOADS, _USERS_HOLD.format(state="active", version=1)):
+        asyncio.run(ch.execute(rows))
+
+    def scope() -> Any:
+        return asyncio.run(
+            steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
+        )
+
+    kept = tuple(("team", _o(letter)) for letter in "hko")
+    erasable = tuple(("team", _o(letter)) for letter in "fru")
+    held = scope()
+    assert (held.blobs, held.erasable_blobs) == (kept, erasable)
+    asyncio.run(ch.execute("OPTIMIZE TABLE loom.documents FINAL"))
+    assert _rows(ch) == 5  # the first version of docs://free merged away
+    held = scope()
+    assert (held.blobs, held.erasable_blobs) == (kept, erasable)
+
+    asyncio.run(ch.execute(_USERS_HOLD.format(state="released", version=2)))
+    keys = asyncio.run(
+        steps_held.release_keys(ORG, "team", ["docs://old-held"], user_id="ana", ch=ch)  # type: ignore[arg-type]
+    )
+    assert keys.originals == {
+        ("team", _o("h")): ("docs://old-held",),
+        ("team", _o("o")): ("docs://old-held",),
+    }

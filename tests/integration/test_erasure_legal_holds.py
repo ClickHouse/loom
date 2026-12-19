@@ -689,3 +689,243 @@ async def test_under_clickhouse_a_hold_on_another_writers_document_keeps_no_reco
     await _keeps_no_record_beside_another_writers_hold(
         control_plane_url, mint_test_token, _ch_upload_records(ch_client)
     )
+
+
+# Reads the hashes of an org's stored originals.
+_Originals = Callable[[str], Awaitable[list[str]]]
+
+
+def _ch_originals(ch_client: Any) -> _Originals:
+    """Reads the org's stored originals, the rows of `loom.document_blobs`: their hashes."""
+
+    async def read(org: str) -> list[str]:
+        rows = ch_client.query(
+            "SELECT DISTINCT toString(sha256) AS sha FROM loom.document_blobs "
+            "WHERE org = {o:String} ORDER BY sha",
+            parameters={"o": org},
+        ).result_rows
+        return [str(sha) for (sha,) in rows]
+
+    return read
+
+
+def _pg_originals(ch_client: Any) -> _Originals:
+    """`_ch_originals` under the Postgres authority, where each original also has a row of
+    `loom.document_catalog`: the catalog names exactly the originals whose bytes are
+    stored."""
+    stored = _ch_originals(ch_client)
+
+    async def read(org: str) -> list[str]:
+        async with stores():
+            found = await pg.fetch(
+                "SELECT DISTINCT sha256 FROM loom.document_catalog WHERE org = $1", org
+            )
+        kept = await stored(org)
+        assert sorted(str(r["sha256"]) for r in found) == kept
+        return kept
+
+    return read
+
+
+def _sha(original: bytes) -> str:
+    return hashlib.sha256(original).hexdigest()
+
+
+def _write_again(api: _Api, uri: str, original: bytes) -> None:
+    """A second version of the document at `uri`, with other text and other bytes."""
+    api.ok(
+        "knowledge.add",
+        source_uri=uri,
+        title=uri,
+        content=f"Second draft of {uri}.\n\nIt moves the launch date and names a new owner.",
+        original_bytes_b64=base64.b64encode(original).decode(),
+    )
+
+
+class _Uploads:
+    """A namespace where one user wrote a document twice, each time with other bytes,
+    and a second document, and another writer wrote a third."""
+
+    def __init__(self, url: str, mint: Any, prefix: str) -> None:
+        self.org, tag = unique_org(prefix), uuid.uuid4().hex[:6]
+        self.ns, self.user, other = f"eho-{tag}", f"u-{tag}", f"o-{tag}"
+        self.twice, self.second = f"doc://twice-{tag}.md", f"doc://second-{tag}.md"
+        self.theirs = f"doc://theirs-{tag}.md"
+        self.first, self.rewritten = (
+            f"First bytes of {self.twice}".encode(),
+            f"Second bytes of {self.twice}".encode(),
+        )
+        _uploader(url, mint, self.org, self.ns, other).add(
+            self.theirs, original=_bytes_of(self.theirs)
+        )
+        author = _uploader(url, mint, self.org, self.ns, self.user)
+        author.add(self.twice, original=self.first)
+        _write_again(author, self.twice, self.rewritten)
+        author.add(self.second, original=_bytes_of(self.second))
+        self.of_other = (other, self.ns, _sha(_bytes_of(self.theirs)))
+        self.api = _admin(url, mint, self.org, self.ns)
+
+    def records(self, *originals: bytes) -> list[tuple[str, str, str]]:
+        """The other writer's upload record, and the user's of `originals`."""
+        return sorted([self.of_other, *((self.user, self.ns, _sha(o)) for o in originals)])
+
+    def stored(self, *originals: bytes) -> list[str]:
+        """The other writer's original, and `originals`."""
+        return sorted([self.of_other[2], *map(_sha, originals)])
+
+    def erase(self) -> dict[str, Any]:
+        out = self.api.ok(
+            "erasure.request", scope_type="user_id", scope_value=self.user, requester="ops"
+        )
+        assert out["status"] == "completed", out
+        return out
+
+
+async def _erases_the_replaced_original(
+    url: str, mint: Any, records: _Records, originals: _Originals
+) -> None:
+    """A hold keeps the user's second document. The erasure erases both originals of the
+    document the user wrote twice, the one no version names any more included, with their
+    upload records, keeps the held document's original and its record, and its census
+    passes; the release leg erases those, and the census passes again."""
+    w = _Uploads(url, mint, "eraseheldrep")
+    held = _bytes_of(w.second)
+    assert await records(w.org) == w.records(w.first, w.rewritten, held)
+    assert await originals(w.org) == w.stored(w.first, w.rewritten, held)
+    assert _place(w.api, w.second) == "H-1"
+
+    out = w.erase()
+    assert w.api.live(w.second) and not w.api.live(w.twice)
+    assert await records(w.org) == w.records(held)
+    assert await originals(w.org) == w.stored(held)
+    assert _left(out["census"]) == {}
+
+    _release(w.api, "H-1")
+    assert await _leg(w.org, w.ns) == 1
+    assert await records(w.org) == w.records()
+    assert await originals(w.org) == w.stored()
+    assert _left(await _census(w.org, "user_id", w.user)) == {}
+
+
+async def _keeps_none_of_the_users_originals(
+    url: str, mint: Any, records: _Records, originals: _Originals
+) -> None:
+    """A hold keeps the other writer's document and none of the user's: while it is
+    active the erasure erases every original of the user's with its upload record, skips
+    no document and passes its census, and the other writer's original and record stay."""
+    w = _Uploads(url, mint, "eraseheldnone")
+    assert await originals(w.org) == w.stored(w.first, w.rewritten, _bytes_of(w.second))
+    assert _place(w.api, w.theirs) == "H-1"
+
+    out = w.erase()
+    status = w.api.ok("erasure.status", erasure_id=out["erasure_id"])
+    assert not status.get("held_skipped") and "waiting_on_holds" not in status
+    assert w.api.live(w.theirs)
+    assert await records(w.org) == w.records()
+    assert await originals(w.org) == w.stored()
+    assert _left(out["census"]) == {}
+
+
+def _store_the_first_version(ch_client: Any, w: _Uploads) -> None:
+    """The first version of the document written twice, as a stored row of an older
+    month: the head's row with the first original, one version lower and retired."""
+    ch_client.command("OPTIMIZE TABLE loom.documents FINAL")
+    ch_client.command(
+        "INSERT INTO loom.documents SELECT * REPLACE ({first:String} AS blob_path, "
+        "version - 1 AS version, now() - INTERVAL 40 DAY AS ingested_at, "
+        "toNullable(now() - INTERVAL 39 DAY) AS superseded_at) FROM loom.documents FINAL "
+        "WHERE org = {o:String} AND namespace = {n:String} AND source_uri = {u:String}",
+        parameters={"first": _sha(w.first), "o": w.org, "n": w.ns, "u": w.twice},
+    )
+    assert _rows(ch_client, "loom.documents", w.org, w.ns, w.twice) == 2
+
+
+async def _keeps_an_older_versions_original(
+    url: str, mint: Any, ch_client: Any, records: _Records, originals: _Originals
+) -> None:
+    """A hold keeps the document the user wrote twice, whose first version is still
+    stored: the erasure keeps both of its originals with the user's upload records of
+    them and erases the user's other original; the release leg erases both, and the
+    census passes."""
+    w = _Uploads(url, mint, "eraseheldold")
+    _store_the_first_version(ch_client, w)
+    assert _place(w.api, w.twice) == "H-1"
+
+    out = w.erase()
+    assert w.api.live(w.twice) and not w.api.live(w.second)
+    assert await records(w.org) == w.records(w.first, w.rewritten)
+    assert await originals(w.org) == w.stored(w.first, w.rewritten)
+    assert _left(out["census"]) == {}
+
+    _release(w.api, "H-1")
+    assert await _leg(w.org, w.ns) == 1
+    assert await records(w.org) == w.records()
+    assert await originals(w.org) == w.stored()
+    assert _left(await _census(w.org, "user_id", w.user)) == {}
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_users_erasure_beside_a_hold_erases_their_replaced_original(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
+    await _erases_the_replaced_original(
+        control_plane_url, mint_test_token, _pg_upload_records, _pg_originals(ch_client)
+    )
+
+
+@pytest.mark.slow
+async def test_under_clickhouse_a_users_erasure_beside_a_hold_erases_their_replaced_original(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    if pg.enabled():
+        pytest.skip("the upload records are ClickHouse rows under that authority")
+    await _erases_the_replaced_original(
+        control_plane_url, mint_test_token, _ch_upload_records(ch_client), _ch_originals(ch_client)
+    )
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_hold_on_another_writers_document_keeps_none_of_the_users_originals(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
+    await _keeps_none_of_the_users_originals(
+        control_plane_url, mint_test_token, _pg_upload_records, _pg_originals(ch_client)
+    )
+
+
+@pytest.mark.slow
+async def test_under_clickhouse_a_hold_on_another_writers_document_keeps_none_of_the_users_originals(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    if pg.enabled():
+        pytest.skip("the upload records are ClickHouse rows under that authority")
+    await _keeps_none_of_the_users_originals(
+        control_plane_url, mint_test_token, _ch_upload_records(ch_client), _ch_originals(ch_client)
+    )
+
+
+@pytest.mark.slow
+async def test_under_postgres_an_older_version_of_a_held_document_keeps_its_original_until_the_release(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
+    await _keeps_an_older_versions_original(
+        control_plane_url, mint_test_token, ch_client, _pg_upload_records, _pg_originals(ch_client)
+    )
+
+
+@pytest.mark.slow
+async def test_under_clickhouse_an_older_version_of_a_held_document_keeps_its_original_until_the_release(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    if pg.enabled():
+        pytest.skip("the upload records are ClickHouse rows under that authority")
+    await _keeps_an_older_versions_original(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        _ch_upload_records(ch_client),
+        _ch_originals(ch_client),
+    )

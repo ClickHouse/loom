@@ -1196,3 +1196,30 @@ def test_under_postgres_a_late_row_naming_a_deleted_object_goes_from_the_catalog
     assert calls == [(ORG, [(NS, SHA)], gone)]
     assert asyncio.run(steps_memory._delete_rows_naming(ORG, [(NS, SHA)], [], ch)) == 0
     assert len(calls) == 1
+
+
+def test_a_users_upload_records_are_read_for_the_namespaces_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `namespaces` a user's upload records are read for those alone, by the key
+    prefix (org, user_id, namespace), the names Postgres cannot store left out; without,
+    for every namespace."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [{"namespace": NS, "sha256": SHA}]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    every = (
+        "SELECT DISTINCT namespace, sha256 FROM loom.document_uploaders "
+        "WHERE org = $1 AND user_id = $2"
+    )
+    assert asyncio.run(steps_pg.uploaded_by(ORG, "ana", namespaces=[NS, "no\x00name"])) == [
+        (NS, SHA)
+    ]
+    assert asyncio.run(steps_pg.uploaded_by(ORG, "ana")) == [(NS, SHA)]
+    assert sent == [
+        (every + " AND namespace = ANY($3::text[])", (ORG, "ana", [NS])),
+        (every, (ORG, "ana")),
+    ]

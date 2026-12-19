@@ -612,9 +612,10 @@ flowchart TD
   found through `loom.blob_uploads` (one row per end user's upload, since the document
   version that named an original may have been replaced and merged away) and through their
   documents; then their rows of `loom.blob_uploads` go. The census counts both tables.
-  Under the Postgres authority the upload records are rows of `loom.document_uploaders`,
-  which a user erasure deletes in `pg_document_catalog.delete` but for an original a
-  document under legal hold names.
+  Beside a legal hold a user erasure keeps only the originals a stored version of a held
+  document names, with the user's upload records of them, and the release erases them
+  with the document. Under the Postgres authority the upload records are rows of
+  `loom.document_uploaders`, which a user erasure deletes in `pg_document_catalog.delete`.
   Originals kept in an S3-compatible bucket (`LOOM_DOCUMENT_OBJECT_STORE=s3`) go before
   their rows: a namespace erasure deletes every object of the scope under its prefix and
   the census counts what is left there (`objects.document_originals`). A user erasure

@@ -1424,15 +1424,19 @@ async def catalog_scope_counts(
     return int(row["stored"] or 0), int(row["elsewhere"] or 0)
 
 
-async def uploaded_by(org: str, user_id: str) -> list[tuple[str, str]]:
-    """The (namespace, sha) of every original the user's upload records name."""
+async def uploaded_by(
+    org: str, user_id: str, *, namespaces: Sequence[str] | None = None
+) -> list[tuple[str, str]]:
+    """The (namespace, sha) of every original the user's upload records name: in
+    `namespaces` alone when given, read by the key prefix `(org, user_id, namespace)`."""
     if pg.unstorable((org, user_id)):
         return []
-    rows = await pg.fetch(
-        f"SELECT DISTINCT namespace, sha256 FROM {_UPLOADERS} WHERE org = $1 AND user_id = $2",
-        org,
-        user_id,
-    )
+    sql = f"SELECT DISTINCT namespace, sha256 FROM {_UPLOADERS} WHERE org = $1 AND user_id = $2"
+    args: list[Any] = [org, user_id]
+    if namespaces is not None:
+        sql += " AND namespace = ANY($3::text[])"
+        args.append([n for n in namespaces if not pg.unstorable(n)])
+    rows = await pg.fetch(sql, *args)
     return sorted((str(r["namespace"]), str(r["sha256"])) for r in rows)
 
 
@@ -1497,7 +1501,7 @@ def _pg_blob_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
 
 
 def _not_held_originals(first: int) -> str:
-    """Leaves out the rows of the originals a held head names, bound as their namespaces
+    """Leaves out the rows of the originals a held document names, bound as their namespaces
     and hashes at `first` and `first + 1`: one condition for the user's step and its
     census, so the census counts no row the step keeps. `NOT EXISTS` plans as an
     anti-join at any length of the list; `NOT IN` compares each row with the whole list
@@ -1511,7 +1515,7 @@ def _not_held_originals(first: int) -> str:
 def _pg_upload_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
     """The legal-hold filter on a user's upload records, its arguments numbered from
     `first`: under `exclude` and `outside` every record goes but those of an original a
-    held head names, in a held namespace too, and under `include` only the filter's
+    held document names, in a held namespace too, and under `include` only the filter's
     originals' are taken. The held documents' rows stay through the erasure, so the
     condition reads the same before and after `documents.tombstone`."""
     if f is None or f.mode == "include":
@@ -3494,7 +3498,7 @@ _PG_HELD_TABLES = frozenset({*_PG_DOCUMENT_TABLES, "loom.knowledge_datasets"})
 # The tables of originals, which a held namespace keeps but for those only erasable
 # documents name (`_pg_blob_filter`): their rows in a held namespace are not counted, and
 # its erasable originals are left to the step. A user's upload records are counted there
-# too, but those of an original a held head names (`_held_namespace_originals`).
+# too, but those of an original a held document names (`_held_namespace_originals`).
 _PG_HELD_BLOB_TABLES = frozenset({_CATALOG, _UPLOADERS})
 
 
@@ -3623,7 +3627,7 @@ async def pg_residue(
     token (the user id alone when there are none), as `pg_tasks.delete` matches them. The
     rows of `held_documents`, which a legal hold keeps, are not residue, nor are the
     originals' rows of `held_namespaces`; a user's upload records count there too, but
-    those of `held_originals`, the originals the held heads name. A session scope counts
+    those of `held_originals`, the originals the held documents name. A session scope counts
     its thread head, its message heads and its extraction jobs (`PG_SESSION`)."""
     if not pg.enabled():
         return {}

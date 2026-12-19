@@ -183,7 +183,9 @@ today's statement where none is active:
   can't stop; it holds no document text.
 - The original-blob GC skips a namespace with an active hold. Once older rows merge away,
   nothing says which document an older original belonged to, so the whole namespace
-  waits; this costs storage only.
+  waits; this costs storage only. A user's erasure does not wait with it: it erases the
+  user's own originals of the namespace that no stored version of a held document names
+  ([erasures and legal holds](#erasures-and-legal-holds)).
 
 When the holds can't be read, the org's namespaces of that batch purge nothing and the
 pass notes a failure. The old-tombstone purge and blob GC read them again at their next
@@ -368,15 +370,25 @@ Under `include` a table that holds no document of its own (rules, decision linea
 configuration) is left alone: a page erases its documents, never the namespace's other
 rows, which the `outside` run already erased.
 
-The record of who uploaded an original stays while a held document names that original,
-whoever wrote the document, and the release leg deletes it when it erases that original;
-a record of bytes another document still names stays until the original is swept or the
-user's erasure runs again. Under the Postgres authority the records are rows of
-`loom.document_uploaders`: a user's erasure deletes every other upload record of the
-user's, in a held namespace too (`pg_document_catalog.delete`), and its census counts them
-there. The step and the census leave out the same originals, those the held documents
-name (`HeldScope.blobs`), a document committed in Postgres and not yet published among
-them, so the census counts no record the step keeps.
+**Originals.** A user's erasure keeps an original, with the record of who uploaded it,
+while a stored version of a held document names it, whoever wrote the document: the
+head, a head committed in Postgres and not yet published, or an older version whose row
+is still stored. It erases every other original of the user's own in a held namespace as
+it does anywhere else, bytes, catalog row and upload record: an original of a document
+no hold covers, replaced or not, and one no stored version names. It reads them from the
+user's upload records and the stored versions of the user's documents, less the kept
+ones (`_own_originals_sql`); where the held lists do not fit one filter they run as
+pages of their own, after the pages of erasable documents. A kept original has no wait
+row of its own: the held document's row stands for it, and the release leg erases it
+with the document. A record of bytes another document still names stays until the
+original is swept or the user's erasure runs again. The census counts a user's upload
+records in a held namespace but those of the kept originals, so a record the step left
+fails the erasure. Under the Postgres authority the records are rows of
+`loom.document_uploaders`, deleted in `pg_document_catalog.delete` and counted by the
+same rule. The step and the census read the kept originals with one statement
+(`HeldScope.blobs`), so the census counts no record the step keeps. A namespace's
+erasure keeps every original of a held namespace but those an erasable head names and no
+held head does.
 
 **Links.** A link row (`loom.document_links`, `loom.document_link_targets`) belongs to the
 page that declares it. A held page of the scope keeps its edges, and an edge of another
@@ -414,7 +426,10 @@ each document, and a release's `would_run.erasures` names the erasures it lets f
 waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers
 and runs, per erasure and page, the erasure's release runner (`RELEASE_RUNNERS`, one per
 scope type): the document steps again under the `include` filter of exactly those
-documents, then their residue per address (`census.document_residue`). The index is
+documents, then their residue per address (`census.document_residue`). A user's runner
+erases the originals of every stored version of its documents that no stored version of
+another document of the namespace names; a namespace's runner, those their heads name
+and no other head does. The index is
 rebuilt once per call when any released document had vectors. A page whose documents
 overflow one filter runs as two halves, down to one document. A finished row is written
 `done`, with one `erasure.hold_wait.finished` audit row (an address hash, no user id); a
