@@ -144,15 +144,11 @@ def test_a_row_filed_in_a_judged_call_carries_the_agent_the_gate_noted(monkeypat
     than the noted one, whatever agent it is handed and also while diagnostics are
     private; or when, with no note in the request or outside a request, the row carries
     another agent than the one handed, `-` for none."""
-    from contextvars import ContextVar
-
     from server.core import request_work
     from server.core.diagnostics import private_work
     from server.settings import settings
 
     monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
-    # No bag another test bound: outside a request until one is bound here.
-    monkeypatch.setattr(request_work, "_current", ContextVar("test_work", default=None))
 
     def filed(**handed: Any) -> str:
         # No running loop: the row is built and returned, not written.

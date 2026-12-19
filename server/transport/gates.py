@@ -743,19 +743,18 @@ async def policy(
     namespace of the row the call acts on asks the gate for that namespace with them
     (`policy_gate.gate_row`). With `LOOM_POLICY_MODE=off` the agent is noted and nothing
     else is computed, kept or asked."""
-    from server.auth.context import current_auth
     from server.identity.app import policy_gate
-    from server.identity.domain.read_scope import pinned_user
 
-    agent, user, session = (
-        str(getattr(input_obj, k, None) or "-") for k in ("agent", "user_id", "session_id")
-    )
     # In every policy mode: the agent of a row does not follow the mode.
+    agent = str(getattr(input_obj, "agent", None) or "-")
     request_work.note_exposed_agent(agent)
     if not policy_gate.keeps_calls():
         return
+    from server.auth.context import current_auth
+    from server.identity.domain.read_scope import pinned_user
     from server.transport._common import ledger_identity
 
+    user, session = (str(getattr(input_obj, k, None) or "-") for k in ("user_id", "session_id"))
     asked = (target.org or "-", target.namespace or "-")
     filed = ledger_identity(op.name, raw_args)
     labels = {k: filed[k] for k in ("agent", "user_id", "session_id")}

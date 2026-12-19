@@ -328,14 +328,14 @@ class CallContext:
     # actor and their coarse event participation by subject.
     actor: str = ""
     # The agent, user and session a breadth leaf keyed by one of them pins, where they
-    # are not the three above: the exposure rows of a call carry the agent of the call's
-    # validated input (`*` for a search or an ask that names no agent, `-` for any other
-    # read that names none) and the user and session of the read its handler makes, and
-    # the three above are the labels the ledger row of the call is filed under
-    # (`ledger_identity`). The leaf counts the exposure rows under
-    # these, the user and the session without the white space around them and an empty
-    # one of the three as `-` (`compile_breadth`), and reads the marked calls recorded
-    # under the label it counts and under the three above.
+    # are not the three above: the exposure rows of a call carry the agent of the
+    # call's validated input (where the call names none, the op's own default or the
+    # one the transport fills in) and the user and session of the read its handler
+    # makes, and the three above are the labels the ledger row of the call is filed
+    # under (`ledger_identity`). The leaf counts the exposure rows under these, the
+    # user and the session without the white space around them and an empty one of the
+    # three as `-` (`compile_breadth`), and reads the marked calls recorded under the
+    # label it counts and under the three above.
     exposed_as: tuple[str, str, str] | None = None
 
     def key_clause(self, key: KeyKind) -> tuple[str, dict[str, Any]]:
