@@ -10946,6 +10946,154 @@ async def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_t
     nothing_then(outsider, "never admitted")
 
 
+def _verified_address(ch_client: Any, org: str, email: str) -> None:
+    """Seed `email` as a member's verified address: the one an access list's addresses
+    and a group's members are matched on."""
+    from tests.integration._resources import seed_namespaces
+
+    seed_namespaces(
+        ch_client,
+        [
+            {
+                "org": org,
+                "namespace": f"home-{uuid.uuid4().hex[:6]}",
+                "owner_email": email,
+                "contact_email": email,
+                "active": 1,
+            }
+        ],
+    )
+
+
+def _harbour_search(
+    base: str, mint_test_token: Any, org: str, subject: str, *namespaces: str
+) -> tuple[str, dict[str, Any]]:
+    """A person `subject`, viewer of `namespaces`, searches the first of them and every
+    one it reads for the harbour minutes, answered with no result: the text and the
+    full coverage."""
+    token = mint_test_token(
+        org=org,
+        namespaces=list(namespaces),
+        roles=["viewer"],
+        subject=subject,
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    body = {
+        "org": org,
+        "namespace": namespaces[0],
+        "query": "minutes of the harbour board",
+        "namespace_scope": "all_mine",
+        "coverage": "full",
+    }
+    r = _post(base, str(token), "knowledge.search", body)
+    assert r.status_code == 200, r.text[:300]
+    assert r.json()["results"] == [], r.text[:300]
+    return r.text, dict(r.json()["coverage"])
+
+
+async def test_a_copy_held_back_for_a_stale_group_read_is_counted_for_its_reader_alone(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Two namespaces each hold a mirrored copy readable through one group, whose members
+    were read past `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. Fails when the member is
+    served a copy, is not told of the one held back in the namespace it reads
+    (`withheld.acl_stale`), or learns anything of the namespace its token does not
+    name (its source, its copy, its text or a second count); when a caller the access
+    list leaves out gets a count; or when a reader of both namespaces is not told of
+    both copies, the control that the hidden copy would be counted."""
+    from server.core.ch import get_client
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org = unique_org("leak-acl-stale")
+    ns, vault = f"team-{uuid.uuid4().hex[:6]}", f"vault-{uuid.uuid4().hex[:6]}"
+    seen, hidden_text = _canary(), _canary()
+    ledger = f"ledger-{uuid.uuid4().hex[:6]}"
+    member, group = "lee@example.com", "staff@example.com"
+    read_at = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0, tzinfo=None)
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, ns, f"{seen} minutes of the harbour board", AccessList(groups=(group,))
+        )
+        hidden = await _mirrored_copy.install(
+            org,
+            vault,
+            f"{hidden_text} minutes of the harbour board",
+            AccessList(groups=(group,)),
+            name=ledger,
+        )
+        await get_client().insert(
+            "loom.knowledge_group_members",
+            [
+                {
+                    "org": org,
+                    "namespace": c.mirror,
+                    "source_id": c.source,
+                    "group": group,
+                    "name": "documents",
+                    "members": [member],
+                    "read_at": read_at,
+                    "deleted": False,
+                    "version": 1,
+                }
+                for c in (copy, hidden)
+            ],
+        )
+    _verified_address(ch_client, org, member)
+
+    def search(subject: str, *namespaces: str) -> tuple[str, dict[str, Any]]:
+        return _harbour_search(control_plane_url, mint_test_token, org, subject, *namespaces)
+
+    text, coverage = search(member, ns)
+    assert coverage["withheld"] == {"acl_stale": 1} and coverage["complete"] is False
+    for trace in (vault, ledger, hidden.mirror, hidden.source, hidden_text, seen):
+        assert trace not in text, trace
+    _text, outsider = search("outsider@example.com", ns)
+    assert outsider["withheld"] == {}
+    _text, both = search(member, ns, vault)
+    assert both["withheld"] == {"acl_stale": 2}
+
+
+async def test_a_copy_under_a_stale_listing_is_counted_for_its_reader_alone(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A mirrored copy whose access list names its reader, under a source whose last
+    listing started past `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. Fails when the
+    reader is served the copy, is not told of it (`withheld.acl_stale`), reads the
+    answer as complete or does not find the source listed; or when a caller the list
+    leaves out gets a count or reads the copy's text. That caller is told the source and
+    its state, as every viewer is: its mirror was searched for them."""
+    from server.knowledge.domain.access_list import AccessList
+    from server.knowledge.store import mirrors
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org = unique_org("leak-listing-stale")
+    ns, seen = f"team-{uuid.uuid4().hex[:6]}", _canary()
+    member = "lee@example.com"
+    listed_at = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, ns, f"{seen} minutes of the harbour board", AccessList(emails=(member,))
+        )
+        # The source's last complete listing, written again as one that started too long ago.
+        await mirrors.record_listing(org, copy.mirror, copy.source, "mirrored", listed_at)
+    _verified_address(ch_client, org, member)
+
+    def search(subject: str) -> tuple[str, dict[str, Any]]:
+        return _harbour_search(control_plane_url, mint_test_token, org, subject, ns)
+
+    text, coverage = search(member)
+    assert coverage["withheld"] == {"acl_stale": 1} and coverage["complete"] is False
+    assert "mirrored" in [source["name"] for source in coverage["sources"]], text[:300]
+    assert seen not in text
+    outsider_text, outsider = search("outsider@example.com")
+    assert outsider["withheld"] == {} and seen not in outsider_text
+    assert "mirrored" in [source["name"] for source in outsider["sources"]], outsider_text[:300]
+
+
 def _no_instant(answer: dict[str, Any]) -> dict[str, Any]:
     """`answer` without the instant its coverage names: two calls differ in it alone."""
     coverage = answer.get("coverage")

@@ -107,7 +107,7 @@ from server.observability.budget import budget_snapshot
 from server.settings import settings
 from server.tasks.app import reminders as reminder_tasks
 from server.tasks.app import run
-from server.tasks.app.budget_notifications import inbox_owned_by
+from server.tasks.app.inbox_notices import inbox_owned_by
 from server.tasks.domain.session_runs import pass_started_s, request_filed_s
 
 log = logging.getLogger(__name__)

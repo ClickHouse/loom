@@ -6499,8 +6499,8 @@ in ClickHouse as before.
      (`set_aside` reads "set aside") with its Still holds settle, which the worklist
      prints as the `settle:` line, and the dashboard offers Compare only for a revision,
      a supersession or a retirement. A server sends `refuted` and `set_aside` from rule
-     467 on. Nothing is stored, so a rollback changes nothing. The mixed-version gate does
-     not check this rule.
+     467 on, and `reinstated` from rule 532 on. Nothing is stored, so a rollback changes
+     nothing. The mixed-version gate does not check this rule.
 
 332. **Decision review corrections, marks and reopen** (`decision.review` `correct` and
      `reject`; no migration): N accepts `correct` and `reject` and a `withdraw` that
@@ -7029,16 +7029,15 @@ in ClickHouse as before.
      code-read lessons and review brief listings; `memory.for_file` prints such a decision
      or constraint on one capped line and never marks it `binding`. N-1 does none of this,
      so an N-1 replica serves such a row as a current one until every replica is N.
-     Neither build filters the decisions a drafted document lists (`code.draft_doc`): it
-     lists a set-aside decided decision as one that governs its files and counts a
-     set-aside proposed one as undecided. A structured profile whose user holds set-aside
-     decision rows counts other sources on N than on N-1, so it may be rebuilt once more,
-     one model call, each time the profile worker's lease moves between N-1 and N; this
-     ends when every replica is N. The refuted legend part points at `memory.chain`,
-     which a later release adds: until then both builds answer it as an unknown
-     operation, and `memory.get` on the row's key and on the experiment its label names
-     is the read. Clients read the two reasons through the open `UseGuidanceReasonsItem`
-     enum. Rollback: nothing stored. The mixed-version gate does not check this rule.
+     Rule 529 covers the decisions a drafted document lists and counts (`code.draft_doc`).
+     A structured profile whose user holds set-aside decision rows counts other sources on
+     N than on N-1, so it may be rebuilt once more, one model call, each time the profile
+     worker's lease moves between N-1 and N; this ends when every replica is N. The
+     refuted legend part points at `memory.chain`, which a later release adds: until then
+     both builds answer it as an unknown operation, and `memory.get` on the row's key and
+     on the experiment its label names is the read. Clients read the two reasons through
+     the open `UseGuidanceReasonsItem` enum. Rollback: nothing stored. The mixed-version
+     gate does not check this rule.
 
 356. **Knowledge uploads live in Postgres under the Postgres authority**
      (`loom.knowledge_uploads`, Postgres migration `061_knowledge_uploads.sql`): N's
@@ -9221,15 +9220,16 @@ in ClickHouse as before.
      Suggestions from one `count_only` `namespace.worklist` answer, where N-1's read a
      count per tab. N takes a new input, `fresh`, which reads the count with sequential
      consistency; the dashboard sends it on the first count it reads after a decision
-     taken in the Review queue, a draft review or a skill's page. The worklist does not
-     count suggestions: the page counts them with `memory.suggestions` and `count_only`
-     each time a worklist answer arrives, sending that op's `fresh` on the first count
-     after a decision. While both builds serve:
+     taken in the Review queue, a draft review or a skill's page. That read leaves the
+     suggestions out: the page counts them in a second `count_only` `namespace.worklist`
+     read, of the `link_suggestion` kind alone, each time a worklist answer arrives,
+     sending `fresh` on the first count after a decision. While both builds serve:
      - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
        a decision can miss that decision until the next read.
-     - N-1 does not serve `memory.suggestions` (rule 358) and answers its count 404, which
-       N's page reads as 0: the Suggestions tab shows only when its address names it, and
-       then says the server does not serve suggestions.
+     - N-1 does not know the `link_suggestion` kind (rule 531) and names it in
+       `unknown_kinds`, which N's page reads as 0: the Suggestions tab shows only when its
+       address names it. Where N-1 does not serve `memory.suggestions` either (rule 358),
+       the tab then says the server does not serve suggestions.
      - A dashboard bundle of N-1 reads the counts it read before, which N still serves.
      - Where N-1 predates rule 443, N's dashboard answered by it shows the Duplicates,
        Meetings and chat and Learnings queues with no count, leaves duplicates, meeting
@@ -10869,8 +10869,110 @@ in ClickHouse as before.
      `tests/unit/test_document_removals_sql.py` check N's side; the mixed-version gate
      does not check this rule.
 
-528. **An erasure's audit rows around its ledger rows** (migration
-     `294_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+528. **A Slack source's backfill window above 365 days**
+     (`294_slack_backfill_bound_gate.sql`, no statement; `SLACK_BACKFILL_MIGRATION`). N
+     bounds `backfill_days` at 3,650 and takes it on `knowledge.source.update` too. N-1
+     bounds it at 365 and reads a stored window above that as unknown: it reads nothing
+     before each channel's `read_from` and logs a warning, and a row it rewrites would
+     carry that 0. So N stores a window above 365, on add or update, only once
+     `machines.fleet_at` says every live process runs the gate migration: until then the
+     call answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30)
+     and writes nothing (`source_gates.gate_of` with the config the call would write). A
+     window of 365 or less is not gated by it. An N-1 replica does not know
+     `backfill_days` on update: an update that changes only the window, as the CLI and
+     the dashboard send it, reaches N-1 with no change it knows and is refused with
+     `BAD_CONFIG` ("name a channel to add, remove or read again, ..."), writing nothing
+     and naming no `ignored_args`, which the transport adds to a success, not to the op's
+     refusal; an update with another change applies that change and names `backfill_days`
+     in `ignored_args`. The answer fields (`read_floor_days`, and each channel's
+     `read_floor`, `oldest_seen` and `beyond_api_window`) are additive, and the channel
+     entry keys N writes (`oldest_seen`, `walk_oldest`, `walk_top`, `beyond_api_window`)
+     and the state key `slack_beyond_kept` are kept by N-1's state writes, which keep
+     keys they do not know. A walk N-1 starts and N finishes may carry an older
+     `walk_oldest`, which lowers `oldest_seen`, and has no `walk_top`, so one that listed
+     nothing counts no copy beyond Slack's history. A walk N starts, N-1 goes on with and
+     N finishes holds in `walk_oldest` only what N listed: when N's last listings return
+     nothing, `oldest_seen` lands above messages N-1 listed, so until the next completed
+     walk the reply rounds skip threads Slack still returns and `beyond_api_window`
+     counts present copies; it removes nothing. N's notice adds to the keep sentence
+     that a message older than every message Slack still shows stays; N-1 answers the
+     notice without it, so while both serve, a check and its save can name two texts,
+     and the audit row holds the hash of the text the saving process answered. Rolled
+     back to N-1, a source with a window above 365 reads from each channel's
+     `read_from`, and N-1's absence removals have no history-window guard, so a copy
+     older than what Slack still returns is removed at its channel's next walk or reply
+     round, and the channel-day where that history ends is written again without its
+     earlier messages; set every window to 365 or less before a rollback, and expect
+     those copies to go.
+     `tests/unit/test_knowledge_source_slack.py` checks the gate; the mixed-version gate
+     does not.
+
+529. **A drafted document leaves set-aside decisions out** (no migration): N's
+     `code.draft_doc` neither lists a set-aside decided decision among those that govern
+     its files nor counts a set-aside proposed one as undecided, and lists a decision
+     again once `memory.set_aside` restores it. An N-1 replica lists and counts them as
+     current ones until it drains. A draft's digest covers the decisions it lists, so
+     while both builds serve, a redraft on a different build from the one that wrote the
+     draft before it is a new draft, one listing the set-aside decision and the next not;
+     the undecided count is not in the digest, so it alone redrafts nothing. Rollback:
+     nothing stored. `tests/unit/test_memory_code_plane_reads.py` and
+     `tests/integration/test_code_draft_doc.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+530. **Exclusion rules by author, label, container, path and length**
+     (`295_source_rule_kinds_gate.sql`, no statement; the kinds `author`, `label`,
+     `container`, `path_prefix` and `min_length` of `knowledge_source_rules`): N-1 reads a
+     rule of these kinds as one it cannot decode, so a sync turn it runs on the source
+     stops as blocked (`exclusion_rules_unreadable`). A `knowledge.source.set_rules` that
+     adds one, and a `knowledge.source.add` that sets one, answer 503 `OVERLOADED` (reason
+     `rollout_incomplete`, `retry_after_s` 30) until every live replica runs migration 295
+     (`RULE_KINDS_MIGRATION`, `machines.fleet_at`), and write nothing; a dry run, and a
+     call that adds only the earlier kinds, are answered. The metadata keys N writes for
+     them (`source_container`, `source_labels`, `source_path`) need no gate: N-1 reads
+     none of them, and a document it writes again carries none until N writes it again.
+     After a rollback a source that holds such a rule is blocked on N-1 until an admin
+     removes the rule with `confirm`, or N serves again.
+     `tests/unit/test_source_set_rules.py` and `tests/unit/test_knowledge_sources.py`
+     check the gate and `tests/unit/test_source_rules.py` the constant against the
+     migration's file name; the mixed-version gate does not check this rule.
+
+531. **The worklist counts and lists the pending suggestions** (no migration):
+     `namespace.worklist` of N has a `link_suggestion` kind after `proposal`, read from the
+     suggestion tables of rule 347 as `memory.suggestions` reads them (rule 358), and each
+     kind gains `paused_reason`, which N sets on that kind alone. N-1 does not know the
+     kind: a call that names it gets it in `unknown_kinds` with no total, which a client
+     reads as nothing counted, and `loom worklist --kind link_suggestion` of N says the
+     server does not know the kind and exits 1. An answer of N-1 carries no
+     `paused_reason`, which a client reads as not paused. N-1's `loom worklist` prints
+     the kind of an N answer with `loom call memory.suggestion_decide` as its command and
+     no paused line. The curator's scheduled pass on an N leader stores the kind's count
+     as `worklist.link_suggestion`; `namespace.findings_history` on N-1 shows a stored
+     key its table lacks to an admin alone. A rollback leaves those stored counts, which
+     N-1 reads the same way. `tests/unit/test_worklist_link_suggestion.py`,
+     `tests/unit/test_namespace_worklist.py` and `tests/integration/test_link_suggestions.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+532. **A row set aside for its premise hears the premise return** (no migration; wire
+     change): N serves the upstream change kind `reinstated` on a requirement,
+     hypothesis, experiment or decision set aside with reason `premise` and the
+     upstream's key as its note, once that upstream's refuted or set-aside run ends, in
+     `memory.get`'s `upstream_changes`, a search hit's `upstream_change` and a
+     `namespace.worklist` entry, whose prefilter also lists an upstream key whose run
+     ended after the first edge into it. N's `memory.set_aside` with `restore: true`
+     lists the `reinstated` notes it ends in `notes_settled`, which N-1 answers empty.
+     Clients of rule 331's release read the kind: the Rust SDK reads it as `Unknown`,
+     and the dashboard and `loom worklist` print it as words with its Still holds
+     settle, which keeps the row set aside; N's `loom worklist` adds a `restore:` line,
+     and the dashboard offers Set this aside too on no entry whose resting row is set
+     aside, which every `reinstated` one is. N-1 computes no `reinstated` note, so a
+     read N-1 serves shows none and a worklist N-1 lists leaves the key out until N-1
+     drains. The notes are computed and nothing is stored, so a rollback leaves nothing
+     behind.
+     `tests/unit/test_upstream_state_changes.py` and `tests/integration/test_kind_notes.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+533. **An erasure's audit rows around its ledger rows** (migration
+     `296_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and its
@@ -10904,13 +11006,13 @@ in ClickHouse as before.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 293: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 295: a deployment upgraded from 1.4 by the full stop ran none
      before N. Every build before N writes any other saga's receipt after its completed
      row and passes a failed write, so an erasure it completed whose request is older
      than the export's ledger may have no receipt once the ledger's TTL drops its row, and
      the export does not name it. The export's file holds erasures from the last beat of
      a process of any build before N in `loom.instances`, plus a live window and the
-     shutdown drain, or from when N's first process applied migration 294 when that is
+     shutdown drain, or from when N's first process applied migration 296 when that is
      later (`receipts_from`), and the apply refuses a point before then: N's recovery worker
      writes the start row of a session saga N-1 requested before running it again, and
      the receipt of each saga it completes. With `--past-erasure-window` it carries the
@@ -10939,7 +11041,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-529. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
+534. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
      no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

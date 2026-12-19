@@ -610,7 +610,7 @@ names, as `loom_op` answers over MCP. `decision.chain` is
 removed, so an SDK from an earlier release that calls it gets that answer; call
 `memory.chain` instead. One more exception: a Rust SDK client whose upstream change-kind
 enum has no `Unknown` variant fails to read an answer that carries an upstream change of
-kind `refuted` or `set_aside` ([rolling upgrades](../architecture/rolling-upgrades.md)), so
+kind `refuted`, `set_aside` or `reinstated` ([rolling upgrades](../architecture/rolling-upgrades.md)), so
 upgrade Rust SDK clients together with the server. The SDKs name themselves in
 `User-Agent` and `X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`) for proxy logs; the
 server does not read them, so attribute calls with the [consumer tag](#the-consumer-tag).

@@ -378,10 +378,16 @@ def _answer_first(
     return lead
 
 
-def held_back_note(coverage: Mapping[str, Any], memory: Mapping[str, Any]) -> str:
+def held_back_note(
+    coverage: Mapping[str, Any],
+    memory: Mapping[str, Any],
+    knowledge: Mapping[str, Any] | None = None,
+) -> str:
     """One clause for the text summary: the hits each section's coverage leg says were
     held back, and why; "" when none was. `memory` is the memory section, whose first
-    row past the computed rows and governed definitions is the home fact that led."""
+    row past the computed rows and governed definitions is the home fact that led, and
+    `knowledge` the knowledge section, whose hits under its similarity floor the trims
+    count too (`below_floor_dropped`)."""
     held = [
         (str(leg.get("leg")), leg["held_back"])
         for leg in coverage.get("legs") or ()
@@ -397,6 +403,7 @@ def held_back_note(coverage: Mapping[str, Any], memory: Mapping[str, Any]) -> st
     # memory leg's other held-back rows, and the trims say how many they are. They get a
     # clause of their own, after the one of the reason the other rows share.
     below = int((coverage.get("trimmed") or {}).get("below_floor") or 0)
+    below -= int((knowledge or {}).get("below_floor_dropped") or 0)
     parts = _counted(held, below)
     floor = f" Withheld {below} memory hit(s){weak}" if below else ""
     if "home_fact_leads" in reasons:

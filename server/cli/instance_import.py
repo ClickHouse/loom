@@ -61,7 +61,7 @@ from server.cli.instance_plan import (
     revoked_subject,
     takes_approval,
 )
-from server.core import pg, pg_grants, pg_namespace_types, pg_registry
+from server.core import governance_journal, pg, pg_grants, pg_namespace_types, pg_registry
 from server.core.ch_stream import stream_rows
 from server.core.datetimes import (
     as_aware_utc,
@@ -1983,7 +1983,23 @@ async def apply(
 ) -> dict[str, Any]:
     """Write the plan; return the receipt. `owns_store`: this process is the only one on
     the store, as the CLI on chDB is, so no server runs the reconcile pass
-    (`_await_clauses`)."""
+    (`_await_clauses`). Its governance rows and deleted versions land unjournalled: they
+    are another instance's rows, and the receipt is their record."""
+    with (
+        governance_journal.ungoverned("an instance import"),
+        governance_journal.not_journalled("instance.import"),
+    ):
+        return await _apply(ch, bundle, p, targets, owns_store=owns_store)
+
+
+async def _apply(
+    ch: Any,
+    bundle: Bundle,
+    p: Plan,
+    targets: Mapping[str, TargetOrg],
+    *,
+    owns_store: bool,
+) -> dict[str, Any]:
     run = _Run(ch, bundle, p, targets)
     rows = {(str(r["org"]), str(r["namespace"])): r async for r in bundle.arecords("namespaces")}
     patterns = list(bundle.records("blacklist"))

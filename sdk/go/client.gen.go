@@ -2936,6 +2936,12 @@ type LiveSourceAddInput = wire.LiveSourceAddInput
 // LiveSourceAddOutput is the response from live.source.add.
 type LiveSourceAddOutput = wire.LiveSourceAddOutput
 
+// LiveSourceCheckInput is the request to live.source.check.
+type LiveSourceCheckInput = wire.LiveSourceCheckInput
+
+// LiveSourceCheckOutput is the response from live.source.check.
+type LiveSourceCheckOutput = wire.LiveSourceCheckOutput
+
 // LiveSourceListInput is the request to live.source.list.
 type LiveSourceListInput = wire.LiveSourceListInput
 
@@ -9993,6 +9999,20 @@ func (s LiveService) SourceAdd(ctx context.Context, name string, opts ...Option[
 	return callOperation[LiveSourceAddOutput](s.client, ctx, "live.source.add", in)
 }
 
+// SourceCheck calls live.source.check.
+// Use WithInput to supply additional request fields.
+func (s LiveService) SourceCheck(ctx context.Context, name string, opts ...Option[LiveSourceCheckInput]) (*LiveSourceCheckOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[LiveSourceCheckOutput](s.client, ctx, "live.source.check", in)
+}
+
 // SourceList calls live.source.list.
 // Use WithInput to supply additional request fields.
 func (s LiveService) SourceList(ctx context.Context, opts ...Option[LiveSourceListInput]) (*LiveSourceListOutput, error) {
@@ -14038,6 +14058,7 @@ var operationPolicies = map[string]operationPolicy{
 	"learnings.quality":                      {idempotent: true, readOnly: true, replays: true},
 	"learnings.review":                       {idempotent: true, readOnly: false, replays: true},
 	"live.source.add":                        {idempotent: false, readOnly: false, replays: true},
+	"live.source.check":                      {idempotent: false, readOnly: false, replays: true},
 	"live.source.list":                       {idempotent: true, readOnly: true, replays: true},
 	"live.source.remove":                     {idempotent: false, readOnly: false, replays: true},
 	"live.source.rotate":                     {idempotent: false, readOnly: false, replays: true},
@@ -14404,7 +14425,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.register":         {{"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"link_suggestions", ""}, {"protected_prefixes", "document_rules"}},
 	"namespace.list_mine":        {{"include_review_counts", ""}},
 	"knowledge.source.add":       {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"tags", "card"}},
-	"knowledge.source.update":    {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"tags", "card"}},
+	"knowledge.source.update":    {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"tags", "card"}},
 	"knowledge.add":              {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":         {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":           {{"expected_revision", "outcome"}},

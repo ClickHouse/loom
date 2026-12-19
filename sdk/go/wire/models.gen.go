@@ -4768,6 +4768,7 @@ type ContextPackOutput struct {
 	PartialReason         *string                                `json:"partial_reason,omitempty"`
 	ScopedEnded           Optional[ScopedEnded]                  `json:"scoped_ended,omitempty"`
 	OutOfDate             Optional[OutOfDateSlot]                `json:"out_of_date,omitempty"`
+	Coverage              Optional[Coverage]                     `json:"coverage,omitempty"`
 }
 
 // ContextUseGuidance is a model used by Loom operations.
@@ -10359,6 +10360,7 @@ type KnowledgeSearchInput struct {
 	Glossary           *bool            `json:"glossary,omitempty"`
 	GlossaryNamespaces *[]string        `json:"glossary_namespaces,omitempty"`
 	LiveSources        *[]LiveSourceRef `json:"live_sources,omitempty"`
+	Coverage           *string          `json:"coverage,omitempty"`
 	IncludeHidden      *bool            `json:"include_hidden,omitempty"`
 }
 
@@ -10482,10 +10484,13 @@ type KnowledgeSourceAssignment struct {
 
 // KnowledgeSourceChannel is a model used by Loom operations.
 type KnowledgeSourceChannel struct {
-	ID       string  `json:"id"`
-	Name     *string `json:"name,omitempty"`
-	Status   *string `json:"status,omitempty"`
-	ReadFrom *string `json:"read_from,omitempty"`
+	ID              string  `json:"id"`
+	Name            *string `json:"name,omitempty"`
+	Status          *string `json:"status,omitempty"`
+	ReadFrom        *string `json:"read_from,omitempty"`
+	ReadFloor       *string `json:"read_floor,omitempty"`
+	OldestSeen      *string `json:"oldest_seen,omitempty"`
+	BeyondAPIWindow *int64  `json:"beyond_api_window,omitempty"`
 }
 
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
@@ -10586,6 +10591,7 @@ type KnowledgeSourceEntry struct {
 	Excluded             *int64                               `json:"excluded,omitempty"`
 	Channels             *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
 	BackfillDays         Optional[int64]                      `json:"backfill_days,omitempty"`
+	ReadFloorDays        Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice               *string                              `json:"notice,omitempty"`
 	OnHold               Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds              Optional[[]string]                   `json:"hold_ids,omitempty"`
@@ -10710,6 +10716,7 @@ type KnowledgeSourceInspectOutput struct {
 	Exclusions           *[]KnowledgeSourceExclusion          `json:"exclusions,omitempty"`
 	Channels             *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
 	BackfillDays         Optional[int64]                      `json:"backfill_days,omitempty"`
+	ReadFloorDays        Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice               *string                              `json:"notice,omitempty"`
 	OnHold               Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds              Optional[[]string]                   `json:"hold_ids,omitempty"`
@@ -11041,6 +11048,7 @@ type KnowledgeSourceUpdateInput struct {
 	Repo             Optional[string]                      `json:"repo,omitempty"`
 	KindOptions      Optional[KnowledgeSourceKindOptions]  `json:"kind_options,omitempty"`
 	MembersNotified  Optional[bool]                        `json:"members_notified,omitempty"`
+	BackfillDays     Optional[int64]                       `json:"backfill_days,omitempty"`
 	ReadAgain        *[]string                             `json:"read_again,omitempty"`
 	OptoutReaction   Optional[string]                      `json:"optout_reaction,omitempty"`
 	RecordingLinks   Optional[bool]                        `json:"recording_links,omitempty"`
@@ -11073,6 +11081,8 @@ type KnowledgeSourceUpdateOutput struct {
 	CopiesWithheldAt *string                              `json:"copies_withheld_at,omitempty"`
 	CopiesDeleteAt   *string                              `json:"copies_delete_at,omitempty"`
 	Channels         *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
+	BackfillDays     Optional[int64]                      `json:"backfill_days,omitempty"`
+	ReadFloorDays    Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice           *string                              `json:"notice,omitempty"`
 	OptoutReaction   Optional[string]                     `json:"optout_reaction,omitempty"`
 	RecordingLinks   *bool                                `json:"recording_links,omitempty"`
@@ -11974,6 +11984,16 @@ type LiveSourceAddInput struct {
 // LiveSourceAddOutput is the response from live.source.add.
 type LiveSourceAddOutput = LiveSourceRowHTTPResponse
 
+// LiveSourceCheckInput is the request to live.source.check.
+type LiveSourceCheckInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+// LiveSourceCheckOutput is the response from live.source.check.
+type LiveSourceCheckOutput = LiveSourceRowHTTPResponse
+
 // LiveSourceListInput is the request to live.source.list.
 type LiveSourceListInput struct {
 	Fields    Optional[[]string] `json:"fields,omitempty"`
@@ -12047,8 +12067,10 @@ type LiveSourceRow struct {
 	CredentialMode  *string                     `json:"credential_mode,omitempty"`
 	Generation      *int64                      `json:"generation,omitempty"`
 	CheckState      *string                     `json:"check_state,omitempty"`
+	Serving         *string                     `json:"serving,omitempty"`
 	CheckedAt       Optional[string]            `json:"checked_at,omitempty"`
 	CheckOkAt       Optional[string]            `json:"check_ok_at,omitempty"`
+	CheckExpiresAt  Optional[string]            `json:"check_expires_at,omitempty"`
 	Objects         *[]string                   `json:"objects,omitempty"`
 	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
@@ -12078,8 +12100,10 @@ type LiveSourceRowHTTPResponse struct {
 	CredentialMode  *string                     `json:"credential_mode,omitempty"`
 	Generation      *int64                      `json:"generation,omitempty"`
 	CheckState      *string                     `json:"check_state,omitempty"`
+	Serving         *string                     `json:"serving,omitempty"`
 	CheckedAt       Optional[string]            `json:"checked_at,omitempty"`
 	CheckOkAt       Optional[string]            `json:"check_ok_at,omitempty"`
+	CheckExpiresAt  Optional[string]            `json:"check_expires_at,omitempty"`
 	Objects         *[]string                   `json:"objects,omitempty"`
 	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
@@ -15077,6 +15101,7 @@ type MemorySearchInput struct {
 	StatedDatesOnly               *bool              `json:"stated_dates_only,omitempty"`
 	Since                         Optional[string]   `json:"since,omitempty"`
 	Until                         Optional[string]   `json:"until,omitempty"`
+	Coverage                      *string            `json:"coverage,omitempty"`
 }
 
 // MemorySearchOutput is the response from memory.search.
@@ -24235,16 +24260,17 @@ type WorklistItem struct {
 
 // WorklistKind is a model used by Loom operations.
 type WorklistKind struct {
-	Kind          string          `json:"kind"`
-	Total         int64           `json:"total"`
-	Truncated     bool            `json:"truncated"`
-	Reason        string          `json:"reason"`
-	SettleOp      string          `json:"settle_op"`
-	SettleRole    string          `json:"settle_role"`
-	ListingRole   *string         `json:"listing_role,omitempty"`
-	Capped        *bool           `json:"capped,omitempty"`
-	GroupsTotal   Optional[int64] `json:"groups_total,omitempty"`
-	OpenConflicts Optional[int64] `json:"open_conflicts,omitempty"`
+	Kind          string           `json:"kind"`
+	Total         int64            `json:"total"`
+	Truncated     bool             `json:"truncated"`
+	Reason        string           `json:"reason"`
+	SettleOp      string           `json:"settle_op"`
+	SettleRole    string           `json:"settle_role"`
+	ListingRole   *string          `json:"listing_role,omitempty"`
+	Capped        *bool            `json:"capped,omitempty"`
+	GroupsTotal   Optional[int64]  `json:"groups_total,omitempty"`
+	OpenConflicts Optional[int64]  `json:"open_conflicts,omitempty"`
+	PausedReason  Optional[string] `json:"paused_reason,omitempty"`
 }
 
 // WorklistNotListed is a model used by Loom operations.

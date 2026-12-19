@@ -385,6 +385,38 @@ def folded_or_wide(column: str, param: str) -> str:
     return f"({folded(column)} = {param} OR octet_length({column}) > length({column}))"
 
 
+def index_key(expr: str) -> str:
+    """`expr` as the head's indexes key an email: its first 128 characters
+    (`loom.email_key`), which fit an index entry beside the longest org a cell holds
+    (`cell.ORG_MAX_BYTES`; without a cell an org name has no such bound). An email may be
+    longer, so a read compares the whole value beside the key (`equals`)."""
+    return f"loom.email_key({expr})"
+
+
+def index_keys(expr: str) -> str:
+    """`index_key` of each email in `expr`, a text array (`loom.email_keys`)."""
+    return f"loom.email_keys({expr})"
+
+
+def equals(expr: str, value: str) -> str:
+    """`expr = value`, with their keys compared too, so the read can use an index on
+    `index_key(expr)`."""
+    return f"({index_key(expr)} = {index_key(value)} AND {expr} = {value})"
+
+
+def equals_any(expr: str, values: str) -> str:
+    """`expr = ANY(values)` (a text array), with their keys compared too, as `equals`."""
+    return f"({index_key(expr)} = ANY({index_keys(values)}) AND {expr} = ANY({values}))"
+
+
+def exactly(column: str, param: str) -> str:
+    """`column = param` for a read of one org. The folded key lets the read use the
+    `(org, index_key(folded(column)))` index; the exact match keeps the case-sensitive one
+    ClickHouse-only makes."""
+    folded_key = index_key(folded(param + "::text"))
+    return f"({index_key(folded(column))} = {folded_key} AND {column} = {param})"
+
+
 def _column(name: str) -> str:
     if name not in TYPES:
         raise ValueError(f"loom.namespaces has no column {name!r}")
@@ -553,6 +585,14 @@ async def write(
 
 
 Change = Callable[[dict[str, Any] | None], dict[str, Any] | None]
+Owed = dict[str, list[int]]
+# Runs a change's write inside its transaction, given the rows read under their locks, the
+# rows `edit` made of them, the write and the transaction's connection; returns what the
+# write returns (the governance journal's `governed_write`).
+Journal = Callable[
+    [list[dict[str, Any]], list[dict[str, Any]], Callable[[], Awaitable[Owed]], Any],
+    Awaitable[Owed],
+]
 
 
 async def change(
@@ -566,17 +606,30 @@ async def change(
 
 
 async def change_all(
-    org: str, namespaces: Sequence[str], edit: Change, *, grants: bool = False
+    org: str,
+    namespaces: Sequence[str],
+    edit: Change,
+    *,
+    grants: bool = False,
+    journal: Journal | None = None,
 ) -> list[dict[str, Any]]:
     """`change` for each of `namespaces` of `org`, in one transaction that locks them in
-    key order; the rows written."""
+    key order, its write run through `journal` when given; the rows written."""
     async with grant_cache.writing() as w:
-        rows = []
+        held: list[dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
         for namespace in sorted(set(namespaces)):
-            new = edit(await fetch(w.conn, org, namespace, lock=True))
+            row = await fetch(w.conn, org, namespace, lock=True)
+            new = edit(row)
             if new is not None:
                 rows.append(new)
-        owed = await put(w, rows, grants=grants)
+                if row is not None:
+                    held.append(row)
+
+        def write() -> Awaitable[Owed]:
+            return put(w, rows, grants=grants)
+
+        owed = await (write() if journal is None else journal(held, rows, write, w.conn))
     await land(owed)
     return rows
 

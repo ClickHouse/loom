@@ -526,12 +526,26 @@ test("work new on an existing name answers the exists line, closed or not", asyn
   );
 });
 
-test("WS-EXISTS names the repository from repos", async () => {
-  const f = fake({
-    "session.brief_save": refusal(409, "REVISION_CONFLICT", "conflict"),
-    "session.brief_get": ok(got("ledger-move", { repos: ["github.com/acme/old-name", "github.com/acme/ledger"] })),
-  });
-  assert.match((await work("new", "ledger-move", f)).person, /\(repository ledger, last saved by alice 2 hours ago\)/);
+test("WS-EXISTS and WS-CONTINUE name a repository only for a brief saved from one, and the project for one saved from none", async () => {
+  // `repos` lists repositories first reached first and brief_get names no head's: a brief
+  // saved from loom, then billing, then loom again names neither.
+  const cases = [
+    [["github.com/acme/loom"], "(repository loom, last saved", "(saved 2 hours ago from loom; branches"],
+    [["github.com/acme/loom", "github.com/acme/billing"], "(last saved", "(saved 2 hours ago; branches"],
+    [[], "(repository x, last saved", "(saved 2 hours ago from x; branches"],
+  ];
+  for (const [repos, exists, continues] of cases) {
+    const g = ok(got("ledger-move", { repos }));
+    const f = fake({ "session.brief_save": refusal(409, "REVISION_CONFLICT", "conflict"), "session.brief_get": g });
+    assert.equal(
+      (await work("new", "ledger-move", f)).person,
+      `Loom: ledger-move already exists ${exists} by alice 2 hours ago). To continue it, type: loom: work ledger-move. For separate work, pick another name.`,
+    );
+    assert.equal(
+      (await work("continue", "ledger-move", fake({ "session.brief_get": g }))).person,
+      `Loom: this session continues ledger-move ${continues}: feat/ledger, fix/ledger-tests). The agent gets its brief with your next prompt.`,
+    );
+  }
 });
 
 test("a failed work new binds nothing", async () => {

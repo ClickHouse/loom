@@ -17,6 +17,7 @@ from server.live.domain.model import (
     VALUE_COLUMN_PATTERN,
     CheckState,
     CredentialMode,
+    ServingState,
 )
 from server.operations.base import CREDENTIAL
 from server.operations.read_projection import ProjectedRow
@@ -68,20 +69,25 @@ class LiveLimits(ClosedModel):
         default=500, ge=1, description="Most series one call may answer; default 500."
     )
     max_in_flight: int = Field(
-        default=4, ge=1, description="Calls to the source one server runs at once; default 4."
+        default=4,
+        ge=1,
+        description="Legs of the source one server process runs at once, never divided among "
+        "processes; default 4.",
     )
     permission_lag_s: float = Field(
         default=60.0,
         ge=0,
         description="How long a cached answer may outlive a change of who may read it, in "
-        "seconds; default 60.",
+        "seconds (0 caches nothing, and each identical read calls the source itself); "
+        "default 60.",
     )
 
 
 class LiveSourceAddInput(BaseModel):
-    """Register a ClickHouse database for live reads, or re-add one to change it. Loom
-    checks the host, TLS and the login before it stores anything, and seals the credential.
-    On a re-add, every field left out keeps its stored value."""
+    """Register a ClickHouse database for live reads, or re-add one to change it. Loom runs
+    the checklist (the host, TLS, the login and the user's read-only checks) before it
+    stores anything, and seals the credential. On a re-add, every field left out keeps its
+    stored value."""
 
     org: str
     namespace: str
@@ -157,8 +163,9 @@ class LiveSourceAddInput(BaseModel):
 
 
 class LiveSourceRotateInput(BaseModel):
-    """Replace a live source's credential. Loom checks the login with the new credential
-    before it stores anything; a failed check keeps the old one."""
+    """Replace a live source's credential. Loom runs the checklist (the host, TLS, the login
+    and the user's read-only checks) with the new credential before it stores anything; a
+    failed check keeps the old one."""
 
     org: str
     namespace: str
@@ -183,6 +190,16 @@ class LiveSourceRemoveInput(BaseModel):
         default=False,
         description="Remove it; default false, which only says what would be removed.",
     )
+
+
+class LiveSourceCheckInput(BaseModel):
+    """Run a live source's checklist again with its stored credential, and store what it
+    found: a passing run keeps the source serving for live_registration_check_max_age_s,
+    a failing one refuses it until a run passes."""
+
+    org: str
+    namespace: str
+    name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
 
 
 class LiveCheckItem(BaseModel):
@@ -210,9 +227,15 @@ class LiveSourceRow(ProjectedRow):
     # Raised by every re-add and rotate.
     generation: int
     check_state: CheckState
+    # Whether the source answers live calls now: its check state, or stale once its last
+    # passing check is older than live_registration_check_max_age_s.
+    serving: ServingState
     checked_at: datetime | None = None
     # When every check last passed; null when none has.
     check_ok_at: datetime | None = None
+    # When the last passing check stops standing, so the source stops serving unless a
+    # check passes before; null with no passing check.
+    check_expires_at: datetime | None = None
     objects: list[str] = Field(default_factory=list)
     cluster_reads: bool = False
     # The approved spec's digest, and one waiting for approval; "" with none.

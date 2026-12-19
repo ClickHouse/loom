@@ -16,11 +16,12 @@ import pytest
 
 from server.code.app.index.pass_budget import PassBudget
 from server.core.errors import OverloadedError
-from server.knowledge.app import source_gate, source_sync, source_sync_slack
+from server.knowledge.app import discussion_writes, source_gate, source_sync, source_sync_slack
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
+from server.knowledge.domain.sources import source_tag
 from server.knowledge.store import source_governance as gov_store
 from tests.unit.slack_fake import SCOPES, refused
 from tests.unit.test_knowledge_source_slack import DESIGN, LEADERSHIP, T0, _added, _turn, _World
@@ -42,6 +43,7 @@ from tests.unit.test_knowledge_source_sync_slack import docs as docs
 
 REACTION = "no_entry_sign"
 CAROL = "U0000CAR1"
+WRITE_ITEM = discussion_writes.write_item  # the real one, which the `docs` fixture replaces
 
 
 def _rule(world: _World, rule_id: str, kind: str, value: dict[str, str], *, age_s: float) -> Rule:
@@ -64,6 +66,25 @@ def _with_reactions(world: _World) -> None:
 
 def _replies_read(world: _World) -> list[str]:
     return [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")]
+
+
+def _upserts(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The upserts the turn's writes send through the real `write_item` and
+    `write_document`, with the check before the write, recorded instead of stored."""
+    sent: list[Any] = []
+
+    async def upsert(request: Any, **kw: Any) -> None:
+        sent.append(request)
+
+    monkeypatch.setattr(source_sync_slack.discussion_writes, "write_item", WRITE_ITEM)
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_upsert", upsert)
+    return sent
+
+
+def _source_head(docs: _Docs, src: Any, uri: str) -> None:
+    """The stored copy at `uri` the source's, at its row's revision, as its head says."""
+    stored = {"source_revision": docs.rows[uri]["source_revision"]}
+    docs.heads[uri] = docs.heads[uri]._replace(metadata=stored, tags=(source_tag(src.name),))
 
 
 # ---- retention ---------------------------------------------------------------------------
@@ -109,11 +130,9 @@ def test_with_retention_a_stored_thread_started_before_the_cut_off_is_read_alone
     world.slack.messages[DESIGN] = [m for m in world.slack.messages[DESIGN] if m["ts"] != gone]
     del world.slack.threads[(DESIGN, gone)]
     _turn(world, src, monkeypatch)
-    alone = [
-        r.url.params["oldest"]
-        for r in _requests_of(world, "conversations.history")
-        if r.url.params.get("limit") == "1"
-    ]
+    # A parent read alone names its ts as both bounds; the probe for older history does not.
+    asked = [r.url.params for r in _requests_of(world, "conversations.history")]
+    alone = [p["oldest"] for p in asked if p.get("limit") == "1" and p.get("latest") == p["oldest"]]
     assert sorted(alone) == sorted([grown, gone, opted])
     assert _thread_uri(DESIGN, grown) in docs.written()
     assert sorted(docs.removals) == [
@@ -204,6 +223,87 @@ def test_with_retention_a_cut_whose_purge_cannot_be_owed_writes_nothing(
     result = _turn(world, src, monkeypatch)
     assert docs.written() == [] and docs.heads[uri].revision == 1
     assert result.waits[f"{DESIGN}/{ts}"][2] == "write_failed:OverloadedError"
+
+
+def test_with_retention_a_cut_shorter_than_a_length_rule_leaves_its_copy_to_governance(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a thread whose retention cut leaves less text than a length rule asks
+    keeps serving its older copy, with the messages past retention, while new replies
+    keep it in the window: the refused write notes that copy for governance to remove
+    (`rule_stale`), as a listing's exclusion does."""
+    src = _added(world, backfill_days=200)
+    world.set_controls(src, retention_days=30)
+    start = world.now[0] - timedelta(days=100)
+    ts = _thread(
+        world, DESIGN, start, [start + timedelta(hours=1), world.now[0] - timedelta(days=2)]
+    )
+    uri = _thread_uri(DESIGN, ts)
+    docs.put(uri, f"{DESIGN}/{ts}")
+    docs.rows[uri]["first_message_at"] = start.isoformat()
+    _source_head(docs, src, uri)
+    _rule(world, "r_1", "min_length", {"chars": "500"}, age_s=10)
+    sent = _upserts(monkeypatch)
+    _turn(world, src, monkeypatch)
+    gate = world.gates[-1]
+    assert sent == [] and list(gate.kept_now["r_1"]) == [f"{DESIGN}/{ts}"]
+    assert gate.rule_stale == {uri: "r_1"}
+
+
+def test_an_edited_thread_a_length_rule_refuses_at_its_stored_revision_leaves_its_copy(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a thread edited below a length rule keeps serving its text from before
+    the edit: its revision, its newest reply's time, does not move on an edit, so the
+    refused write notes the stored copy at that same revision for governance
+    (`rule_stale`)."""
+    src = _added(world)
+    day = world.now[0] - timedelta(hours=3)
+    reply = day + timedelta(minutes=5)
+    ts = _thread(world, DESIGN, day, [reply])
+    world.slack.threads[(DESIGN, ts)][0]["edited"] = {"ts": _ts(world.now[0])}
+    uri = _thread_uri(DESIGN, ts)
+    _stored_at(docs, uri, f"{DESIGN}/{ts}", reply)  # the revision the listing names
+    _source_head(docs, src, uri)
+    _rule(world, "r_1", "min_length", {"chars": "500"}, age_s=10)
+    sent = _upserts(monkeypatch)
+    _turn(world, src, monkeypatch)
+    gate = world.gates[-1]
+    assert _replies_read(world) == [ts]  # read again for the edit
+    assert sent == [] and list(gate.kept_now["r_1"]) == [f"{DESIGN}/{ts}"]
+    assert gate.rule_stale == {uri: "r_1"}
+
+
+def test_a_thread_edited_back_to_its_stored_text_takes_its_governance_note_away(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a thread a length rule refused after an edit, then edited back to the
+    text its stored copy holds, keeps the note for governance: the read finds the copy
+    current, and governance would remove a copy that matches Slack and passes every
+    rule. The write that follows the read decides the note."""
+    src = _added(world)
+    day = world.now[0] - timedelta(hours=3)
+    ts = _thread(world, DESIGN, day, [day + timedelta(minutes=5)])
+    uri = _thread_uri(DESIGN, ts)
+    parent = world.slack.threads[(DESIGN, ts)][0]
+    parent["text"] = long_text = "the plan for the launch " * 30
+    _turn(world, src, monkeypatch)
+    assert docs.written() == [uri]
+    _source_head(docs, src, uri)
+    _rule(world, "r_1", "min_length", {"chars": "500"}, age_s=10)
+    sent = _upserts(monkeypatch)
+    world.advance(3600)
+    parent.update(text="ok", edited={"ts": _ts(world.now[0])})
+    _turn(world, src, monkeypatch)
+    down = world.gates[-1]
+    assert sent == [] and down.rule_stale == {uri: "r_1"}
+    world.stale = dict(down.rule_stale)  # what the turn's state stores
+    world.advance(3600)
+    parent.update(text=long_text, edited={"ts": _ts(world.now[0])})
+    _turn(world, src, monkeypatch)
+    back = world.gates[-1]
+    assert [r.source_uri for r in sent] == [uri] and back.kept_now == {}
+    assert back.kind_state(whole=False)["rule_stale"] == {}
 
 
 def test_with_retention_a_thread_another_held_source_tags_is_written_whole(
@@ -455,6 +555,67 @@ def test_a_participant_rule_on_a_listed_replier_reads_no_replies(
     _turn(world, src, monkeypatch)
     assert docs.items == [] and _replies_read(world) == []
     assert list(world.gates[-1].kept_now["r_1"]) == [f"{DESIGN}/{ts}"]
+
+
+def test_a_bot_author_rule_keeps_a_bot_s_thread_out_on_its_listing(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a thread a bot started has its replies read or is written under a bot
+    author rule, or when a person's thread is kept out with it."""
+    src = _added(world)
+    day = world.now[0] - timedelta(hours=3)
+    out = _thread(world, DESIGN, day, [day + timedelta(minutes=5)])
+    world.slack.threads[(DESIGN, out)][0].update(bot_id="B0000BOT1", subtype="bot_message")
+    kept = _thread(world, DESIGN, day + timedelta(hours=1), [day + timedelta(hours=2)])
+    _rule(world, "r_1", "author", {"non_human": "true"}, age_s=10)
+    _turn(world, src, monkeypatch)
+    assert docs.written() == [_thread_uri(DESIGN, kept)]
+    assert _replies_read(world) == [kept]
+    assert list(world.gates[-1].kept_now["r_1"]) == [f"{DESIGN}/{out}"]
+
+
+def test_an_author_rule_judges_a_thread_by_its_starter_not_its_repliers(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    day = world.now[0] - timedelta(hours=3)
+    started = _thread(world, DESIGN, day, [day + timedelta(minutes=5)])
+    world.slack.threads[(DESIGN, started)][0]["user"] = BEN
+    replied = _thread(world, DESIGN, day + timedelta(hours=1), [day + timedelta(hours=2)])
+    _rule(world, "r_1", "author", {"author_id": BEN.lower()}, age_s=10)
+    _turn(world, src, monkeypatch)
+    assert docs.written() == [_thread_uri(DESIGN, replied)]
+    assert _replies_read(world) == [replied]
+
+
+def test_a_container_rule_keeps_the_channel_out_before_any_read(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    day = world.now[0] - timedelta(hours=3)
+    ts = _thread(world, DESIGN, day, [day + timedelta(minutes=5)])
+    _rule(world, "r_1", "container", {"container_id": DESIGN}, age_s=10)
+    _turn(world, src, monkeypatch)
+    assert docs.items == [] and _replies_read(world) == []
+    assert list(world.gates[-1].kept_now["r_1"]) == [f"{DESIGN}/{ts}"]
+
+
+def test_a_length_rule_decides_nothing_on_a_listing(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a length rule keeps a thread out before its replies are read or counts
+    it unchecked on its listing: the write decides it (`write_document`, which this fake
+    stands in for)."""
+    src = _added(world)
+    day = world.now[0] - timedelta(hours=3)
+    first = _thread(world, DESIGN, day, [day + timedelta(minutes=5)])
+    second = _thread(world, DESIGN, day + timedelta(hours=1), [day + timedelta(hours=2)])
+    _rule(world, "r_1", "min_length", {"chars": "200"}, age_s=10)
+    _turn(world, src, monkeypatch)
+    assert sorted(docs.written()) == sorted(_thread_uri(DESIGN, t) for t in (first, second))
+    assert sorted(_replies_read(world)) == sorted([first, second])
+    gate = world.gates[-1]
+    assert "r_1" not in gate.kept_now and gate.unchecked_now == {}
 
 
 def test_a_listing_that_names_too_few_repliers_reads_the_replies_once(

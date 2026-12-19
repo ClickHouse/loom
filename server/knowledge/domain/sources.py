@@ -83,7 +83,9 @@ LISTING_TITLE_RE = re.compile(
 SLACK_CHANNEL_ID_RE = re.compile(r"C[A-Z0-9]{6,20}")
 MAX_SLACK_CHANNELS = 50  # not a setting: the add and update ops' wire contract
 DEFAULT_BACKFILL_DAYS = 30  # not a setting: the wire default of backfill_days
-MAX_BACKFILL_DAYS = 365  # not a setting: the wire bound of backfill_days
+MAX_BACKFILL_DAYS = 3_650  # not a setting: the wire bound of backfill_days
+# not a setting: the highest window a build without SLACK_BACKFILL_MIGRATION reads
+BACKFILL_GATED_ABOVE = 365
 # The migration whose build first knows the `slack` kind: a `slack` source is added or
 # changed only once every live process runs it, since an older build's sync would run
 # its folder turn on the row.
@@ -110,6 +112,8 @@ KIND_OPTIONS_MIGRATION = 287
 # it, since an older build's listing fails on the kinds and its writes leave the
 # comments out.
 GDRIVE_FORMATS_MIGRATION = 291
+# The migration whose build first reads a Slack `backfill_days` above BACKFILL_GATED_ABOVE.
+SLACK_BACKFILL_MIGRATION = 294
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -997,6 +1001,11 @@ CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND, CUT_
 # A turn's status when the upstream budget store did not answer: nothing more was sent,
 # no item is charged a pass for it, and the next pass tries again.
 BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
+# The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
+# only a meet recording source's turn, which the sync does not count as failed, and
+# `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
+# answer, which the next pass tries again.
+PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE)
 
 # The files of one source whose write a required regression suite holds are recorded
 # in its sync state up to this many; past it a held file is counted and not recorded.
@@ -1064,7 +1073,11 @@ def sync_of(detail: str) -> dict[str, Any]:
     regression suite holds are listed by address, at most `CHECKS_HELD_SHOWN`, each
     with the hash results are recorded under; `checks_held_total` counts every one, the
     ones past the record's bound included."""
-    state = json_object(detail)
+    return sync_of_state(json_object(detail))
+
+
+def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
+    """`sync_of` of a stored sync state already decoded."""
     shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
     cut_at = state.get("cut_at")
     of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
@@ -1189,6 +1202,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
+    "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
     "BUDGET_UNAVAILABLE",
     "CHECKS_HELD_RECORDED",
@@ -1225,6 +1239,7 @@ __all__ = [
     "MAX_WALK_FOLDERS",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "PASSED_STATUSES",
     "POLICY_COLLECTION_WIDE",
     "POLICY_CURRENT_TEAM_ACCESS",
     "POLICY_NOT_STATED",
@@ -1239,6 +1254,7 @@ __all__ = [
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
     "SAMPLE_ITEMS",
+    "SLACK_BACKFILL_MIGRATION",
     "SLACK_CHANNEL_ID_RE",
     "SLACK_SOURCE_MIGRATION",
     "STATE_KEY_PREFIX",
@@ -1292,6 +1308,7 @@ __all__ = [
     "stored_config",
     "stored_uri",
     "sync_of",
+    "sync_of_state",
     "sync_shown",
     "takes_later_matches",
     "turn_mapped",

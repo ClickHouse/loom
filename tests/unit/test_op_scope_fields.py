@@ -39,18 +39,13 @@ _PROMOTE = "server.memory.app.copy_ops.handle_memory_cross_promote"
 _COPY = "server.memory.app.copy_ops.handle_memory_copy_to"
 _READABLE_INBOX = "server.tasks.app.common._load_readable_inbox"
 _INSTRUCTIONS = "server.memory.app.instructions.resolve_namespaces"
+_INBOX_OWNED = "server.tasks.app.inbox_notices.inbox_owned_by"
 
 # (op, field) -> the function that authorizes the field's value.
 AUTHORIZED: dict[tuple[str, str], str] = {
-    ("collection.budget_set", "budget_alert_inbox"): (
-        "server.tasks.app.budget_notifications.inbox_owned_by"
-    ),
-    ("namespace.register", "budget_alert_inbox"): (
-        "server.tasks.app.budget_notifications.inbox_owned_by"
-    ),
-    ("namespace.register", "reminder_inbox"): (
-        "server.tasks.app.budget_notifications.inbox_owned_by"
-    ),
+    ("collection.budget_set", "budget_alert_inbox"): _INBOX_OWNED,
+    ("namespace.register", "budget_alert_inbox"): _INBOX_OWNED,
+    ("namespace.register", "reminder_inbox"): _INBOX_OWNED,
     ("code.search", "namespaces"): _FANOUT,
     ("code.symbol", "namespaces"): _FANOUT,
     ("code.grep", "namespaces"): _FANOUT,

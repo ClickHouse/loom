@@ -48,7 +48,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
-from server.core import mode_steps, pg, readiness
+from server.core import governance_journal, mode_steps, pg, readiness
 from server.core.principals import ID_PATTERN, SERVICE_ACCOUNT, USER, org_of_end_user_revocation
 
 log = logging.getLogger(__name__)
@@ -603,20 +603,6 @@ async def _write(
     expires_at = revocation_expiry(expires_at)
     if issued_before is not None and issued_before.tzinfo is not None:
         issued_before = issued_before.astimezone(UTC).replace(tzinfo=None)
-    if pg.enabled():
-        from server.auth import pg_revocation
-
-        written = await pg_revocation.write(
-            key,
-            expires_at=expires_at,
-            reason=reason or "",
-            revoked_by=revoked_by or "",
-            issued_before=issued_before,
-        )
-        remember_row(written)
-        if reread:
-            await refresh()
-        return written
     row: dict[str, Any] = {
         "jti": key,
         "revoked_at": now,
@@ -624,13 +610,34 @@ async def _write(
         "reason": reason or "",
         "revoked_by": revoked_by or "",
         "issued_before": issued_before,
-        "version": await _next_version(key),
     }
-    await get_client().insert("loom.revoked_tokens", [row])
-    remember_row(row)
+
+    async def write() -> dict[str, Any]:
+        if pg.enabled():
+            from server.auth import pg_revocation
+
+            return await pg_revocation.write(
+                key,
+                expires_at=expires_at,
+                reason=reason or "",
+                revoked_by=revoked_by or "",
+                issued_before=issued_before,
+            )
+        versioned = {**row, "version": await _next_version(key)}
+        await get_client().insert("loom.revoked_tokens", [versioned])
+        return versioned
+
+    written = await governance_journal.governed_write(
+        "loom.revoked_tokens",
+        [row],
+        write,
+        # Postgres keys a revocation by its kind and key.
+        stored=lambda: governance_journal.one_row(stored(key)),
+    )
+    remember_row(written)
     if reread:  # a caller writing several re-reads once, after them
         await refresh()
-    return row
+    return written
 
 
 @asynccontextmanager
@@ -669,32 +676,35 @@ async def record_cutoff(
             remember_row(current)
             return current, True
         cutoff = issued_before.astimezone(UTC).replace(tzinfo=None)
-        if pg.enabled():
-            from server.auth import pg_revocation
-
-            written = await pg_revocation.write(
-                CUTOFF_PREFIX + subject,
-                expires_at=revocation_expiry(None),
-                reason=reason,
-                revoked_by=revoked_by,
-                issued_before=cutoff,
-            )
-            remember_row(written)
-            return written, False
-        now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-        version = await _next_version(CUTOFF_PREFIX + subject)
         row: dict[str, Any] = {
             "jti": CUTOFF_PREFIX + subject,
-            "revoked_at": now,
+            "revoked_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
             "expires_at": revocation_expiry(None),
             "reason": reason,
             "revoked_by": revoked_by,
             "issued_before": cutoff,
-            "version": version,
         }
-        await get_client().insert("loom.revoked_tokens", [row])
-        remember_row(row)
-        return row, False
+
+        async def write() -> dict[str, Any]:
+            if pg.enabled():
+                from server.auth import pg_revocation
+
+                return await pg_revocation.write(
+                    CUTOFF_PREFIX + subject,
+                    expires_at=revocation_expiry(None),
+                    reason=reason,
+                    revoked_by=revoked_by,
+                    issued_before=cutoff,
+                )
+            versioned = {**row, "version": await _next_version(CUTOFF_PREFIX + subject)}
+            await get_client().insert("loom.revoked_tokens", [versioned])
+            return versioned
+
+        written = await governance_journal.governed_write(
+            "loom.revoked_tokens", [row], write, stored=[current] if current is not None else []
+        )
+        remember_row(written)
+        return written, False
 
 
 async def _next_version(jti: str) -> int:

@@ -134,14 +134,14 @@ async def _rows_in_clickhouse(
 
 async def _rows_in_postgres(org: str, subject: str, *, verified: bool) -> list[dict[str, Any]]:
     from server.core import pg, pg_grants
-    from server.core.pg_registry import folded
+    from server.core.pg_registry import equals, folded
 
     only_verified = f"AND {pg_grants.VERIFIED_EMAIL}" if verified else ""
     return await pg.fetch_rows(
         "SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n"
         f" WHERE n.org = $1 AND n.active AND n.contact_email <> '' {only_verified}"
-        f" AND ({folded('n.owner_email')} = {folded('$2::text')}"
-        f" OR {folded('n.contact_email')} = {folded('$2::text')}) LIMIT 8",
+        f" AND ({equals(folded('n.owner_email'), folded('$2::text'))}"
+        f" OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT 8",
         org,
         subject,
     )
@@ -304,7 +304,7 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     other replicas' writes; under the Postgres authority the grants and the accounts with
     their links are read from their heads first (`pg_grants.subject_held`,
     `_account_held`), and the statement reads the ledger alone. Raises when any of it
-    cannot be read, or before the links' copy has passed."""
+    cannot be read, or before the grants' or the links' copy has passed."""
     from server.core import pg, pg_grants
     from server.core.ch import class_timeout_s, get_client, own_write_reads, statement_timeout
     from server.core.event_source import ALL_EVENTS

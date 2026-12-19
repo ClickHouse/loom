@@ -28,7 +28,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import source_publication
+from server.knowledge.app import lexical_leg, source_publication
 from server.observability import degradations
 from server.settings import settings
 
@@ -191,10 +191,12 @@ class RepoSearch:
             ]
         )
         output = _merge_output(self.base.output, extra, int(self.request.base.input.top_k))
-        sampled = self.extra.output.coverage if self.extra is not None else None
-        if output.coverage is None and sampled is not None:
-            # The repository's ranking read a sample: the merged answer is not complete.
-            output = output.model_copy(update={"coverage": sampled})
+        if self.extra is not None:
+            # A repository ranking that read a sample leaves the merged answer incomplete.
+            lexical = lexical_leg.first_path([output._lexical, self.extra.output._lexical])
+            if lexical != output._lexical:
+                output = output.model_copy()
+                output._lexical = lexical
         selected = {id(hit) for hit in output.results}
         self._base_used = self.base.metadata_uses_mirrors or any(
             id(hit) in selected for hit in self.base.output.results

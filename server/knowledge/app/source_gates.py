@@ -17,9 +17,11 @@ from server.auth import machines
 from server.core import ch
 from server.knowledge.domain import kinds
 from server.knowledge.domain.sources import (
+    BACKFILL_GATED_ABOVE,
     GDRIVE_FORMATS,
     GDRIVE_FORMATS_MIGRATION,
     KIND_OPTIONS_MIGRATION,
+    SLACK_BACKFILL_MIGRATION,
     SLACK_SOURCE_MIGRATION,
     fits_id_list,
 )
@@ -48,6 +50,9 @@ def gate_of(
     gates = [0]
     if kind == "slack":
         gates.append(SLACK_SOURCE_MIGRATION)
+        days = config.get("backfill_days")
+        if isinstance(days, int) and days > BACKFILL_GATED_ABOVE:
+            gates.append(SLACK_BACKFILL_MIGRATION)
     if kind != "recording" and not fits_id_list(kind, [dict(i) for i in items]):
         # Stored with the legacy `kind` empty, which a build without items lists as none.
         gates.append(ITEMS_MIGRATION)

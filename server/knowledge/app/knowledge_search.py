@@ -19,7 +19,7 @@ from server.core import request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
-from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
+from server.core.read_envelope import Coverage, LegCoverage, fanout_leg, present_coverage
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
@@ -38,6 +38,7 @@ from server.knowledge.api.models_live_search import (
     LiveSourceRef,
 )
 from server.knowledge.app import (
+    coverage_tally,
     discussion_hits,
     document_rules,
     hit_documents,
@@ -48,6 +49,7 @@ from server.knowledge.app import (
     vector_index_read,
 )
 from server.knowledge.app import gaps as gaps_app
+from server.knowledge.app.coverage_sources import Sources, SourcesUnread, beside
 from server.knowledge.app.marks_read import Key
 from server.knowledge.app.readable import readable_namespaces, readable_subset
 from server.knowledge.app.source_access import ReadPlan
@@ -71,7 +73,7 @@ from server.llm import endpoint_posture
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import document_guidance
-from server.observability import degradations
+from server.observability import degradations, metrics
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -80,7 +82,7 @@ log = logging.getLogger(__name__)
 _READ_TO_THE_END = PageEdge()
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
 
     from server.embedding import Embedder
     from server.knowledge.app.search import ChunkHit
@@ -196,8 +198,7 @@ class _SearchRenderer:
             lexical_methods=self.lexical.lexical_methods(),
             tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
         )
-        if self.lexical.lexical_path() == "capped":
-            output.coverage = _sampled_coverage()
+        output._lexical = self.lexical.lexical_path()
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
             # ranked search, which is not paged, carries no such key.
@@ -206,15 +207,56 @@ class _SearchRenderer:
         return output
 
 
-def _sampled_coverage() -> Coverage:
-    """The coverage of an answer a keyword ranking over a sample of a large namespace's
-    postings served: the documents leg partly searched (`lexical_capped`), so the answer
-    is not complete and its sentence ends with `ABSENCE_SENTENCE` whatever it holds. An
-    answer merged from searches carries it when any of them does."""
-    leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", lexical="capped")
-    return finish_coverage(
-        Coverage(complete=False, legs=[leg], summary=""), empty=False, view="summary"
+def knowledge_leg(
+    lexical: str | None,
+    unread: Sequence[str],
+    *,
+    sources_unread: bool,
+    hits: int | None = None,
+) -> LegCoverage:
+    """The documents leg of an answer, once its every read ended: partly searched when
+    the namespace limit left the readable `unread` names out (`fanout_limit`, which
+    names them), when its keyword ranking read a sample (`lexical` is `capped`:
+    `lexical_capped`) or when its source states could not be read (`sources_unread`),
+    the first that holds; else searched. It names how the keyword ranking scored
+    (`lexical`, of the searches merged into the answer the one that read least:
+    `lexical_leg.first_path`)."""
+    leg = fanout_leg("knowledge", unread, hits=hits)
+    if leg.state == "searched" and lexical == "capped":
+        leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", hits=hits)
+    elif leg.state == "searched" and sources_unread:
+        leg = LegCoverage(leg="knowledge", state="partial", reason="sources_unread", hits=hits)
+    leg.lexical = lexical
+    return leg
+
+
+def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Coverage:
+    """The coverage (`input.coverage`) of a knowledge.search answer, read once its every
+    read ended: its documents leg (`knowledge_leg`), the sources of the namespaces it
+    read, and the copies its reads left out for their state (`coverage_tally`)."""
+    leg = knowledge_leg(
+        output._lexical,
+        output.namespaces_skipped,
+        sources_unread=output._sources_unread,
+        hits=len(output.results),
     )
+    live = output.live.results if output.live is not None else []
+    return present_coverage(
+        [leg],
+        sources=output._sources,
+        withheld=coverage_tally.withheld(),
+        empty=not output.results and not live,
+        view=input.coverage,
+    )
+
+
+def _sourced(output: KnowledgeSearchOutput, sources: Sources | None) -> KnowledgeSearchOutput:
+    """`output` holding the coverage sources read beside its search (`_covered`)."""
+    if isinstance(sources, SourcesUnread):
+        output._sources, output._sources_unread = [], True
+    elif sources is not None:
+        output._sources, output._sources_unread = list(sources), False
+    return output
 
 
 async def _documented(
@@ -238,6 +280,9 @@ class CheckedSearch:
     _ordinary_dropped: int
     lost: bool = False
     ordinary_rerank_possible: bool = False
+    # The coverage sources of the namespaces searched, when the caller read them beside
+    # the search (`checked_knowledge_search`).
+    sources: Sources | None = None
     # The served render's notes; the ordinary fallback swaps in its own.
     held: degradations.Held = dataclasses.field(default_factory=lambda: degradations.hold([]))
     _noted: list[degradations.Entry] = dataclasses.field(init=False)
@@ -340,18 +385,23 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
         from server.knowledge.app import past_time
 
         return await past_time.search_past(input)
-    if input.glossary:
-        from server.knowledge.app import glossary_search
+    # Every read below counts the copies it leaves out for their state into the answer's
+    # coverage.
+    with coverage_tally.collect():
+        if input.glossary:
+            from server.knowledge.app import glossary_search
 
-        output = await glossary_search.search(
-            input, functools.partial(_ordinary_search, gaps=False)
-        )
-    else:
-        output = await _ordinary_search(input)
+            output = await glossary_search.search(
+                input, functools.partial(_ordinary_search, gaps=False)
+            )
+        else:
+            output = await _ordinary_search(input)
+        coverage = _covered(input, output)
+    metrics.record_coverage("knowledge.search", coverage)
     # on the reply, not the render: a checked search can render again, and the glossary
     # adds and drops hits
     request_work.note_served_hits(hit_marks.served_key(hit) for hit in output.results)
-    return output
+    return output.model_copy(update={"coverage": coverage})
 
 
 async def _ordinary_search(
@@ -361,7 +411,7 @@ async def _ordinary_search(
         return await _search_with_live_sources(input)  # records no miss (`_missed`)
     checked = await checked_knowledge_search(input, gaps=gaps)
     source_publication.retain(checked.proofs)
-    return checked.output
+    return _sourced(checked.output, checked.sources)
 
 
 def _check_live_request(input: KnowledgeSearchInput) -> None:
@@ -413,15 +463,20 @@ async def _search_with_live_sources(input: KnowledgeSearchInput) -> KnowledgeSea
         name="knowledge.search.live",
     )
     try:
-        plan = await prepare(request.input.org, list(request.namespaces))
-        checked = await run_checked_search(request, plan)
+        plan = await prepare(request.input.org, list(request.namespaces), keeps_stale=True)
+        checked, sources = await beside(
+            run_checked_search(request, plan),
+            plan.org,
+            request.namespaces,
+            mirrors=plan.searched_sources,
+        )
         source_publication.retain(checked.proofs)
         found = await task
         with private_work() if request_work.mirror_marked() else nullcontext():
             found = await live_search.publish(found)
-        out = checked.output.model_copy(update={"live": _live_section(found)})
-        out._live_legs = () if found is None else found.legs
-        return out
+        output = checked.output.model_copy(update={"live": _live_section(found)})
+        output._live_legs = () if found is None else found.legs
+        return _sourced(output, sources)
     finally:
         if not task.done():
             task.cancel()
@@ -561,8 +616,16 @@ async def checked_knowledge_search(
     from server.knowledge.app.source_access import prepare
 
     request = dataclasses.replace(await resolve_search(input), gaps=gaps)
-    plan = await prepare(request.input.org, list(request.namespaces))
-    return await run_checked_search(request, plan)
+    plan = await prepare(request.input.org, list(request.namespaces), keeps_stale=True)
+    # The source states of the coverage are read while the search runs.
+    checked, sources = await beside(
+        run_checked_search(request, plan),
+        plan.org,
+        request.namespaces,
+        mirrors=plan.searched_sources,
+    )
+    checked.sources = sources
+    return checked
 
 
 async def run_checked_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:

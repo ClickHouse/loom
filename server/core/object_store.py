@@ -50,9 +50,8 @@ from typing import Any
 from urllib.parse import quote, unquote
 
 from server.core import hosts, pg
-from server.core.ch import acquire_slot
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.core.slots import loop_semaphore
+from server.core.slots import acquire_slot, loop_semaphore
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -731,14 +730,14 @@ def covering_days(lifecycle: Mapping[str, Any], prefix: str) -> int | None:
             continue
         if "NewerNoncurrentVersions" in expiry:
             continue
-        scope = _rule_prefix(rule)
+        scope = _rule_scope(rule)
         if scope is None or not prefix.startswith(scope):
             continue
         found = days if found is None else min(found, days)
     return found
 
 
-def _rule_prefix(rule: Mapping[str, Any]) -> str | None:
+def _rule_scope(rule: Mapping[str, Any]) -> str | None:
     """The prefix under which a lifecycle rule covers every object; None for a filter that
     covers some objects only."""
     if "Filter" not in rule:

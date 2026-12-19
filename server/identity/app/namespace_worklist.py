@@ -28,11 +28,12 @@ from server.identity.api.models_worklist import (
 )
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app.drafts import open_draft_out
-from server.memory.app import worklist
+from server.memory.app import link_suggestions, worklist
 from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.search import pg_validation
 from server.memory.domain.worklist import (
     GRADED_COVERS,
+    LINK_SUGGESTION,
     SERVED_COVERS,
     UPSTREAM_CHANGED,
     Caller,
@@ -90,6 +91,11 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
         await apply_page_trust(
             input.org, [(i, {**vars(i), "namespace": input.namespace}) for i in items]
         )
+    paused = (
+        await link_suggestions.paused_reason(input.org, input.namespace)
+        if any(c.kind.kind == LINK_SUGGESTION for c in found.kinds)
+        else None
+    )
     return NamespaceWorklistOutput(
         org=input.org,
         namespace=input.namespace,
@@ -107,6 +113,7 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
                 capped=c.capped,
                 groups_total=c.groups,
                 open_conflicts=c.open_conflicts,
+                paused_reason=paused if c.kind.kind == LINK_SUGGESTION else None,
             )
             for c in found.kinds
         ],
