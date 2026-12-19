@@ -7,6 +7,8 @@ head's. The statements run on clickhouse-local against the production table defi
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -188,6 +190,54 @@ def test_by_group_and_model_under_postgres_the_groups_are_the_heads(
     for r in out.rows:
         ops[r.idp_group] = ops.get(r.idp_group, 0) + r.ops
     assert ops == {"group:eng": 1, "group:sre": 1, "": 3}
+    assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
+
+
+class _Head:
+    """The head's member rows, (group id, member, group deleted), on one pooled connection
+    that answers each page of `pg_groups.memberships` as its statement does: the next rows
+    past the key in key order, the live groups' as text a line."""
+
+    def __init__(self, *rows: tuple[str, str, bool]) -> None:
+        self.rows = sorted(rows)
+        self.pages = 0
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[_Head]:
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, **options: Any) -> AsyncIterator[None]:
+        yield
+
+    async def fetchrow(
+        self, sql: str, org: str, group_id: str, member: str, limit: int
+    ) -> dict[str, Any]:
+        self.pages += 1
+        page = [r for r in self.rows if r[:2] > (group_id, member)][:limit]
+        body = "\n".join(
+            f'{{"member" : "{m}", "group_id" : "{g}"}}' for g, m, deleted in page if not deleted
+        )
+        return {"n": len(page) or None, "last": list(page[-1][:2]) if page else None, "body": body}
+
+
+@sql_test
+@pytest.mark.parametrize(("page", "pages"), [(1, 4), (2, 2), (100, 1)])
+def test_by_group_under_postgres_memberships_read_in_pages_give_the_one_page_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, page: int, pages: int
+) -> None:
+    """Bob is in a deleted group alone, so he counts in none."""
+    head = _Head(("eng", ALICE, False), ("old", BOB, True), ("sre", CAROL, False))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "connection", head.connection)
+    monkeypatch.setattr(pg_groups, "_MEMBERSHIPS_PAGE", page)
+    out = _summary(monkeypatch, ["idp_group"], KeptCH(tmp_path, *_setup()))
+    assert head.pages == pages
+    assert {r.idp_group: (r.ops, r.cost_usd) for r in out.rows} == {
+        "group:eng": (1, 0.25),
+        "group:sre": (1, 0.0625),
+        "": (3, 0.625),
+    }
     assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
 
 

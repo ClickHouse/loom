@@ -42,6 +42,8 @@ from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from clickhouse_connect.driver.external import ExternalData
+
     from server.auth.context import OrgScopeFilter
 
 log = logging.getLogger(__name__)
@@ -224,6 +226,7 @@ async def _measures_and_names(
     scope_params: dict[str, Any],
     scope: OrgScopeFilter | None,
     include_marked: bool,
+    groups: ExternalData | None,
     ch: _CHClient,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, str]]:
     """`raw_rows` with the measures `input` asks for and their estimated cost, the
@@ -247,7 +250,13 @@ async def _measures_and_names(
         if "index_memory" in wanted
         else _not_read(),
         usage_measures.compute_rows(
-            where, params, dims=dims, of_rows=raw_rows, include_marked=include_marked, ch=ch
+            where,
+            params,
+            dims=dims,
+            of_rows=raw_rows,
+            include_marked=include_marked,
+            groups=groups,
+            ch=ch,
         )
         if computed
         else _not_read(),
@@ -334,6 +343,7 @@ async def _summary_reads(
     dims: Sequence[str],
     scan: bool,
     include_marked: bool,
+    groups: ExternalData | None,
     ch: CHClient,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, int, float]:
     """The summary's rows; grouped by identity-provider group, the ungrouped row its totals
@@ -350,6 +360,7 @@ async def _summary_reads(
         include_cache=input.include_cache,
         include_marked=include_marked,
         unpriced_marked=unpriced_marked,
+        groups=groups,
         ch=ch,
     )
     if "idp_group" in dims:
@@ -426,6 +437,8 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     if turn_dim is not None:
         return await _turn_summary(input, turn_dim, where, params, ch)
     include_marked = _marked_costs_allowed(input)
+    # Read once for the request: the summary's scan and the compute read both send it.
+    groups = await cost_store.scan_table(input.org, dim_cols)
     raw_rows, whole, cache_hits_total, cache_saved_total = await _summary_reads(
         input,
         where,
@@ -433,6 +446,7 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
         dims=dim_cols,
         scan=needs_events_scan,
         include_marked=include_marked,
+        groups=groups,
         ch=ch,
     )
 
@@ -446,6 +460,7 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
         scope_params=scope_params,
         scope=scope,
         include_marked=include_marked,
+        groups=groups,
         ch=ch,
     )
 

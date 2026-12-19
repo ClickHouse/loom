@@ -175,7 +175,8 @@ async def scan_table(org: str, dims: Sequence[str]) -> ExternalData | None:
     """The external table a read of `scan_source(dims)` sends beside the statement: under
     the Postgres authority, grouped by `idp_group`, the org's memberships from the head as
     `memberships`; None otherwise. A table goes in the request's body, which no form field
-    limit bounds and the query log does not keep."""
+    limit bounds and the query log does not keep. A request builds it once and passes it to
+    each of its reads (`summary_rows`, `usage_measures.compute_rows`)."""
     if "idp_group" not in dims or not pg.enabled():
         return None
     return ExternalData(
@@ -260,6 +261,7 @@ async def summary_rows(
     include_cache: bool,
     include_marked: bool,
     unpriced_marked: bool,
+    groups: ExternalData | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The summary grouped by `dims`, at most 5000 rows by ops. `scan` reads
@@ -268,7 +270,8 @@ async def summary_rows(
     the window UNION ALL the same aggregation over the events it has not
     folded, merged (`_rollup_summary_rows`). Each row's `unpriced_ops` counts its
     ops that called a model with no price: on the roll-up, a marked op's only with
-    `unpriced_marked`; a scan counts every op it reads."""
+    `unpriced_marked`; a scan counts every op it reads. A scan sends `groups`, the request's
+    `scan_table`."""
     ch = ch or _default_client()
     if not scan:
         return await _rollup_summary_rows(
@@ -279,7 +282,6 @@ async def summary_rows(
             unpriced_marked=unpriced_marked,
             ch=ch,
         )
-    groups = await scan_table(params["org"], dims)
     if "model" in dims:
         sql = _model_scan_sql(
             where, dims=dims, include_cache=include_cache, include_marked=include_marked

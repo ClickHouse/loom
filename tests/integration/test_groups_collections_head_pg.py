@@ -2,16 +2,17 @@
 database of the test's own (LOOM_PG_DSN): a group write stores the group whole and its
 members as rows, versioned by Postgres above the row it replaces, and moves the org's
 groups generation; a principal's groups and the live groups with a member are read from
-the member rows; a user erasure takes the user out of their groups and blanks them as a
-collection's creator; a tree write moves the collections generation and a delete makes
-the children top-level; the in-use reads see a live tree row and an org of groups alone;
-the readers use the indexes the migration made; an org deletion's batches take the groups,
-their members and the tree; and, with the test ClickHouse (LOOM_CH_*), the boot copies
-take every ClickHouse group and tree row, deleted ones too, turn each members array into
-rows, skip a member Postgres cannot store and leave the ClickHouse rows frozen, out of
-which a user erasure takes the user, so that a copy after a Postgres restore to before
-the first brings the user back nowhere; and the memberships text holds any member as one
-line, which the cost scan's external table reads back as written."""
+the member rows, and an org's memberships in pages of them; a user erasure takes the user
+out of their groups and blanks them as a collection's creator; a tree write moves the
+collections generation and a delete makes the children top-level; the in-use reads see a
+live tree row and an org of groups alone; the readers use the indexes the migration made;
+an org deletion's batches take the groups, their members and the tree; and, with the test
+ClickHouse (LOOM_CH_*), the boot copies take every ClickHouse group and tree row, deleted
+ones too, turn each members array into rows, skip a member Postgres cannot store and leave
+the ClickHouse rows frozen, out of which a user erasure takes the user, so that a copy
+after a Postgres restore to before the first brings the user back nowhere; and the
+memberships text holds any member as one line, which the cost scan's external table reads
+back as written."""
 
 from __future__ import annotations
 
@@ -139,6 +140,30 @@ async def test_a_principals_groups_come_from_its_member_rows(dsn: str) -> None:
     assert await pg_groups.group(ORG, "gone") is None
 
 
+@pytest.mark.parametrize("page", [1, 2])
+async def test_an_orgs_memberships_read_in_pages_are_the_one_page_read(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, page: int
+) -> None:
+    """With pages of one and two rows, a page ends inside a group and one spans a live group
+    and a deleted one, whose rows advance the read and give no line."""
+    await pg_groups.write_group(_group())
+    await pg_groups.write_group(_group(group_id="audit", members=["user:bob"]))
+    await pg_groups.write_group(
+        _group(group_id="gone", members=["user:bob", "user:cat"], deleted=True)
+    )
+    await pg_groups.write_group(_group(group_id="ops", members=["user:amy"]))
+    whole = await pg_groups.memberships(ORG)
+    monkeypatch.setattr(pg_groups, "_MEMBERSHIPS_PAGE", page)
+    paged = await pg_groups.memberships(ORG)
+    assert sorted(paged.split("\n")) == sorted(whole.split("\n"))
+    assert sorted((r["member"], r["group_id"]) for r in map(json.loads, paged.split("\n"))) == [
+        ("user:amy", "finance"),
+        ("user:amy", "ops"),
+        ("user:bob", "audit"),
+        ("user:bob", "finance"),
+    ]
+
+
 async def test_a_user_erasure_takes_the_user_out_of_groups_and_off_the_tree(dsn: str) -> None:
     """The heads' rows, which the Postgres steps change."""
     from server.erasure.store import steps_pg
@@ -246,6 +271,9 @@ async def test_the_member_owner_and_parent_reads_use_their_indexes(dsn: str) -> 
         "user:bob",
     )
     assert "principal_group_members_by_member" in members
+    # An org's memberships page through the member rows' key.
+    page = await _plan(dsn, pg_groups._MEMBERSHIPS, ORG, "finance", "user:amy", 10)
+    assert "principal_group_members_pkey" in page
     owner = await _plan(
         dsn, "SELECT namespace FROM loom.collections WHERE org = $1 AND owner = $2", ORG, "u"
     )

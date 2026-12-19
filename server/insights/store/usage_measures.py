@@ -11,9 +11,11 @@ from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any, Final
 
+from clickhouse_connect.driver.external import ExternalData
+
 from server.core import ch_names, ch_params, pg_mirrors
 from server.core.repo_base import _CHClient
-from server.insights.store.cost import MODEL_ENTRY_SQL, scan_source, scan_table, select_dims
+from server.insights.store.cost import MODEL_ENTRY_SQL, scan_source, select_dims
 from server.insights.store.usage import CPU_SQL, on_every_replica
 
 # The schema's tables keyed by org and namespace whose sort key starts with org, so one
@@ -158,12 +160,14 @@ async def compute_rows(
     dims: Sequence[str],
     of_rows: Sequence[Mapping[str, Any]],
     include_marked: bool,
+    groups: ExternalData | None = None,
     ch: _CHClient,
 ) -> tuple[list[dict[str, Any]], float]:
-    """`compute_sql`'s rows of the dimension tuples `of_rows` hold, so the read returns
-    no more rows than the summary did, and its total, each call counted once; `params`
-    are the summary's, `org` among them. The tuples, each as text, are bound in as many
-    parameters as they need, each within one form field (`ch_params.one_of`)."""
+    """`compute_sql`'s rows of the dimension tuples `of_rows` hold, so the read returns no
+    more rows than the summary did, and its total, each call counted once; `params` are the
+    summary's, `org` among them, and `groups` the table its scan sent (`cost.scan_table`).
+    The tuples, each as text, are bound in as many parameters as they need, each within one
+    form field (`ch_params.one_of`)."""
     bound = {**params, "org_key": f"{params['org']}:"}
     keys = ""
     if dims:
@@ -172,7 +176,6 @@ async def compute_rows(
         keys, key_params = ch_params.one_of(f"[{texts}]", tuples, "keys", of="Array(String)")
         bound.update(key_params)
     sql = compute_sql(where, dims=dims, keys=keys, include_marked=include_marked)
-    groups = await scan_table(params["org"], dims)
     found = await on_every_replica(ch, sql, "system.query_log", bound, external_data=groups)
     rows = [r for r in found if not dims or not r["whole"]]
     total = sum(float(r["compute_cpu_s"]) for r in found if r["whole"])

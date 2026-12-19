@@ -188,18 +188,47 @@ async def groups_with_members(org: str) -> list[str]:
     return [str(r["group_id"]) for r in found]
 
 
+# Member rows a page of `memberships` reads: about 4 MiB of text, built in about 0.1 s.
+_MEMBERSHIPS_PAGE = 100_000  # not a setting: every size reads the same rows
+# A page of an org's memberships: the next member rows past the key ($2, $3) in key order,
+# folded per group first, so a deleted group is left out and the page's last key found per
+# group rather than per row. `n` counts the rows read, the deleted groups' included.
+_MEMBERSHIPS = (
+    "SELECT sum(p.n)::bigint AS n, max(ARRAY[p.group_id, p.last]) AS last,"
+    " coalesce(string_agg(p.body, chr(10)) FILTER (WHERE NOT g.deleted), '') AS body"
+    " FROM (SELECT group_id, count(*) AS n, max(member) AS last,"
+    " string_agg(json_build_object('member', member, 'group_id', group_id)::text, chr(10))"
+    " AS body FROM (SELECT group_id, member FROM loom.principal_group_members"
+    " WHERE org = $1 AND (group_id, member) > ($2, $3) ORDER BY group_id, member LIMIT $4)"
+    " AS page GROUP BY group_id) AS p"
+    " JOIN loom.principal_groups g ON g.org = $1 AND g.group_id = p.group_id"
+)
+
+
 async def memberships(org: str) -> str:
     """Each (member, group id) of the live groups of `org`, a JSON object a line ('' for
-    none), as one text Postgres builds, so the server does no work per pair."""
-    found = await pg.fetch_rows(
-        "SELECT coalesce(string_agg(json_build_object('member', m.member,"
-        " 'group_id', m.group_id)::text, chr(10)), '') AS body"
-        " FROM loom.principal_group_members m"
-        " JOIN loom.principal_groups g ON g.org = m.org AND g.group_id = m.group_id"
-        " WHERE m.org = $1 AND NOT g.deleted",
-        org,
-    )
-    return str(found[0]["body"]) if found else ""
+    none), as text Postgres builds, so the server does no work per pair. One statement over
+    millions of rows would outlast the statement timeout and hold the whole text in the
+    backend's memory, so the rows are read in pages of `_MEMBERSHIPS_PAGE`, on one
+    connection and at one snapshot."""
+    if pg.unstorable(org):
+        return ""
+    bodies: list[str] = []
+    after = ["", ""]
+    async with pg.connection() as conn:
+        try:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                while True:
+                    page = await conn.fetchrow(_MEMBERSHIPS, org, *after, _MEMBERSHIPS_PAGE)
+                    if page["body"]:
+                        bodies.append(page["body"])
+                    if (page["n"] or 0) < _MEMBERSHIPS_PAGE:
+                        break
+                    after = page["last"]
+        except Exception as e:
+            pg.raise_if_unavailable_on(conn, e)
+            raise
+    return "\n".join(bodies)
 
 
 _UPSERT_GROUP = (

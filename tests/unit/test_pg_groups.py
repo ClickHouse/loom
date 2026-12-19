@@ -147,8 +147,13 @@ async def test_a_read_naming_text_postgres_cannot_store_sends_nothing(
     async def refused(*args: Any) -> Any:
         raise AssertionError("sent to Postgres")
 
+    def no_connection() -> Any:
+        raise AssertionError("sent to Postgres")
+
     for name in ("fetch", "fetchval", "fetchrow"):
         monkeypatch.setattr(pg, name, refused)
+    monkeypatch.setattr(pg, "connection", no_connection)
+    assert await pg_groups.memberships("acme\x00") == ""
     assert await pg_groups.group(ORG, "g\x00") is None
     assert await pg_groups.group_page(ORG, ("display_name", "\ud800"), 10, 0) == (0, [])
     assert await pg_groups.member_groups(ORG, "user:\x00") == []
@@ -345,6 +350,67 @@ async def test_postgres_reads_the_live_groups_with_a_member_and_the_tree_from_th
     monkeypatch.setattr(pg_groups, "tree_rows", tree)
     assert await sharing.groups_with_members(ORG) == frozenset({"group:a", "group:b"})
     assert (await sharing.tree(ORG)).lineage("col-b") == ["col-b", "col-a"]
+
+
+class _Pages:
+    """A pooled connection that answers the memberships pages in turn, recording each
+    checkout, transaction and page asked for."""
+
+    def __init__(self, *pages: dict[str, Any]) -> None:
+        self.pages = list(pages)
+        self.checkouts = 0
+        self.transactions: list[dict[str, Any]] = []
+        self.asked: list[tuple[Any, ...]] = []
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[_Pages]:
+        self.checkouts += 1
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self, **options: Any) -> AsyncIterator[None]:
+        self.transactions.append(options)
+        yield
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+        assert sql == pg_groups._MEMBERSHIPS
+        self.asked.append(args)
+        return self.pages.pop(0)
+
+
+AMY_FINANCE = '{"member" : "user:amy", "group_id" : "finance"}'
+BOB_FINANCE = '{"member" : "user:bob", "group_id" : "finance"}'
+AMY_OPS = '{"member" : "user:amy", "group_id" : "ops"}'
+
+
+async def test_an_orgs_memberships_are_read_in_key_order_pages_on_one_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pg_groups, "_MEMBERSHIPS_PAGE", 2)
+    head = _Pages(
+        {"n": 2, "last": ["finance", "user:bob"], "body": f"{AMY_FINANCE}\n{BOB_FINANCE}"},
+        # A deleted group's rows alone: no text, and the next page starts past them.
+        {"n": 2, "last": ["gone", "user:cat"], "body": ""},
+        {"n": 1, "last": ["ops", "user:amy"], "body": AMY_OPS},
+    )
+    monkeypatch.setattr(pg, "connection", head.connection)
+    assert await pg_groups.memberships(ORG) == f"{AMY_FINANCE}\n{BOB_FINANCE}\n{AMY_OPS}"
+    assert head.asked == [
+        (ORG, "", "", 2),
+        (ORG, "finance", "user:bob", 2),
+        (ORG, "gone", "user:cat", 2),
+    ]
+    assert head.checkouts == 1
+    assert head.transactions == [{"isolation": "repeatable_read", "readonly": True}]
+
+    # A full last page: the page after it reads no row, and ends the read.
+    head = _Pages(
+        {"n": 2, "last": ["finance", "user:bob"], "body": f"{AMY_FINANCE}\n{BOB_FINANCE}"},
+        {"n": None, "last": None, "body": ""},
+    )
+    monkeypatch.setattr(pg, "connection", head.connection)
+    assert await pg_groups.memberships(ORG) == f"{AMY_FINANCE}\n{BOB_FINANCE}"
+    assert len(head.asked) == 2 and head.checkouts == 1
 
 
 class _Writing:
