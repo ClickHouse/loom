@@ -135,4 +135,21 @@ describe("Edit audience on the Trackers list", () => {
     expect(within(ops).getByText(/values match nothing in slack_threads/)).toBeInTheDocument();
     expect(within(priv).getByText(/tracker-acme-private declares no audience/)).toHaveClass("text-danger");
   });
+
+  it("a check says what item ids follow and counts the dangling edges, in the warning tone", async () => {
+    vi.mocked(checkTrackerSource).mockResolvedValueOnce({
+      name: "acme",
+      database: "loom_tracker",
+      reachable: true,
+      contract: { ok: true, summary: "ok", database: "loom_tracker" },
+      id_basis: "source_id",
+      id_note: "ids follow source_id; moves need item_aliases",
+      dangling_edges: { sampled: 9, dangling: 2, by_reason: { issue: 1, change: 1 }, note: "" },
+    });
+    panel(src([PRIVATE]), ["admin"]);
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    const list = await screen.findByRole("list", { name: "Item ids" });
+    expect(within(list).getByText("ids follow source_id; moves need item_aliases")).toBeInTheDocument();
+    expect(within(list).getByText("dangling edges: 2 of 9 sampled (change 1, issue 1)")).toHaveClass("text-warn");
+  });
 });

@@ -62,7 +62,7 @@ class _Replicas:
         await asyncio.sleep(self.delay)  # the round trip, in which other searches run
         assert "clusterAllReplicas({cluster:String}" in sql and "skip_unavailable_shards" in sql
         assert "select_sequential_consistency = 0" in sql and "FINAL" not in sql
-        assert "empty_result_for_aggregation_by_empty_set = 0" in sql
+        assert "empty_result_for_aggregation_by_empty_set = '0'" in sql
         if self.fails:
             raise self.fails
         out = [{"t": "", "h": "", "p": 0, "seen": [(self.listed, 0)]}]
@@ -687,7 +687,7 @@ async def test_boot_refuses_the_postgres_authority_on_replicas_no_cluster_lists(
     monkeypatch.setattr(pg_profile, "deployment_id", deployment)
     monkeypatch.setattr(boot, "SKIPPED_PG_MIGRATIONS", ())
     monkeypatch.setattr(cell, "_deployment_id", cell.deployment_id())
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     tables = _Tables("ReplicatedReplacingMergeTree", hosts, replicas=2, database="Replicated")
     with pytest.raises(unconfirmed.ListingMissing, match=why) as refused:
         await boot.require_storage_authority(tables)

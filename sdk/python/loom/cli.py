@@ -60,9 +60,9 @@ with `--kind` one kind's rows, then how many join requests wait for you
 (`loom worklist --help`).
 
 `loom erasure speaker preview` lists where one person's words are in a namespace's
-meetings and chats and what an erasure would change, and changes nothing; `loom erasure
-speaker erase` erases what a saved preview answered, and `loom erasure status` and `list`
-follow the erasures (`loom erasure --help`).
+meetings and chats and what an erasure would change, and changes nothing in the sources;
+`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure
+status` and `list` follow the erasures (`loom erasure --help`).
 
 `loom memory apply` previews one change over a set of memories, with the pinned and
 verified rows counted, saves the rows that would change as a plan file with `--out`, and
@@ -424,15 +424,10 @@ def _takes_default_namespace(op: str) -> bool:
 
 
 def _in_plane_org(op: str) -> bool:
-    """Whether `op` acts in its plane's org when the call names none: a code op, and a
-    tracker op whose org is optional. MCP leaves the same ops unfilled
-    (`mcp_identity.fills_caller_org`), but on a server that sets neither LOOM_TRACKER_ORG
-    nor LOOM_CODE_ORG it fills a token's tracker op with the token's org, which this side
-    cannot see: there such a call from a `*` token names no org and is refused, and
-    --org names one."""
-    if op.startswith("code."):
-        return True
-    return op.startswith("tracker.") and "org" not in getattr(ops, OPS[op].input).__required_keys__
+    """Whether `op` acts in its plane's org when the call names none: a code op, which MCP
+    leaves unfilled too (`mcp_identity.fills_caller_org`). A tracker op acts in the
+    caller's org, as other ops do."""
+    return op.startswith("code.")
 
 
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:

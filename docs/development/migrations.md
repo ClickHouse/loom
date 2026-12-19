@@ -33,7 +33,9 @@ lexical order of their suffixes, which is not the order anyone intended.
 `tests/unit/test_migration_numeric_order.py` fails on a file not named
 `NNN_description.sql`, on a shared number, on a free number below a journal's last, and
 on a file that takes one of the old free numbers it pins in the ClickHouse journal; `000`
-stays free in the Postgres and router journals.
+stays free in the Postgres and router journals. A number two merged files already share
+stays, pinned in that test: a merged file is never renamed, since a deployed ledger that
+applied it refuses a build without its name.
 
 A file numbered below another that merged first runs out of order: a ClickHouse
 database that already ran the higher file runs it afterwards, unlike a fresh install,

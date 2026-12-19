@@ -182,9 +182,9 @@ async def _head_credentials(ident: str, org: str) -> list[dict[str, Any]]:
     """`_check_credentials`' rows from the Postgres head: the active password accounts of
     `org` whose email is `ident`, else the one it names, but an unclaimed agent's."""
     columns = ("namespace", "owner_email", "org", "password_hash", "contact_email", "tags")
-    for column in ("contact_email", "namespace"):
+    for match in (pg_registry.exactly("contact_email", "$2"), "namespace = $2"):
         rows = await pg_registry.select(
-            columns, f"org = $1 AND {column} = $2 AND active AND password_hash <> ''", org, ident
+            columns, f"org = $1 AND {match} AND active AND password_hash <> ''", org, ident
         )
         rows = [r for r in rows if not is_unclaimed(r)]
         if rows:
@@ -357,13 +357,22 @@ async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[
 
 
 # The restricted namespaces a subject holds a live grant on, on the Postgres heads: a live
-# namespace at any role, a soft-deleted one at admin.
+# namespace at any role, a soft-deleted one at admin. A cached generic plan assumes an
+# average org's few rows for `org = $1`, so `org` never leads here. The person's grants are
+# read by subject first (MATERIALIZED keeps `org` out of that scan), and each grant's
+# namespace is a key lookup in a scalar subquery, which the planner cannot turn into a join
+# over the org's restricted namespaces. It can turn an EXISTS or a JOIN into one, which
+# under that plan reads them all in a large org that sits beside many small ones.
 _PG_RESTRICTED_GRANTS = f"""
+WITH held AS MATERIALIZED (
+    SELECT org, namespace, role FROM loom.namespace_grants
+    WHERE lower(subject) = ANY($2::text[]) AND {LIVE_GRANT}
+)
 SELECT g.namespace
-FROM loom.namespace_grants AS g
-JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
-WHERE g.org = $1 AND lower(g.subject) = ANY($2::text[]) AND {LIVE_GRANT}
-  AND n.classification = 'restricted' AND (n.active OR g.role = 'admin')
+FROM held AS g
+WHERE g.org = $1
+  AND (SELECT n.classification = 'restricted' AND (n.active OR g.role = 'admin')
+       FROM loom.namespaces AS n WHERE n.org = g.org AND n.namespace = g.namespace)
 ORDER BY g.namespace
 """
 
@@ -439,16 +448,13 @@ async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str]
 
 async def _refreshed_account(org: str, subject: str) -> dict[str, Any] | None:
     """`refreshed_roles`' read on the registry's and the links' heads: how many active
-    accounts of `org` `subject` owns, and the verified email of one, on the folded handle
-    with the exact match kept."""
+    accounts of `org` `subject` owns, and the verified email of one."""
     from server.core import pg_grants
 
-    folded = pg_registry.folded
     rows = await pg.fetch_rows(
         "SELECT count(*) AS accounts, min(n.contact_email) FILTER (WHERE n.contact_email <> ''"
         f" AND {pg_grants.VERIFIED_EMAIL}) AS verified_email FROM loom.namespaces AS n"
-        f" WHERE n.org = $1 AND {folded('n.owner_email')} = {folded('$2::text')}"
-        " AND n.owner_email = $2 AND n.active",
+        f" WHERE n.org = $1 AND {pg_registry.exactly('n.owner_email', '$2')} AND n.active",
         org,
         subject,
     )

@@ -214,7 +214,7 @@ def test_the_lines_put_what_could_not_be_checked_first_and_documents_after_the_s
     lines = out.splitlines()
     assert code == 0
     assert lines[0].startswith(
-        "Not checked: 2 namespaces (sales, support). Preview them with --namespace"
+        "Not checked: 2 namespaces (sales, support). Preview them with --unchecked-from"
     )
     assert lines[1] == "Not checked: Weekly (Zoom): 412 transcripts have no attendee emails"
     assert lines[2] == "Resolved: ana@acme.com -> U0123\\x1b[2J (acme)"
@@ -367,6 +367,71 @@ def test_from_preview_merges_the_saved_request_and_skip_document_deselects(
     assert body["selection"] == {"eng": {"zoom://1/rest": [], "zoom://1/name-held": []}}
     assert body["earlier"]["eng"]["zoom://1/rest"] == ["a" * 64]
     assert body["earlier_revisions"]["eng"]["zoom://1/rest"] == 1
+
+
+def test_unchecked_from_previews_the_next_500_and_saves_the_rest(
+    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    first, second = tmp_path / "ana.json", tmp_path / "ana-2.json"
+    left = [f"ns-{i:04}" for i in range(1, 1201)]
+    wire = wired(
+        (200, _answer(FULL, unchecked_namespaces=left)),
+        (200, _answer(_block(namespace="ns-0001"), unchecked_namespaces=["ns-0500"])),
+    )
+    _run(capsys, "--all-namespaces", "--email", "ana@acme.com", "--save", str(first))
+    code, out, err = _run(
+        capsys, "--unchecked-from", str(first), "--speaker-name", "Ana R.", "--save", str(second)
+    )
+    assert (code, err) == (0, "")
+    body = wire.calls[1][1]
+    # The next 500 the saved preview did not check, for the person it named.
+    assert body["namespaces"] == left[:500]
+    assert body["identifiers"]["emails"] == ["ana@acme.com"]
+    assert body["identifiers"]["speaker_names"] == ["Ana R."]
+    # The new file lists what this preview ran out of time for, then the rest, once each.
+    data = json.loads(second.read_text())
+    assert data["answer"]["unchecked_namespaces"] == ["ns-0500", *left[500:]]
+    assert data["request"]["namespaces"] == ["ns-0001"]
+    assert out.startswith("Not checked: 701 namespaces (ns-0500, ns-0501,")
+
+
+def test_from_preview_of_a_follow_up_keeps_the_namespaces_it_left_unchecked(
+    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    first, second, third, fourth = (tmp_path / f"ana-{i}.json" for i in range(4))
+    left = [f"ns-{i:04}" for i in range(1, 621)]
+    wire = wired(
+        (200, _answer(FULL, unchecked_namespaces=left)),
+        (200, _answer(_block(namespace="ns-0001"))),
+        (200, _answer(_block(namespace="ns-0001"))),
+        (200, _answer(_block(namespace="ns-0001"))),
+    )
+    _run(capsys, "--all-namespaces", "--email", "ana@acme.com", "--save", str(first))
+    _run(capsys, "--unchecked-from", str(first), "--save", str(second))
+    code, _, err = _run(
+        capsys, "--from-preview", str(second), "--speaker-name", "Ana R.", "--save", str(third)
+    )
+    assert (code, err) == (0, "")
+    assert wire.calls[2][1]["namespaces"] == ["ns-0001"]
+    # Narrowing the namespaces just checked keeps the 120 past them for --unchecked-from.
+    assert json.loads(third.read_text())["answer"]["unchecked_namespaces"] == left[500:]
+    # An org-wide preview answers its own unchecked namespaces.
+    _run(capsys, "--from-preview", str(second), "--all-namespaces", "--save", str(fourth))
+    assert wire.calls[3][1]["namespaces"] == ["*"]
+    assert json.loads(fourth.read_text())["answer"]["unchecked_namespaces"] == []
+
+
+def test_unchecked_from_a_preview_that_checked_everything_is_a_usage_error(
+    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    saved = tmp_path / "ana.json"
+    wired((200, _answer(FULL)))
+    _run(capsys, "--namespace", "eng", "--email", "ana@acme.com", "--save", str(saved))
+    code, _, err = _run(capsys, "--unchecked-from", str(saved))
+    assert code == 2
+    assert "checked every namespace it was asked for" in err
+    code, _, err = _run(capsys, "--unchecked-from", str(saved), "--from-preview", str(saved))
+    assert (code, "not both" in err) == (2, True)
 
 
 def test_a_refusal_exits_1_with_the_servers_words(
@@ -659,7 +724,7 @@ def test_erase_warns_of_unchecked_namespaces_and_name_only_documents_first(
     assert code == 0
     assert (
         lines[0]
-        == "2 namespaces were not checked and are not erased: preview them with --namespace"
+        == "2 namespaces were not checked and are not erased: preview them with --unchecked-from"
     )
     assert lines[1].startswith("These match by name only and can be other people")
     assert sum(1 for line in lines if "eng/zoom://n/" in line) == 50
@@ -708,7 +773,8 @@ def test_a_stale_preview_keeps_the_file_and_says_to_preview_again(
     again = ["loom", "erasure", "speaker", "preview", "--from-preview", str(path)]
     assert code == 1
     assert err.strip() == (
-        "This person's words in a selected document changed since the preview. Preview again: "
+        "This person's words in a selected document changed since the preview, or Loom no "
+        "longer holds the preview (it is more than 89 days old). Preview again: "
         + shlex.join([*again, "--save", str(path), "--org", "acme"])
     )
     assert path.exists()
@@ -959,7 +1025,9 @@ def test_suppressions_list_prints_two_lines_an_entry_and_sends_the_email(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     quiet = {**ENTRY, "entry_id": "sx_0b7d141a2c9e", "requester": "", "reference": ""}
-    quiet |= {"turns_dropped": 1, "documents_dropped": 1, "last_dropped_at": None}
+    quiet |= {"turns_dropped": 1, "documents_dropped": 2, "last_dropped_at": None}
+    # Change-history rows kept out, and the person named by an upstream account too.
+    quiet |= {"comments_dropped": 3, "identifiers": {**ENTRY["identifiers"], "upstream_ids": 1}}
     wire = wired((200, {"entries": [ENTRY, quiet], "next_cursor": None}))
     code, out, _ = _suppressions(
         capsys, "list", "--namespace", "eng", "--email", "ana@acme.com", "--limit", "20"
@@ -972,8 +1040,8 @@ def test_suppressions_list_prints_two_lines_an_entry_and_sends_the_email(
         "sx_41a2c9e0b7d1  2026-12-03  14 turns kept out of 3 documents, last 2026-12-09",
         "    a person (2 emails, 1 name) · PRIV-4411 · erasure "
         "3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11 · requested by dana@acme.com",
-        "sx_0b7d141a2c9e  2026-12-03  1 turn kept out of 1 document",
-        "    a person (2 emails, 1 name) · erasure 3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11",
+        "sx_0b7d141a2c9e  2026-12-03  1 turn kept out of 2 documents and 3 comments out of change history",
+        "    a person (2 emails, 1 account, 1 name) · erasure 3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11",
     ]
 
 

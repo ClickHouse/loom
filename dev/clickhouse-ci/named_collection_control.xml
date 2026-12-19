@@ -1,0 +1,12 @@
+<!--
+  CI only: Loom's user manages named collections, as ClickHouse Cloud's default user does,
+  so that under the Postgres authority the server gives the SQL surface its collection
+  (server/insights/app/sql_surface_pg.py).
+-->
+<clickhouse>
+    <users>
+        <loom>
+            <named_collection_control>1</named_collection_control>
+        </loom>
+    </users>
+</clickhouse>

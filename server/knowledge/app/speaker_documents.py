@@ -107,9 +107,12 @@ class LoadedDoc:
     item_time: datetime | None
 
 
-async def discussion_namespaces(org: str, *, limit: int) -> list[str]:
-    """S0: the org's namespaces with a turn map or a discussion document."""
-    return await store.discussion_namespaces(org, limit=limit)
+async def discussion_namespaces(
+    org: str, *, limit: int, where: str = "", params: Mapping[str, Any] | None = None
+) -> list[str]:
+    """S0: the org's namespaces with a turn map or a discussion document, within the
+    org-wide view `where` and `params` name."""
+    return await store.discussion_namespaces(org, limit=limit, where=where, params=params)
 
 
 async def candidate_uris(org: str, ns: str, keys: Sequence[str], *, limit: int) -> list[str]:
@@ -512,9 +515,10 @@ async def matching_by_hash(
     name_only: bool,
     deleted: bool = False,
     limit: int,
+    after: str = "",
 ) -> list[str]:
     """S6: the heads of `ns` whose map names the person by email or Slack id, or
-    (`name_only`) by a name alone, by address."""
+    (`name_only`) by a name alone, by address after `after`."""
     found = await store.matching_by_hash(
         org,
         ns,
@@ -525,6 +529,7 @@ async def matching_by_hash(
         name_only=name_only,
         deleted=deleted,
         limit=limit,
+        after=after,
     )
     return [u for u, _ in found]
 
@@ -758,6 +763,7 @@ def _removed_row(org: str, ns: str, uri: str) -> removal_audit.RemovedRow:
         item_time=None,
         cause="erasure",
         source_name="",
+        mechanism="erasure",
     )
 
 
@@ -777,6 +783,7 @@ async def remove_deleted(
         pass_id=erasure_id,
         actor=SPEAKER_ERASURE_ACTOR,
         held=held,
+        decided=document_removals.decided_for(None, "erasure"),
     )
 
 

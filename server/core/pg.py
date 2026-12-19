@@ -578,8 +578,12 @@ async def _pool_connect(*args: Any, **kwargs: Any) -> Any:
 def _note_statement(record: Any) -> None:
     """Count a pooled statement in the bag of the request that ran it. asyncpg calls this
     soon after the statement, in a copy of the caller's context; the release that follows
-    yields to the loop first, so the count is complete once the connection is back."""
+    yields to the loop first, so the count is complete once the connection is back. The
+    governance guard sees the statement in the same context (`observe_pg`)."""
     request_work.note_pg_statement(record.elapsed * 1000)
+    from server.core import governance_journal
+
+    governance_journal.observe_pg(record.query)
 
 
 async def _pool_for_loop() -> Any:
@@ -1271,21 +1275,24 @@ def dedicated(
     statement_timeout_ms: int = 0,
     marked: bool = True,
     session_class: Literal["short", "long"] = "short",
+    wait_s: float | None = None,
 ) -> AbstractAsyncContextManager[Any]:
     """A connection of its own, outside the pool, with no client timeout and no server
-    statement timeout unless `statement_timeout_ms` asks for one: for work that runs as
-    long as it takes (migrations, an erasure's deletes), and for a session the pool must
-    not hold (a recount's advisory lock; a source write's is on `lock_session`).
-    A CLI process's first one checks the deployment (`expect_deployment`).
-    `statement_timeout_ms` bounds its statements as a startup value (a RESET ALL keeps
-    it); `marked` False leaves the tenancy marker out (`loom doctor` reads a session
-    without it). It opens on a place of `session_class`, or on the saga's `reserve_long`
-    place (PgSessionBusyError past `acquire_wait_s`)."""
+    statement timeout unless `statement_timeout_ms` asks for one: for work that runs as long
+    as it takes (migrations, an erasure's deletes), and for a session the pool must not hold
+    (a recount's advisory lock; a source write's is on `lock_session`). A CLI process's
+    first one checks the deployment (`expect_deployment`). `statement_timeout_ms` bounds its
+    statements as a startup value (a RESET ALL keeps it); `marked` False leaves the tenancy
+    marker out (`loom doctor` reads a session without it). It opens on a place of
+    `session_class`, or on the saga's `reserve_long` place (PgSessionBusyError past
+    `acquire_wait_s`, or past `wait_s` when that is shorter: a caller with less time left).
+    """
+    timeout_s = acquire_wait_s()
     return _session(
         statement_timeout_ms=statement_timeout_ms,
         marked=marked,
         session_class=session_class,
-        timeout_s=acquire_wait_s(),
+        timeout_s=timeout_s if wait_s is None else min(timeout_s, wait_s),
     )
 
 

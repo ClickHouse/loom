@@ -54,12 +54,11 @@ CREDS = {"clickstack": {"user": "cs_ro", "password": "s3cret"}}
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    qs.reset_warnings_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG)
+    qs.reset_for_tests()
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json({REPO: PUB, PREPO: PRIV}, restricted=PRIV),
+        tracker_sources_json({REPO: PUB, PREPO: PRIV}, restricted=PRIV, org=ORG),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
     monkeypatch.setattr(settings, "tracker_live_serve", True)
@@ -69,7 +68,6 @@ def _cfg(monkeypatch):
 
 
 def _with_sources(monkeypatch, audience: dict[str, list[str]] | None = None) -> None:
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
@@ -79,6 +77,7 @@ def _with_sources(monkeypatch, audience: dict[str, list[str]] | None = None) -> 
             audience=audience,
             extra_sources=SOURCES["sources"],
             extra_namespaces=SOURCES["namespaces"],
+            org=ORG,
         ),
     )
     monkeypatch.setattr(
@@ -95,17 +94,23 @@ def test_the_sources_json_alone_configures_qa_intelligence_like_any_source() -> 
     eps = qs.endpoints()
     assert list(eps) == ["qa"]
     assert eps["qa"] == qs.TrackerEndpoint(
-        name="qa", host="qa.example", port=8443, secure=True, database="qa_intelligence"
+        name="qa",
+        host="qa.example",
+        port=8443,
+        secure=True,
+        database="qa_intelligence",
+        org=ORG,
+        key="qa",
     )
     entries = qs.namespace_entries()
-    assert entries[PUB] == qs.NamespaceEntry(PUB, "qa", (REPO,), False)
-    assert entries[PRIV] == qs.NamespaceEntry(PRIV, "qa", (PREPO,), True)
+    assert entries[(ORG, PUB)] == qs.NamespaceEntry(ORG, PUB, "qa", (REPO,), False)
+    assert entries[(ORG, PRIV)] == qs.NamespaceEntry(ORG, PRIV, "qa", (PREPO,), True)
     assert qs.credentials_for("qa") == ("ro", "pw")
-    cfg = qn.configured_namespaces()
+    cfg = qn.org_namespaces(ORG)
     assert cfg[PUB].credential == "qa" and cfg[PUB].database == "qa_intelligence"
     assert cfg[PRIV].restricted and not cfg[PUB].restricted
-    assert qn.repo_namespaces() == {REPO: PUB, PREPO: PRIV}
-    assert qn.restricted_namespaces() == frozenset({PRIV})
+    assert qn.repo_namespaces(ORG) == {REPO: PUB, PREPO: PRIV}
+    assert {c.namespace for c in qn.configured_namespaces() if c.restricted} == {PRIV}
     assert qi.credentials() == ("qa",) and qi.CREDENTIALS == ("qa",)
 
 
@@ -114,8 +119,9 @@ def test_sources_json_adds_endpoints_and_namespaces_and_drops_the_unservable(mon
     eps = qs.endpoints()
     assert set(eps) == {"qa", "clickstack"}  # `broken` has no host
     assert eps["clickstack"].host == "cs.example" and eps["clickstack"].database == "loom_qa"
-    entries = qs.namespace_entries()
+    entries = qs.namespace_entries_for(ORG)
     assert set(entries) == {PUB, PRIV, "tracker-clickstack", "tracker-stack-private"}
+    assert set(qs.namespace_entries()) == {(ORG, ns) for ns in entries}
     assert entries["tracker-clickstack"].source == "clickstack"
     assert entries["tracker-stack-private"].restricted
     assert not entries["tracker-clickstack"].restricted
@@ -129,10 +135,11 @@ def test_sources_json_adds_endpoints_and_namespaces_and_drops_the_unservable(mon
     assert qs.credentials_for("clickstack") == ("cs_ro", "s3cret")
     assert qs.credentials_for("qa") == ("ro", "pw")
     assert qs.credentials_for("broken") == ("", "")
-    cfg = qn.configured_namespaces()
+    cfg = qn.org_namespaces(ORG)
     assert cfg["tracker-clickstack"].credential == "clickstack"
     assert cfg["tracker-clickstack"].database == "loom_qa"
-    assert qn.restricted_namespaces() == frozenset({PRIV, "tracker-stack-private"})
+    restricted = {c.namespace for c in qn.configured_namespaces() if c.restricted}
+    assert restricted == {PRIV, "tracker-stack-private"}
     assert qi.credentials() == ("clickstack", "qa")
 
 
@@ -485,7 +492,7 @@ async def test_frames_leg_says_not_provided_when_the_source_has_no_incidents(mon
     reports.mark_for_tests("clickstack", rc.diff("clickstack", "loom_qa", described))
 
     class _Src:
-        cfg = qn.configured_namespaces()["tracker-stack-private"]
+        cfg = qn.tracker_namespace(ORG, "tracker-stack-private")
 
         async def similar_frames(self, *a, **kw):
             return []

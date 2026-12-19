@@ -237,10 +237,14 @@ def source_read() -> contextlib.AbstractContextManager[None]:
 @contextlib.contextmanager
 def publishing() -> Iterator[None]:
     """The writes in this block may reach a mirror: the sender's, org deletion's and the
-    restore rebuild's."""
+    restore rebuild's. A mirror holds the rows its Postgres head committed, whose writer
+    journalled them (`governance_journal.governed_write`)."""
+    from server.core import governance_journal
+
     token = _publishing.set(True)
     try:
-        yield
+        with governance_journal.ungoverned("a mirror of a Postgres head"):
+            yield
     finally:
         _publishing.reset(token)
 

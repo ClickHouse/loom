@@ -176,6 +176,19 @@ def test_rows_below_the_floor_get_a_clause_of_their_own(
     assert af.held_back_note(coverage, {"results": []}) == note
 
 
+def test_knowledge_hits_under_its_floor_are_not_named_memory_hits() -> None:
+    """The trims sum the floors of both sections; the clause about weak memory hits
+    counts the memory rows alone."""
+    coverage = {
+        "legs": [{"leg": "memory", "held_back": {"count": 3, "reason": "below_precision_floor"}}],
+        "trimmed": {"below_floor": 5},
+    }
+    note = af.held_back_note(coverage, {"results": []}, {"below_floor_dropped": 2})
+    assert note == " Withheld 3 memory hit(s): too weak to be an answer (explain=true shows them)."
+    only_knowledge = {"legs": [], "trimmed": {"below_floor": 2}}
+    assert af.held_back_note(only_knowledge, {"results": []}, {"below_floor_dropped": 2}) == ""
+
+
 def test_a_hint_note_quoting_a_loom_refusal_stays() -> None:
     hint = {
         "memory_key": "hint:aa",

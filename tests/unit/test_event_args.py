@@ -14,7 +14,9 @@ from server.observability.event_args import (
     IDENTIFIER_KEYS,
     IDENTITY_KEYS,
     TEXT_KEYS,
+    coverage_columns,
     project_args,
+    project_result,
     request_work_columns,
 )
 
@@ -581,3 +583,37 @@ def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:
     assert "out_idempotent_replay" not in request_work_columns(bag)
     idempotency.note("memory.update", "committed")
     assert request_work_columns(bag)["out_idempotent_replay"] == "committed"
+
+
+def test_a_search_answer_puts_its_coverage_on_the_ledger() -> None:
+    answer = {
+        "coverage": {
+            "complete": False,
+            "legs": [
+                {"leg": "memory", "state": "searched"},
+                {"leg": "knowledge", "state": "partial", "reason": "fanout_limit"},
+                {"leg": "live:private-wiki", "state": "cut_off", "reason": "deadline"},
+            ],
+        }
+    }
+    out = project_result(answer, op_name="search.query")
+    assert out["out_coverage_complete"] == "false"
+    assert out["out_coverage_legs"] == (
+        "memory=searched,knowledge=partial:fanout_limit,live=cut_off:deadline"
+    )
+    assert "private-wiki" not in json.dumps(out)
+    assert "out_coverage_legs" not in project_result(answer, op_name="memory.get")
+
+
+def test_the_coverage_legs_stay_within_the_bound_and_count_what_was_cut() -> None:
+    legs = [{"leg": f"leg{i:03d}", "state": "searched"} for i in range(100)]
+    out = coverage_columns({"coverage": {"complete": True, "legs": legs}})
+    text = out["out_coverage_legs"]
+    assert len(text) <= 400 and out["out_coverage_complete"] == "true"
+    kept = text.split(",")[:-1]
+    assert text.endswith(f",+{100 - len(kept)}") and kept[0] == "leg000=searched"
+
+
+def test_an_answer_without_coverage_adds_no_column() -> None:
+    assert coverage_columns({"results": []}) == {}
+    assert coverage_columns({"coverage": None}) == {}

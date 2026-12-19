@@ -6,7 +6,9 @@ person's turns from a shared transcript. `erasure.speaker_preview` is the first 
 that erasure: an admin names one person by email, Slack member id or the name
 transcripts show, and Loom answers where that person's turns are, what it could not
 check, the names the person may appear under, the titles that name them, the documents
-on legal hold, and the decisions that quote or name them. It changes nothing.
+on legal hold, and the decisions that quote or name them. It changes nothing in the
+sources and writes its record, hashes only
+([what the preview writes](#what-the-preview-writes)).
 `erasure.request` with `scope_type` `speaker` then erases what the preview answered
 ([the erasure](#the-erasure)), and keeps the person's turns out of every later write
 of those namespaces ([suppression](#suppression)). The caller's side is in
@@ -64,9 +66,10 @@ and which participants are the person's:
 - A participant with no turn (listed on the meeting, never transcribed) matches by the
   same rules and is listed as `participant_only`.
 
-A document's `match_basis` is `email` when anything in it matched by email, else
-`slack_id`, else `name_only`. Name-only matches can be other people of the same name:
-every surface lists them first.
+A document's `match_basis` is `email` when anything in it matched by email, else `uid`
+(an upstream id, which only a keep-out entry's person carries), else `slack_id`, else
+`name_only`. Name-only matches can be other people of the same name: every surface lists
+them first.
 
 The Slack member ids of an email come from the workspaces the namespaces' Slack sources
 read: one `auth.test` a token and one `users.lookupByEmail` a workspace and email, with
@@ -107,6 +110,7 @@ others run per namespace that may hold the person:
 | Statement | Reads                                                                                                                               |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | S0        | The org's namespaces with a turn map or a discussion document, by name, never a reserved name (both legs carry `not_reserved_sql`). |
+| S6        | The saga's: the heads of a namespace whose map names the person by email, Slack id or a name alone, by address after a given one.   |
 | S1m       | Which of the namespaces have a map naming one of the person's keys.                                                                 |
 | S3m       | Per namespace and source, the documents that cannot be checked, by reason.                                                          |
 | S5m       | Per namespace, the live discussion titles and topics holding a token sequence of a name given or an email's local part.             |
@@ -147,8 +151,17 @@ blocks: none starts after it, and a namespace left is answered in
 `unchecked_namespaces`, never dropped. A namespace lists at most 1,000 live and 1,000
 deleted documents, and counts the rest in `documents_more`: every head past the list
 whose map names one of the person's keys (S1c), not only the one S1 read past it. At most
-200 titles and 500 decisions of each kind. `["*"]` over more than 10,000 discussion namespaces is refused:
-the caller names the namespaces.
+200 titles and 500 decisions of each kind. `["*"]` runs S0 over the caller's org-wide view
+(`every_namespace_scope`: no restricted namespace it may not read, no collection it may
+not read, no mirror) with a limit one past `erasure_preview_org_max_namespaces` (100,000
+by default, 10,000 to 1,000,000), a live setting of the platform admin. More rows refuse
+the preview 422 `preview_org_too_large`, naming and counting none of them, since the
+count of a view's namespaces is itself something the caller may not be meant to learn;
+the message names the setting and `namespace.list`, and previews of named namespaces,
+500 a call, reach every one. The dashboard answers the refusal with its own line and
+opens the Chosen namespaces picker, and `loom erasure speaker preview --unchecked-from
+FILE` previews the next 500 namespaces a saved preview did not check, its saved file
+listing the rest.
 
 ## Legal holds
 
@@ -161,8 +174,10 @@ deleted head included. When the holds cannot be read the preview answers 503
 ## The preview's hash and its changes
 
 `turn_sha256` hashes a turn's speaker and its words, spacing and case ignored, so a
-re-sync that only reflows text keeps it. `preview_sha256` hashes, per namespace and
-document, the selected labels and the selected turns' hashes, whatever their order. A
+re-sync that only reflows text keeps it. `preview_sha256` hashes each answered
+namespace's part: per document, the selected labels' name hashes and the selected turns'
+hashes, whatever their order. The confirmation computes the same parts from the preview's
+record, one namespace at a time. A
 `selection` from an earlier answer narrows each document it names to the matched labels
 it names (`[]` leaves the document out); a document it does not name erases every label
 matched in it. The CLI and the dashboard send only the documents the admin narrowed, each
@@ -181,7 +196,26 @@ searched as if neither named it.
 
 ## What the preview writes
 
-Nothing but its audit row. The row keeps the namespaces, the count of each identifier
+Each page of a namespace block hands its rows of the preview record to one writer, which
+inserts them before the answer, in `loom.speaker_erasure_items` under the answer's
+`preview_id`, in ClickHouse only: a preview has no ledger row, which every Postgres row of
+the table references. The writer inserts once 1,000 rows or 8 MiB of values wait, and
+no insert carries more than either, so an org-wide preview of many small namespaces makes
+a few inserts. A block holds one page of document rows and one entry per decision found,
+which it hands the writer at its end. Every row carries one `requested_at`, so the
+table's 90-day TTL ends the record whole. One `preview_namespace` row marks each
+namespace answered, so a namespace answered with nothing listed is told from one the
+record does not hold, and its value holds that stamp. One `preview_doc` row per listed document holds its revision,
+whether it is deleted or held, the name hashes of every label matched and the selected
+turns' hashes. One `preview_runs` row per listed document with the person's words holds
+`runs`: keyed hashes (`quote_run_hashes`, salted by the org) of each run of the person's
+words a decision is matched on, never text. They are rows of their own because they
+outweigh the rest and no confirmation reads them. One `preview_derived` row per decision
+found holds its key, whether it `quotes` or only `names` the person, its state
+(`listed`, `past_cap` or `outside` the caller's reach) and the documents it was found
+from.
+
+The op also writes its audit row. The row keeps the namespaces, the count of each identifier
 kind, the documents listed, the preview's hash and `person_sha256`: each identifier as
 `sha256("loom-person:v1:" + org + ":" + speaker key)`, salted by the org and a version
 string and never by a deployment secret, so rotating a secret cannot change what a later
@@ -198,17 +232,29 @@ what no other scope needs: the suppression entries and the write-ahead lists.
 
 `erasure.request` takes the scope in its request form, the JSON the SDK's
 `speaker_request_from_preview` and the dashboard's `speakerRequestFromPreview` build from
-a preview answer (one shared fixture keeps the two equal): the namespaces checked, the
-identifiers, per listed document the names selected in it (`[]` leaves it out), the
-selected documents' turn hashes, a `keep` or `retitle` choice per title, and whether to
-also delete the decisions that only name the person and to retitle later meetings. Its
-`preview_sha256` must be the hash of that selection and those turns (`VALIDATION_FAILED`
-`preview_mismatch`), each selected document must still hold the turns the preview showed
-(`PRECONDITION_FAILED` `preview_stale`), and no namespace may already keep
-`MAX_ACTIVE_ENTRIES` (10,000) people out (`suppressions_full`). The ledger stores the
-scope hashed (`speaker:v1`: each identifier as `person_hash`, the narrowed labels as name
-hashes), and a requester who is the person as `person:<hash>`. The request answers
-`in_progress` at once: the saga runs detached, and `erasure.status` follows it.
+a preview answer (one shared fixture keeps the two equal): the preview's `preview_id`,
+the namespaces checked, the identifiers, the selection's edits only (each listed document
+left out, `[]`, or with names deselected; at most 5,000), a `keep` or `retitle` choice per
+title, and whether to also delete the decisions that only name the person and to retitle
+later meetings. Every other document the record lists is erased with every name matched
+in it, so the body stays the same size however many documents hold the person. A
+`preview_turns` key is accepted, never read, and named in `ignored_args`. A request with
+no `preview_id`, which only a client older than the server builds, answers
+`PRECONDITION_FAILED` `preview_stale` with a message that says to reload the dashboard or
+upgrade the CLI or SDK, then preview again. No namespace may already keep
+`erasure_keep_out_max_entries` people out (`suppressions_full`, with `namespace` and
+`setting`). Both are checked before anything is read. The server then reads each
+namespace's record once, with its selected documents. A record that holds none of the
+namespaces answers `PRECONDITION_FAILED` `preview_stale`, naming the documents the
+selection edits: one an earlier release took, or one more than 89 days old, whose marker
+stamp leaves the saga less than a day to copy it before the TTL. A record that holds
+only some, an edit of a document the record does not list, or a `preview_sha256` that is
+not the hash of the record with this selection answers `VALIDATION_FAILED`
+`preview_mismatch`. Each selected document must still hold the turns the preview showed
+(`PRECONDITION_FAILED` `preview_stale`). The ledger stores the scope hashed (`speaker:v1`: each identifier as
+`person_hash`, the narrowed labels as name hashes), and a requester who is the person as
+`person:<hash>`. The request answers `in_progress` at once: the saga runs detached, and
+`erasure.status` follows it.
 
 Who may erase is who may preview: admin on the one namespace named, or an org admin for
 several. Status and list show a speaker saga by one rule (`speaker_authz.saga_visible`):
@@ -235,14 +281,34 @@ participants leaves the text unchanged, and a guarded write of the same text sto
 nothing; `read_version` still refuses a write over a newer one. An answer that stored
 nothing is taken as a moved head: the head is read again and planned anew, once.
 
-Before a write, `speaker.decisions` and `speaker.rewrite` record what they are about to
-change in `loom.speaker_erasure_items` (the address and revision read, the removed turns'
-hashes, decision keys): ClickHouse and, under the Postgres authority, Postgres too, read
-as the union. A resume reads the items back and acts on exactly what was recorded, and a
-replay after a restore of either store finds the lists in the other.
-`speaker.purge_versions` purges below the recorded heads. `speaker.suppress` and
-`speaker.receipts` record nothing: an entry's id is fixed by the erasure and the
-namespace, and the receipts step finds its rows again on each run.
+`speaker.suppress` first copies the preview record under the erasure's id, so the ledger
+row covers it under either authority and every step reads it as the saga's own. It reads
+the record a page at a time, the run hashes 20 rows a read, and inserts through the same
+bounds as the writer, across namespaces. Merges remove a record past its TTL part by
+part, so a namespace's record is copied only while its marker stamp is more than an hour
+from the TTL, when no row of it is gone. Each namespace's marker is copied last, in the
+insert of its other rows or a later one, so a saga that holds the marker holds the
+namespace's whole record. A namespace that neither a record young enough nor the saga's
+copy holds fails the step `PRECONDITION_FAILED` `preview_stale` before any entry or
+write: the saga would otherwise erase only the edits there, or miss the documents whose
+rows a merge removed, and report success. A namespace's selection is the record's
+documents with every name matched, overlaid by the stored edits; a scope an earlier build stored, with no `preview_id`, holds every selected
+document in its selection and copies nothing. Before a write, `speaker.decisions` and
+`speaker.rewrite` record what they are about to change in `loom.speaker_erasure_items`
+(the address and revision read, the removed turns' hashes, decision keys): ClickHouse
+and, under the Postgres authority, Postgres too, read as the union. A resume reads the
+items back and acts on exactly what was recorded, and a replay after a restore of either
+store finds the lists in the other. `speaker.purge_versions` purges below the recorded
+heads. `speaker.receipts` records nothing: the receipts step finds its rows again on each
+run.
+
+No count of the person's items refuses a request or stops a saga. Every list is read a
+page at a time in (namespace, address) order: the recorded items 1,000 a read (both
+stores, merged, an item one store lacks written back to it), the documents a step loads
+20 at a time, the selected ones first, then the heads ClickHouse is still owed, then the
+strong matches past the selection, S6 by address 1,000 a read. Each page is recorded
+before its writes, so a resume continues over the record. Decision keys are purged 1,000
+recorded keys a batch, and the census reads them in the same batches.
 
 The renderer (`speaker_text.remove_turns`) replaces each removed turn with a placeholder
 paragraph, drops the person from the participants and the turn map, and gives a title
@@ -300,42 +366,138 @@ purges below each recorded head.
 
 ## Suppression
 
-Every discussion write of a namespace applies its active entries
-(`server/knowledge/app/suppression.py`) with the saga's renderer and match, so a re-sync
-stores the saga's text:
+These writes apply a namespace's active entries (`server/knowledge/app/suppression.py`),
+a discussion write with the saga's renderer and match, so a re-sync stores the saga's
+text. The direct write ops (`knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`,
+`knowledge.update_metadata`) apply none.
 
-| Write path                                          | Applies                                                                                                                                                                                                                                   |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A sync turn (`discussion_writes.write_item`)        | The suppressor its gate read (`source_gate.open_gate`), or one read once per pass for a turn the gate does not serve. An unreadable entry list blocks the turn (`suppression_unreadable`): it writes nothing that could bring words back. |
-| A transcript upload (`ingest_run`)                  | At conversion, then compares the entry ids again under the source claim before the row: an erasure registered meanwhile retries the job.                                                                                                  |
-| A retried upload's turn map (`_map_published`)      | The map of whichever conversion reproduces the stored text.                                                                                                                                                                               |
-| The turn backfill (`turn_backfill`)                 | Under the turn lease: a map an entry changes is kept only when the stored text is the same without the person; else it reads `section`. The entry ids are compared again before the maps are written.                                     |
-| `knowledge.move` into a namespace (`move._claimed`) | The target's entries: a document whose text or title they change is refused (`suppressed`, with `suppression_entry`); an unchanged one moves with the suppressed map.                                                                     |
+| Write path                                            | Applies                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A sync turn (`discussion_writes.write_item`)          | The suppressor its gate read (`source_gate.open_gate`), or one read once for a turn the gate does not serve (`discussion_writes.turn_reads`). An unreadable entry list blocks a gated turn (`suppression_unreadable`); in an ungated turn the failed read is kept for the turn and each write fails, its item waiting. Either way it writes nothing that could bring words back. |
+| A transcript upload (`ingest_run`)                    | At conversion, then compares the entry ids again under the source claim before the row: an erasure registered meanwhile retries the job.                                                                                                                                                                                                                                         |
+| A retried upload's turn map (`_map_published`)        | The map of whichever conversion reproduces the stored text.                                                                                                                                                                                                                                                                                                                      |
+| The turn backfill (`turn_backfill`)                   | Under the turn lease: a map an entry changes is kept only when the stored text is the same without the person; else it reads `section`. The entry ids are compared again before the maps are written.                                                                                                                                                                            |
+| `knowledge.move` into a namespace (`move._claimed`)   | The target's entries: a document whose text or title they change is refused (`suppressed`, with `suppression_entry`); an unchanged one moves with the suppressed map. The content test runs on a document of any kind, refused the same way.                                                                                                                                     |
+| A sync write (`source_sync.write_document`)           | The content test ([upstream ids, forms and change history](#upstream-ids-forms-and-change-history)) with the turn's suppressor: a version an entry holds is not written and the stored copy is retired.                                                                                                                                                                          |
+| A source worker's put (`knowledge.source.worker.put`) | The content test: a version an entry holds is answered `unchanged` and not written, and the source's copy is retired.                                                                                                                                                                                                                                                            |
+| Any upload (`ingest_run._refuse_kept_out`)            | The content test, before the text is chunked: a version an entry holds fails the job `suppressed`.                                                                                                                                                                                                                                                                               |
+| Change history (`pr_history`, backfills)              | The code namespace's entries, by author login: a held author's change, review comment or issue is written with its text empty, and its description is not queued for read-back.                                                                                                                                                                                                  |
 
-A write that carries the head's map for the head's own text (`discussion_writes.carried_maps`)
-applies none: the text is already stored. An entry hits a write by a speaker key's hash
-or a title's word-run hash; a write no entry names costs one hash per key. Each entry
+A write that carries the head's map for the head's own text
+(`discussion_writes.carried_maps`) applies none: the text is already stored. An entry
+hits a write by a speaker key's hash (an email, a chat member id, a name, an upstream id)
+or a title's word-run hash; a write no entry names costs one hash per key. A `limited`
+entry applies only at the documents it names (`added_sha256`, `unit_sha256`). Each entry
 that drops turns writes one `speaker.suppressed` audit row in the namespace where the
-document is stored; a mirrored source's lands in its mirror. More than
-`MAX_ACTIVE_ENTRIES` entries, or one that does not decode, reads as unreadable: the write
-fails closed. Decisions mined from a held document that quote the person are purged as
-soon as they are mined (`speaker_saga.after_mined`): memory is not held. Their keys are
-written on the document's wait row first. A key that purge leaves unconfirmed fails the
-mining try: each later try purges the keys the row names with those it finds, and so
-does the release.
+document is stored, its subject the entry, the erasure, the document's address hash, the
+turns and comments kept out (and, for a change-history row, its `kind`), the source id
+and the reason `excluded: person`, never the person; a mirrored source's lands in its
+mirror. Decisions mined from a held document that quote the person are purged as soon as
+they are mined (`speaker_saga.after_mined`): memory is not held. Their keys are written
+on the document's wait row first. A key that purge leaves unconfirmed fails the mining
+try: each later try purges the keys the row names with those it finds, and so does the
+release.
+
+A namespace keeps at most `erasure_keep_out_max_entries` active entries, a live setting
+from 1,000 to 50,000. A read of the whole list asks for one row more than the setting;
+more rows, or one that does not decode, read as unreadable and the write fails closed.
+These writes read the whole list, so a value below a namespace's entries stops them there
+until entries are removed or the value is raised:
+
+- every source sync write, of any kind (a gated turn at its gate, which blocks the turn);
+- the GitHub change-history pass, its merged-change walk and its backfill commands;
+- a transcript upload, a meeting or chat moved into the namespace, and the turn backfill.
+
+Those writes run their content test on the list they read. The content test of a source
+worker's put, and of a move or an upload of a document that is no meeting or chat, reads
+only the entries that erased the document at its address whole
+(`speaker_entries.erased_whole_at`), so those writes go on past the bound. That read finds
+those entries' ids from the narrow columns first and then reads every column of those
+entries, so each other entry of the namespace costs only its id, state and
+`added_sha256`. The direct write ops apply no keep-out.
+
+A sync turn reads the list once, the writes it runs at once (a worker copy turn's visits)
+waiting for that read, and drops it when the turn ends (`discussion_writes.turn_reads`),
+so a pass holds one list per turn in flight: one turn
+at a time, apart from Slack lanes (up to 16 at once) and worker copy turns
+(`knowledge_source_worker_turn_concurrency`). Measured against a local ClickHouse with
+`PYTHONPATH=$PWD .venv/bin/python bench/keep_out_memory.py --entries <n>`, one process a
+size, with entries of about 40 hashes each (the address read is for an address no entry
+erased):
+
+| Active entries | Read    | ClickHouse peak | Held by the process while the turn runs | One address read |
+| -------------- | ------- | --------------- | --------------------------------------- | ---------------- |
+| 10,000         | 30 MiB  | 80 MiB          | about 125 MiB                           | 1.6 MiB          |
+| 50,000         | 151 MiB | 417 MiB         | about 620 MiB                           | 8.2 MiB          |
 
 Entries stay until an admin removes one ([words kept out](#words-kept-out)), or a
 namespace erasure or the org's deletion removes them (`speaker_suppressions.delete`); no
 TTL, since a re-sync would bring the person back.
 
+## Upstream ids, forms and change history
+
+An entry may hold, besides the speaker request's identifiers, the person's upstream ids
+(`uid_sha256`: `person_hash(org, 'uid', '<kind>:<id>')`, the source kind lower-cased and
+the id as stored), the address hashes of the synced documents the erasure deleted whole
+(`added_sha256`), the hashes of the forms a text writes the person by (`form_sha256`),
+and the address hashes of the person's documents in a namespace the erasure did not
+search (`unit_sha256`, with `limited`). The columns are read and not written: an entry
+without upstream ids or forms matches on the speaker request's emails, chat member ids
+and names alone.
+
+- **Upstream ids.** A turn map's builder sets `Participant.store_kind` for a store id
+  that is an upstream author id (the Slack render sets `slack`), and the map keys the
+  participant as `uid:<kind>:<id>` when the kind is one of `discussion.UID_KINDS`, the
+  kinds whose builders set it (`Participant.upstream_id`). An entry matches the key's
+  hash, and the participant's turns are removed as for an email match (basis `uid`,
+  between `email` and `slack_id`). The kind is stored with the participant in
+  `loom.discussion_turns`.
+- **The content test** (`server/erasure/domain/keep_out.py`). A form is an email, a login
+  and its `@` mention, a chat member id's mention, raw mention and display names, a
+  numeric account id's raw mention, or a name of up to five words; each is stored as
+  `person_hash(org, 'form', f)` (a name as its word-run hash), never in clear. A write
+  asks which entries erased the document at its address whole: a sync write
+  (`write_document`) asks the suppressor its turn applies, a transcript upload and a
+  meeting or chat moved into a namespace ask the suppressor they read for its turns, and a
+  write that applies none (a source worker's put, a move or an upload of another document)
+  reads only those entries, by `has(added_sha256, <address hash>)`. Only when one did does
+  it hash the form-shaped tokens and word runs of the version's title and text, one at a
+  time and once for every such entry, until one is a form an entry holds. That hashing
+  runs in a worker thread, since it takes about 1.7 s a megabyte of text. A held version
+  is not written. A sync write retires the stored copy as an upstream deletion retires
+  one (cause `store_retired`, mechanism `erasure`); a put answers `unchanged`, a status
+  every worker already handles, and retires the source's copy (reason `kept_out`). Under
+  a legal hold either writes a `store_retired` deferral instead, which the release leg
+  runs and a later listing does not cancel. A move is refused `suppressed` naming the
+  entry, and an upload fails `suppressed`. A version that writes none is stored. An
+  address no entry erased is never read.
+- **Change history** (`server/code/app/pr_keep_out.py`). A GitHub entry's change history
+  names each author by login. The change-history pass reads the code namespace's entries
+  at most once per entry, inside the entry lease, and the merged-change walk at most once
+  per step; the `backfill-prs`, `backfill-reviews` and `backfill-items` commands read them
+  at most once per run. Each reads them on its first rows to write, so a pass or a step
+  with nothing to write reads none. The pass writes its audit rows as
+  `worker:code-pr-history`, a command as the operator who ran it (`cli:<user>`). A change,
+  review comment or issue whose author's `uid:github:<login>` an entry holds is written
+  with its text columns empty (title, description excerpt and lexemes; a comment's body;
+  an issue's title), its number, author and times kept, so the history keeps its shape and
+  no read serves the person's words. Its description is not queued for read-back. Each
+  write that kept rows out is followed by one `speaker.suppressed` row per entry, change
+  and `kind` of row: `item` for the change's or issue's own text (its history row and its
+  item row hold the same text) and `review_comment` for its review comments. Its address
+  is the change's or issue's web address (`remote.pr_web_url`, `remote.issue_web_url`), or
+  the repository id and the number for an entry whose web address is not known, and its
+  source id the repository's id. An unreadable entry list writes nothing.
+
 ## Words kept out
 
-An entry (`loom.speaker_suppressions`, one per erasure and namespace, id
-`sx_<12 hex>`) holds the erasure id, the reference, the person's identifiers as
-`person_hash` values, the narrowed and retitled documents' hashes, the decision reach,
-the identifier counts and its state, `active` or `removed`. It holds no identifier in
-clear and no requester: it has no TTL, and the ledger row that names the requester
-leaves at 90 days.
+An entry (`loom.speaker_suppressions`, one per erasure and namespace, id `sx_<12 hex>`)
+holds the erasure id, the reference, the person's identifiers as `person_hash` values,
+the narrowed and retitled documents' hashes, the decision reach, the identifier counts,
+the upstream ids, documents and forms of
+[the keep-out](#upstream-ids-forms-and-change-history) and its state, `active` or
+`removed`. It holds no identifier in clear and no requester: it has no TTL, and the
+ledger row that names the requester leaves at 90 days.
 
 `erasure.suppressions_list` (`server/erasure/app/suppressions.py`) pages a namespace's
 active entries newest first, by `(created_at, entry_id)`, under a cursor bound to the
@@ -343,11 +505,11 @@ namespace and to the hash of `person_email`, so a cursor pages no other list. Fi
 email filters on `has(email_sha256, person_hash(org, 'email', email))`; the email is
 neither stored nor logged. Per page it reads:
 
-| Read                                  | From                                                    | What                                                                                                                                                                                 |
-| ------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `speaker_suppressions.page`           | the entries, `FINAL`, `state = 'active'`                | the page, one row more than the limit                                                                                                                                                |
-| `speaker_suppressions.dropped_counts` | `loom.audit_log`, prefix `(org, namespace, event_type)` | per entry, the turns and documents of its `speaker.suppressed` rows, each document once at its largest drop (a Slack thread written again writes a row each time), and the last drop |
-| `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester and scope namespaces                                                                                                                                        |
+| Read                                  | From                                                    | What                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `speaker_suppressions.page`           | the entries, `FINAL`, `state = 'active'`                | the page, one row more than the limit                                                                                                                                                                                                                                                                    |
+| `speaker_suppressions.dropped_counts` | `loom.audit_log`, prefix `(org, namespace, event_type)` | per entry, the turns of its `speaker.suppressed` rows and the documents they were in, each document once at its largest drop (a Slack thread written again writes a row each time); the change-history comments, each change's `kind` of row once at its largest drop, in no document; and the last drop |
+| `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester and scope namespaces                                                                                                                                                                                                                                                            |
 
 There is no counter table: the audit rows are the record, and an entry's rows sit under
 one prefix. A mirrored source's drops are filed under its mirror, so they count for no
@@ -363,10 +525,11 @@ otherwise) and writes the entry's next version with every column copied, `state`
 `removed: false`. Every suppressor read takes `state = 'active'`, so the next discussion
 write whose gate opens stores the person's turns. A document already rewritten stays
 rewritten: Loom keeps no copy of the turns it removed, and only the source can send them
-again. The release of a legal hold reads an entry in any state (`speaker_suppressions.entry`),
-so a document that waits for the erasure is still erased on release. A removed entry no
-longer counts toward `MAX_ACTIVE_ENTRIES`. The op is audited with the entry id, and is
-hidden from MCP: a namespace admin removes an entry on the dashboard or the CLI.
+again. The release of a legal hold reads an entry in any state
+(`speaker_suppressions.entry`), so a document that waits for the erasure is still erased
+on release. A removed entry no longer counts toward `erasure_keep_out_max_entries`. The
+op is audited with the entry id, and is hidden from MCP: a namespace admin removes an
+entry on the dashboard or the CLI.
 
 ## Legal holds and release
 
@@ -376,7 +539,7 @@ row (`erasure_hold_waits`, with the entry id and the turns kept) with `reopen_do
 turns stored again under a later hold are erased at its release too. A held write where
 the person only attends, or only a title names them, writes its wait row too, with no
 turn counted. A sync write reads the holds of where its document lives, a mirrored
-source's in its mirror: from its gate, or once per pass for a turn the gate does not
+source's in its mirror: from its gate, or once per turn for a turn the gate does not
 serve. Holds that cannot be read fail a write an entry hits, so nothing is stored
 without turns a hold may keep. On release the runner (`hold_waits.RELEASE_RUNNERS["speaker"]`,
 `speaker_saga.erase_released`) reads the entry and, for each document no other hold
@@ -412,6 +575,39 @@ rollback, a build N-1 reads an unfinished speaker saga as an unknown scope: memo
 in the org waits until it abandons the saga, and N-1 applies no suppression entry
 ([rolling upgrades](rolling-upgrades.md), rule 386).
 
+The preview record needs no migration: it is rows of a table both builds hold, under a
+preview id no N-1 reader asks for. A confirmation on build N of a preview build N-1 took
+finds no record and answers 409 `preview_stale`: preview again. A request built on N sent
+to N-1 names a `preview_id` key N-1 does not know and answers 422; the client previews on
+N-1 again or waits for the rollout. A client older than N (a dashboard tab loaded before
+the deploy, an earlier CLI or SDK) builds a request with no `preview_id` from any preview:
+N answers 409 `preview_stale`, and the message says to reload the dashboard or upgrade
+the CLI or SDK before previewing again, since a preview from the same client would build
+the same request. A scope N-1 stored has no `preview_id` and lists every selected
+document, which N's saga reads as is. An N saga resumed by N-1 fails on the
+unknown key and N's `loom erasure-re-verify --resume` finishes it. N-1's `erasure.status`
+and `erasure.list` read the same key as an unreadable scope and show the erasure only to
+an org-wide admin, so a namespace admin sees an erasure N started only on N until the
+rollout ends: it fails closed and names nothing ([rolling upgrades](rolling-upgrades.md),
+rule 539).
+
 `erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a
 removal applies on both builds ([rolling upgrades](rolling-upgrades.md), rule 390).
+
+Migration 296 adds the keep-out columns with empty defaults. They are read and not
+written, so every entry applies alike on build N-1 and N. Every writer that applies the
+keep-out reads them (a sync write of any kind, a source worker's put, a move, an upload
+and the GitHub change-history pass); a held put is answered `unchanged`, which every
+worker handles. The direct write ops apply no keep-out on either build. A build N-1 reads
+entries by column name and ignores the keep-out columns, and caps a namespace at its own
+10,000 entries, so `erasure_keep_out_max_entries` above 10,000 is refused at save (409
+`fleet_not_ready`) until every live replica runs migration 296
+(`setting_gates.FLEET_GATED`). A removal writes the next version from the row as read,
+carrying every column; an N-1 removal writes the columns it lists, and the keep-out
+columns keep their empty default. A participant's `store_kind` is a key of
+`discussion_turns.participants` that N-1 ignores. Before a rollback to N-1, every
+namespace is brought to 10,000 active entries or fewer (`erasure.suppressions_remove`):
+N-1 reads a longer list as unreadable, which stops that namespace's discussion writes and
+every gated sync turn there until entries are removed
+([rolling upgrades](rolling-upgrades.md), rule 531).

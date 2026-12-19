@@ -5,7 +5,8 @@ request options it served differently, where it was cut and the one call that re
 rest. Each field keeps one name, type and meaning on every answer that carries it. An
 answer carries only the fields its op has adopted, which the op's entry in the
 [operations reference](operations.md) lists: the answers about another time carry
-`coverage`. This page lists the fields, the coverage block and its vocabularies, the
+`coverage`, and `search.query`, `knowledge.search`, `memory.search` and `context.pack`
+always do. This page lists the fields, the coverage block and its vocabularies, the
 summary sentence, and how `render_next` renders a continuation for each transport.
 
 ## Envelope fields
@@ -49,19 +50,24 @@ field of this table only when the field is set. A block without `clock` answers 
 the present and always carries `complete`, `legs`, `sources`, `withheld`, `trimmed` and
 `summary`; the other fields appear when set.
 
-| Field                | Meaning                                                                                                     |
-| -------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `complete`           | True exactly when every selected leg was searched, every listed source is current and nothing was withheld. |
-| `legs`               | One entry per corpus or source the read searched ([legs](#legs)).                                           |
-| `sources`            | The sources the read drew on and how current each copy is ([sources](#sources)).                            |
-| `sources_current`    | How many current sources the summary view left out of `sources`.                                            |
-| `sources_more`       | How many more sources that are not current the summary view left out.                                       |
-| `withheld`           | Items held back, counted by reason ([withheld and trimmed](#withheld-and-trimmed)).                         |
-| `trimmed`            | Items a request option left out, counted by reason. A trim never makes the answer incomplete.               |
-| `gaps`               | What a read of another time leaves out.                                                                     |
-| `facet_counts_scope` | Which items the answer's facet counts cover, such as the whole filter set.                                  |
-| `delegation`         | Set on a read a bot makes for a person under that person's delegation.                                      |
-| `summary`            | The block in one fixed sentence ([summary sentence](#summary-sentence)).                                    |
+| Field                 | Meaning                                                                                                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `complete`            | True exactly when every selected leg was searched, every listed source is current, no source is named in `connect_to_read` or `source_withheld` and nothing was withheld. |
+| `legs`                | One entry per corpus or source the read searched ([legs](#legs)).                                                                                                         |
+| `sources`             | The sources the read drew on and how current each copy is ([sources](#sources)).                                                                                          |
+| `sources_current`     | How many current sources the summary view left out of `sources`.                                                                                                          |
+| `sources_more`        | How many more sources that are not current the summary view left out.                                                                                                     |
+| `withheld`            | Items held back, counted by reason ([withheld and trimmed](#withheld-and-trimmed)).                                                                                       |
+| `trimmed`             | Items a request option left out, counted by reason. A trim never makes the answer incomplete.                                                                             |
+| `gaps`                | What a read of another time leaves out.                                                                                                                                   |
+| `facet_counts_scope`  | Which items the answer's facet counts cover, such as the whole filter set.                                                                                                |
+| `delegation`          | Set on a read a bot makes for a person under that person's delegation.                                                                                                    |
+| `connect_to_read`     | Sources in scope the caller reads only once they connect and present their own account ([source notes](#source-notes-and-rechecks)).                                      |
+| `source_withheld`     | Sources in scope an admin withheld until they acknowledge what the source exposes.                                                                                        |
+| `rechecked`           | How many of the top hits the read rechecked live.                                                                                                                         |
+| `recheck_unavailable` | The refs of served hits whose access could not be rechecked live. No view cuts it.                                                                                        |
+| `source_notes_more`   | How many entries of `connect_to_read` and `source_withheld` the summary view left out.                                                                                    |
+| `summary`             | The block in one fixed sentence ([summary sentence](#summary-sentence)).                                                                                                  |
 
 Coverage counts only what the caller may read. A namespace the caller cannot read is
 never named, and an item whose access list excludes the caller is counted nowhere.
@@ -75,6 +81,7 @@ never named, and an item whose access list excludes the caller is counted nowher
 | `reason`                     | A leg reason below, or the error code of a leg that failed.                                                 |
 | `hits`                       | Hits the leg returned, when it reports them.                                                                |
 | `ms`                         | Milliseconds the leg took.                                                                                  |
+| `retry_after_s`              | Seconds until a rate-limited or broken upstream takes the leg's next call.                                  |
 | `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                                  |
 | `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                              |
 | `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                                  |
@@ -82,8 +89,10 @@ never named, and an item whose access list excludes the caller is counted nowher
 | `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                             |
 | `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                           |
 
-A leg or a source leaves out its null fields. The documents leg's `lexical` is `capped`
-when its keyword ranking read a sample of a namespace's chunks
+A leg or a source leaves out its null fields. The documents leg's `lexical` says how its
+keyword ranking scored: `exhaustive` (every posting or every chunk's text), `pruned` (the
+postings that can reach the page) or `capped` (a sample of a namespace's postings, which
+leaves the leg `partial` with `lexical_capped`); it is absent when no keyword ranking ran
 ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
 
 | State          | Meaning                                         |
@@ -141,11 +150,24 @@ floor and `answer_first` for the rest.
 
 These reads list one leg per corpus:
 
-| Read                  | Legs                                                                               | States and reasons                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `search.query`        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `live`, those it ran | `partial` with `fanout_limit` (or `scope_ceiling` on memory) and the names left unread, or with `timeout` on `live` when its own bound left sources unasked; `cut_off` with `deadline` when the search's deadline stopped the leg, `timeout` when its own bound did; `unavailable` with the error code; `skipped` with `filtered_out`, `identity`, `no_query`, `not_permitted` or `not_configured` |
-| `conversation.search` | `conversations`                                                                    | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                             |
-| `skill.list`          | `skills`                                                                           | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                             |
+| Read                  | Legs                                                                               | States and reasons                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `search.query`        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `live`, those it ran | `partial` with `fanout_limit` (or `scope_ceiling` on memory) and the names left unread, with `lexical_capped` or `sources_unread` on `knowledge`, or with `timeout` on `live` when its own bound left sources unasked; `cut_off` with `deadline` when the search's deadline stopped the leg, `timeout` when its own bound did; `unavailable` with the error code; `skipped` with `filtered_out`, `identity`, `no_query`, `not_permitted` or `not_configured` |
+| `conversation.search` | `conversations`                                                                    | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                       |
+| `knowledge.search`    | `knowledge`                                                                        | `searched`, or `partial` with `fanout_limit` and the names left unread, with `lexical_capped`, or with `sources_unread` when the source states could not be read                                                                                                                                                                                                                                                                                             |
+| `memory.search`       | `memory`                                                                           | `searched`, or `partial` with `fanout_limit` (or `scope_ceiling`) and the names left unread                                                                                                                                                                                                                                                                                                                                                                  |
+| `context.pack`        | one per section the request asked for, in pack order                               | `searched`; `partial` with `sources_unread` on `knowledge`; `cut_off` with `deadline` for a section the pack's deadline cut; `unavailable` with the error code; `skipped` with `filtered_out` under `reviewed_only`, with `identity` on `conversations` and `runs` under a narrowed request, or with `no_query` for a section without the words it searches by                                                                                               |
+| `skill.list`          | `skills`                                                                           | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                       |
+
+The sections of `context.pack` are `skills`, `other_namespaces`, `working_memory`,
+`profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`, `memories`,
+`procedures`, `knowledge`, `conversations` and `runs`, each listed under its own name when
+the request asked for it. A request narrowed to one user or session does not run
+`skills`, `other_namespaces`, `namespace_health` or `mentor`, which are not listed, nor
+`conversations` or `runs`, which are listed `skipped` with `identity`. A section without
+the words it searches by is listed `skipped` with `no_query`: `memories` outside a startup
+pack, `procedures` without a situation or a query, `knowledge` without a query, and
+`conversations` without a query word long enough to index.
 
 `search.query` lists the tracker leg only to a caller who reads a tracker namespace, or
 skipped under `reviewed_only` or a token scoped below the namespace, which run no tracker
@@ -154,13 +176,48 @@ search](../features/unified-search.md#sections-the-deadline-and-coverage)).
 
 ### Sources
 
-| Field            | Meaning                                                    |
-| ---------------- | ---------------------------------------------------------- |
-| `name`, `kind`   | The source and its reader.                                 |
-| `mode`           | How it is read: indexed, a rolling window, cached or live. |
-| `state`          | `current`, `behind`, `not_syncing`, `paused` or `unknown`. |
-| `last_synced_at` | When the source last synced.                               |
-| `lag_bound_s`    | Seconds the source may lag before it reads `behind`.       |
+| Field            | Meaning                                                      |
+| ---------------- | ------------------------------------------------------------ |
+| `name`, `kind`   | The source and its reader.                                   |
+| `mode`           | How it is read: indexed, a rolling window, cached or live.   |
+| `state`          | `current`, `behind`, `not_syncing`, `paused` or `unknown`.   |
+| `last_synced_at` | When the source last synced.                                 |
+| `lag_bound_s`    | Seconds the source may go unsynced and still read `current`. |
+
+`search.query`, `knowledge.search` and `context.pack` list the active sources of the
+namespaces their documents leg read: a source shown to every reader of its namespace,
+and a mirrored source when the search read its mirror for the caller. That is every
+viewer of the namespace for a shared source, the owner alone for a source a worker
+syncs, and for a connected or crawled source while its owner's or operator's authority
+holds. The listing is per source, as `knowledge.source.list` names every source: a
+viewer whose access list admits none of a mirrored source's copies still sees the
+source and its state, since the answer's completeness rests on it. A source is listed
+under its own name, those that are not current first. The first rule that matches gives
+its state:
+
+| Rule                                                                                                                                                           | State                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Its assignment is paused.                                                                                                                                      | `paused`                              |
+| It has no stored sync state, or the state cannot be read.                                                                                                      | `unknown`                             |
+| A worker syncs it: `current` within a day of a verified healthy turn; `not_syncing` past a day, after a failed turn or when it needs a person; else `unknown`. | `current`, `not_syncing` or `unknown` |
+| Its last turn failed, or its credential, owner or governance stopped it.                                                                                       | `not_syncing`                         |
+| Its status is one this build does not know.                                                                                                                    | `unknown`                             |
+| It never synced, or last synced more than twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` ago.                                                             | `behind`                              |
+| Otherwise.                                                                                                                                                     | `current`                             |
+
+A source without a sync time never reads `current`. `lag_bound_s` is twice
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, past which the source reads `behind`, or for
+a source a worker syncs a day, past which it reads `not_syncing`. Each server judges the
+sources of a namespace when it reads them, with the sync interval as it is then, and keeps
+the judged sources for `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`. The states are read
+beside the search, one read at a time for each namespace, which every search that needs
+it waits for. A read that fails or finds more than 10,000 active sources keeps no state
+and leaves the documents leg `partial` with `sources_unread`; a read past that bound is
+not sent again for the same namespaces until `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`
+have passed. A search whose read is still running 100 ms after it answered, or at the
+deadline of its section when that comes first, reports the same, and the read runs on to
+keep the states for the next search. A worker turn that verifies its source drops the
+states kept for its namespace, so the next search on that replica reads them again.
 
 ### Withheld and trimmed
 
@@ -174,12 +231,50 @@ search](../features/unified-search.md#sections-the-deadline-and-coverage)).
 | `changed_since_page` | changed, or no longer readable, since a continuation's page was made |
 | `unplaceable`        | outside their source's scope                                         |
 
+`unverified_copy` and `stale_copy` count the copies of an assigned source that a ranked
+read of the documents leg left out because no worker verified them within the bound,
+`stale_copy` those past `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS`. Each ranked
+read counts the copies that rank ahead of the last row it serves, each document once: a
+keyword ranking those that score at least its page's last hit, and one from a
+namespace's postings, which leaves such copies out, ranks them from their text beside it
+to count them; when that count fails, the page is still served and `degraded` names
+`knowledge: withheld_copies_uncounted`. `acl_stale` counts a mirrored copy the caller's
+access list admits but whose source's listing or group read is older than
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, and the source stays listed; a copy whose
+access list excludes the caller is counted nowhere. The copies of a source whose listing
+is past that bound are never searched for the answer: each ranked read of mirrored copies
+counts them from one more read of its own, closed at the read's page size, so a source
+that stopped syncing costs that read however many copies it holds.
+
 | `trimmed` reason | Items a request option left out                  |
 | ---------------- | ------------------------------------------------ |
 | `answer_first`   | held back by a leading answer                    |
 | `below_floor`    | below the similarity floor                       |
 | `no_created_at`  | without a creation date, on a creation-date read |
 | `archived`       | archived                                         |
+
+### Source notes and rechecks
+
+A note in `connect_to_read` or `source_withheld` names a source in scope that served the
+caller nothing:
+
+| Field       | Meaning                                                                                                  |
+| ----------- | -------------------------------------------------------------------------------------------------------- |
+| `name`      | The source's name.                                                                                       |
+| `namespace` | The collection that holds it, which the caller reads.                                                    |
+| `link`      | `connect_to_read` only: the dashboard's Connected accounts page for the source's kind. Absent otherwise. |
+
+A note carries no item of the source, no title and no count, and a source is listed once
+per reason. Either list makes the answer incomplete. `recheck_unavailable` names only hits
+the answer serves: each was admitted by its stored access list and is served as last
+synced, so it leaves `complete` alone, and a hit the recheck found the caller can no
+longer read is dropped with no trace in coverage. An answer served from several searches
+follows one rule per search. Under a code scope, `search.query` and `knowledge.search`
+carry the notes of the scoped repository's search beside the base search's whenever the
+repository search answered, whether or not one of its hits is served, so a repository
+source the caller must connect to read is named even when that search found nothing.
+With `glossary`, `knowledge.search` carries the notes of the glossary's pass beside the
+ordinary search's once a passage of the pass is served.
 
 ## Summary sentence
 
@@ -191,16 +286,22 @@ when it has content:
 Searched memory, conversations. Partly searched: documents (source states could not be
 read). Not searched: issues and releases (unavailable), live sources (cut off: ran out of
 time). Skipped by the request: the profile (your filters leave it out). Behind: team-wiki.
-Sync state unknown: shared-docs. Withheld: 2 unverified copies. Trimmed by request
-options: 3 held back by a leading answer. An empty result is not evidence of absence.
+Sync state unknown: shared-docs. Withheld until an admin acknowledges what the source
+exposes: Handbook. Connect and present your account to read: Team wiki, Design docs
+(https://loom.example.com/settings/connected-accounts?kind=wiki). Access to 1 hit could
+not be rechecked live; it is served as last synced. Withheld: 2 unverified copies.
+Trimmed by request options: 3 held back by a leading answer. An empty result is not
+evidence of absence.
 ```
 
 A block in which no selected leg was searched or partly searched opens with "Searched
 nothing.", and one in which some were partly searched and none whole opens with its
 "Partly searched" clause. Beside the `live` leg, a live source that was searched is
 named only as "live sources"; one that was not is named on its own. A clause of sources
-lists at most five names per state, then "and N more". The last sentence ends every
-answer that is empty or not complete.
+lists at most five names per state, then "and N more". The connect clause groups its
+sources by link, since the sources of one kind share one, and names each link once after
+at most five of its sources. The last sentence ends every answer that is empty or not
+complete.
 
 ## Summary view
 
@@ -209,10 +310,13 @@ lists only the sources that are not current and counts the rest in `sources_curr
 lists a live source's leg (`live:<name>`) only when it was not searched, since the `live`
 leg's state and hits stand for the others, and drops the `vector` entries that used the
 configured method and were not skipped. While the block is too long it then cuts, in
-order: each leg's `namespaces` to one name, `sources` to five and then one, each source to
-`name`, `kind` and `state`, each `vector` list to its skipped entries, each leg to `leg`,
-`state`, `reason` and its names, and finally every remaining name, counting what it cut
-in `namespaces_more` and `sources_more`. The full view lists everything.
+order: `connect_to_read` and `source_withheld` to five entries each and then one, each
+leg's `namespaces` to one name, `sources` to five and then one, each source to `name`,
+`kind` and `state`, each `vector` list to its skipped entries, each leg to `leg`, `state`,
+`reason` and its names, and finally every remaining name, counting what it cut in
+`source_notes_more`, `namespaces_more` and `sources_more`. No cut touches
+`recheck_unavailable`, so an agent can tell each served hit that was not rechecked. The
+full view lists everything.
 
 The bound holds for eight legs over 100 sources, three of them not current, where the
 memory, document and conversation legs each stop at the fan-out limit over 200

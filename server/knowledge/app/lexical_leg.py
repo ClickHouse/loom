@@ -50,10 +50,13 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from server.core import request_work
+from server.core.background import gather_or_cancel
+from server.core.ch import stops_when_cut
 from server.core.repo_base import _default_client
 from server.knowledge.app import bm25 as knowledge_bm25
-from server.knowledge.app import copy_freshness, search
+from server.knowledge.app import copy_freshness, coverage_tally, search
 from server.knowledge.domain import bm25_prune, ranked_page
+from server.knowledge.domain.assigned_source import counted_columns, stale_column
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.store import chunk_terms, lexical, source_candidates
 from server.observability import degradations
@@ -92,7 +95,10 @@ LexicalPath = Literal["capped", "pruned", "exhaustive"]
 _PATHS: tuple[LexicalPath, ...] = ("capped", "pruned", "exhaustive")
 
 
-def _first_path(paths: Iterable[LexicalPath | None]) -> LexicalPath | None:
+def first_path(paths: Iterable[str | None]) -> LexicalPath | None:
+    """Of the `paths` of pages or searches merged into one, the one that read least:
+    one that read a sample leaves the answer incomplete, and one that pruned names it.
+    None when none ranked."""
     held = set(paths)
     return next((path for path in _PATHS if path in held), None)
 
@@ -127,7 +133,7 @@ class Report:
     def lexical_path(self) -> LexicalPath | None:
         """How the lexical legs scored: `capped` when a page ranked a sample, else
         `pruned`, else `exhaustive`; none when no lexical page was ranked."""
-        return _first_path(page.lexical for page in self.pages.values())
+        return first_path(page.lexical for page in self.pages.values())
 
     def tie_shortlisted_legs(self) -> list[str]:
         """The legs whose tie group at the page's cut was ordered through the short list."""
@@ -236,7 +242,7 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
             hits,
             shortlisted=any(_group_served(part, hits) for part in parts),
             methods=tuple(method for part in parts for method in part.methods),
-            lexical=_first_path(part.lexical for part in parts),
+            lexical=first_path(part.lexical for part in parts),
         )
     report = _report.get()
     if report is not None:
@@ -379,15 +385,23 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     statement returns rows, so a key repeated among a group's nearest rows fills its
     places once and the page is shorter by the repeats."""
     # served: hidden_text.served
-    where, common = await search._where(q, ch)
-    scored = {
-        **common,
-        "toks": q.tokens,
-        "idfs": [float(x) for x in q.idfs],
-        "avgdl": float(q.avgdl),
-    }
+    scope, common, held = await search._held_where(q, ch)
+    where = search._leaving_out(scope, common, held)
+    scored = _scored(q, common)
     window = _PAGES_RANKED * int(q.top_k)
-    ranking = await lexical.ranked(ch, where, scored, window=window)
+
+    async def rank(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+        # served: hidden_text.served
+        return await lexical.ranked(
+            ch,
+            where if counted is None else scope,
+            scored,
+            window=window,
+            counted=counted_columns(counted),
+        )
+
+    # An answer that reports coverage counts the copies the ranking withheld.
+    ranking, held_rows = await copy_freshness.counted_read(held, scored, window, rank)
     plan = ranked_page.plan(
         [int(r["lexical_bits"]) for r in ranking], top_k=int(q.top_k), window=window
     )
@@ -397,7 +411,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
         # served: hidden_text.served
         return await lexical.tie_group(ch, where, scored, bits=plan.bits, places=plan.places)
 
-    return await _page(
+    page = await _page(
         ch,
         plan,
         method="text",
@@ -413,6 +427,28 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
         unread=q.rows_after_fusion,
         lexical="exhaustive",
     )
+    _count_ahead(held_rows, page, int(q.top_k))
+    return page
+
+
+def _scored(q: search.HybridSearchQuery, common: dict[str, Any]) -> dict[str, Any]:
+    """`common` with what the text ranking binds to score `q`: its tokens and their BM25
+    statistics. The postings ranking binds the same, beside each token on its own."""
+    return {
+        **common,
+        "toks": q.tokens,
+        "idfs": [float(x) for x in q.idfs],
+        "avgdl": float(q.avgdl),
+    }
+
+
+def _count_ahead(held: Iterable[dict[str, Any]], page: LexicalPage, top_k: int) -> None:
+    """Count into the open tally the copies of the `held` rows a ranking left out, each
+    with its score, that rank ahead of `page`'s last hit: those that score at least its
+    score, or every one when the page is short."""
+    scores = [hit.lexical_score for hit in page.hits]
+    floor = min(scores) if len(scores) >= top_k else float("-inf")
+    copy_freshness.count_held(row for row in held if float(row["lexical"]) >= floor)
 
 
 @dataclass
@@ -431,6 +467,10 @@ class _Postings:
     # The namespaces large enough to prune: with any, each window reads only the
     # postings that can reach it, and these give its seed and its horizons.
     pruned: tuple[str, ...] = ()
+    # The copies the WHERE leaves out for their state, and the WHERE without that term,
+    # which the count of those copies reads (`_count_held`).
+    held: copy_freshness.Withheld = field(default_factory=copy_freshness.Withheld)
+    scope: list[str] = field(default_factory=list)
     # The size of the next window, and whether the last one was full: rows may follow it.
     window: int = 0
     windows: int = 0
@@ -567,14 +607,13 @@ def _id(ranked: dict[str, Any]) -> _Id:
     return int(ranked["version_id"]), int(ranked["chunk_idx"])
 
 
-async def _narrowed(q: search.HybridSearchQuery, ch: search._CHClient) -> bool:
+def _narrowed(q: search.HybridSearchQuery, held: copy_freshness.Withheld) -> bool:
     """Whether the request's WHERE over loom.chunks holds a term beside its scope's,
     `shared_only`'s and `hidden = 0`, which the postings carry: a filter of the request,
-    whichever `search._filters` renders, or the copies of a source that are withheld."""
+    whichever `search._filters` renders, or the copies of a source that are withheld
+    (`held`)."""
     filters, _ = search._filters(dataclasses.replace(q, shared_only=False))
-    if filters:
-        return True
-    return bool((await copy_freshness.withheld(q.org, q.namespaces, ch=ch)).sql({}))
+    return bool(filters) or bool(held)
 
 
 def _plan(ranked: list[dict[str, Any]], top_k: int, *, full: bool) -> ranked_page.Plan:
@@ -588,13 +627,12 @@ async def _postings_reads(
 ) -> _Postings:
     """The reads of a postings ranking of `q`, none sent yet: the request's scope over
     loom.chunks and the ranking's parameters."""
-    where, common = await search._where(q, ch)
-    params = (
-        common
-        | chunk_terms.token_params(q.tokens)
-        | {"idfs": [float(x) for x in q.idfs], "avgdl": float(q.avgdl)}
+    scope, common, held = await search._held_where(q, ch)
+    where = search._leaving_out(scope, common, held)
+    params = _scored(q, common) | chunk_terms.token_params(q.tokens)
+    return _Postings(
+        q, ch, where, common, params, _narrowed(q, held), pruned=pruned, held=held, scope=scope
     )
-    return _Postings(q, ch, where, common, params, await _narrowed(q, ch), pruned=pruned)
 
 
 async def _postings_page(
@@ -611,9 +649,26 @@ async def _postings_page(
     read, and while the rows found do not decide a full page and the last window was
     full, the next window is read after it, `_WINDOWS` at most. Past that the page is
     returned short, counted and named in the answer's `degraded`
-    (`knowledge: lexical_page_short`). The text statement is never sent for these
-    namespaces."""
+    (`knowledge: lexical_page_short`). The text ranking of the whole scope is never
+    sent for these namespaces.
+
+    An answer that reports coverage counts the copies the ranking withheld: they are
+    ranked from their text beside the ranking (`_held_rows`), and those ahead of the
+    page's last hit are counted, as the text ranking counts its own. A ranking that
+    fails stops that count; a count that fails leaves the page served."""
     reads = await _postings_reads(q, ch, pruned)
+    if not reads.held or not coverage_tally.counting():
+        return await _ranked_postings(reads)
+    beside: tuple[Awaitable[Any], ...] = (_ranked_postings(reads), _held_rows(reads))
+    page: LexicalPage
+    page, held = await gather_or_cancel(*beside)
+    _count_ahead(held, page, int(q.top_k))
+    return page
+
+
+async def _ranked_postings(reads: _Postings) -> LexicalPage:
+    """The page `_postings_page` serves, ranked from the postings under `reads`."""
+    q, ch = reads.q, reads.ch
     where, common, params = reads.where, reads.common, reads.params
     top_k = int(q.top_k)
 
@@ -678,6 +733,32 @@ async def _postings_page(
         unread=q.rows_after_fusion,
         lexical=reads.lexical,
     )
+
+
+async def _held_rows(reads: _Postings) -> list[dict[str, Any]]:
+    """The copies a postings ranking withheld, ranked from their text. Its candidates
+    leave them out (`_narrowed`), so none of them is ranked there: one statement over
+    the ranking's first window (`lexical.ranked`) ranks the copies `reads.held` names
+    under the request's scope, selecting `stale` as a counted statement does. The
+    copies' chunks are a range of the table's key, read where they hold a query token.
+    The statement stops when the ranking fails (`stops_when_cut`). A failed read counts
+    nothing and is noted `withheld_copies_uncounted`."""
+    # not served: only the withheld copies' addresses are counted; no text leaves here
+    q = reads.q
+    scored = _scored(q, reads.common)
+    held, stale = reads.held.held_sql(scored)
+    try:
+        with stops_when_cut():
+            return await lexical.ranked(
+                reads.ch,
+                [*reads.scope, held],
+                scored,
+                window=_PAGES_RANKED * int(q.top_k),
+                counted=stale_column(stale),
+            )
+    except Exception as e:  # noqa: BLE001 — a count that fails must not fail the page it counts for
+        degradations.partial("knowledge", "withheld_copies_uncounted", e)
+        return []
 
 
 async def _page(

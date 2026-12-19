@@ -15,8 +15,8 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 
 - `authz_target`: the (org, namespace) a call is authorized against, which
   is also what its handler reads. An empty or "-" field is absent. The org is
-  the request's, else the op's plane default (code.* / tracker.*), else the
-  verified token's own org. A namespace is never authorized without an org:
+  the request's, else the code plane's for code.*, else the verified token's own
+  org. A namespace is never authorized without an org:
   that is a refusal (IDENTITY_INCOMPLETE), not a flat-role pass.
 - `with_branch_name`: a code op's `namespace` spelled `<repository>@<branch>` becomes
   the namespace of that branch, before validation, so the gate below authorizes the
@@ -217,8 +217,8 @@ def _plane_default(op: Operation, org: str | None) -> str:
 
 
 def org_for_op(op_name: str, org: Any, auth: AuthInfo | None) -> str | None:
-    """The org a call to the op named `op_name` acts in: the request's, else the op's
-    plane default (code.* / tracker.*), else the verified token's own single org."""
+    """The org a call to the op named `op_name` acts in: the request's, else the code
+    plane's for code.*, else the verified token's own single org."""
     return present(org) or present(plane_org_for(op_name)) or _token_org(auth)
 
 
@@ -351,7 +351,7 @@ async def with_single_user_identity(
 ) -> dict[str, Any]:
     """The body every later phase of an HTTP call reads, with the install's identity
     where the call left it out: only for a call with no token on a single-user server.
-    The org (`caller_org`) on every op but code and tracker ones; the namespace
+    The org (`caller_org`) on every op but code ones; the namespace
     (`default_namespace`, as MCP asks it) and the agent on a SINGLE_USER_FILLED_OPS
     op. A field is filled when missing, null, or a string the gates read as absent
     (`_absent`: an agent of "-" is kept)."""
@@ -362,9 +362,10 @@ async def with_single_user_identity(
 
     if auth is not None or settings.effective_identity_provider() != "single-user":
         return args
-    # Plane ops keep the plane's identity even when no plane org is configured:
-    # their org and namespace name the index, never the install's memory.
-    if op.name.startswith(("code.", "tracker.")):
+    # Code ops keep the code plane's identity even when no code org is configured: their
+    # org and namespace name the index, never the install's memory. A tracker op takes the
+    # install's org (a tracker namespace belongs to one org) and never its namespace.
+    if op.name.startswith("code."):
         return args
     org = caller_org(None) or ""
     fill = {"org": org}
@@ -725,11 +726,12 @@ async def policy(
     the role gate authorized: the org, the namespace the role gate checked the caller's
     role on, and the agent, user and session the call's ledger row is filed under
     (`ledger_identity`), which a rule's leaves over the event trace read and its decision
-    row carries. A `breadth_within` leaf counts under the validated input's agent, user
-    and session, the labels a read's exposure rows carry, and reads the marked calls
-    recorded under those and under the ledger row's. Raises
-    PolicyForbiddenError when an enforcing rule denies; a no-op with no rule. Its reads
-    are a wait the op's budget does not price (`request_work.gate_wait`).
+    row carries. A `breadth_within` leaf counts under the labels a read's exposure rows
+    carry: the validated input's agent, and its user and session without the white space
+    around them (`-` when nothing is left). It reads the marked calls recorded under
+    those and under the ledger row's. Raises PolicyForbiddenError when an enforcing rule
+    denies; a no-op with no rule. Its reads are a wait the op's budget does not price
+    (`request_work.gate_wait`).
 
     For an op that skips the role gate's namespace check that is no namespace, and no rule
     is read here: a namespace the call names, or the plane's default, judges the call only
