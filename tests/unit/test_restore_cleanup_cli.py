@@ -1,6 +1,7 @@
 """`loom restore-cleanup` runs the worker-source step, then the connected-account and
 crawl restore cleanup, names a refusal, an unreachable ClickHouse's address and the
-authority to set, and only the type of any other error."""
+authority to set, leaves a shutdown that did not complete to the line `loom` prints for
+every command, and prints only the type of any other error."""
 
 from __future__ import annotations
 
@@ -133,4 +134,6 @@ def test_a_cleanup_whose_shutdown_did_not_complete_says_so_and_not_that_it_faile
     monkeypatch.setattr(restore, "run_connected", unfinished)
     assert app.main(["restore-cleanup", "--apply"]) == 1
     err = capsys.readouterr().err
-    assert "its shutdown did not complete" in err and "keep the deployment stopped" not in err
+    assert "the command returned, but its shutdown did not complete" in err
+    assert "a provider change waits for participant" in err
+    assert "keep the deployment stopped" not in err

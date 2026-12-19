@@ -135,12 +135,12 @@ def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
     try:
         return run_connected(_go, org_free=_restore_cleanup_org_free(args))
     except (ClickHouseUnreachable, AuthorityMismatch) as e:
-        # Nothing ran. Loom's own text, the address tried or the authority to set, as
-        # every command prints it; a connect exit is no Exception, which the next misses.
+        # Nothing ran; both texts are Loom's own. ClickHouseUnreachable is a SystemExit,
+        # which `except Exception` misses.
         reason = str(e).strip().removeprefix("✗ ")
     except Exception as e:  # maintenance errors must not print credentials or stored metadata
         if unfinished(e):
-            raise  # the cleanup ran; `loom` prints the shutdown's one line and its remedy
+            raise  # the command ran; `loom` prints the shutdown's line and its remedy
         from server.knowledge.app.connected_restore import failure_text
 
         reason = failure_text(e)
