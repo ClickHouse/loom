@@ -4,7 +4,8 @@
   coroutine method has a blocking twin.
 - The public API is snapshotted (tests/unit/snapshots/sdk_public_api.json):
   `loom.__all__`, the constructor keywords of `Agent` / `SyncAgent` /
-  `Datapack`, and every client's public methods with their parameters.
+  `Datapack`, the public methods of `Agent`, and every client's public methods
+  with their parameters.
   Changing it is a deliberate act: run with LOOM_UPDATE_SNAPSHOT=1.
 - Typing fixtures: `sdk_typing/valid.py` type-checks under mypy --strict;
   every marked line of `sdk_typing/negative.py` is rejected with the named
