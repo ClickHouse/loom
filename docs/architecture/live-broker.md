@@ -154,6 +154,55 @@ which say the same, leave no row. What the row keeps is what readers already see
 actor and time a marked request's own event row shows, and the source, which
 `knowledge.source.list` lists to every reader of its namespace.
 
+## Registrations
+
+A registered upstream is one row per version in `loom.live_sources`, keyed by
+`(org, namespace, source_name)`, the newest serving; `loom.live_specs` holds its
+operations by spec digest. `server/live/app/registrations.py` is the one way in: `row` and
+`head` read the newest version from a per-process cache of 5 s, which a write in the
+process clears and another process's write reaches within that time. Every write holds
+the namespace's registration claim (`live.sources/<org>/<namespace>`), reads its head
+again there with `fresh=True` and goes through `registrations.write`, under the org's
+writer fence (`live_sources.writer/<org>`), which the namespace erasure takes too. The
+write is refused with `ERASURE_RUNNING` while an erasure of the namespace runs or has run
+since the request began, and with `rollout_incomplete` until every live replica runs the
+migration that adds both tables, so no build that cannot erase them meets a row. A live
+registration counts in the in-use check of a namespace name
+(`server/identity/store/namespace_census.py`), so a new owner of a deleted name never
+inherits its host and credential.
+
+A namespace admin adds a ClickHouse target with `live.source.add`
+([guide](../guides/live-clickhouse-registration.md)). The add runs its engine's checklist
+on what it would store before it takes the claim, so a slow target never holds the claim,
+and stores nothing when a check fails:
+
+1. **Host.** `registrations.vet(org, host)` is the one vetting of a registration host,
+   for each replica host too and for every later connection (`registrations.pin`). A host
+   must resolve to public addresses, or, when the operator lists it in
+   `live_private_hosts`, to private or loopback ones; a link-local, multicast,
+   unspecified or instance-metadata address is refused for every host. The refusal names
+   the host, never the address.
+2. **TLS.** Plain HTTP only to a loopback address.
+3. **Login.** One statement on a client pinned to the vetted address, sending no
+   `readonly` setting, since a user held at `readonly = 1` refuses a statement that sets
+   it. The driver's exception type and ClickHouse's code pick one of three fixed
+   sentences; the driver's text, which can name the login and the address, is never
+   logged or answered.
+
+Every statement on a target is read raw (`server/live/store/remote_clickhouse.py`) and
+parsed on the event loop: the driver's own query path parses in the loop's default
+executor, whose threads Loom's own ClickHouse reads need.
+
+The password is sealed (`live_sources.credential`) and opened only to connect. A re-add
+merges first: each field the caller left out keeps its stored value. One without the
+credential may change what the source reads, never where or as whom it connects
+(`checklist.target`), so a stored credential never reaches a host it was not sent for. A
+rotate checks the new credential on the stored target first, so a failed rotate keeps the
+working one. A re-add or rotate that moves the target drops the stored golden check, which
+never ran there, and the registration reads `pending` until its spec is approved on the
+new target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two
+carry a credential, and a person removes a source.
+
 ## Metrics
 
 `loom.live.legs` {`kind`, `state`, `reason`}, `loom.live.leg_duration` (s) {`kind`,
@@ -168,7 +217,10 @@ and its `live.leg` rows hold no outcome.
 ## Rolling upgrades
 
 The broker adds no table: its rows are audit rows of new event types, which a build
-before it never reads. The `knowledge_live_search_*` limits lost their old upper bounds;
+before it never reads. The registration tables are written only once every live replica
+runs their migration (`registrations.require_fleet`), so a build before them, whose
+namespace erasure does not know them, never meets a row; `live.source.list` serves before
+that, reading an empty table. The `knowledge_live_search_*` limits lost their old upper bounds;
 raise one past an old bound only after every replica runs this build, since an older
 replica refuses the value. A `search.query` request's `live_deadline_ms` is named in
 `ignored_args` by a build that does not know it ([rolling upgrades](rolling-upgrades.md)).

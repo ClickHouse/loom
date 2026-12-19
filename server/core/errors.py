@@ -83,7 +83,13 @@ class ValidationError(LoomServerError):
     for one without the field its kind names its item by or with one its kind does not
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
-    for a revision that is not its item's current one."""
+    for a revision that is not its item's current one.
+    `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
+    `checks` (each check's number, verdict, sentence and the statement that fixes it) for
+    a check the target failed, `check_timeout` for a checklist past its bound, and
+    `engine_unavailable` for an engine this build does not serve; `live.source.add` with
+    `credential_required` for a call that must send the credential. Nothing was stored, and
+    a rotate keeps the stored credential."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -1162,7 +1168,8 @@ class ErasureRunningError(LoomServerError):
     namespace's sources. Retry once the erasure finishes (`erasure.status`). A knowledge
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
-    request began."""
+    request began, and a live source's add, rotate or remove while an erasure of its
+    namespace is."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -1306,7 +1313,10 @@ class OverloadedError(LoomServerError):
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
     source rule or control, a source card, a legal hold on a mirrored source or a
     repository's documents, a `namespace.register_ontology` that sends a relation field,
-    and an archive import (`knowledge.source.import_archive`); an archive import while the
+    an archive import (`knowledge.source.import_archive`), and a live source's add, rotate
+    or remove while a live replica lacks the live source tables; a live source's add,
+    rotate or remove while another change of the namespace's live sources holds their
+    claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;

@@ -3531,6 +3531,21 @@ class LiveSettings(BaseModel):
     # A live leg with less than this many milliseconds left is not started (cut_off:
     # deadline).
     live_leg_min_ms: Annotated[int, LIVE] = Field(default=200, ge=0)
+    # Most live sources one namespace may hold; another add is refused.
+    live_sources_max_per_namespace: Annotated[int, LIVE] = Field(default=50, ge=1)
+    # Comma-separated hostnames or IP literals, no port, that a live source may reach on a
+    # loopback or private address (never a link-local or instance-metadata address).
+    live_private_hosts: str = ""
+
+    def live_private_host_set(self) -> frozenset[str]:
+        return ascii_host_set(self.live_private_hosts)
+
+    @model_validator(mode="after")
+    def _check_live_private_hosts(self) -> LiveSettings:
+        refusal = host_list_refusal("LOOM_LIVE_PRIVATE_HOSTS", self.live_private_hosts)
+        if refusal:
+            raise ValueError(refusal)
+        return self
 
 
 # ===== Mcp ====================================================================
@@ -8542,6 +8557,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "learnings.list": 80,
     "learnings.quality": 120,
     "learnings.review": 150,
+    # The checklist on the target within its 40 s bound, then the fleet read twice, the
+    # namespace's claim, two head reads, the count, the erasure ledger and one waited
+    # insert under the writer fence.
+    "live.source.add": 45000,
+    "live.source.rotate": 45000,
+    # The namespace's claim, one head, the spec's operation count, and with `apply` the
+    # fleet read, the erasure ledger and one waited insert.
+    "live.source.remove": 1000,
+    # The admin verdict and one page of the namespace's registrations.
+    "live.source.list": 250,
     "memory.agents_list": 80,
     # One JSONExtract query over loom.memory FINAL; budget covers large group-by
     # cardinality.

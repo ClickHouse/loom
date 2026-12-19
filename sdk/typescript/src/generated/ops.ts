@@ -11766,6 +11766,135 @@ export interface LearningsReviewOutput {
   report_id?: string;
 }
 
+export interface LiveLimits {
+  /** Most rows an operation may read; default 1e9. */
+  estimate_max_rows?: number;
+  /** Longest one statement may run, in seconds; default 60. */
+  max_execution_s?: number;
+  /** Widest time range one call may ask, in seconds; default 7 days. */
+  max_range_s?: number;
+  /** Finest step a series may ask, in seconds; default 15. */
+  min_step_s?: number;
+  /** Most points one series may hold; default 11000. */
+  max_points_per_series?: number;
+  /** Most series one call may answer; default 500. */
+  max_series?: number;
+  /** Calls to the source one server runs at once; default 4. */
+  max_in_flight?: number;
+  /** How long a cached answer may outlive a change of who may read it, in seconds; default 60. */
+  permission_lag_s?: number;
+}
+
+export interface LiveSourceAddInput {
+  org: string;
+  namespace: string;
+  /** The source's name in the namespace. */
+  name: string;
+  /** The database engine. */
+  engine?: "clickhouse";
+  /** Whose credential the source reads with; default service. */
+  credential_mode?: "service" | "connected" | "obo" | "none";
+  /** The database's host name or IP literal. */
+  host?: string | null;
+  /** The HTTP interface port; default 8443. */
+  port?: number | null;
+  /** Whether the connection uses TLS; default true. */
+  secure?: boolean;
+  /** The default database; default `default`. */
+  database?: string | null;
+  /** The database user Loom logs in as. */
+  login?: string | null;
+  credential?: string | null;
+  /** The `<db>.<table>` tables and views the source may read. */
+  objects?: string[];
+  /** Other hosts of the same database a cancel may reach, vetted like `host`. */
+  replica_hosts?: string[];
+  /** Whether an operation may read across the cluster; default false. */
+  cluster_reads?: boolean;
+  limits?: LiveLimits;
+  /** Tables an admin attests no row policy restricts, so their counts and sampled values may be shown to every reader. */
+  attested_objects?: string[] | null;
+  /** `<db>.<table>.<column>` columns whose values the table's card lists; the table must be one of `objects`. */
+  value_columns?: string[] | null;
+  /** `{table: column}` every statement over the table must filter on; the table must be one of `objects`. */
+  required_filters?: Record<string, string> | null;
+}
+
+export interface LiveCheckItem {
+  item: number;
+  code: string;
+  ok: boolean;
+  sentence: string;
+  statement?: string;
+  operation?: string;
+  subject?: string;
+}
+
+export interface LiveSourceRow {
+  name: string;
+  source_id: string;
+  engine: string;
+  credential_mode: string;
+  generation: number;
+  check_state: "pending" | "ready" | "refused";
+  checked_at?: string | null;
+  check_ok_at?: string | null;
+  objects?: string[];
+  cluster_reads?: boolean;
+  active_spec?: string;
+  pending_spec?: string;
+  checks?: LiveCheckItem[] | null;
+  host?: string | null;
+  login?: string | null;
+  port?: number | null;
+  secure?: boolean | null;
+  database?: string | null;
+  replica_hosts?: string[] | null;
+  limits?: LiveLimits | null;
+  attested_objects?: string[] | null;
+  value_columns?: string[] | null;
+  required_filters?: Record<string, string> | null;
+}
+
+export interface LiveSourceListInput {
+  fields?: string[] | null;
+  org: string;
+  namespace: string;
+  /** Sources to return, at most; default 50. */
+  limit?: number;
+}
+
+export interface LiveSourceListOutput {
+  sources?: LiveSourceRow[];
+}
+
+export interface LiveSourceRemoveInput {
+  org: string;
+  namespace: string;
+  /** The source's name in the namespace. */
+  name: string;
+  /** Remove it; default false, which only says what would be removed. */
+  apply?: boolean;
+}
+
+export interface LiveSourceRemoveOutput {
+  removed: boolean;
+  dry_run: boolean;
+  name: string;
+  operations?: number;
+  summary: string;
+}
+
+export interface LiveSourceRotateInput {
+  org: string;
+  namespace: string;
+  /** The source's name in the namespace. */
+  name: string;
+  credential: string;
+  /** Another database user to log in as; default the stored one. */
+  login?: string | null;
+}
+
 export interface MemoryAgentsListInput {
   org: string;
   namespace: string;
@@ -21391,6 +21520,10 @@ export type OpName =
   | "learnings.list"
   | "learnings.quality"
   | "learnings.review"
+  | "live.source.add"
+  | "live.source.list"
+  | "live.source.remove"
+  | "live.source.rotate"
   | "memory.agents_list"
   | "memory.aggregate"
   | "memory.amend"
@@ -21944,6 +22077,10 @@ export interface OpMap {
   "learnings.list": { input: LearningsListInput; output: LearningsListOutput };
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
+  "live.source.add": { input: LiveSourceAddInput; output: LiveSourceRow };
+  "live.source.list": { input: LiveSourceListInput; output: LiveSourceListOutput };
+  "live.source.remove": { input: LiveSourceRemoveInput; output: LiveSourceRemoveOutput };
+  "live.source.rotate": { input: LiveSourceRotateInput; output: LiveSourceRow };
   "memory.agents_list": { input: MemoryAgentsListInput; output: MemoryAgentsListOutput };
   "memory.aggregate": { input: MemoryAggregateInput; output: MemoryAggregateOutput };
   "memory.amend": { input: MemoryAmendInput; output: MemoryAmendOutput };
@@ -22497,6 +22634,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
+  { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
+  { name: "live.source.list", group: "live", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
+  { name: "live.source.remove", group: "live", method: "sourceRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "live.source.rotate", group: "live", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "memory.agents_list", group: "memory", method: "agentsList", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.aggregate", group: "memory", method: "aggregate", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "memory.amend", group: "memory", method: "amend", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 170, audit: true, readOnly: false },

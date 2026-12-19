@@ -4107,6 +4107,14 @@ settings:
   # deadline). [live]
   # live_leg_min_ms: 200
 
+  # Most live sources one namespace may hold; another add is refused. [live]
+  # live_sources_max_per_namespace: 50
+
+  # Comma-separated hostnames or IP literals, no port, that a live source may reach on a
+  # loopback or private address (never a link-local or instance-metadata address).
+  # [restart]
+  # live_private_hosts: ""
+
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
   # loom_search drops knowledge hits below this cosine similarity (the conversation
