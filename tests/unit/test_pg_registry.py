@@ -96,7 +96,7 @@ def test_the_head_is_keyed_and_indexed_as_its_readers_read_it() -> None:
 def test_the_per_person_indexes_hold_what_the_reads_compare() -> None:
     """An index on another expression than the reads' folded one would never be used
     (tests/integration/test_person_indexes_pg.py reads the plans)."""
-    sql = " ".join((MIGRATION.parent / "118_namespaces_person_indexes.sql").read_text().split())
+    sql = " ".join((MIGRATION.parent / "121_namespaces_person_indexes.sql").read_text().split())
     for column in ("owner_email", "contact_email"):
         assert f"ON loom.namespaces (org, {pg_registry.folded(column)});" in sql
 
