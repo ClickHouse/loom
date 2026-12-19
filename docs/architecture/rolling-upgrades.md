@@ -11218,10 +11218,11 @@ in ClickHouse as before.
      `keys`, to a `namespace.validate` whose `keys` render past the bytes one bound
      parameter carries (`ch_params.FIELD_BYTES`) or hold a key UTF-8 cannot encode, before
      any read. N-1 answers such a call with a report: in full while the list is inside
-     ClickHouse's field limit, and past it, or with such a key, with the checks that bind
-     the keys in `skipped`. A call gets the answer of the replica it reaches, so during
-     the overlap one replica may refuse a list another answers. It is a bound on an
-     input: nothing is stored, no gate holds it back and a rollback needs no step.
+     ClickHouse's field limit, and past it with the checks that bind the keys whole in
+     `skipped`, or with such a key with every check that binds them in `skipped`. A call
+     gets the answer of the replica it reaches, so during the overlap one replica may
+     refuse a list another answers. It is a bound on an input: nothing is stored, no gate
+     holds the rollout and a rollback leaves nothing behind.
      `tests/unit/test_namespace_validate.py` checks N's side; the mixed-version gate does
      not check this rule.
 
