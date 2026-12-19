@@ -408,6 +408,27 @@ def test_at_most_64_tags_are_excluded() -> None:
         KnowledgeSearchInput(**base, exclude_tags=[f"t{i}" for i in range(65)])
 
 
+def test_a_blank_tag_is_dropped_where_the_request_is_read() -> None:
+    """A blank tag filters nothing in the statements, so the request reads without it: it
+    narrows no search, which leaves the gap rule and `live_sources` as for an unfiltered
+    search, and its cursor holds for the same search without it. Fails when `[""]` still
+    counts as a filter the statements do not apply."""
+    base = {
+        "org": "o",
+        "namespace": "ns",
+        "query": "deploy window",
+        "search_mode": "lexical",
+        "order": "recent",
+    }
+    some = KnowledgeSearchInput(**base, tags=["", "runbook", ""], exclude_tags=["", "draft"])
+    assert (some.tags, some.exclude_tags) == (["runbook"], ["draft"])
+    blank = KnowledgeSearchInput(**base, tags=[""], exclude_tags=[""])
+    assert (blank.tags, blank.exclude_tags) == ([], [])
+    assert not any(knowledge_search._narrows(blank, n) for n in knowledge_search._HARD_FILTERS)
+    plain = KnowledgeSearchInput(**base)
+    assert knowledge_search._cursor_digest(blank) == knowledge_search._cursor_digest(plain)
+
+
 def test_the_request_bounds_become_whole_utc_seconds() -> None:
     """A bound with an offset is compared as the instant it names, and a fraction of a
     second never widens the range: `since` rounds up and `until` down."""

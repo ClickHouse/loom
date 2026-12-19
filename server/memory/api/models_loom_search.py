@@ -30,6 +30,7 @@ from pydantic import (
 from typing_extensions import TypedDict
 
 from server.core.read_envelope import Applied, Coverage, CoverageView
+from server.core.tag_sql import without_blank_tags
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.live.domain.model import LegResult
 from server.memory.domain.use_guidance import UseGuidance
@@ -132,6 +133,11 @@ class SearchInput(BaseModel):
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
     # `full` lists every leg, source and namespace; default `summary`.
     coverage: CoverageView = "summary"
+
+    @field_validator("tags", "exclude_tags")
+    @classmethod
+    def _drop_blank_tags(cls, v: list[str]) -> list[str]:
+        return without_blank_tags(v)
 
     @field_validator("phrase")
     @classmethod

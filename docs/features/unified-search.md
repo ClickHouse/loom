@@ -423,8 +423,9 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 `tags` keeps the memory rows and documents carrying any one of its tags, or every one
 with `tags_every: true`; `exclude_tags` leaves out those carrying any one of its tags, at
-most 64. Tags match as written, case included, as `memory.search`
-([filters](./memory/search-and-ask.md#filters-and-scope)) and `knowledge.search`
+most 64. A blank tag in either list is dropped. Tags match as written, case included,
+as `memory.search` ([filters](./memory/search-and-ask.md#filters-and-scope)) and
+`knowledge.search`
 ([leaving documents out](./knowledge.md#leaving-tagged-documents-out-of-a-search)) match
 them. The memory leg, the scoped repository's decisions, the knowledge leg and a search
 at another time apply the filter before they cut their page, so each fills from the rows
@@ -439,8 +440,8 @@ and another filter leaves the memory section `unavailable`.
 The coding and tasks tiers' `loom_search` schemas do not list `tags_every` or
 `exclude_tags`; a call that sends them is served. A server that does not know them names
 them in `ignored_args` and answers as if they were not sent, with any one of `tags` and
-nothing left out; the Python, TypeScript, Go, Ruby and Rust SDKs raise `NotAppliedError`
-on such an answer.
+nothing left out; the Python, TypeScript, Go, Ruby and Rust SDKs raise their not-applied
+error on such an answer.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \

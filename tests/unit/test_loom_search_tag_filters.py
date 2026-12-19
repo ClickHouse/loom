@@ -145,3 +145,13 @@ def test_at_most_64_tags_are_excluded() -> None:
     assert len(_input(exclude_tags=[f"t{i}" for i in range(64)]).exclude_tags) == 64
     with pytest.raises(ValidationError):
         _input(exclude_tags=[f"t{i}" for i in range(65)])
+
+
+def test_a_blank_tag_is_dropped_where_the_request_is_read() -> None:
+    """Fails when a blank tag, which no leg applies, stays in the request: `tags: [""]` or
+    `exclude_tags: [""]` would keep the live sources from running and the gap from being
+    recorded, as a filter the answer never applied."""
+    some = _input(tags=["", "kind:decision"], exclude_tags=["wip", ""])
+    assert (some.tags, some.exclude_tags) == (["kind:decision"], ["wip"])
+    blank = _input(tags=[""], exclude_tags=[""])
+    assert (blank.tags, blank.exclude_tags) == ([], [])
