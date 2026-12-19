@@ -10579,8 +10579,8 @@ in ClickHouse as before.
      `tests/unit/test_catalog_admin.py` checks the gate; the mixed-version gate does not
      check this rule.
 
-511. **Each turn of a discussion map says who wrote it** (migration
-     `281_discussion_turn_author_kind.sql`; `author_kind` on a `knowledge.get` turn and on
+515. **Each turn of a discussion map says who wrote it** (migration
+     `285_discussion_turn_author_kind.sql`; `author_kind` on a `knowledge.get` turn and on
      a hit's `discussion` turn): the migration adds `turn_author_kind` to
      `loom.discussion_turns` with the default `[]`, so nothing is gated. N writes each
      turn's author kind, and `non_human` on a bot participant in the `participants` JSON.
