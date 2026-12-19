@@ -10560,7 +10560,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a client turn posted to the base build with a prompt id is recorded, and this build
   reads it under the undeclared prompt `''`; the base build refuses `cost.agent_summary`
   grouped by `prompt_id` with a 422, and where it groups by it the turn keeps its id
-  (`agent_turn_prompts_across`, rule 507);
+  (`agent_turn_prompts_across`, rule 508);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);
