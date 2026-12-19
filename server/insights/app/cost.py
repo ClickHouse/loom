@@ -15,17 +15,16 @@ import math
 import weakref
 from collections import defaultdict
 from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
 from server.core.background import gather_or_cancel
-from server.core.ch import CHClient, acquire_slot, get_client
-from server.core.errors import RateLimitedError
+from server.core.ch import CHClient, get_client
 from server.core.naming import named
 from server.core.repo_base import _CHClient
-from server.core.slots import LoopSemaphores, loop_semaphore
+from server.core.slots import LoopSemaphores, loop_semaphore, org_shared_slot
 from server.insights.api.models_cost import (
     GROUP_BY_VALUES,
     TOP_OPS,
@@ -75,6 +74,9 @@ _AHEAD_SLACK = timedelta(seconds=5)
 # changed value applies to the summaries that start after it.
 _GROUP_READS: defaultdict[int, LoopSemaphores] = defaultdict(weakref.WeakKeyDictionary)
 _GROUP_READS_BY_ORG: dict[str, int] = {}  # org -> slots held; a key is deleted at 0
+_GROUP_READS_ORG_BUSY = (
+    "too many cost.summary reads by idp_group at once for this organization; retry shortly"
+)
 
 
 def _is_platform_admin() -> bool:
@@ -409,37 +411,22 @@ async def _group_table(org: str, dims: Sequence[str]) -> AsyncIterator[ExternalD
         yield await cost_store.scan_table(org, dims)
 
 
-@asynccontextmanager
-async def _group_read_slot(org: str) -> AsyncIterator[None]:
+def _group_read_slot(org: str) -> AbstractAsyncContextManager[None]:
     """A slot of `cost_group_reads_max_concurrent`. An org may hold half of them (at least
     one), 429 RATE_LIMITED past that; a summary that finds them all busy waits while its op
     budget lasts, then answers 503 OVERLOADED."""
     size = settings.cost_group_reads_max_concurrent
-    held = _GROUP_READS_BY_ORG.get(org, 0)
-    if held >= max(1, size // 2):
-        raise RateLimitedError(
-            "too many cost.summary reads by idp_group at once for this organization; retry shortly",
-            retry_after_s=2,
-            reason="group_reads_org_busy",
-        )
-    _GROUP_READS_BY_ORG[org] = held + 1
-    try:
-        slots = loop_semaphore(_GROUP_READS[size], size)
-        await acquire_slot(
-            slots,
-            "cost.summary idp_group slot",
-            wait_s=request_time_left_s("cost.summary"),
-            reason="group_reads_busy",
-        )
-        try:
-            yield
-        finally:
-            slots.release()
-    finally:
-        if _GROUP_READS_BY_ORG[org] > 1:
-            _GROUP_READS_BY_ORG[org] -= 1
-        else:
-            del _GROUP_READS_BY_ORG[org]
+    return org_shared_slot(
+        _GROUP_READS_BY_ORG,
+        org,
+        max(1, size // 2),
+        loop_semaphore(_GROUP_READS[size], size),
+        "cost.summary idp_group slot",
+        org_busy=_GROUP_READS_ORG_BUSY,
+        org_reason="group_reads_org_busy",
+        busy_reason="group_reads_busy",
+        wait_s=request_time_left_s("cost.summary"),
+    )
 
 
 async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:

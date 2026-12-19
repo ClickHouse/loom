@@ -3009,7 +3009,7 @@
           "maximum": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "cost.summary reads by idp_group, each holding its org's member table, one process runs at once under the Postgres authority, an org half; keep it below pg_pool_max_size."
+          "description": "How many cost.summary reads by idp_group one process runs at once under the Postgres authority, each holding its org's member table; an org may hold half. Keep it below pg_pool_max_size."
         },
         "cost_unit_price_cpu_s": {
           "anyOf": [

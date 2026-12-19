@@ -6820,8 +6820,9 @@ class RuntimeSettings(BaseModel):
     # a row, and a request's peak in the process is about 100 bytes a row: about 190 MiB at
     # the default.
     cost_group_members_ceiling_rows: Annotated[int, LIVE] = Field(default=2_000_000, ge=0)
-    # cost.summary reads by idp_group, each holding its org's member table, one process runs
-    # at once under the Postgres authority, an org half; keep it below pg_pool_max_size.
+    # How many cost.summary reads by idp_group one process runs at once under the Postgres
+    # authority, each holding its org's member table; an org may hold half. Keep it below
+    # pg_pool_max_size.
     cost_group_reads_max_concurrent: Annotated[int, LIVE] = Field(default=4, ge=1, le=64)
     # Seconds a namespace's caps and spend, read in one statement, answer this process's
     # cost checks before they are read again; also the longest a failed read backs off

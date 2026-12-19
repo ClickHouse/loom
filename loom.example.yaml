@@ -6569,8 +6569,8 @@ settings:
   # about 190 MiB at the default. [live]
   # cost_group_members_ceiling_rows: 2000000
 
-  # cost.summary reads by idp_group, each holding its org's member table, one process
-  # runs at once under the Postgres authority, an org half; keep it below
+  # How many cost.summary reads by idp_group one process runs at once under the Postgres
+  # authority, each holding its org's member table; an org may hold half. Keep it below
   # pg_pool_max_size. [live]
   # cost_group_reads_max_concurrent: 4
 

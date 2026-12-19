@@ -400,10 +400,10 @@ def test_by_group_under_postgres_a_failed_read_gives_its_slot_back(
 def test_by_group_clickhouse_only_and_other_groupings_take_no_slot(
     monkeypatch: pytest.MonkeyPatch, head_read: list[str]
 ) -> None:
-    async def no_slot(*args: Any, **kw: Any) -> None:
+    def no_slot(*args: Any, **kw: Any) -> None:
         raise AssertionError("a slot was taken")
 
-    monkeypatch.setattr(h, "acquire_slot", no_slot)
+    monkeypatch.setattr(h, "org_shared_slot", no_slot)
 
     async def run() -> None:
         async with h._group_table("acme", ["day", "bot"]) as table:
