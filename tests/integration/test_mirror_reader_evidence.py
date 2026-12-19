@@ -9,19 +9,18 @@ import pytest
 
 from tests.integration._resources import register_rows, unique_org
 
-_LINK = "email, org, namespace, linked, linked_by, linked_at, hosted_domain, issuer"
-
 
 async def _links(ch, org: str, email: str) -> list[dict]:
-    """The org's links of `email`, read where the server keeps them."""
+    """The org's links of `email`, read where the server keeps them: every column but
+    ClickHouse's version, which Postgres does not have."""
     from server.core import pg
 
     if pg.enabled():
         return await pg.fetch_rows(
-            f"SELECT {_LINK} FROM loom.sso_links WHERE org = $1 AND email = $2", org, email
+            "SELECT * FROM loom.sso_links WHERE org = $1 AND email = $2", org, email
         )
     return await ch.query_all(
-        f"SELECT {_LINK} FROM loom.sso_links FINAL"
+        "SELECT * EXCEPT (version) FROM loom.sso_links FINAL"
         " WHERE org = {org:String} AND email = {email:String}",
         {"org": org, "email": email},
     )
