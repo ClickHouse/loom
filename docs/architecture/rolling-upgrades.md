@@ -10918,6 +10918,23 @@ in ClickHouse as before.
      `tests/integration/test_code_draft_doc.py` check N's side; the mixed-version gate
      does not check this rule.
 
+530. **Exclusion rules by author, label, container, path and length**
+     (`295_source_rule_kinds_gate.sql`, no statement; the kinds `author`, `label`,
+     `container`, `path_prefix` and `min_length` of `knowledge_source_rules`): N-1 reads a
+     rule of these kinds as one it cannot decode, so a sync turn it runs on the source
+     stops as blocked (`exclusion_rules_unreadable`). A `knowledge.source.set_rules` that
+     adds one, and a `knowledge.source.add` that sets one, answer 503 `OVERLOADED` (reason
+     `rollout_incomplete`, `retry_after_s` 30) until every live replica runs migration 295
+     (`RULE_KINDS_MIGRATION`, `machines.fleet_at`), and write nothing; a dry run, and a
+     call that adds only the earlier kinds, are answered. The metadata keys N writes for
+     them (`source_container`, `source_labels`, `source_path`) need no gate: N-1 reads
+     none of them, and a document it writes again carries none until N writes it again.
+     After a rollback a source that holds such a rule is blocked on N-1 until an admin
+     removes the rule with `confirm`, or N serves again.
+     `tests/unit/test_source_set_rules.py` and `tests/unit/test_knowledge_sources.py`
+     check the gate and `tests/unit/test_source_rules.py` the constant against the
+     migration's file name; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

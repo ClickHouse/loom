@@ -48425,6 +48425,16 @@ pub enum RuleInputKind {
     Thread,
     #[serde(rename = "document")]
     Document,
+    #[serde(rename = "author")]
+    Author,
+    #[serde(rename = "label")]
+    Label,
+    #[serde(rename = "container")]
+    Container,
+    #[serde(rename = "path_prefix")]
+    PathPrefix,
+    #[serde(rename = "min_length")]
+    MinLength,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

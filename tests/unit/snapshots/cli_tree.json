@@ -19519,7 +19519,7 @@
         "rules": {
          "prog": "loom sources rules",
          "usage": null,
-         "description": "One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items\nbefore Loom fetches them, from the moment it is saved, and deletes for good the stored\nitems it matches: one hour after you confirm, or at once for a --document rule, which\nrecords why (--reason, default privacy) and who asked (--requester, default you). A rule\nthat deletes is previewed first: at a terminal without --preview-sha256 the command\npreviews, prints the counts and asks for the source's name; elsewhere --dry-run prints the\ncounts and the exact command that applies them, with the full hash. Stop a deletion within\nits hour with `rules cancel --cancel-pending` and the id it printed. Needs a namespace\nadmin. Exit 0 when the change was applied, made pending, cancelled or previewed; 1 when the\nserver refused it, does not support it yet, or did not answer; 2 for flags that do not go\ntogether.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
+         "description": "One source's exclusion rules (knowledge.source.set_rules; add and remove read the source's\nkind with knowledge.source.inspect). A rule stops matching items before Loom fetches them\n(a --min-length rule: once Loom has read them, before it stores them), from the moment it\nis saved, and deletes for good the stored items it matches: one hour after you confirm, or\nat once for a --document rule, which records why (--reason, default privacy) and who asked\n(--requester, default you). A rule that deletes is previewed first: at a terminal without\n--preview-sha256 the command previews, prints the counts and asks for the source's name;\nelsewhere --dry-run prints the counts and the exact command that applies them, with the\nfull hash. Stop a deletion within its hour with `rules cancel --cancel-pending` and the id\nit printed. Needs a namespace admin. Exit 0 when the change was applied, made pending,\ncancelled or previewed; 1 when the server refused it, does not support it yet, or did not\nanswer; 2 for flags that do not go together.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules add --namespace eng --name eng-chat --non-human --dry-run\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -19714,7 +19714,7 @@
             "add": {
              "prog": "loom sources rules add",
              "usage": null,
-             "description": "One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items\nbefore Loom fetches them, from the moment it is saved, and deletes for good the stored\nitems it matches: one hour after you confirm, or at once for a --document rule, which\nrecords why (--reason, default privacy) and who asked (--requester, default you). A rule\nthat deletes is previewed first: at a terminal without --preview-sha256 the command\npreviews, prints the counts and asks for the source's name; elsewhere --dry-run prints the\ncounts and the exact command that applies them, with the full hash. Stop a deletion within\nits hour with `rules cancel --cancel-pending` and the id it printed. Needs a namespace\nadmin. Exit 0 when the change was applied, made pending, cancelled or previewed; 1 when the\nserver refused it, does not support it yet, or did not answer; 2 for flags that do not go\ntogether.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
+             "description": "One source's exclusion rules (knowledge.source.set_rules; add and remove read the source's\nkind with knowledge.source.inspect). A rule stops matching items before Loom fetches them\n(a --min-length rule: once Loom has read them, before it stores them), from the moment it\nis saved, and deletes for good the stored items it matches: one hour after you confirm, or\nat once for a --document rule, which records why (--reason, default privacy) and who asked\n(--requester, default you). A rule that deletes is previewed first: at a terminal without\n--preview-sha256 the command previews, prints the counts and asks for the source's name;\nelsewhere --dry-run prints the counts and the exact command that applies them, with the\nfull hash. Stop a deletion within its hour with `rules cancel --cancel-pending` and the id\nit printed. Needs a namespace admin. Exit 0 when the change was applied, made pending,\ncancelled or previewed; 1 when the server refused it, does not support it yet, or did not\nanswer; 2 for flags that do not go together.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules add --namespace eng --name eng-chat --non-human --dry-run\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -19745,6 +19745,12 @@
                 "occurrence",
                 "thread",
                 "document",
+                "author",
+                "non_human",
+                "label",
+                "container",
+                "path_prefix",
+                "min_length",
                 "on",
                 "tz",
                 "note",
@@ -19767,7 +19773,13 @@
                 "meeting",
                 "occurrence",
                 "thread",
-                "document"
+                "document",
+                "author",
+                "non_human",
+                "label",
+                "container",
+                "path_prefix",
+                "min_length"
                ]
               }
              ],
@@ -19997,6 +20009,96 @@
                "required": false,
                "help": "one stored document, by its address or its Drive or Slack link: deleted now",
                "metavar": "ADDRESS_OR_LINK"
+              },
+              {
+               "option_strings": [
+                "--author"
+               ],
+               "dest": "author",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items this upstream account id started or wrote, such as U0123ABCD; --slack-user-id (chat) or --email (meetings) matches any item the person took part in",
+               "metavar": "ID"
+              },
+              {
+               "option_strings": [
+                "--non-human"
+               ],
+               "dest": "non_human",
+               "action": "_StoreConstAction",
+               "default": null,
+               "const": "true",
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "items a bot, app, integration or webhook started or wrote",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--label"
+               ],
+               "dest": "label",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items carrying the label L",
+               "metavar": "L"
+              },
+              {
+               "option_strings": [
+                "--container"
+               ],
+               "dest": "container",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items in this channel, project, space or folder, by its id (a rename keeps the rule)",
+               "metavar": "ID"
+              },
+              {
+               "option_strings": [
+                "--path-prefix"
+               ],
+               "dest": "path_prefix",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items whose path is P or under P",
+               "metavar": "P"
+              },
+              {
+               "option_strings": [
+                "--min-length"
+               ],
+               "dest": "min_length",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items shorter than N characters, checked once Loom has read them",
+               "metavar": "N"
               },
               {
                "option_strings": [

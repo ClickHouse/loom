@@ -36,6 +36,7 @@ from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.removals import PRIVACY_REMOVAL_MIGRATION, Decided
 from server.knowledge.domain.slack import Person
+from server.knowledge.domain.source_rules import RULE_KINDS_MIGRATION
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     KnowledgeSource,
@@ -491,6 +492,77 @@ def test_stored_slack_days_are_judged_by_their_messages_and_the_sweep_removes_a_
     assert w.removed() == [b] and w.live(src) == sorted([a, c])
 
 
+def test_stored_slack_days_take_an_author_rule_per_message_and_a_channel_rule_whole(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _slack_scopes(monkeypatch, "channels:history,channels:read")
+    src = w.source(NAME, kind="slack")
+    a, a_map = _slack_day(w, src, 0, ANA_ID, BEN_ID)
+    b, b_map = _slack_day(w, src, 1, BEN_ID)
+    _slack_maps(monkeypatch, {a: a_map, b: b_map})
+    ben = {"kind": "author", "value": {"author_id": BEN_ID.lower()}}
+    (by_ben,) = call(add=[ben], dry_run=True).previews
+    assert (by_ben.matches, by_ben.partial) == (1, 1)
+    assert {s.matched_text for s in by_ben.sample} == {BEN_ID}
+    channel = {"kind": "container", "value": {"container_id": CID}}
+    (in_channel,) = call(add=[channel], dry_run=True).previews
+    assert (in_channel.matches, in_channel.partial) == (2, 0)
+    assert in_channel.sample[0].matched_field == "container"
+
+
+def _slack_thread(
+    w: GovWorld, src: KnowledgeSource, day: int, *writers: str, cut: int = 0
+) -> tuple[str, TurnMap]:
+    """A stored thread of `writers`' messages, the first its parent (a `B…` writer a
+    bot), as the turn writes it with its first `cut` messages past retention left out;
+    its turn map."""
+    at = DAY_AT + timedelta(days=day)
+    ts = slack_domain.ts_of(at)
+    messages = [
+        {"type": "message", "ts": slack_domain.ts_of(at + timedelta(minutes=n)), "thread_ts": ts}
+        | {"text": f"message {n}"}
+        | ({"user": who} if who.startswith("U") else {"bot_id": who, "username": "Deploys"})
+        for n, who in enumerate(writers)
+    ]
+    rendered = slack_domain.render(
+        messages[cut:],
+        item_type="slack_thread",
+        channel_id=CID,
+        channel_name="design",
+        team_url="https://acme.slack.com/",
+        thread_ts=ts,
+        people=PEOPLE,
+        starter=messages[0],
+    )
+    assert rendered is not None
+    uri = slack_domain.thread_address(TEAM, CID, ts)
+    metadata = {
+        "source_team_id": TEAM,
+        "source_channel_id": CID,
+        "source_channel_name": "design",
+        "source_thread_ts": ts,
+    }
+    w.doc(src, uri, 3 - day, item_type="slack_thread", title=uri, metadata=metadata)
+    return uri, rendered.turn_map
+
+
+def test_a_stored_thread_whose_parent_the_cut_left_out_has_no_starter_to_judge(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bot author rule's preview counts a thread a person started because
+    retention's cut left a bot's reply first: who started it is not known (`no_author`),
+    while a thread a bot started is counted."""
+    _slack_scopes(monkeypatch, "channels:history,channels:read")
+    src = w.source(NAME, kind="slack")
+    by_bot, by_bot_map = _slack_thread(w, src, 0, "B0000BOT1", ANA_ID)
+    by_ana, by_ana_map = _slack_thread(w, src, 1, ANA_ID, "B0000BOT1", BEN_ID, cut=1)
+    _slack_maps(monkeypatch, {by_bot: by_bot_map, by_ana: by_ana_map})
+    bots = {"kind": "author", "value": {"non_human": "true"}}
+    (preview,) = call(add=[bots], dry_run=True).previews
+    assert (preview.matches, [s.title for s in preview.sample]) == (1, [by_bot])
+    assert (preview.unchecked.count, preview.unchecked.reason) == (1, "no_author")
+
+
 def test_a_short_title_names_its_entry(w: GovWorld) -> None:
     _drive(w)
     with pytest.raises(BadConfigError) as e:
@@ -549,6 +621,77 @@ def test_a_write_waits_for_every_replica_to_read_rules(w: GovWorld) -> None:
         call(add=[_title("roadmap")])
     assert e.value.to_detail().get("retry_after_s") == 30
     assert call(add=[_title("roadmap")], dry_run=True).previews[0].matches == 1
+
+
+# ---- field rules ----
+
+
+def _length(chars: int) -> dict[str, Any]:
+    return {"kind": "min_length", "value": {"chars": str(chars)}}
+
+
+def _transcripts(w: GovWorld) -> KnowledgeSource:
+    """A recording source with three short transcripts, two long ones and one whose
+    length the read does not say."""
+    src = w.source(NAME, kind="recording")
+    for n, chars in enumerate([40, 1200, 90, 5000, 10, None]):
+        w.doc(src, f"zoom://calls/{n}", 3, title=f"Call {n}").chars = chars
+    return src
+
+
+def test_a_length_rule_previews_the_copies_it_removes_from_their_length(w: GovWorld) -> None:
+    _transcripts(w)
+    out = call(add=[_length(100)], dry_run=True)
+    (preview,) = out.previews
+    assert (preview.kind, preview.matches) == ("min_length", 3)
+    assert [(s.matched_field, s.matched_text) for s in preview.sample] == [
+        ("length", "40"),
+        ("length", "90"),
+        ("length", "10"),
+    ]
+    assert (preview.unchecked.count, preview.unchecked.reason) == (1, "no_chars")
+    assert out.would_delete.documents == 3 and not out.changed and w.rules == []
+
+
+def test_a_field_rule_waits_for_every_build_that_reads_its_kind(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a field rule is saved while a live build would read it as unreadable
+    and block the source, or when the wait refuses a dry run or another kind's rule."""
+    _transcripts(w)
+    asked: list[int] = []
+
+    async def fleet_at(client: Any, migration: int) -> bool:
+        asked.append(migration)
+        return migration != RULE_KINDS_MIGRATION
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    with pytest.raises(OverloadedError) as e:
+        _confirm(add=[_length(100)])
+    detail = e.value.to_detail()
+    assert (detail["reason"], detail.get("retry_after_s")) == ("rollout_incomplete", 30)
+    assert RULE_KINDS_MIGRATION in asked and w.rules == [] and _written(w) == 0
+    assert call(add=[_length(100)], dry_run=True).previews[0].matches == 3
+    assert call(add=[_title("standup")]).changed  # no field rule: no wait
+
+
+def test_a_length_rule_is_saved_only_with_its_name_and_a_live_hash(w: GovWorld) -> None:
+    src = _transcripts(w)
+    with pytest.raises(ValidationError) as e:
+        call(add=[_length(100)])
+    assert e.value.extra["code"] == "CONFIRM_REQUIRED" and w.rules == []
+    digest = call(add=[_length(100)], dry_run=True).would_delete.preview_sha256
+    w.doc(src, "zoom://calls/9", 1, title="Call 9").chars = 5
+    with pytest.raises(PreconditionFailedError) as stale:
+        call(add=[_length(100)], confirm=NAME, preview_sha256=digest)
+    assert stale.value.extra["reason"] == "preview_stale"
+    assert stale.value.extra["would_delete"]["documents"] == 4 and w.rules == []
+    out = _confirm(add=[_length(100)])
+    (change,) = out.pending_changes
+    assert change.documents == 4 and out.rules[0].kind == "min_length"
+    assert out.rules[0].value == {"chars": "100"}
+    cancelled = call(cancel_pending=change.id)
+    assert cancelled.rules == [] and w.removed() == []
 
 
 # ---- confirm ----

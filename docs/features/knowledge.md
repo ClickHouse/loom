@@ -288,7 +288,9 @@ operation.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a document's Exclude from its source… → Delete for good now on the
   Documents page, or a source's Privacy and retention… → Exclusion rules;
-  `loom sources rules add --name <source> --document <address> --reason privacy`;
+  `loom sources rules add --name <source> --document <address> --reason privacy`, or one of
+  `--author`, `--non-human`, `--label`, `--container`, `--path-prefix` and `--min-length`
+  for a rule on who wrote an item, its labels, where it lives, its path or its length;
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 - `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
   a namespace admin records a chat source's import of its workspace export as a dry run job,

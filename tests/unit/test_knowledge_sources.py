@@ -3871,6 +3871,28 @@ def test_an_add_with_rules_writes_them_before_the_source_row(
     assert inspected.rule_counts == {"title_contains": 1} and inspected.rules is None
 
 
+def test_an_add_with_a_field_rule_waits_for_every_build_that_reads_its_kind(
+    fake: _Store, governed: _Governed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an add writes a length rule while a live build would read it as
+    unreadable and block the source."""
+    from server.auth import machines
+    from server.knowledge.domain.source_rules import RULE_KINDS_MIGRATION
+
+    async def fleet_at(client: Any, migration: int) -> bool:
+        return migration != RULE_KINDS_MIGRATION
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    rules = [{"kind": "min_length", "value": {"chars": "200"}}]
+    with pytest.raises(OverloadedError) as e:
+        asyncio.run(app.handle_knowledge_source_add(_add(rules=rules)))
+    assert e.value.to_detail()["reason"] == "rollout_incomplete"
+    assert fake.rows == {} and governed.rules == {}
+    title = [{"kind": "title_contains", "value": {"text": "[privileged]"}}]
+    asyncio.run(app.handle_knowledge_source_add(_add(rules=title)))
+    assert [r["kind"] for r in governed.rules.values()] == ["title_contains"]
+
+
 @pytest.mark.parametrize(
     ("kw", "rule", "reason"),
     [

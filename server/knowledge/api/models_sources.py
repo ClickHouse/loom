@@ -328,7 +328,19 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
 # Exclusion rules (`knowledge.source.set_rules`; docs/architecture/source-governance.md)
 # ---------------------------------------------------------------------------------------
 
-RuleKind = Literal["title_contains", "participant", "meeting", "occurrence", "thread", "document"]
+RuleKind = Literal[
+    "title_contains",
+    "participant",
+    "meeting",
+    "occurrence",
+    "thread",
+    "document",
+    "author",
+    "label",
+    "container",
+    "path_prefix",
+    "min_length",
+]
 _RuleValue = Annotated[str, Field(max_length=MAX_LINK_CHARS)]
 
 
@@ -356,8 +368,13 @@ class RuleInput(BaseModel):
         max_length=3,
         description="The kind's typed value: {text}, {email} | {slack_user_id} | "
         "{speaker_name}, {meeting_id}, {meeting_id, date, timezone}, {permalink} | "
-        "{channel_id, thread_ts}, or {address}: a document's stored address, or a Drive or "
-        "Slack link to it, which the server resolves to the address.",
+        "{channel_id, thread_ts}, {address}: a document's stored address, or a Drive or "
+        "Slack link to it, which the server resolves to the address; {author_id}: the "
+        'upstream account id of who started or wrote the item | {non_human: "true"}: any '
+        "bot, app, integration or webhook; {label}: 1 to 100 characters, any case; "
+        "{container_id}: a channel, project, space, folder or repository id, not its name; "
+        "{path}: a path from the container's root, matching it and everything below; or "
+        "{chars}: 1 to 1,000,000, keeping out an item whose text is shorter.",
         fail_fast=True,
     )
     note: str = Field(
@@ -384,7 +401,7 @@ class RuleSample(BaseModel):
     matched_field: str = Field(
         ...,
         description="What matched: topic, title, first_line, participant, meeting_id, "
-        "starts_at, thread or address.",
+        "starts_at, thread, address, author, label, container, path or length.",
     )
     matched_text: str = Field(..., description="The matched field's value, at most 200 characters.")
 
@@ -394,7 +411,8 @@ class RuleUnchecked(BaseModel):
     reason: str = Field(
         default="",
         description="Why: no_participant_data, no_participant_emails, no_slack_ids, "
-        "no_topic or text_not_read; '' with count 0.",
+        "no_topic, text_not_read, no_author, no_labels, no_container, no_path or no_chars; "
+        "'' with count 0.",
     )
 
 
