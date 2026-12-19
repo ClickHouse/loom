@@ -337,13 +337,6 @@ def _address(server: str) -> str:
     return str(url.copy_with(userinfo=b"", query=None, fragment=None)).rstrip("/")
 
 
-def _same_server(a: str, b: str) -> bool:
-    try:
-        return same_server(a, b)
-    except (httpx.InvalidURL, ValueError):
-        return False
-
-
 def _answered_files(answer: Mapping[str, Any]) -> list[dict[str, str]]:
     """The files of the revision a read with `include_files` answered: `SKILL.md`, then
     the files beside it, served or not."""
@@ -382,7 +375,7 @@ def _check_place(target: Path, paths: Sequence[str], lock: Lock, force: bool) ->
         return
     if held is None:
         raise PullError(f"{target}: holds no {LOCK_FILE}, so no pull wrote it; `force` replaces it")
-    if (held.namespace, held.name) != (lock.namespace, lock.name) or not _same_server(
+    if (held.namespace, held.name) != (lock.namespace, lock.name) or not same_server(
         held.server, lock.server
     ):
         raise PullError(

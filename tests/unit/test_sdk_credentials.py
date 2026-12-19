@@ -259,6 +259,32 @@ def test_sign_in_endpoints_on_another_host_are_refused(server) -> None:
         credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
 
 
+def test_a_sign_in_endpoint_that_does_not_parse_is_refused_as_one_on_another_server(server) -> None:
+    """Fails when sign-in metadata that names an endpoint the HTTP library does not
+    parse is answered other than with the `LoomError` for an endpoint on another server,
+    at a sign-in or at the renewal of a session; when that text, or an error that rides
+    it, holds a part of the endpoint; or when a request goes to an endpoint or the
+    stored entry changes."""
+    named = {**_META, "token_endpoint": "https://ci:made-up%40loom.example/oauth/token"}
+    said = f"{_SERVER} signs in at <server-url>; use that as the server"
+    discovery = "/.well-known/oauth-authorization-server"
+    server.queued[discovery] = [httpx.Response(200, json=named)]
+    with pytest.raises(LoomError) as refused:
+        credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
+    assert type(refused.value) is LoomError and str(refused.value) == said
+    assert not credentials.CREDENTIALS_FILE.exists()
+    expired = {"access_token": "a0", "refresh_token": "r0", "expires_in": -60}
+    credentials._save("default", _SERVER, expired, session="s")
+    before = credentials.CREDENTIALS_FILE.read_bytes()
+    server.queued[discovery] = [httpx.Response(200, json=named)]
+    with pytest.raises(LoomError) as unrenewed:
+        credentials.access_token()
+    assert type(unrenewed.value) is LoomError and str(unrenewed.value) == said
+    assert refused.value.__context__ is None and unrenewed.value.__context__ is None
+    assert [path for path, _ in server.sent] == [discovery, discovery]
+    assert credentials.CREDENTIALS_FILE.read_bytes() == before
+
+
 def test_the_code_line_is_flushed_for_a_piped_terminal(monkeypatch) -> None:
     flushes: list[bool] = []
     monkeypatch.setattr("builtins.print", lambda *a, flush=False, **kw: flushes.append(flush))
@@ -1653,14 +1679,17 @@ def test_an_agent_given_a_profile_and_more_names_the_session_s_address_alone(
 # ---- a session stored under an address the client does not send to ---------
 
 # An address a session can be stored under that no request goes to, and the sign-in a
-# refusal names for it: one with a `user:password@`, and one with an `@` in its path,
-# which no text can tell from the end of one.
+# refusal names for it: one with a `user:password@`, one with an `@` in its path, which
+# no text can tell from the end of one, and `_UNPARSED`, which the HTTP library does not
+# parse.
 _HELD = "https://ci:made-up@loom.example/base"
+_UNPARSED = "https://ci:made-up%40git.example"
 _HELD_ADDRESSES = [
     (_HELD, f"loom login --server {_SHOWN} --profile default"),
     ("https://loom.example/@team", "loom login --server '<server-url>' --profile default"),
+    (_UNPARSED, "loom login --server '<server-url>' --profile default"),
 ]
-_HELD_IDS = ["user information", "an @ in the path"]
+_HELD_IDS = ["user information", "an @ in the path", "an address that does not parse"]
 _NO_SIGN_IN_CLIENT = "server must be an http(s) URL"
 
 
@@ -1679,7 +1708,8 @@ async def test_a_session_stored_under_such_an_address_names_the_sign_in_command(
     """Fails when a session stored under an address the client does not send to gives
     its token, renews it, asks the server who it is or signs a request: each is refused
     with the line that names the sign-in to run, nothing is sent and the stored entry
-    stays as it was."""
+    stays as it was. The refusal of a signed request is that line alone: no other error
+    rides it."""
     said = _not_sent_to(command)
     op = Op()
     for tokens in (_TOKENS, _EXPIRED):
@@ -1699,6 +1729,7 @@ async def test_a_session_stored_under_such_an_address_names_the_sign_in_command(
             with pytest.raises(AuthInvalid) as unsigned:
                 await _send(how, credentials.StoredLogin("default", held), op)
             assert str(unsigned.value) == said
+            assert unsigned.value.__context__ is None
         assert credentials.CREDENTIALS_FILE.read_bytes() == before
     assert op.bearers == [] and server.sent == []
     assert credentials.signed_in_server() == held
@@ -1722,6 +1753,49 @@ async def test_a_client_on_the_address_alone_does_not_use_such_a_session(server)
     assert str(refused.value) == _not_sent_to(f"loom login --server {_SHOWN} --profile default")
     assert op.bearers == [] and server.sent == []
     assert _stored()["profiles"]["default"]["server"] == _HELD
+
+
+# Another server, which a client is built for beside a session stored under `_UNPARSED`.
+_BESIDE = "https://git.example"
+
+
+async def test_a_client_for_another_server_is_built_beside_a_session_no_request_goes_to(
+    server, monkeypatch
+) -> None:
+    """Fails when, beside a session stored under an address the HTTP library does not
+    parse, a client for another server is not built without that session, the line
+    about the held session names its server other than as `<server-url>`, a request is
+    sent or the stored entry is rewritten."""
+    from loom import Agent
+    from loom.transport import resolve_credential
+
+    credentials._save("default", _UNPARSED, _TOKENS, session="s")
+    before = credentials.CREDENTIALS_FILE.read_bytes()
+    assert credentials.stored_login(_BESIDE) is None
+    assert resolve_credential(_BESIDE, None, None).source == ""
+    agent = Agent(base_url=_BESIDE, org="acme", namespace="api", agent="ci")
+    try:
+        assert agent.transport._auth is None
+    finally:
+        await agent.transport.close()
+    held = credentials.held_elsewhere(_BESIDE)
+    assert held.startswith(f"profile 'default' is signed in to <server-url>, not {_BESIDE}; ")
+    monkeypatch.setenv("LOOM_BASE_URL", _BESIDE)
+    with pytest.raises(AuthInvalid) as refused:
+        credentials.whoami()
+    assert str(refused.value) == held
+    assert not any(part in held for part in ("ci:", "made-up", "%40"))
+    assert server.sent == [] and credentials.CREDENTIALS_FILE.read_bytes() == before
+
+
+def test_an_address_that_does_not_parse_is_the_same_server_as_none() -> None:
+    """Fails when `same_server` answers other than `False` for an address the HTTP
+    library does not parse, compared with another address or with itself; and when two
+    spellings of one server no longer compare equal."""
+    assert credentials.same_server(_UNPARSED, _BESIDE) is False
+    assert credentials.same_server(_BESIDE, _UNPARSED) is False
+    assert credentials.same_server(_UNPARSED, _UNPARSED) is False
+    assert credentials.same_server("https://GIT.example:443", _BESIDE) is True
 
 
 @pytest.mark.parametrize(
@@ -1801,7 +1875,13 @@ def test_login_asks_nothing_of_such_an_address_for_the_session_it_replaces(serve
         ("loom.example", f"{_NO_SIGN_IN_CLIENT} with a host"),
         ("ftp://loom.example", f"{_NO_SIGN_IN_CLIENT} with a host"),
     ],
-    ids=[*_HELD_IDS, "%40 in the host part", "no scheme", "another scheme"],
+    ids=[
+        "user information",
+        "an @ in the path",
+        "%40 in the host part",
+        "no scheme",
+        "another scheme",
+    ],
 )
 def test_no_cell_is_looked_up_at_such_an_address(server, address: str, said: str) -> None:
     """Fails when `org_server` asks an address the client does not send to for an org's

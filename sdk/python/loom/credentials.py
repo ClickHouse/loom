@@ -468,7 +468,15 @@ def _origin(url: str) -> tuple[str, str, int | None]:
 
 
 def same_server(a: str, b: str) -> bool:
-    return _origin(a) == _origin(b) and urlsplit(a).path.rstrip("/") == urlsplit(b).path.rstrip("/")
+    """Whether `a` and `b` name one server: one origin and one path, a trailing `/`
+    aside. An address the HTTP library does not parse is the same server as none,
+    itself included."""
+    try:
+        return _origin(a) == _origin(b) and (
+            urlsplit(a).path.rstrip("/") == urlsplit(b).path.rstrip("/")
+        )
+    except (httpx.InvalidURL, ValueError):
+        return False
 
 
 def _option(flag: str, value: str) -> list[str]:
@@ -539,7 +547,11 @@ def _endpoints(
     endpoints = {}
     for name in ("device_authorization_endpoint", "token_endpoint", "revocation_endpoint"):
         url = str(meta.get(name, ""))
-        if _origin(url) != _origin(str(client.base_url)):
+        try:
+            here = _origin(url) == _origin(str(client.base_url))
+        except httpx.InvalidURL:
+            here = False  # an endpoint the HTTP library does not parse is on no server
+        if not here:
             raise LoomError(f"{shown} signs in at {server_shown(url)}; use that as the server")
         endpoints[name] = url
     return endpoints
@@ -1237,7 +1249,16 @@ class StoredLogin(httpx.Auth):
         return str(entry.get("access_token", "")) if entry.get("server") == self.server else ""
 
     def _token(self, request: httpx.Request, refused: str = "") -> str:
-        if _origin(str(request.url)) != _origin(self.server):
+        origin: tuple[str, str, int | None] | None
+        try:
+            origin = _origin(self.server)
+        except httpx.InvalidURL:
+            origin = None
+        if origin is None:
+            # `sendable` takes no address the HTTP library does not parse: this raises the
+            # sign-in line, outside the `except`, so no other error rides it.
+            check_stored_address(self.profile, self.server)
+        if _origin(str(request.url)) != origin:
             mine = server_shown(self.server)
             raise AuthInvalid(f"refusing to send {mine}'s session to {request.url.host}")
         return access_token(self.profile, refused=refused, server=self.server)
