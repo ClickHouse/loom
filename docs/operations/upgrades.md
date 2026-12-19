@@ -60,9 +60,10 @@ The journal, numbering, runner directives and the rules for writing a migration 
   ([migrations](../development/migrations.md)).
 - **Key changes.** A migration that changes a sort or partition key rebuilds an empty table
   itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py` for that
-  table before the deploy; the strict dry run catches it. Loom Lite copies the rows at boot
-  instead: the boot takes time in proportion to the table and needs free disk about its
-  size ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
+  table before the deploy ([upgrade procedure](#upgrade-procedure), step 2); the strict dry
+  run catches it. Loom Lite copies the rows at boot instead: the boot takes time in
+  proportion to the table and needs free disk about its size
+  ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
   `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
   five times, about 35 s in all. Every schema change a file makes to an existing table
@@ -555,11 +556,130 @@ Upgrading to the first release after 1.4 does not roll: it is
 1. Read the release's [GitHub Release](https://github.com/ClickHouse/loom/releases) notes
    for operator steps (new settings, backfills a deployment must run) and the
    client-visible wire changes.
-2. From the new build's checkout, against the production ClickHouse, run
-   `loom migrate --dry-run --strict`. It lists what the boot will apply and stops on
-   ledger problems ([troubleshooting](./troubleshooting.md#migrations-pending-or-checksum-drift)).
-   If the release declares a table rebuild, run `scripts/ops/table_rebuild.py` for that
-   table now. A deployment of the Postgres authority moving to a build that keeps
+2. From the new build's checkout, or a container of the new image with the deployment's
+   settings, against the production ClickHouse, run `loom migrate --dry-run --strict`. It
+   lists what the boot will apply and stops on ledger problems
+   ([troubleshooting](./troubleshooting.md#migrations-pending-or-checksum-drift)) and at
+   the first file that fails. If it refuses a table rebuild, run the tool it names for that
+   table now, the same way:
+
+   - `python -P -m scripts.ops.table_rebuild --table <t> --dry-run`, then again with
+     `--yes` in place of `--dry-run`.
+   - A `--yes` run stopped part way ends with a `next:` line; for a killed run, `--dry-run`
+     prints it. Follow it, except after the exchange: when it reads `swapped:` or asks for
+     the rename the exchange left undone, and the run's log does not show both of its
+     `post-swap delta rows:` lines, rows written during the exchange may be only in the old
+     table. Run that rename first, then `--rollback --yes`, which copies the rows written
+     since the swap back, then `--drop-pre-rebuild --yes` and `--yes` again. A rollback
+     stopped part way names `--rollback --since <v> --yes` in its `next:` line, with the
+     version its `rollback:` line printed: run it before the drop and before an erasure.
+   - Some refusals wait for an earlier pending file. A `--yes` that stops on
+     `does not restate its columns (differs on [...])` can need a column that file adds,
+     as migration 272's rebuild of `operator_edges` needs migration 257's. A precheck can
+     name a command that reads a table that file creates, as migration 200's names one
+     that needs migration 199's. Apply the files before the refused one with
+     `loom migrate --target <n>`, `<n>` the number of the file before it, then run
+     `--restart --yes` or the precheck's command. From 1.4, do that only after step 5 of
+     [the full stop](#the-full-stop-from-14). Under the Postgres authority it applies the
+     release's Postgres files too: first run the lock check of step 3 until it lists no
+     holder. A column changed by hand, such as its codec or default, stops `--yes` on the
+     same `differs on`, and `--target` does not clear that: set the column back to what the
+     migrations declare, then run `--restart --yes`.
+
+   Then run the dry run again, the same way, until it passes: a later file's refusal shows
+   only once the files before it pass. With the installer, `X.Y.Z` being the new release:
+
+   ```bash
+   dir=${LOOM_INSTALL_DIR:-$HOME/.loom}
+   new_image() {
+     LOOM_VERSION=X.Y.Z docker compose --project-directory "$dir" run --rm --no-deps loom "$@"
+   }
+   new_image loom migrate --dry-run --strict
+   # If it refuses a table rebuild, run these two for that table, then the dry run again:
+   new_image python -P -m scripts.ops.table_rebuild --table <t> --dry-run
+   new_image python -P -m scripts.ops.table_rebuild --table <t> --yes
+   ```
+
+   With `compose.yaml` from a checkout, the same there without `--project-directory`. On
+   Helm, with release `loom` in namespace `loom`, run each in a Job made from the web pod's
+   spec, as [restoring one store](./backup-and-recovery.md#restoring-one-store) runs the
+   reconcile, with `image` set to the new tag of the release's own `image.repository`,
+   which names its mirror or private registry if it pulls from one. The `reconcile` label
+   keeps the Job out of the Service while the web pods serve, and the Job's `cache` volume
+   is an empty one: with `cache.volume: existingClaim` the serving pod holds that
+   ReadWriteOnce claim, and with `ephemeral` the Job would provision a claim it never reads.
+
+   ```bash
+   image=ghcr.io/clickhouse/loom:X.Y.Z
+   # new_job NAME COMMAND: COMMAND in a Job from the web pod's spec at $image, split on
+   # spaces and run with no shell, so the Job's SIGTERM reaches it. It refuses while a Job
+   # of that name exists, deletes the Job once `wait` reads it complete, and otherwise
+   # returns 1.
+   new_job() {
+     if kubectl -n loom get job "$1" >/dev/null 2>&1; then
+       echo "job/$1 exists: delete it once it is not active or its pod never started" >&2
+       return 1
+     fi
+     kubectl -n loom get deploy/loom -o json |
+       jq --arg name "$1" --arg cmd "$2" --arg image "$image" '
+       {apiVersion: "batch/v1", kind: "Job", metadata: {name: $name}, spec: {
+         backoffLimit: 0, template: {metadata: {labels: (.spec.selector.matchLabels
+           | .["app.kubernetes.io/component"] = "reconcile")},
+         spec: (.spec.template.spec | .restartPolicy = "Never"
+           | .volumes |= map(if .name == "cache" then {name: "cache", emptyDir: {}} else . end)
+           | .containers |= [.[0] | del(.livenessProbe, .readinessProbe, .startupProbe)
+             | .image = $image | .command = ($cmd | split(" "))])}}}' |
+       kubectl -n loom apply -f -
+     kubectl -n loom logs -f --pod-running-timeout=10m "job/$1"
+     kubectl -n loom wait --for=condition=complete --timeout=10s "job/$1" || return 1
+     kubectl -n loom delete job "$1"
+   }
+   new_job loom-migrate-check 'loom migrate --dry-run --strict'
+   # If it refuses a table rebuild, run these two for that table, then the dry run again:
+   new_job loom-table-rebuild 'python -P -m scripts.ops.table_rebuild --table <t> --dry-run'
+   new_job loom-table-rebuild 'python -P -m scripts.ops.table_rebuild --table <t> --yes'
+   ```
+
+   A dropped log stream ends `logs -f` early, so read the Job's status, not its log. When
+   `wait` fails and `kubectl -n loom get job <name> -o jsonpath='{.status.active}'` reads
+   `1`, its pod is pending or running. When
+   `kubectl -n loom describe pod -l job-name=<name>` shows a pull or scheduling failure,
+   the Job ran nothing: delete it, fix the cause, such as `image`, and run it again.
+   Otherwise follow its logs again, and delete it only once
+   `kubectl -n loom wait --for=condition=complete job/<name>` passes. When
+   `.status.failed` reads `1`, the Job exited non-zero, as a dry run that refuses does.
+   Read its log, then run `kubectl -n loom delete job <name>`. Until then `new_job` refuses
+   that name.
+
+   The swap keeps the old table as `loom.<t>_pre_rebuild`, which step 5 drops. An erasure
+   does not reach `loom.operator_edges_pre_rebuild`, which holds link explanations and
+   evidence: drop that one with `--drop-pre-rebuild --yes` once the result is checked,
+   before an erasure runs
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 481).
+
+   A `--rollback` copies back the rows of the new layout at or above the old table's
+   newest version at its exchange, which its `rollback:` line prints. A row written after
+   the swap at an older version stays in the new-layout copy alone: an edge that
+   `memory.move` carries to a new key keeps its `created_at`. After a rollback of
+   `operator_edges`, this query counts the edges the live table lacks or holds only at an
+   older version, and returns the oldest version among them:
+
+   ```sql
+   SELECT count(), toUInt64(min(p.created_at))
+   FROM loom.operator_edges_pre_rebuild AS p
+   LEFT JOIN (
+     SELECT org, namespace, from_key, to_key, relation, max(created_at) AS newest
+     FROM loom.operator_edges
+     GROUP BY org, namespace, from_key, to_key, relation
+   ) AS l USING (org, namespace, from_key, to_key, relation)
+   WHERE p.created_at > l.newest
+   SETTINGS join_use_nulls = 0
+   ```
+
+   When the count is not 0, `--rollback --since <that version> --yes` copies back again
+   from it. Run it before an erasure and before `--drop-pre-rebuild`.
+
+   A deployment of the Postgres authority moving to a build that keeps
    knowledge document heads in Postgres unsets `LOOM_RETENTION_DOCUMENTS_DAYS` now, by
    hand: the newer build refuses to boot with it set, and under that authority no
    retention TTL reaches `loom.documents`, and a namespace's `retention_days` does not
@@ -574,6 +694,7 @@ Upgrading to the first release after 1.4 does not roll: it is
    the newer build's first migrating boot creates the org triggers, so an older pod
    still running there has every insert of a tenant org's row refused (an unmapped
    error to its callers) until it is replaced: roll the cell out in one step.
+
 3. Complete the write pause and settlement steps of the
    [memory writer fence cutover](#memory-writer-fence-cutover) before starting a
    fence-aware build over writers that do not take those fences.
@@ -673,6 +794,27 @@ Upgrading to the first release after 1.4 does not roll: it is
    that server never writes the analyst user, and the probe does not flag an older
    stored version, so an upgrade can need it with no finding
    ([provisioning](../architecture/assistant.md#provisioning)).
+
+   If step 2 rebuilt a table, drop its rollback copy, `loom.<t>_pre_rebuild`, once the
+   result is checked. It is a second full copy whose merges are stopped, and for a `code_*`
+   table a namespace's erasure and a repository retirement wait on it: their purge reaches
+   every `code_*` table keyed by org and namespace. The tool's `--rollback` holds only until
+   a later file of the release alters the table, as migration 234 does `code_chunks` from
+   1.4; after that, do not run `--rollback`: restore a backup taken before the upgrade.
+   Drop it from a serving container:
+
+   ```bash
+   # The installer; with compose.yaml from a checkout, the same without --project-directory:
+   docker compose --project-directory "${LOOM_INSTALL_DIR:-$HOME/.loom}" exec loom \
+     python -P -m scripts.ops.table_rebuild --table <t> --drop-pre-rebuild --yes
+   # Helm:
+   kubectl -n loom exec deploy/loom -- \
+     python -P -m scripts.ops.table_rebuild --table <t> --drop-pre-rebuild --yes
+   # The zero-downtime pair, in the serving colour's container:
+   docker exec loom-<colour> \
+     python -P -m scripts.ops.table_rebuild --table <t> --drop-pre-rebuild --yes
+   ```
+
 6. Update client plugins when the release mentions a plugin change: hooks run on the
    client machine and change only through the client's plugin manager
    (`claude plugin update clickhouse-loom@loom` for Claude Code; an install listed as `loom@loom`
@@ -1084,9 +1226,23 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 [memory writer fence cutover](#memory-writer-fence-cutover) these steps leave out.
 
 1. While the old build serves, run steps 1 and 2 of the
-   [upgrade procedure](#upgrade-procedure). Under the Postgres authority, also list the
-   unfinished erasures whose scope is a namespace list or of a type the new build does not
-   know:
+   [upgrade procedure](#upgrade-procedure). Leave a refusal that waits for a pending file,
+   as step 2 there describes, until after step 5: no 1.4 process may serve on the new
+   build's schema. From 1.4, migration 272's rebuild of `operator_edges` needs the column
+   migration 257 adds, and the command migration 200's check names past a million turns
+   needs the table migration 199 creates. After step 5, clear each with step 2's
+   `loom migrate --target` from the new build, then run the dry run again until it passes.
+   Size the stop first: past a million turns, which this counts as migration 200's check
+   does (name the database `LOOM_CH_DATABASE` sets), the stop also lasts
+   `loom lexical-stats-rebuild --backfill`, about 180 minutes per 100 million turns:
+
+   ```sql
+   SELECT sum(rows) FROM system.parts
+   WHERE active AND database = 'loom' AND table IN ('conversations', 'memory_evidence')
+   ```
+
+   Under the Postgres authority, also list the unfinished erasures whose scope is a
+   namespace list or of a type the new build does not know:
 
    ```sql
    SELECT org, id, scope_type, scope_value

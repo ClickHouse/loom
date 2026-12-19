@@ -220,6 +220,10 @@ COPY schemas ./schemas
 # harness missing, whatever toolchain the image carries.
 COPY scripts/scip_harness ./scripts/scip_harness
 COPY scripts/serve.sh ./scripts/serve.sh
+# The boot's refusal of a rebuild on a table with rows names this tool, which an upgrade
+# runs from the new image; it reads its target from schemas/migrations.
+COPY scripts/__init__.py ./scripts/__init__.py
+COPY scripts/ops/__init__.py scripts/ops/table_rebuild.py ./scripts/ops/
 # code.calibrate reads its probe corpus from bench/fixtures
 # (server.core.paths.CODE_CALIBRATION_PROBES): without this COPY the op 422s
 # in-container ("probe corpus missing").

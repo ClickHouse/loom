@@ -262,12 +262,18 @@ def same_columns(ch: Any, table: str, twin: str) -> None:
     require_same(table, columns(ch, table), columns(ch, twin))
 
 
+def column_diff(
+    have: Mapping[str, tuple[Any, ...]], want: Mapping[str, tuple[Any, ...]]
+) -> list[str]:
+    """The columns `have` and `want` (as `columns` returns them) do not hold alike. Pure."""
+    return sorted(n for n in set(have) | set(want) if have.get(n) != want.get(n))
+
+
 def require_same(
     table: str, have: Mapping[str, tuple[Any, ...]], want: Mapping[str, tuple[Any, ...]]
 ) -> None:
     """Raise unless the twin's columns `want` are exactly `table`'s, `have`."""
-    if have != want:
-        diff = sorted(n for n in set(have) | set(want) if have.get(n) != want.get(n))
+    if diff := column_diff(have, want):
         raise RuntimeError(
             f"the target DDL of loom.{table} does not restate its columns (differs on {diff}); "
             "a rebuild moves rows, it never changes what a build reads or writes"
@@ -444,8 +450,9 @@ def log(*a: Any) -> None:
     print(time.strftime("%H:%M:%SZ", time.gmtime()), *a, flush=True)
 
 
-class Interrupted(Exception):
-    """SIGTERM, raised where the run was, so the cleanup and the report run."""
+class Interrupted(BaseException):
+    """SIGTERM, raised where the run was, so the cleanup and the report run. Not an
+    `Exception`, so no handler of a failed statement takes it for one."""
 
 
 class Aborted(Exception):
@@ -494,14 +501,20 @@ def flush_async_queue(ch: Any, table: str) -> None:
         ch.command(f"SYSTEM FLUSH ASYNC INSERT QUEUE loom.{table}")
 
 
+def flush_before_exchange(ch: Any, table: str) -> None:
+    """Flush `loom.<table>`'s async insert queue before an exchange of it: an insert still
+    in the queue at the exchange fails with code 741."""
+    try:
+        flush_async_queue(ch, table)
+    except Exception as e:  # noqa: BLE001 - a narrower window, not a precondition
+        log("could not flush the async insert queue:", str(e)[:120])
+
+
 def swap_in(ch: Any, table: str) -> None:
     """Exchange the twin in and rename the old table to the rollback copy, the
     two statements under held signals; then stop the copy's merges."""
     twin, pre = table + TWIN_SUFFIX, table + PRE_SUFFIX
-    try:  # an insert still in the async queue at the swap fails with code 741
-        flush_async_queue(ch, table)
-    except Exception as e:  # noqa: BLE001 - a narrower window, not a precondition
-        log("could not flush the async insert queue:", str(e)[:120])
+    flush_before_exchange(ch, table)
     with signals_deferred():
         ch.command(f"EXCHANGE TABLES loom.{table} AND loom.{twin}")
         ch.command(f"RENAME TABLE loom.{twin} TO loom.{pre}")
@@ -520,11 +533,19 @@ def guidance(
     pre: bool | None,
     *,
     steps: bool = False,
+    settled: bool | None = True,
+    rolled_back: bool | None = True,
+    since: int | None = None,
 ) -> str:
     """The next step from what the three names hold. `live` / `twin` / `pre`: None
     when the name is absent, else whether it holds the target layout; `run` is the
     tool's command line up to its flags; `steps`: the declaring file has steps on the
-    old layout, whose run after a swap reads the rollback copy. Pure."""
+    old layout, whose run after a swap reads the rollback copy. `settled`, after a swap:
+    True (the default) when the run that swapped ran its post-swap delta copies or the
+    tool has none, False when this run stopped before them, None when it is not the run
+    that swapped, which alone knows. `rolled_back`, after a rollback's exchange, likewise
+    for whether the rollback logged `ROLLED BACK:`, `since` the version its copies back
+    start from. Pure."""
     tw, pr = f"loom.{table}{TWIN_SUFFIX}", f"loom.{table}{PRE_SUFFIX}"
     if live is None:
         return f"loom.{table} is absent: inspect {tw} and {pr} by hand before anything else"
@@ -541,17 +562,55 @@ def guidance(
             f"either by hand"
         )
     if live and pre is not None:
+        # The post-swap delta copies bring the rows written to the old table in the seconds
+        # around the exchange: until they ran, dropping it would lose those. An erasure of
+        # the live table does not reach the old one, which a rollback brings back whole.
+        alone = f"rows written in the seconds around the exchange may be only in {pr}"
+        erasure = f"No erasure reaches {pr}: take this step before one runs"
+        if settled is False:
+            return (
+                f"swapped, then stopped before its post-swap delta copies: {alone}. "
+                f"`{run} --rollback --yes` brings them back, then "
+                f"`{run} --drop-pre-rebuild --yes` drops the new-layout copy and `{run} --yes` "
+                f"copies again. {erasure}"
+            )
         kept = f"swapped: `{run} --rollback --yes` undoes it, `--drop-pre-rebuild --yes` keeps it"
-        if steps and pre is False:
+        if settled is None:
             kept += (
-                f"; a run stopped after its exchange is finished first by `{run} --yes`, "
+                " once the run that swapped logged both `post-swap delta rows:` lines; before "
+                f"them {alone}, so roll back instead"
+            )
+        if steps and pre is False:
+            after = "after them" if settled is None else "after its exchange"
+            kept += (
+                f"; a run stopped {after} is finished first by `{run} --yes`, "
                 f"which runs the steps on the old layout again, reading {pr}"
             )
-        return kept
+        return f"{kept}. {erasure}"
     if live:
         return "on the target layout; nothing to do"
     if pre:
-        return f"rolled back: `{run} --drop-pre-rebuild --yes` drops the new-layout copy {pr}"
+        # The copies back bring the rows written to the new layout since the swap: until
+        # they ran, dropping the copy would lose those rows. An erasure of the live table
+        # does not reach the copy, so a copy back after one would bring its rows back.
+        alone = f"rows written to the new layout since the swap may be only in {pr}"
+        v = "<v>" if since is None else since
+        resume = (
+            f"`{run} --rollback --since {v} --yes`, before an erasure runs, whose rows it "
+            "would bring back"
+        )
+        if rolled_back is False:
+            return (
+                f"the rollback stopped before `ROLLED BACK:`: {alone}. Finish it with "
+                f"{resume}; then `{run} --drop-pre-rebuild --yes` drops the new-layout copy"
+            )
+        dropped = f"rolled back: `{run} --drop-pre-rebuild --yes` drops the new-layout copy {pr}"
+        if rolled_back is None:
+            dropped += (
+                f" once the rollback logged `ROLLED BACK:`; before it {alone}: finish it "
+                f"with {resume}, <v> from its `rollback:` line"
+            )
+        return dropped
     if pre is not None:
         return (
             f"{pr} holds an earlier layout and blocks a new run: `{run} --drop-pre-rebuild --yes`"
