@@ -13,11 +13,15 @@ on:
         required: true
         type: string
 
-# A new push to a pull request cancels its superseded run. Every push (to main
-# or a release/X.Y line) runs to completion in its own group, so a failure on
-# one merge commit is never hidden by the next one.
+# A new push to a pull request cancels its superseded run. On main or a
+# release/X.Y line one run at a time runs to completion, and the newest waiting
+# push replaces an older waiting one, so runs keep pace with the merge rate and a
+# failure names the merges since the last finished run. A dispatched run (the
+# translation publisher reads the run for its exact commit) and a re-run of a
+# push run (which must neither take a waiting push's place nor be cancelled by
+# the next push) each keep a group of their commit's own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.run_attempt != '1')) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Every job only reads the repository; none needs a write scope.
@@ -1934,6 +1938,7 @@ jobs:
           tests/integration/test_provider_configuration_head_pg.py
           tests/integration/test_org_model_calls_pg.py
           tests/integration/test_namespace_types_pg.py
+          tests/integration/test_org_retention_pg.py
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_code_repos_head_pg.py
           tests/integration/test_code_repos_changes_pg.py

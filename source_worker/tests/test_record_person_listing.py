@@ -11,6 +11,7 @@ and read the diff before committing it.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
@@ -239,6 +240,27 @@ def test_a_child_page_counts_as_listed_only_once_its_own_read_answers(
     assert b_opens == [404]
 
 
+def test_a_page_in_the_trash_is_never_listed() -> None:
+    # The server's sync reads a page in the trash as absent, whether search, a data
+    # source's query or another page's blocks name it.
+    store = workspace()
+    trashed = {name: object_id(f"trashed/{name}") for name in ("searched", "row", "child")}
+    source = object_id("tasks/source")
+    for key in trashed.values():
+        store.add(page(key, "Trashed") | {"in_trash": True})
+    store.database(object_id("tasks"), source, trashed["row"])
+    store.put(object_id("shared"), block(trashed["child"], "child_page", {"title": "Trashed"}))
+    view = store.views["token-a-e0"]
+    view.opens |= {source, *trashed.values()}
+    view.search += [trashed["searched"], source]
+    with rpl.api_client(store.transport(), "token-a-e0") as client:
+        listed = rpl.walk(rpl.Upstream(client))
+    assert listed == {object_id(name) for name in ("a_only", "shared", "revoked")}
+    read = {r.url.path for r in store.requests}
+    assert {f"/v1/data_sources/{source}/query", f"/v1/pages/{trashed['child']}"} <= read
+    assert not any(f"/v1/blocks/{key}/children" in read for key in trashed.values())
+
+
 def test_a_refused_later_page_of_a_listing_stops_the_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -252,6 +274,30 @@ def test_a_refused_later_page_of_a_listing_stops_the_run(
     store.faults[("POST", query)] = [200, 404]
     assert _record(store, tmp_path, "e0", E0) == 2
     assert f"POST {query} answered 404 after its first page" in capsys.readouterr().err
+
+
+def test_a_cursor_already_followed_stops_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A repeated GET is answered from the first answer without a request, so following the
+    # same cursor again would never end: a bound on the asks fails a regression at once.
+    ask, asked = rpl.Upstream.ask, itertools.count()
+
+    def bounded(up: rpl.Upstream, *args: Any, **kwargs: Any) -> tuple[int, Any]:
+        if next(asked) == 100:
+            raise AssertionError("the listing never ended")
+        return ask(up, *args, **kwargs)
+
+    monkeypatch.setattr(rpl.Upstream, "ask", bounded)
+    store, shared = workspace(page_size=1), object_id("shared")
+    second = object_id("shared/second")
+    store.put(shared, paragraph(object_id("shared/first"), "First."), paragraph(second, "Second."))
+    path = f"/v1/blocks/{shared}/children"
+    store.stuck.add(path)
+    assert _record(store, tmp_path, "e0", E0) == 2
+    assert f"GET {path} answered a cursor it already followed" in capsys.readouterr().err
+    cursors = [r.url.params.get("start_cursor") for r in store.requests if r.url.path == path]
+    assert cursors == [None, second]
 
 
 def test_a_synced_original_only_one_person_reads_makes_the_content_differ() -> None:
@@ -284,24 +330,22 @@ def test_a_block_is_never_read_inside_itself() -> None:
     assert "children" not in blocks[0]["children"][0]
 
 
-def test_the_digest_counts_a_cut_relation_and_never_a_list_answers_cursor() -> None:
+def test_the_digest_counts_a_cut_relation_and_never_a_listings_cursor() -> None:
     cut = {"properties": {"Related": relation(object_id("a_only")) | {"has_more": True}}}
     whole = {"properties": {"Related": relation(object_id("a_only"))}}
     assert rpl.content_digest(cut) != rpl.content_digest(whole)
-    text = paragraph(object_id("text"), "Notes.")
-    listed = {
-        "object": "list",
-        "results": [text],
-        "next_cursor": object_id("one"),
-        "has_more": True,
-        "request_id": object_id("r1"),
-    }
-    other = listed | {"next_cursor": object_id("two"), "has_more": False, "request_id": "r2"}
-    assert (
-        rpl.content_digest({"blocks": listed})
-        == rpl.content_digest({"blocks": other})
-        == rpl.content_digest({"blocks": [text], "request_id": "r3"})
-    )
+    # Listed one block a page, the same blocks come with a cursor and other request ids.
+    digests = set()
+    for page_size in (1, 100):
+        store, shared = workspace(page_size), object_id("shared")
+        store.put(
+            shared,
+            paragraph(object_id("shared/first"), "First."),
+            paragraph(object_id("shared/second"), "Second."),
+        )
+        with rpl.api_client(store.transport(), "token-a-e0") as client:
+            digests.add(rpl.content_digest(rpl.fetch(rpl.Upstream(client), shared)))
+    assert len(digests) == 1
 
 
 @pytest.mark.parametrize(
@@ -622,6 +666,23 @@ def test_neutralizing_keeps_the_verdict_of_a_seeded_workspace(
     assert capsys.readouterr().out == before
 
 
+def test_a_url_property_that_differs_still_differs_once_neutralized(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The property's value sits beside the property's own id, which is not the page's.
+    store, shared = workspace(), object_id("shared")
+    for token, url in (("token-a-e0", _LINK), ("token-b-e0", f"{_LINK}/draft")):
+        link = {"id": "lnk", "type": "url", "url": url}
+        store.views[token].pages[shared] = page(shared, "Shared", Link=link)
+    raw = _recorded(store, tmp_path)
+    assert rpl.main(["neutralize", str(raw), "--out", str(tmp_path / "set")]) == 0
+    capsys.readouterr()
+    assert rpl.main(["judge", str(tmp_path / "set")]) == 1
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[0] == "person_listing notion failed content_invariance:content_differs"
+    assert printed[-1] == "differs at $.properties.Link.url"
+
+
 @pytest.mark.parametrize(
     ("content", "reason"),
     [
@@ -630,6 +691,7 @@ def test_neutralizing_keeps_the_verdict_of_a_seeded_workspace(
         (f"See ref{object_id('elsewhere').replace('-', '')}.", "an id the map did not produce"),
         ("Write @acme.com about it.", "an address outside example.test"),  # no local part
         ("Ask Robin Vale about it.", "a user's name"),
+        ("ASK ROBIN VALE ABOUT IT.", "a user's name"),
     ],
 )
 def test_a_value_the_map_cannot_replace_writes_nothing(
@@ -641,6 +703,26 @@ def test_a_value_the_map_cannot_replace_writes_nothing(
     assert rpl.main(["neutralize", str(raw), "--out", str(tmp_path / "set")]) == 2
     assert f"still holds {reason}; nothing was written" in capsys.readouterr().err
     assert not (tmp_path / "set").exists()
+
+
+@pytest.mark.parametrize(
+    ("content", "code"), [("A patched, tedious annex.", 0), ("Ask pat or TED about it.", 2)]
+)
+def test_a_one_word_user_name_counts_only_as_a_word(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str, code: int
+) -> None:
+    # Every exchange holds a `path` key and every page a `created_time` one.
+    store, shared = workspace(), object_id("shared")
+    owners = [
+        {"object": "user", "id": object_id(name), "name": name, "type": "person", "person": {}}
+        for name in ("Pat", "Ted")
+    ]
+    store.add(page(shared, "Shared", Owners={"id": "own", "type": "people", "people": owners}))
+    store.put(shared, paragraph(object_id("shared/text"), content))
+    raw = _recorded(store, tmp_path)
+    assert rpl.main(["neutralize", str(raw), "--out", str(tmp_path / "set")]) == code
+    held = "still holds a user's name; nothing was written" in capsys.readouterr().err
+    assert held == bool(code)
 
 
 def test_neutralizing_a_directory_without_a_recording_is_refused(

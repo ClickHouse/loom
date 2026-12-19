@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.cli import tracker_feed as cli
-from server.knowledge.domain.kinds.issues import DOCUMENT_MAX_BYTES
+from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES
 from server.tracker.app import github_feed as app
 from server.tracker.domain import github_feed as domain
 from server.tracker.domain import linear_feed as linear_domain

@@ -29,9 +29,10 @@ from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import census
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.steps_held import ReleaseKeys
-from server.knowledge.app import source_search
+from server.knowledge.app import source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.store import (
     archive_imports,
     source_controls,
@@ -139,6 +140,37 @@ async def _mirror_check(client: _SettingsRecorder) -> None:
     assert not plan.failed
 
 
+async def _fresh_access_check(client: _SettingsRecorder) -> None:
+    """A fresh read's check of a mirrored item's current list: the reader's verified
+    identity, the list's canonical owner and the source's group evidence."""
+    record = client.query_all
+    contact = {
+        "namespace": "ada",
+        "owner_email": "ada",
+        "contact_email": "ada@example.com",
+        "password_hash": "",
+        "hosted_domain": "",
+        "issuer": "",
+    }
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        # The reader's verified contact row (`resolve_reader`), so the group evidence is
+        # read too.
+        return [contact] if "s.hosted_domain" in sql else rows
+
+    access = AccessList(owner="bob@example.com", groups=("eng@example.com",))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        admitted = await source_access.current_access_admits(
+            "acme", "acl-mirror", "s1", access, reader="ada"
+        )
+    assert not admitted
+    assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+
+
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded."""
     run = SimpleNamespace(
@@ -225,6 +257,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
     "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
     "mirror permission check": _mirror_check,
+    "fresh read access check": _fresh_access_check,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
     "removal copy page": lambda c: source_governance.stored_addresses(

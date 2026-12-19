@@ -98,6 +98,9 @@ class PageStore:
         # (method, path) -> what its first requests get: a status, where 200 answers as
         # usual, or a raised transport error.
         self.faults: dict[tuple[str, str], list[int | httpx.TransportError]] = {}
+        # Listing paths that answer their first page whatever the cursor, so their next
+        # page names a cursor already followed.
+        self.stuck: set[str] = set()
         self.requests: list[httpx.Request] = []
 
     def add(self, *pages: dict[str, Any]) -> None:
@@ -130,6 +133,8 @@ class PageStore:
                 return httpx.Response(fault, headers={"Retry-After": "0"}, json=_error(fault))
         body = json.loads(request.content) if request.content else {}
         cursor = body.get("start_cursor") or request.url.params.get("start_cursor")
+        if path in self.stuck:
+            cursor = None
         match path.removeprefix("/v1/").split("/"):
             case ["search"]:
                 kind = body["filter"]["value"]

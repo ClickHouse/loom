@@ -11,6 +11,7 @@ import pytest
 
 from server.core import request_tail
 from server.core.diagnostics import private_work
+from server.core.read_envelope import CoverageNotes
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
@@ -41,7 +42,14 @@ def hit(uri, *, other=False):
 
 
 def result(
-    name, *, lost=False, fail_render=False, needs_widen=False, ordinary_full=False, noted=()
+    name,
+    *,
+    lost=False,
+    fail_render=False,
+    needs_widen=False,
+    ordinary_full=False,
+    noted=(),
+    unchecked_ref="",
 ):
     inp = KnowledgeSearchInput(org="acme", namespace="home", query="cache", top_k=2)
     request = repo_docs.RepoSearchRequest(
@@ -61,6 +69,10 @@ def result(
         embedding_model="ordinary-model",
         stale_dropped=7,
     )
+    if unchecked_ref:
+        ordinary._coverage_notes.add(
+            CoverageNotes(rechecked=1, recheck_unavailable=[unchecked_ref])
+        )
 
     async def render(*_args):
         await asyncio.sleep(0)
@@ -82,7 +94,7 @@ async def test_failed_wider_ordinary_render_does_not_cancel_first_fallback(caplo
     first, first_renderer = result("first")
     wider, wider_renderer = result("wider", fail_render=True)
     with private_work():
-        know, _ = await fanout._ordinary_knowledge(first, wider, "reader")
+        know, *_ = await fanout._ordinary_knowledge(first, wider, "reader")
     assert [h["source_uri"] for h in know["results"]] == ["ordinary-a"]
     assert (know["embedding_model"], know["reranked_by"], know["stale_dropped"]) == (
         "ordinary-model",
@@ -94,13 +106,24 @@ async def test_failed_wider_ordinary_render_does_not_cancel_first_fallback(caplo
     assert "PRIVATE-WIDER-ERROR" not in caplog.text
 
 
+@pytest.mark.parametrize(("wider_fails", "served"), [(True, "first"), (False, "wider")])
+async def test_the_ordinary_fallback_carries_the_coverage_notes_of_the_render_it_serves(
+    wider_fails, served
+):
+    first, _ = result("first", unchecked_ref="first")
+    wider, _ = result("wider", fail_render=wider_fails, ordinary_full=True, unchecked_ref="wider")
+    with private_work():
+        knowledge = await fanout._ordinary_knowledge(first, wider, "reader")
+    assert knowledge.notes.recheck_unavailable == [served]
+
+
 async def test_late_wider_renewal_failure_keeps_ordinary_first_and_never_retries_wide(monkeypatch):
     first, first_renderer = result("first", needs_widen=True)
     wider, wider_renderer = result("wider", lost=True, fail_render=True)
     run = AsyncMock(return_value=wider)
     monkeypatch.setattr(repo_docs, "run_repo_search", run)
     with private_work():
-        know, _ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
+        know, *_ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
     assert [h["source_uri"] for h in know["results"]] == ["ordinary-a"]
     assert know["reranked_by"] == "" and know["stale_dropped"] == 7
     first_renderer.render.assert_awaited_once()
@@ -207,7 +230,7 @@ async def test_lost_first_with_full_ordinary_page_never_renews_unused_wider(monk
     run = AsyncMock(return_value=wider)
     monkeypatch.setattr(repo_docs, "run_repo_search", run)
     with private_work():
-        know, _ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
+        know, *_ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
     assert [h["source_uri"] for h in know["results"]] == ["ordinary-a", "ordinary-b"]
     assert first.lost and not wider.lost
     first_renderer.render.assert_awaited_once()
@@ -243,7 +266,7 @@ async def test_expired_extra_can_remove_widen_need_without_losing_the_first_base
 
     monkeypatch.setattr(repo_docs, "run_repo_search", run)
     with private_work():
-        know, _ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
+        know, *_ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
     assert [h["source_uri"] for h in know["results"]] == ["private-a", "private-b"]
     assert first.extra is None and not first.lost
     wider.base.proofs.check.assert_not_awaited()
@@ -291,7 +314,7 @@ async def test_a_wider_pass_the_renewed_first_pass_does_not_use_takes_its_notes_
 
     monkeypatch.setattr(repo_docs, "run_repo_search", run)
     with private_work():
-        know, _ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
+        know, *_ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
     assert [h["source_uri"] for h in know["results"]] == ["private-a", "private-b"]
     assert degradations.current() == ["knowledge: first_noted"]
 
@@ -312,7 +335,7 @@ async def test_a_failed_eager_widening_the_renewed_first_pass_does_not_need_name
 
     monkeypatch.setattr(repo_docs, "run_repo_search", run)
     with private_work():
-        know, _ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
+        know, *_ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
     assert [h["source_uri"] for h in know["results"]] == ["private-a", "private-b"]
     assert _widened_dropped() == []
 
@@ -327,7 +350,7 @@ async def test_a_failed_eager_widening_the_ordinary_section_replaces_names_nothi
     run = AsyncMock(side_effect=[RuntimeError("wider failed"), ordinary_wider])
     monkeypatch.setattr(repo_docs, "run_repo_search", run)
     with private_work():
-        know, _ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
+        know, *_ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
     assert [h["source_uri"] for h in know["results"]] == ["private-ordinary-wider"]
     assert run.await_count == 2
     assert _widened_dropped() == []
@@ -340,7 +363,7 @@ async def test_a_failed_eager_widening_the_renewed_first_pass_needs_is_named(mon
         repo_docs, "run_repo_search", AsyncMock(side_effect=RuntimeError("wider failed"))
     )
     with private_work():
-        know, _ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
+        know, *_ = await fanout._knowledge_section(first, ReadPlan("acme", marked=True), "reader")
     assert [h["source_uri"] for h in know["results"]] == ["private-a"]
     assert len(_widened_dropped()) == 1
 
@@ -356,7 +379,7 @@ async def test_a_wider_pass_the_ordinary_section_does_not_serve_takes_its_notes_
     wider, wider_renderer = result("wider", fail_render=wider_case == "failed")
     wider.base.held = degradations.hold(["rerank: input_order_kept (TimeoutError)"])
     with private_work():
-        know, _ = await fanout._ordinary_knowledge(first, wider, "reader")
+        know, *_ = await fanout._ordinary_knowledge(first, wider, "reader")
     served = ["ordinary-a", "ordinary-b"] if wider_case == "unused" else ["ordinary-a"]
     assert [h["source_uri"] for h in know["results"]] == served
     assert wider_renderer.render.await_count == (wider_case == "failed")

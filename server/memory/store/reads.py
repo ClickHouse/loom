@@ -836,20 +836,22 @@ async def served_key_rows(
     memory_key: str,
     *,
     besides: tuple[str, str, str],
+    scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The distinct values of `memory_key` in the namespace that search serves, under every
-    user, agent and session other than `besides` (agent, user_id, session_id); a key's
-    memory.set chunks are shared by all of them. A row counts when it is live, not expired,
-    inside its validity, of a served status and embedded (a searchable type, not
-    `sensitivity: high`). `memory_type` and `value` (the stored JSON), once per distinct
+    user, agent and session `scope` may read other than `besides` (agent, user_id,
+    session_id); a key's memory.set chunks are shared by all of them, and a caller bounded
+    to one user learns nothing of another's rows from them. A row counts when it is live,
+    not expired, inside its validity, of a served status and embedded (a searchable type,
+    not `sensitivity: high`). `memory_type` and `value` (the stored JSON), once per distinct
     pair. Sequentially consistent, since a delete decides on the answer. Under Postgres,
     from the authority's heads, `besides` included: its head is the delete's tombstone
     unless a write landed above it, which ClickHouse may not hold yet."""
     if pg.enabled():
         now = naive_utc_now()
         served = set(served_statuses())
-        heads = await pg_memory.live_key_heads(org, namespace, [memory_key], scope=WHOLE_NAMESPACE)
+        heads = await pg_memory.live_key_heads(org, namespace, [memory_key], scope=scope)
         pairs = {
             (str(h["memory_type"]), str(h["value"]))
             for h in heads
@@ -862,6 +864,16 @@ async def served_key_rows(
         return [{"memory_type": t, "value": v} for t, v in sorted(pairs)]
     ch = ch or _default_client()
     agent, user_id, session_id = besides
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "key": memory_key,
+        "agent": agent,
+        "uid": user_id,
+        "sid": session_id,
+        "unsearchable": sorted(NON_SEARCHABLE_TYPES),
+    }
+    in_scope = scope_and(scope, params)
     return await ch.query_all(
         f"""
         SELECT DISTINCT memory_type, value
@@ -875,18 +887,10 @@ async def served_key_rows(
           AND sensitivity != 'high'
           AND memory_type NOT IN {{unsearchable:Array(String)}}
           AND (agent, user_id, session_id)
-              != ({{agent:String}}, {{uid:String}}, {{sid:String}})
+              != ({{agent:String}}, {{uid:String}}, {{sid:String}}){in_scope}
         {_SEQUENTIAL}
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "key": memory_key,
-            "agent": agent,
-            "uid": user_id,
-            "sid": session_id,
-            "unsearchable": sorted(NON_SEARCHABLE_TYPES),
-        },
+        params=params,
     )
 
 

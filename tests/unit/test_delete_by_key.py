@@ -205,7 +205,7 @@ def test_delete_says_when_no_live_row_exists_anywhere(world, monkeypatch) -> Non
     assert world["ch"].inserts == []
 
 
-def _delete_at(version: int | str, agent: str = "claude-code") -> Any:
+def _delete_at(version: int | str, agent: str = "claude-code", user_id: str = "-") -> Any:
     from server.memory.api.models_crud import MemoryDeleteVersionInput
 
     return asyncio.run(
@@ -214,6 +214,7 @@ def _delete_at(version: int | str, agent: str = "claude-code") -> Any:
                 org="clickhouse",
                 namespace="jdoe",
                 agent=agent,
+                user_id=user_id,
                 session_id="sess-65187490",
                 memory_key="user_home_location",
                 version=version,
@@ -367,6 +368,35 @@ def test_a_versioned_delete_checks_and_tombstones_under_the_key_lock(world, monk
     assert held == [
         ("clickhouse", "jdoe", "claude-code", "-", "sess-65187490", "user_home_location")
     ]
+
+
+def test_a_versioned_delete_under_a_pinned_scope_ends_only_the_pinned_users_row(
+    world, monkeypatch
+) -> None:
+    """memory.delete_version serves a token pinned to one user (`NARROW_SAFE_OPS`).
+    Admission runs its body as the pinned user, and the handler reads the version it ends
+    under the request's read scope, so a body naming another user ends nothing of theirs."""
+    from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
+
+    rows = {user: world["row"].model_copy(update={"user_id": user}) for user in ("bob", "alice")}
+
+    async def _get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        row = rows[identity.user_id]
+        return row if row_in_read_scope(kw["scope"], row.user_id, row.session_id) else None
+
+    async def _heads(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        keys = (params or {}).get("keys", [])
+        found = [r for r in rows.values() if memory_repo.identity_key(r) in keys]
+        return [memory_repo.build_memory_version_row(r) for r in found]
+
+    world["ch"].query_all = _heads
+    monkeypatch.setattr(hm, "request_scope", lambda: ReadFilters("own_user", "bob", None))
+    monkeypatch.setattr(memory_repo, "get_by_key", _get_by_key)
+    out = _delete_at(world["row"].version, user_id="alice")
+    assert (out.found, out.tombstoned, world["ch"].inserts) == (False, False, [])
+    assert _delete_at(world["row"].version, user_id="bob").tombstoned is True
+    memory_rows = [r for t, rs in world["ch"].inserts if t == "loom.memory" for r in rs]
+    assert [r["user_id"] for r in memory_rows] == ["bob"]
 
 
 @pytest.mark.asyncio
