@@ -81,7 +81,9 @@ class _ExampleHidden:
 # shows `…` there (`server.transport.arg_feedback.masked`). Written
 # `Annotated[T, EXAMPLE_HIDDEN]` and read by identity from the field's metadata, so the
 # mark changes neither validation nor the schema. An optional field writes
-# `Annotated[T | None, EXAMPLE_HIDDEN]`: a mark inside a union is not in the metadata.
+# `Annotated[T | None, EXAMPLE_HIDDEN]` and a list field
+# `Annotated[list[T], EXAMPLE_HIDDEN]`: a mark inside a union or on a list's items is
+# not in the metadata.
 EXAMPLE_HIDDEN = _ExampleHidden()
 
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
