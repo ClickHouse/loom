@@ -60,16 +60,24 @@ that cannot be read fail the step before any statement. After a ClickHouse resto
 record of the held documents (`erasure_hold_waits.record`) runs last, whatever the
 restored checkpoint names, and the completed row names it. Every head committed since
 the restore point is owed again by then, so of the held heads a delivery still owes it
-records those committed up to the second the erasure completed in, the bound of the
-name rewrite: a later one is a write the erasure did not cover. After a Postgres
-restore the two Postgres document steps leave out, by address, the held documents of
-the scope that a `waiting` row of the erasure names, and no other (`held_by_address`):
-the erasure records a wait for each held document it skips, and ClickHouse, which was
-not restored, holds the rows. A held address with no such row holds no document the
-erasure kept, so its restored head goes, as one outside the holds does. The ids that
-`pg_knowledge.delete` adds to the deletion evidence are those of the documents it
-deletes: its read of ClickHouse leaves out the addresses the filter keeps
-(`steps_pg.documents_in_clickhouse`). No record runs.
+records those last committed up to the second the erasure completed in, the bound of
+the name rewrite. A head keeps the time of its last commit alone, so one committed
+after that second gets no row: a document first written after the erasure, and also a
+document the erasure kept that was committed again since. A kept one is left out only
+where the restored ClickHouse lists no row of it, which takes a document first
+published after the restore point: one ClickHouse lists is recorded whatever its
+head's time. A kept document left out this way stays after its hold is released, until
+an erasure requested after the release reaches it.
+
+After a Postgres restore the two Postgres document steps leave out, by address, the
+held documents of the scope that a `waiting` row of the erasure names, and no other
+(`held_by_address`): the erasure records a wait for each held document it skips, and
+ClickHouse, which was not restored, holds the rows. A held address with no such row
+holds no document the erasure kept, so its restored head goes, as one outside the
+holds does. The deletion evidence `pg_knowledge.delete` writes names no version of a
+document the filter keeps: its read of ClickHouse leaves the filter's addresses out
+(`steps_pg.documents_in_clickhouse`) and names the versions ClickHouse holds at every
+other address of the scope. No record runs.
 
 External backends are not restored, so their steps are never run again. Every step is
 idempotent, so a reconcile cut off is run again whole. A user erasure's
@@ -404,7 +412,10 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         # names: the wait rows are ClickHouse rows, restored to before the erasure, and
         # the document steps skipped the held documents again. Every head committed
         # since the point is owed again, so the bound of the name rewrite bounds the
-        # owed heads it records: a later one is a write the erasure did not cover.
+        # owed heads it records, by the time of each head's last commit, the only one
+        # a head keeps. A head committed later gets no row: a document written after
+        # the erasure, and one the erasure kept that was committed again since, where
+        # the restored ClickHouse lists no row of it.
         steps.append(
             (
                 HOLD_WAITS_STEP,

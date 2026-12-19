@@ -335,12 +335,18 @@ run skips a document, and the record writes its `waiting` row. A replay after a 
 (`loom reconcile`) runs the same steps beside the holds `loom.legal_holds` has then.
 After a ClickHouse restore it runs the record last, and its completed row names the
 step. Every head committed since the restore point is owed to ClickHouse again by then,
-so of the held heads a delivery still owes the record takes those committed up to the
-second the erasure completed in: a later one is a write the erasure did not cover.
-After a Postgres restore it writes no wait row, since ClickHouse has them, and reads
-them to keep the held documents the erasure waits on (the filter by address, below).
-A mirror is a held namespace while its namespace has an active hold, and its held
-documents are the copies its namespace's source targets cover.
+so of the held heads a delivery still owes the record takes those last committed up to
+the second the erasure completed in. A head keeps the time of its last commit alone
+(`committed_at` of `loom.knowledge_heads`), so a head committed after that second gets
+no row: a document first written after the erasure, and also a document the erasure
+kept that was committed again since. A kept one is left out only where the restored
+ClickHouse lists no row of it, which takes a document first published after the restore
+point: one ClickHouse lists is recorded whatever its head's time. A kept document left
+out this way stays after its hold is released, until an erasure requested after the
+release reaches it. After a Postgres restore it writes no wait row, since ClickHouse has
+them, and reads them to keep the held documents the erasure waits on (the filter by
+address, below). A mirror is a held namespace while its namespace has an active hold,
+and its held documents are the copies its namespace's source targets cover.
 
 A user's documents are those with a row of the user in any document table: rows the user
 wrote, drafts the user wrote, decided or authorized, and document versions of any writer
@@ -386,17 +392,16 @@ are. The filter keeps the held addresses of the scope that a `waiting` row of th
 erasure names, and no other: an erasure records a wait for each held document it skips,
 so a held address with no such row holds no document the erasure kept, and the
 statement takes the head there as it takes a document outside the holds.
-`held_by_address` reads those rows in one statement by the erasure's id
-(`hold_waits.waiting_addresses`), for every held address of the scope, and wait rows
-that cannot be read fail the caller as unreadable holds do. Such an `exclude` filter
-carries no hashes, so it adds no predicate to a ClickHouse statement on documents. Of
-the two ClickHouse reads those document steps send, the read of the scope's document
-ids for the deletion evidence leaves the filter's addresses out
-(`documents_in_clickhouse`: in the statement where a namespace's addresses fit four
-bound parameters, from each page it reads past that), so no evidence names a document
-the filter keeps, and the read of a user's own originals leaves out the held
-namespaces. The evidence names the versions ClickHouse holds at every other address of
-the scope.
+`held_by_address` reads those rows by the erasure's id (`hold_waits.waiting_addresses`),
+for every held address of the scope, and wait rows that cannot be read fail the caller
+as unreadable holds do. Such an `exclude` filter carries no hashes, so it adds no
+predicate to a ClickHouse statement on documents. Of the two ClickHouse reads those
+document steps send, the read of the scope's document ids for the deletion evidence
+leaves the filter's addresses out (`documents_in_clickhouse`: in the statement where a
+namespace's addresses fit four bound parameters, from each page it reads past that), so
+no evidence names a document the filter keeps, and the read of a user's own originals
+leaves out the held namespaces. The evidence names the versions ClickHouse holds at
+every other address of the scope.
 
 **Links.** A link row (`loom.document_links`, `loom.document_link_targets`) belongs to the
 page that declares it. A held page of the scope keeps its edges, and an edge of another

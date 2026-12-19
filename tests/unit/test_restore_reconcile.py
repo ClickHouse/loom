@@ -2978,27 +2978,17 @@ def test_a_postgres_replay_leaves_out_a_held_head_only_where_its_erasure_waits_o
     assert reads == [asked] * len(steps)
 
 
-@pytest.mark.legal_holds
-@pytest.mark.parametrize("scope_type, scope_value", _HELD_SCOPES[:2])
-def test_a_clickhouse_replay_records_the_held_heads_committed_up_to_its_erasures_completion(
-    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
-) -> None:
-    """After a ClickHouse restore every head committed since the point is owed to
-    ClickHouse again. Of the held heads a delivery still owes, the replay's record takes
-    those committed up to the second its erasure completed in, the bound of its name
-    rewrite: a head committed in a later second is a write that erasure does not cover,
-    and gets no `waiting` row of it. A run of the erasure gives no bound and records
-    both."""
+def _owed_held_heads(
+    monkeypatch: pytest.MonkeyPatch, committed: dict[str, datetime]
+) -> list[dict[str, Any]]:
+    """The erasure's own read of its held scope, over a restored ClickHouse that lists
+    no held document of it and a Postgres whose held heads, each owed by a delivery,
+    are `committed`: each one's address and the time `loom.knowledge_heads` keeps for
+    it, that of its last commit. The wait rows written."""
     from server.core import pg
-    from server.erasure.app import saga_steps
     from server.erasure.store import steps_held
     from server.knowledge.domain.legal_holds import HeldSet
 
-    completed = datetime(2026, 1, 2, 9, 30, 15, 250_000)
-    committed = {
-        "doc://same-second": datetime(2026, 1, 2, 9, 30, 15, 900_000, tzinfo=UTC),
-        "doc://next-second": datetime(2026, 1, 2, 9, 30, 16, tzinfo=UTC),
-    }
     held_scope = steps_held.held_scope
     written = _holds(monkeypatch)
     monkeypatch.setattr(steps_held, "held_scope", held_scope)  # the erasure's own read
@@ -3025,6 +3015,27 @@ def test_a_clickhouse_replay_records_the_held_heads_committed_up_to_its_erasures
     monkeypatch.setattr(steps_held, "held_sets", held_sets)
     monkeypatch.setattr(pg, "fetch", heads)
     _steps(monkeypatch, [])
+    return written
+
+
+@pytest.mark.legal_holds
+@pytest.mark.parametrize("scope_type, scope_value", _HELD_SCOPES[:2])
+def test_a_clickhouse_replay_records_the_held_heads_committed_up_to_its_erasures_completion(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
+) -> None:
+    """After a ClickHouse restore every head committed since the point is owed to
+    ClickHouse again. Of the held heads a delivery still owes, the replay's record takes
+    those last committed up to the second its erasure completed in, the bound of its
+    name rewrite: a head committed in a later second gets no `waiting` row of it. A run
+    of the erasure gives no bound and records both."""
+    from server.erasure.app import saga_steps
+
+    completed = datetime(2026, 1, 2, 9, 30, 15, 250_000)
+    committed = {
+        "doc://same-second": datetime(2026, 1, 2, 9, 30, 15, 900_000, tzinfo=UTC),
+        "doc://next-second": datetime(2026, 1, 2, 9, 30, 16, tzinfo=UTC),
+    }
+    written = _owed_held_heads(monkeypatch, committed)
     status, _ = _recorded_replay(
         monkeypatch,
         "clickhouse",
@@ -3042,6 +3053,40 @@ def test_a_clickhouse_replay_records_the_held_heads_committed_up_to_its_erasures
         "doc://next-second",
         "doc://same-second",
     ]
+
+
+@pytest.mark.legal_holds
+@pytest.mark.parametrize("scope_type, scope_value", _HELD_SCOPES[:2])
+def test_a_clickhouse_replay_records_no_kept_head_committed_again_after_its_erasure_completed(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
+) -> None:
+    """A head keeps the time of its last commit alone: a commit over a head sets
+    `committed_at` (`_UPDATE_HEAD`). Where the restored ClickHouse lists no row of a held
+    document its erasure kept, the replay's record reads that time, so it cannot tell
+    such a document committed again in a later second from one first written after the
+    erasure: it writes no `waiting` row of the erasure for it, and completes. A kept
+    document whose head is still the commit the erasure ran beside gets its row."""
+    from server.knowledge.store import pg_documents
+
+    completed = datetime(2026, 1, 2, 9, 30, 15, 250_000)
+    # Two held documents first committed before the erasure completed: it kept both.
+    first = datetime(2026, 1, 2, 9, 30, 14, tzinfo=UTC)
+    committed = {"doc://kept": first, "doc://kept-and-committed-again": first}
+    # A later commit over one of them, in the second after the one the erasure completed
+    # in, as the statement stores it: the head's one time moves, and nothing keeps the
+    # time of the first commit.
+    assert "committed_at = now()" in pg_documents._UPDATE_HEAD
+    committed["doc://kept-and-committed-again"] = datetime(2026, 1, 2, 9, 30, 16, tzinfo=UTC)
+    written = _owed_held_heads(monkeypatch, committed)
+    status, _ = _recorded_replay(
+        monkeypatch,
+        "clickhouse",
+        scope_type=scope_type,
+        scope_value=scope_value,
+        completed_at=completed,
+    )
+    assert status == "completed"
+    assert [row["source_uri"] for row in written] == ["doc://kept"]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
