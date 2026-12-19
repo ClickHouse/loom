@@ -292,15 +292,18 @@ links nothing. Then one GET of the page. With `follow_redirects: same_origin`, a
 profile's prefixes and `robots.txt` admit is read as a listed page is, its Markdown
 source first, at the same pinned address; the document's id and link are that path. The
 reader is then a `FollowsMoves`: `follows_moves` answers true, and `moved_to` answers
-the path a page's followed redirect named, also when the page failed there. A redirect
+the path a page's followed redirect named, also when the page failed there, unless
+that path answered 404 or 410 or redirected again. A redirect
 to another origin, to a path not admitted, or to a second redirect refuses with
 `protocol`, as does every redirect under `never`. A status other
 than 200, a 500 included, a body that is not `text/html` and a `Content-Type` character
 set other than UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a
 body over `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and
-the text. With `drop_leading_blockquote_prefix`, a quoted block at the top of either
-text, after blank lines and one level-one heading, whose first line starts with the
-prefix is removed with the blank lines after it, before the revision is taken. A list
+the text. With `drop_leading_blockquote_prefix`, a quoted block at the top of a
+Markdown source, after blank lines and one level-one heading, whose first line starts
+with the prefix is removed with the blank lines after it, before the revision is taken.
+The conversion writes no `>` for a quote, so the rule never reads a page's HTML, and
+`_Config` refuses the prefix without `markdown_alternate`. A list
 item is indented by the lists around it, eight levels at most, so the text stays within
 a small multiple of the page's size. The revision is the listed `<lastmod>`, and the
 SHA-256 of the text when the listing gave none. The document's media type is
@@ -310,8 +313,8 @@ characters: none at the profile's default of 0.
 
 **Report.** `options` answers the profile's options a person reads on the source, the
 prefix lists and the note's text left out, and `counters` the turn's counts above 0:
-Markdown sources stored and fallen back from, index links to another `https` origin and
-an index not read, and redirects followed and refused by cause. A reader with both
+Markdown sources stored and fallen back from, index links to another origin and an
+index not read, and redirects followed and refused by cause. A reader with both
 methods is a `ReportsOptions`, and the engine sends what they answer with the turn's
 last commit.
 
@@ -506,21 +509,18 @@ A turn, in order:
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
-| Observation | Evidence                                                                                                                                                                                                                                                                                   |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, its fetch answered the document under another id that the source now holds, or `removed` answered so for a copy a full listing did not name while a moved document's id was unknown (below) |
-| `denied`    | Its fetch failed with `denied`                                                                                                                                                                                                                                                             |
-| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                                                                                                                                            |
+| Observation | Evidence                                                                                                                                                                     |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
+| `denied`    | Its fetch failed with `denied`                                                                                                                                               |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                              |
 
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
 listed document under an id the listing does not name, and only that fetch tells which.
-A fetch that failed after the move still names it through `moved_to`, and the absence
-check counts that id as listed. When such a turn skipped a listed document's fetch at
-the cap or the budget, the listing is no evidence about a copy it did not name: the
-engine asks `removed` about each, one at a time, reports `gone` for those it answers so,
-40 a commit, and reports none `absent`. At the turn's deadline it stops asking and keeps
-the rest, and the turn still ends with `listing: complete`, so the source is not due
-again at once to ask the same questions; the turn's log line counts the copies kept.
+So the engine fetches each listed document of such a reader that holds no copy also
+after `over_cap` or `over_budget`, and sends no `put` for it, and the absence check
+counts each id a fetch named as listed. A fetch that failed after the move still names
+the id through `moved_to`.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a
@@ -540,7 +540,7 @@ What is counted and what ends the turn:
 | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | A fetch fails with `protocol` or `denied`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input | `failed` counts the document and the turn goes on                                                |
 | A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`     | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent         |
-| `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, which is not fetched                  |
+| `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, fetched only if it may have moved     |
 | `put` answers `over_budget`                                                                                    | `over_budget` counts it and each later document that needs an upload; no `put` is sent           |
 | `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                      | The turn ends with that `error` and `listing: partial`                                           |
 | `bind` or the listing fails with `too_large` or `denied`                                                       | The turn ends with `protocol`                                                                    |

@@ -1154,14 +1154,15 @@ async def test_one_redirect_inside_the_origin_is_followed_and_keyed_by_its_targe
     listed path's `<lastmod>`, when a redirect to another origin, to an excluded path,
     to a path `robots.txt` disallows or to a second redirect is followed or not
     counted, when a page whose redirect was followed does not name where it moved, also
-    when it failed there, when one whose redirect was not followed is said to have
-    moved, or when anything is followed or counted without the option."""
+    when it failed there, when one whose redirect was not followed or whose target was
+    not found or redirected again is said to have moved, or when anything is followed or
+    counted without the option."""
     site = Site(
         {
             "/sitemap.xml": urlset(
                 ("/old", "2026-01-01"),
                 ("/new", "2026-02-02"),
-                *("/away", "/hidden", "/robot", "/a"),
+                *("/away", "/hidden", "/robot", "/a", "/pdf", "/lost"),
             ),
             "/robots.txt": b"User-agent: *\nDisallow: /blocked\n",
             "/new": page("New", "<h1>New</h1><p>Moved here.</p>"),
@@ -1169,6 +1170,9 @@ async def test_one_redirect_inside_the_origin_is_followed_and_keyed_by_its_targe
             "/private/new": page("Private", "<p>Excluded.</p>"),
         }
     )
+    site.answers["/manual.pdf"] = [
+        httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"})
+    ]
     site.redirects = {
         "/old": "/new",
         "/away": "https://other.example.com/new",
@@ -1176,6 +1180,8 @@ async def test_one_redirect_inside_the_origin_is_followed_and_keyed_by_its_targe
         "/robot": ORIGIN + "/blocked",
         "/a": "/b",
         "/b": "/c",
+        "/pdf": "/manual.pdf",
+        "/lost": "/missing",
     }
     reader = site.reader(profile(follow_redirects="same_origin", exclude_prefixes=["/private/"]))
     await _pages(reader)
@@ -1187,21 +1193,27 @@ async def test_one_redirect_inside_the_origin_is_followed_and_keyed_by_its_targe
         "# New\n\nMoved here.",
         "2026-02-02",
     )
-    for refused in ("/away", "/hidden", "/robot", "/a"):
+    for refused in ("/away", "/hidden", "/robot", "/a", "/pdf", "/lost"):
         with pytest.raises(ReaderError, match="^protocol$"):
             await reader.fetch(refused, deadline=_soon())
     assert _reports(reader).counters() == {
-        "redirects_followed": 1,
+        "redirects_followed": 3,
         "redirects_refused_other_origin": 1,
         "redirects_refused_excluded": 2,
         "redirects_refused_second_hop": 1,
     }
     assert not {"/private/new", "/blocked", "/c"} & set(site.paths())
     assert all(request.url.host == str(PIN) for request in site.requests)
-    # Only a redirect that was followed names where a page moved.
+    # Only a redirect that was followed to a page that is there names where a page
+    # moved, also when that page is no HTML.
     assert isinstance(reader, FollowsMoves)
-    moved = ("/old", "/away", "/hidden", "/robot", "/a", "/new")
-    assert [reader.moved_to(path) for path in moved] == ["/new", None, None, None, "/b", None]
+    moved = ("/old", "/away", "/hidden", "/robot", "/a", "/new", "/pdf", "/lost")
+    assert [reader.moved_to(path) for path in moved] == [
+        "/new",
+        *(None, None, None, None, None),
+        "/manual.pdf",
+        None,
+    ]
     # A page that redirects is never gone.
     assert await reader.removed("/old", deadline=_soon()) == "unknown"
 
@@ -1299,20 +1311,39 @@ async def test_a_matching_leading_note_is_removed_and_nothing_else() -> None:
         assert strip(text, "Note:") == (kept, True)
 
 
+async def test_the_leading_note_rule_reads_only_a_markdown_source() -> None:
+    """Fails when a page read as HTML loses text to the leading-note rule, a quote or a
+    paragraph that starts with `>` as text, or when a profile is admitted that sets the
+    rule without `markdown_alternate`, where it would remove nothing."""
+    quoted = "<h1>Title</h1><blockquote><p>Note: generated</p></blockquote><p>Body</p>"
+    literal = "<p>&gt; Note: written as text</p><p>Body</p>"
+    site = Site({"/quoted": page("Q", quoted), "/literal": page("L", literal)})
+    held = profile(markdown_alternate={"mode": "suffix"}, drop_leading_blockquote_prefix="Note:")
+    reader = site.reader(held)
+    document = await reader.fetch("/quoted", deadline=_soon())
+    assert document.text == "# Title\n\nNote: generated\n\nBody"
+    document = await reader.fetch("/literal", deadline=_soon())
+    assert document.text == "> Note: written as text\n\nBody"
+    assert _reports(reader).counters() == {"markdown_fallback": 2}
+    with pytest.raises(ValueError, match="drop_leading_blockquote_prefix needs markdown_alternate"):
+        site.site(profile(drop_leading_blockquote_prefix="Note:"))
+
+
 async def test_the_markdown_index_names_the_form_of_a_pages_source() -> None:
     """Fails when a page whose source the index links only in the other form, `/e.md`
     for page `/e/` or `/f/index.md` for page `/f`, is not read from it, when a page whose
     source the index links in its own form, or not at all, is read from any source but
-    the one the suffix rule names, when a link to another https origin is requested or
-    not counted, when another link that is no page of the origin is counted, when the
-    index is read more than once a turn, or when an index that is not found or that the
-    origin's rules disallow is asked for or not counted."""
+    the one the suffix rule names, when a link to another origin, by http or https, is
+    requested or not counted, when another link that is no page of the origin is
+    counted, when the index is read more than once a turn, or when an index that is not
+    found or that the origin's rules disallow is asked for or not counted."""
     index_text = (
         "# Docs\n\n- [A](/a.md): the first page\n- [B](https://other.example.com/b.md)\n"
         '- [C first](/c/.md)\n- [C](<c/index.md> "Section C")\n- [Home](/)\n'
         "- [E](/e.md)\n- [F](/f/index.md)\n- [G](/g/index.md)\n- [G](/g.md)\n"
         "- [Port](https://docs.example.com:8443/h.md)\n- [Mail](mailto:docs@example.com)\n"
         "- [Plain](http://docs.example.com/i.md)\n- [Named](https://reader@docs.example.com/j.md)\n"
+        "- [Away](http://other.example.com/k.md)\n"
     )
     files = {
         "/llms.txt": index_text.encode(),
@@ -1331,7 +1362,7 @@ async def test_the_markdown_index_names_the_form_of_a_pages_source() -> None:
     for page_path, source in (read | {"/f": "/f/index.md", "/g": "/g.md"}).items():
         document = await reader.fetch(page_path, deadline=_soon())
         assert (document.id, document.text) == (page_path, files[source].decode())
-    assert _reports(reader).counters() == {"markdown_stored": 6, "index_foreign": 2}
+    assert _reports(reader).counters() == {"markdown_stored": 6, "index_foreign": 4}
     assert site.paths() == [
         "/robots.txt",
         "/llms.txt",
@@ -1454,23 +1485,24 @@ async def test_a_compressed_markdown_source_or_index_reads_the_page() -> None:
 
 async def test_a_full_listing_keeps_the_copy_a_page_moved_to_when_its_fetch_fails() -> None:
     """Fails when a full listing reports absent the copy at the path a listed page
-    redirects to while that page failed there, when such a turn asks the origin about
-    a copy the sitemap no longer names instead of retiring it, or when a profile that
-    follows no redirect says its reader may move a page."""
-    site = Site({"/sitemap.xml": urlset("/old")})
-    site.redirects = {"/old": "/new"}
-    # `/new` answers no HTML.
+    redirects to while that page failed there, when it keeps a copy at a path a listed
+    page redirects to that is not found or redirects again, when such a turn asks the
+    origin about a copy the sitemap no longer names instead of retiring it, or when a
+    profile that follows no redirect says its reader may move a page."""
+    site = Site({"/sitemap.xml": urlset("/old", "/older", "/a")})
+    site.redirects = {"/old": "/new", "/older": "/deleted", "/a": "/b", "/b": "/c"}
+    # `/new` answers no HTML, and `/deleted` is not found.
     site.answers["/new"] = [
         httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"})
     ]
     loom = _Named()
-    loom.copies = {"/new": "2026-01-01", "/removed": "2026-01-01"}
+    loom.copies = dict.fromkeys(("/new", "/deleted", "/b", "/removed"), "2026-01-01")
 
     report = await _turn(loom, site, profile(follow_redirects="same_origin"))
 
     assert (report.error, report.listing) == ("", "complete")
-    assert loom.retired == ["/removed"] and list(loom.copies) == ["/new"]
-    assert (report.counts["absent"], report.counts["failed"], report.kept) == (1, 1, 0)
+    assert sorted(loom.retired) == ["/b", "/deleted", "/removed"] and list(loom.copies) == ["/new"]
+    assert (report.counts["absent"], report.counts["failed"]) == (3, 3)
     assert site.paths().count("/new") == 1 and "/removed" not in site.paths()
     for held, moves in ((profile(follow_redirects="same_origin"), True), (profile(), False)):
         reader = site.reader(held)
@@ -1560,14 +1592,16 @@ def test_the_options_are_reported_without_their_long_or_private_parts() -> None:
 
 def test_a_profile_refuses_an_option_outside_its_values() -> None:
     """Fails when a profile is admitted with a redirect rule other than the two, a
-    leading-note prefix over 100 characters or empty, a Markdown source without its
+    leading-note prefix over 100 characters, empty or without a Markdown source, a
+    Markdown source without its
     mode or with a key it does not name, a suffix without its dot, a root document that
     could name another directory, or an index path that is no path at the origin."""
     for keys in (
         {"follow_redirects": "always"},
         {"follow_redirects": None},
-        {"drop_leading_blockquote_prefix": "x" * 101},
-        {"drop_leading_blockquote_prefix": ""},
+        {"drop_leading_blockquote_prefix": "x" * 101, "markdown_alternate": {"mode": "suffix"}},
+        {"drop_leading_blockquote_prefix": "", "markdown_alternate": {"mode": "suffix"}},
+        {"drop_leading_blockquote_prefix": "x"},
         {"markdown_alternate": {}},
         {"markdown_alternate": {"mode": "suffix", "follow": True}},
         {"markdown_alternate": {"mode": "html"}},
@@ -1586,4 +1620,7 @@ def test_a_profile_refuses_an_option_outside_its_values() -> None:
     ):
         with pytest.raises(ValueError):
             Site({}).site(profile(**keys))
-    assert isinstance(Site({}).site(profile(drop_leading_blockquote_prefix="x" * 100)), SitemapSite)
+    longest = profile(
+        drop_leading_blockquote_prefix="x" * 100, markdown_alternate={"mode": "suffix"}
+    )
+    assert isinstance(Site({}).site(longest), SitemapSite)

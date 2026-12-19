@@ -280,19 +280,19 @@ answers while the site is down.
 }
 ```
 
-| Key                              | Value                                                                                                                           |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `origin`                         | The site's `https://host[:port]`. Required. A profile with a `credential_file` is refused.                                      |
-| `sitemap_path`                   | The path of the sitemap or of the sitemap index. Default `/sitemap.xml`.                                                        |
-| `include_prefixes`               | A page is listed when its path starts with one of these. Default `["/"]`.                                                       |
-| `exclude_prefixes`               | A page whose path starts with one of these is not listed. Default none.                                                         |
-| `max_pages`                      | The pages one listing names at most, 1 to 50,000. Required.                                                                     |
-| `max_page_bytes`                 | The bytes read of one page, 1 to 4,000,000. Required.                                                                           |
-| `delay_ms`                       | The wait before each request after a turn's first, 200 to 60,000 milliseconds. Default 200.                                     |
-| `path_tag_segments`              | The leading path segments [a page is tagged with](#search-one-section-of-the-site), 0 to 3. Default 0, which sends no tag.      |
-| `markdown_alternate`             | Where a page's [Markdown source](#markdown-sources) is read first. Default none: every page is read as HTML.                    |
-| `follow_redirects`               | `never`, or `same_origin` to follow [one redirect on the origin](#a-page-that-moved). Default `never`.                          |
-| `drop_leading_blockquote_prefix` | The start of a [note at the top of each page](#a-leading-note) that is left out of its copy, 1 to 100 characters. Default none. |
+| Key                              | Value                                                                                                                      |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `origin`                         | The site's `https://host[:port]`. Required. A profile with a `credential_file` is refused.                                 |
+| `sitemap_path`                   | The path of the sitemap or of the sitemap index. Default `/sitemap.xml`.                                                   |
+| `include_prefixes`               | A page is listed when its path starts with one of these. Default `["/"]`.                                                  |
+| `exclude_prefixes`               | A page whose path starts with one of these is not listed. Default none.                                                    |
+| `max_pages`                      | The pages one listing names at most, 1 to 50,000. Required.                                                                |
+| `max_page_bytes`                 | The bytes read of one page, 1 to 4,000,000. Required.                                                                      |
+| `delay_ms`                       | The wait before each request after a turn's first, 200 to 60,000 milliseconds. Default 200.                                |
+| `path_tag_segments`              | The leading path segments [a page is tagged with](#search-one-section-of-the-site), 0 to 3. Default 0, which sends no tag. |
+| `markdown_alternate`             | Where a page's [Markdown source](#markdown-sources) is read first. Default none: every page is read as HTML.               |
+| `follow_redirects`               | `never`, or `same_origin` to follow [one redirect on the origin](#a-page-that-moved). Default `never`.                     |
+| `drop_leading_blockquote_prefix` | The start of a [Markdown source's leading note](#a-leading-note) left out of its copy, 1 to 100 characters. Default none.  |
 
 Every path starts with one `/`. An unknown key, a value outside its range and a missing
 bound stop the process when it starts, as for any profile its reader does not admit.
@@ -440,15 +440,14 @@ revision with the stored copy. A sitemap that names the new path in place of the
 one saves those requests.
 
 Only a page's fetch tells where it moved. A page that fails at the path its redirect
-names, such as a PDF or a page that is not found, still names that path, and a full
-listing keeps the copy there. A full listing in which a listed page's fetch was skipped
-as `over_cap` or `over_budget` may not know every path the source holds a copy for, so
-it retires a copy at a path the sitemap does not name only when that path answers 404
-or 410: one or two requests a copy. A turn whose time ends before it asked about every
-such copy keeps the rest and still completes its listing, so the source is not due
-again before its next full listing, which asks again; the worker's log line for the
-turn counts the copies kept. A listing in which no fetch was skipped retires each copy
-the sitemap does not name, as without the option.
+names, such as a PDF, still names that path, and a full listing keeps the copy there. A
+path that answers 404 or 410, or redirects again, names nothing, so a full listing
+retires a copy there that the sitemap does not name. For the same reason a turn still
+reads each listed page that holds no copy after a put answered `over_cap` or
+`over_budget`, and stores none of them: a full listing then knows every path its pages
+live at, and retires each copy the sitemap does not name, as without the option. Such a
+turn makes the requests of a turn below the limits, and one whose time ends before its
+listing does ends `partial`.
 
 A page with a `<lastmod>` is not read again until that changes, in a full listing too.
 A copy stored at the listed path before the option was set stays until the page's next
@@ -456,17 +455,19 @@ change.
 
 ### A leading note
 
-Some sites open each page with a quoted note for its readers, such as
-`> Note: this page is generated from the API definition.` With
+Some sites open each page's Markdown source with a quoted note for its readers, such
+as `> Note: this page is generated from the API definition.` With
 `drop_leading_blockquote_prefix` set to `Note:`, the copy leaves it out. The note is the
-first block of the page, after blank lines and at most one level-one heading, whose
+first block of the source, after blank lines and at most one level-one heading, whose
 first line starts with `>` and, after `>` and one optional space, with the prefix. Its
 lines up to the next blank line, and the blank lines after them, are removed; every
-other byte is kept, and a quote further down is never touched. The rule applies to a
-Markdown source and to a page read as HTML alike, and a page without a `<lastmod>`
-takes its revision from the text without the note. A page with a `<lastmod>` is not
-read again until that changes, in a full listing too: on a source that already holds
-copies, a copy loses its note with its page's next change.
+other byte is kept, and a quote further down is never touched. The rule reads only a
+[Markdown source](#markdown-sources), so a profile that sets it without
+`markdown_alternate` is refused: a page read as HTML keeps its whole text, since the
+conversion writes no `>` for a quote. A page without a `<lastmod>` takes its revision
+from the text without the note. A page with a `<lastmod>` is not read again until that
+changes, in a full listing too: on a source that already holds copies, a copy loses its
+note with its page's next change.
 
 ### The reader's report
 
@@ -483,7 +484,7 @@ text stay in the profile. A counter is reported when the turn counted it:
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `markdown_stored`                | Pages stored from their Markdown source.                                                                                         |
 | `markdown_fallback`              | Pages read as HTML because their Markdown source was not read.                                                                   |
-| `index_foreign`                  | Links of the index to another `https` origin, which are not used.                                                                |
+| `index_foreign`                  | Links of the index to another origin, by `http` or `https`, which are not used.                                                  |
 | `index_unread`                   | An index that was not read: `robots.txt` disallows it, it answered anything but 200 that asks for no wait, or it was compressed. |
 | `redirects_followed`             | Redirects followed: the path each named was requested.                                                                           |
 | `redirects_refused_other_origin` | Redirects to another origin.                                                                                                     |

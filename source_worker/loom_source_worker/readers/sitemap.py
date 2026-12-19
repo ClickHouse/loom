@@ -37,7 +37,7 @@ from urllib.parse import unquote, urljoin
 from xml.parsers import expat
 
 import httpx
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict
@@ -78,6 +78,8 @@ MARKDOWN_TYPES = frozenset({"text/markdown", "text/x-markdown"})
 MAX_INDEX_BYTES = 1_000_000
 # The answers that name another path for a page.
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+# The origin's own answers that a page is not found.
+_NOT_FOUND = frozenset({404, 410})
 # The characters of a text option a turn's last commit reports; a longer one is left out.
 MAX_OPTION_CHARS = 200
 # What a turn counts, each reported when it is above 0.
@@ -142,11 +144,18 @@ class _Config(Strict):
     markdown_alternate: _MarkdownAlternate | None = None
     # `same_origin` follows one redirect to a page the reader may read.
     follow_redirects: Literal["never", "same_origin"] = "never"
-    # A blockquote at the top of a page, below its title, whose text starts with this is
-    # removed.
+    # A blockquote at the top of a page's Markdown source, below its title, whose text
+    # starts with this is removed. The key needs `markdown_alternate`: a page read as
+    # HTML is left as it is, since its conversion writes no `>`.
     drop_leading_blockquote_prefix: Annotated[str, Field(min_length=1, max_length=100)] | None = (
         None
     )
+
+    @model_validator(mode="after")
+    def _admitted(self) -> _Config:
+        if self.drop_leading_blockquote_prefix is not None and self.markdown_alternate is None:
+            raise ValueError("drop_leading_blockquote_prefix needs markdown_alternate")
+        return self
 
 
 def _is_path(value: str) -> bool:
@@ -510,12 +519,18 @@ class _Origin:
         return path if _is_path(path) else None
 
     def foreign(self, link: str) -> bool:
-        """Whether `link` is an https link to another host or port than this origin's."""
+        """Whether `link` is an http or https link to another origin: another scheme,
+        host or port than this origin's."""
         try:
             url = httpx.URL(link.strip())
         except httpx.InvalidURL:
             return False
-        return url.scheme == "https" and (url.host, url.port) != (self._url.host, self._url.port)
+        own = self._url
+        return url.scheme in ("http", "https") and (url.scheme, url.host, url.port) != (
+            own.scheme,
+            own.host,
+            own.port,
+        )
 
     async def get(
         self,
@@ -661,7 +676,8 @@ class SitemapReader:
 
     def moved_to(self, document_id: str) -> str | None:
         """The path this turn followed a redirect of the page `document_id` to, also
-        when the page failed there; None when no redirect of it was followed."""
+        when the page failed there; None when no redirect of it was followed, or when
+        that path was not found or redirected again."""
         return self._moved.get(document_id)
 
     async def _robots(self, deadline: float) -> list[_Rule]:
@@ -812,10 +828,15 @@ class SitemapReader:
             and self._config.follow_redirects == "same_origin"
         ):
             path = await self._target(document_id, read, deadline)
+            # Named before the read, so a read that raises still says where the page
+            # moved. A target that is not found or redirects again holds no page.
             self._moved[document_id] = path
             # The same pinned address as every request of the turn.
             read = await self._read(path, deadline)
-            if isinstance(read, _Answer) and read.status in REDIRECT_STATUSES:
+            status = read.status if isinstance(read, _Answer) else 200
+            if status in REDIRECT_STATUSES or status in _NOT_FOUND:
+                del self._moved[document_id]
+            if status in REDIRECT_STATUSES:
                 self._count("redirects_refused_second_hop")
                 raise ReaderError("protocol")
             self._count("redirects_followed")
@@ -843,17 +864,18 @@ class SitemapReader:
             found = await self._alternate(alternate, path, deadline)
             if found is not None:
                 self._count("markdown_stored")
-                return self._document(path, *found)
+                title, text = found
+                prefix = self._config.drop_leading_blockquote_prefix
+                if prefix is not None:
+                    text, stripped = _strip_leading_note(text, prefix)
+                    if stripped:
+                        self._count("leading_notes_stripped")
+                return self._document(path, title, text)
         return await self._page(path, self._config.max_page_bytes, deadline)
 
     def _document(self, path: str, title: str, text: str) -> SyncDocument:
         """The document of the page at `path`, linked to the page itself. Its revision
         is the page's own `<lastmod>`, else its text's hash."""
-        prefix = self._config.drop_leading_blockquote_prefix
-        if prefix is not None:
-            text, stripped = _strip_leading_note(text, prefix)
-            if stripped:
-                self._count("leading_notes_stripped")
         lastmod = self._listed.get(path, "")
         return SyncDocument(
             id=path,
@@ -916,10 +938,11 @@ class SitemapReader:
     async def _index(self, alternate: _MarkdownAlternate, deadline: float) -> set[str]:
         """The paths of the Markdown sources that the index at `alternate.index_path`
         links on the origin, read up to MAX_INDEX_BYTES: those ending in the suffix or
-        in `/` and the root document, `max_pages` at most. A link to another https
-        origin is counted. An index that is not found, fails, is compressed or that the
-        origin's rules disallow is counted unread and links nothing; only a wait the
-        origin asks for ends the turn, since the index decides no page's presence."""
+        in `/` and the root document, `max_pages` at most. A link to another http or
+        https origin is counted. An index that is not found, fails, is compressed or
+        that the origin's rules disallow is counted unread and links nothing; only a
+        wait the origin asks for ends the turn, since the index decides no page's
+        presence."""
         index_path = alternate.index_path
         if not robots_allows(await self._robots(deadline), index_path):
             self._count("index_unread")
@@ -989,7 +1012,7 @@ class SitemapReader:
             answer = await self._page(document_id, 0, deadline)
             if answer.status == 200:
                 return "present"
-            if answer.status not in (404, 410):
+            if answer.status not in _NOT_FOUND:
                 return "unknown"
             again = await self._file(self._config.sitemap_path, deadline, probe=True)
             return "gone" if again.kind else "unknown"

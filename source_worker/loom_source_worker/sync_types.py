@@ -134,14 +134,14 @@ class ReportsOptions(Protocol):
 class FollowsMoves(Protocol):
     """A reader whose `fetch` may answer a document under another id than the one it
     was listed at, when `follows_moves` answers True. A listing names where a document
-    was, so the id it moved to is known only from its fetch: a fetch that failed after
-    the move still names it through `moved_to`, and on a turn that skipped a listed
-    document's fetch a copy the full listing does not name is retired only when
-    `removed` answers it gone."""
+    was, so the id it moved to is known only from its fetch: the engine fetches each
+    listed document that holds no copy also when the turn stores none, and a fetch that
+    failed after the move still names the id through `moved_to`."""
 
     def follows_moves(self) -> bool: ...
 
     def moved_to(self, document_id: str) -> str | None:
         """The id this turn's fetch of `document_id` found the document moved to, also
-        when that fetch failed there; None when it found no move."""
+        when that fetch failed there; None when it found no move, or found nothing at
+        that id."""
         ...
