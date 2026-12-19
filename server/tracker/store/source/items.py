@@ -11,7 +11,7 @@ from typing import Any
 from server.tracker.domain.catalogue import RISK_SNAPSHOT
 from server.tracker.domain.contract import REL_DUPLICATE_OF, REL_FIXES, REL_REFERENCES
 from server.tracker.domain.current import CurrentRead, rule_needs
-from server.tracker.store.source.base import SourceBase, no_rows
+from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import (
     ISSUE_COLS,
     PR_COLS,

@@ -40,8 +40,8 @@ from server.operations.base import Role, rank_role
 from server.settings import settings
 from server.tracker.api.models import (
     AudienceCheck,
-    DanglingEdges,
     CurrentRuleView,
+    DanglingEdges,
     TemplateReadiness,
     TrackerContractInput,
     TrackerContractOutput,
