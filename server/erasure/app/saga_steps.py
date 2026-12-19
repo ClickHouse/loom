@@ -1016,27 +1016,27 @@ async def _step_drop_memory_vectors_by_user(
     return await _drop_index_by_user(MEMORY_INDEX, org, user_id, sleep)
 
 
+async def _step_drop_memory_vectors_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's memory index and its state (`_drop_index_by_ns`)."""
+    return await _drop_index_by_ns(MEMORY_INDEX, org, namespace, sleep)
+
+
 async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
     """`entity_names.prune`, once the graph projections recorded in flight in the user's
     namespaces have ended. A projection a `memory.set` left running checks its row once,
     before `memory.tombstone` may run, and writes the alias map and blocking keys after:
     landing after the prune's recount, its rows would keep a name only the user's text
     held. One that begins after the tombstone finds no row and writes nothing. The waits
-    end together at `STALE_PENDING_S`, when every projection begun before the step goes
-    stale. A projection with no record is not waited on: one whose begin failed, or one of
-    more than 32 at once in a namespace under the ClickHouse authority (its slots)."""
+    end together at `STALE_PENDING_S`, when the record of every projection begun before the
+    step is stale. A projection is not waited on once its record is stale, or when it has
+    none: its begin failed or, under the ClickHouse authority, claimed no slot."""
     ch = _default_client()
     deadline = time.monotonic() + graph_write_marks.STALE_PENDING_S
     for ns in sorted(await memory_steps.user_namespaces(org, user_id, ch=ch)):
         await graph_write_marks.wait_projections(org, ns, wait_s=deadline - time.monotonic())
     return await memory_steps.prune_entity_names_by_user(org, user_id, ch=ch)
-
-
-async def _step_drop_memory_vectors_by_ns(
-    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
-) -> int:
-    """The namespace's memory index and its state (`_drop_index_by_ns`)."""
-    return await _drop_index_by_ns(MEMORY_INDEX, org, namespace, sleep)
 
 
 async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:

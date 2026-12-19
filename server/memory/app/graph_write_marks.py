@@ -370,8 +370,9 @@ async def wait_projections(org: str, namespace: str, *, wait_s: float) -> None:
     """Return once the projections of (org, namespace) in flight in any process when this
     is called have ended, or after `wait_s`. Unlike `last_write`, it waits on one a walk
     here gave up on too, and marks none as waited out."""
+    deadline = time.monotonic() + wait_s
     snap = await graph_projections.snapshot(org, namespace, stale_s=STALE_PENDING_S)
-    await _polled(org, namespace, snap, time.monotonic() + wait_s)
+    await _polled(org, namespace, snap, deadline)
 
 
 async def _polled(
@@ -424,4 +425,5 @@ __all__ = [
     "settle_revision",
     "settle_rows",
     "track",
+    "wait_projections",
 ]
