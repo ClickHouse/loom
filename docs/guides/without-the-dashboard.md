@@ -951,6 +951,9 @@ discussion_decision: 2 waiting, settled by writer (decision.review)
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. A signed-in admin of the namespace who did not propose it accepts it, and an admin rejects it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Outside the caller's own namespace a session memory another writer captured waits unseen for its writer and is not counted, as memory.proposals leaves it out. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
   read one with `loom proposals show REF --namespace support` (REF: a row's first cell, listed with `--kind proposal`)
+link_suggestion: 4 waiting, settled by writer (memory.suggestion_decide)
+  Loom suggested a kind or a link for a memory a coding session wrote. A writer accepts it, which writes the edge or kind, or rejects it, which stops it coming back.
+  read one with `loom call memory.suggestions limit:=100 --namespace support` (it lists each suggestion by its id, a row's first cell listed with `--kind link_suggestion`, with the content_sha256 `memory.suggestion_decide` takes as approved_sha256 to accept it)
 duplicate: 1 waiting, settled by admin (memory.dedup_resolve)
   The row was stored as a duplicate of another live row of the namespace, the same fact in other words, and readers are served the other row in its place. An admin keeps one of the two, which deletes the other (it can be restored for 14 days), or keeps both. A duplicate whose other row was deleted is made active again by memory.resolve_orphan_duplicates.
   read one with `loom call memory.dedup_list --namespace support` (it lists each duplicate under its canonical, with the ids and the canonical key `memory.dedup_resolve` takes)
@@ -985,7 +988,8 @@ conflict: 2 of 12 listed
 
 A kind's third line names the command that reads one of its rows, or `loom call` on the
 operation that settles one where no command reads it. `REF` stands for a row's first
-cell as `--kind` lists it.
+cell as `--kind` lists it. Under `link_suggestion` a fourth line says when no new
+suggestions are being made: they are off, or the namespace's daily cost cap paused them.
 
 A kind that was not read for you is printed under `not listed` with its cause, `not
 shown to your role` or `could not be read`, and never with a number. `--json` prints the

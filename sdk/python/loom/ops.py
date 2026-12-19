@@ -31732,6 +31732,7 @@ class WorklistKind(TypedDict, total=False):
     capped: NotRequired[bool]
     groups_total: NotRequired[Optional[int]]
     open_conflicts: NotRequired[Optional[int]]
+    paused_reason: NotRequired[Optional[str]]
 
 
 class WorklistItem(TypedDict, total=False):

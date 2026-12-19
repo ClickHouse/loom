@@ -99,7 +99,10 @@ or off. The dashboard lists them for every member on the Review queue's **Sugges
 tab, by workstream, then by memory, where a writer accepts or rejects them
 ([the Review queue](../dashboard.md#the-review-queue)). Any client lists them with
 `memory.suggestions` and decides them with `memory.suggestion_decide`
-([operations](../../reference/operations/memory.md)).
+([operations](../../reference/operations/memory.md)). `namespace.worklist` and
+`loom worklist` count them, and list them without their text, as the `link_suggestion`
+kind, settled by `memory.suggestion_decide`
+([the worklist](../namespaces-and-sharing.md#link-suggestions-in-the-worklist)).
 
 Any writer in the namespace who can read both memories of a suggestion may decide it. The
 session's person is the one offered it, and the list says who said each memory ("said by
@@ -165,7 +168,9 @@ A capture whose job waits past its day ends unanswered.
 
 Every `memory.suggestions` answer carries `paused_reason`: `off` when suggestions are
 switched off, there is no key for the model or the org's model calls are switched off,
-`cost_cap` when the pass's cap is reached, and null when suggestions are being made.
+`cost_cap` when the pass's cap is reached, and null when suggestions are being made. The
+worklist's `link_suggestion` kind carries the same `paused_reason`, and `loom worklist`
+prints it as a sentence under the kind.
 
 ## Switches
 

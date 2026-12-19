@@ -1,7 +1,7 @@
 """The link and kind suggestions the suggestion pass made, read and decided in the
-caller's read scope: the review list and its count (`memory.suggestions`), the pending
-suggestions naming some keys (the chain read), and their acceptance or rejection
-(`memory.suggestion_decide`).
+caller's read scope: the review list and its count (`memory.suggestions`, and the
+worklist's `link_suggestion` kind), the pending suggestions naming some keys (the chain
+read), and their acceptance or rejection (`memory.suggestion_decide`).
 
 A suggestion names its ends by row id, at the revisions it was made from
 (`memory_sha256`, `target_sha256`). It is shown only while the caller can read both ends
@@ -61,6 +61,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError, ValidationError
 from server.core.hashing import hash_text
 from server.core.instances import every_live_replica_at
+from server.core.naming import SENTINEL
 from server.core.secrets_at_rest import open_sealed, seal
 from server.embedding.documents import fit_inputs
 from server.embedding.embedder import get_embedder
@@ -102,7 +103,7 @@ from server.memory.app.provenance import (
     session_owner,
     writer_actor,
 )
-from server.memory.domain import fact_scope, memory_stage, record_kinds, trust
+from server.memory.domain import chain_text, fact_scope, memory_stage, record_kinds, trust
 from server.memory.domain import link_suggestions as domain
 from server.memory.domain import provenance as _prov
 from server.memory.domain.edge_relations import canonical_edge
@@ -113,6 +114,7 @@ from server.memory.domain.prompt_fence import new_nonce
 from server.memory.domain.search_types import SearchHit
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES, SUPERSEDED_STATUS
+from server.memory.domain.worklist import LINK_SUGGESTION, Caller, Entry
 from server.memory.domain.workstream import WORK_TAG_PREFIX, workstream_of
 from server.memory.store import link_suggestions as store
 from server.memory.store import operator_edges, reads, refusals
@@ -428,6 +430,51 @@ async def pending_for_keys(org: str, namespace: str, keys: Sequence[str]) -> lis
     held_seen = await capture_review.visible_to(org, namespace)
     ends = await heads_in_scope(org, namespace, _end_ids(rows), request_scope())
     return await _listed(org, namespace, _visible(rows, ends, held_seen)[0], _me(), now)
+
+
+def _label(s: Suggestion) -> str:
+    """A suggestion as a worklist entry names it, with no text of either row: the kind
+    with its status, or the link's relation words and the key at its other end."""
+    if s.type == "kind":
+        status = f" ({s.suggested_status})" if s.suggested_status else ""
+        return f"{s.suggested_kind}{status}"
+    words = chain_text.relation_words(s.relation)
+    return f"{words} {s.target_key}" if s.direction == "out" else f"{s.target_key} {words} this"
+
+
+async def waiting_for_worklist(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The `link_suggestion` kind of `namespace.worklist`: the pending suggestions as
+    `memory.suggestions` counts them, and the first `limit` the caller may be shown, newest
+    first. An entry names the suggestion's id, the key it is listed under and a label; it
+    holds no text of either row, nor the reason or the quote. The worklist refuses a token
+    narrowed below the namespace, so the page reads the whole namespace."""
+    if limit == 0:
+        held_seen = await capture_review.visible_to(org, namespace)
+        total = await store.pending_count(
+            org, namespace, now=naive_utc_now(), include_held=held_seen is None
+        )
+        return total, False, []
+    page = await list_page(
+        org, namespace, MemorySuggestionsInput(org=org, namespace=namespace, limit=limit)
+    )
+    entries = [
+        Entry(
+            kind=LINK_SUGGESTION,
+            target_kind="memory",
+            target_key=s.memory_key,
+            agent=SENTINEL,
+            # The id `memory.suggestion_decide` takes.
+            ref=s.id,
+            revision=None,
+            state="pending",
+            label=_label(s),
+            waiting_since=to_naive_utc(s.suggested_at),
+        )
+        for s in page.suggestions
+    ]
+    return page.total, False, entries
 
 
 def _counted(versions: Iterable[Mapping[str, Any]]) -> None:

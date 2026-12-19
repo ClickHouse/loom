@@ -86,6 +86,12 @@ READS = {
         " `memory.dedup_resolve` takes",
     ),
     "proposal": ("proposals show REF --namespace team", ""),
+    "link_suggestion": (
+        "call memory.suggestions limit:=100 --namespace team",
+        "it lists each suggestion by its id, a row's first cell listed with"
+        " `--kind link_suggestion`, with the content_sha256 `memory.suggestion_decide`"
+        " takes as approved_sha256 to accept it",
+    ),
     "learning": (
         "learnings show REF --source-kind SEEDER --namespace team",
         "; SEEDER: its producer, the cell after REF",
@@ -149,7 +155,8 @@ class _Server:
     when the call names it. It reads the kinds it is given, then the kind of each entry
     as `KINDS` declares it. `extra` is merged into the answer and `dropped` names the
     keys the answer and its rows omit. Its `grants.pending_for_me` answers `requests`,
-    or `requests_refusal`, and keeps its bodies in `request_calls`."""
+    or `requests_refusal`, and keeps its bodies in `request_calls`. `paused` is the
+    `link_suggestion` kind's `paused_reason`."""
 
     def __init__(
         self,
@@ -164,6 +171,7 @@ class _Server:
         dropped: tuple[str, ...] = (),
         requests: list[_PendingForMeEntry] | None = None,
         requests_refusal: tuple[int, dict[str, Any]] | None = None,
+        paused: str | None = None,
         **answered: Any,
     ) -> None:
         self.requests, self.requests_refusal = requests or [], requests_refusal
@@ -172,6 +180,7 @@ class _Server:
         self.not_listed = not_listed or []
         self.capped, self.served_recorded, self.refusal = capped, served_recorded, refusal
         self.kinds, self.extra, self.dropped = kinds, extra or {}, dropped
+        self.paused = paused
         # `runs_evidence`, `graded_covers`, `fallback_steward` and `fallback_problem`.
         self.answered = answered
         self.calls: list[dict[str, Any]] = []
@@ -216,6 +225,7 @@ class _Server:
                     if k.kind == "upstream_changed"
                     else None,
                     open_conflicts=CONFLICTS if k.kind == "conflict" else None,
+                    paused_reason=self.paused if k.kind == "link_suggestion" else None,
                 )
                 for k in kinds
             ],
@@ -671,8 +681,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         "  read one with `python -m loom suites show REF --namespace team --org acme`"
         " (REF: a row's first cell, listed with `--kind suite_draft`)"
     )
-    # Eleven kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 11
+    # Twelve kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 12
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # The drafts are read among the curator's, not among every producer's candidates.
     drafts = cli_worklist.READ_COMMANDS[CURATOR_DRAFT_KIND][0].split()
@@ -696,6 +706,55 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         "loom reports show REF --namespace 'my team'"
         " --org acme --server http://example.invalid --profile 'my profile'"
     )
+
+
+def test_link_suggestion_names_the_read_with_its_hash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the suggestions' header names no read that holds the hash an accept
+    takes, or sends the reader to the settling op, whose accept no worklist row can fill."""
+    _wired(monkeypatch, tmp_path, _Server(kinds=KINDS))
+    code, out, err = _run(capsys, "-v")
+    assert (code, err) == (0, "")
+    (_, _, read) = _headers(out)["link_suggestion"]
+    assert read.startswith(
+        "  read one with `python -m loom call memory.suggestions limit:=100 --namespace team"
+        " --org acme` ("
+    )
+    assert "content_sha256" in read and "approved_sha256" in read
+    assert "settle one" not in read
+
+
+@pytest.mark.parametrize(
+    ("paused", "line"),
+    [
+        (
+            "cost_cap",
+            "  Suggestions are paused: this namespace's spend over the last 24 hours, by"
+            " suggestions or other work, has reached the limit for suggestions. They resume as"
+            " that spend ages out; a namespace admin can raise daily_cost_cap_usd.",
+        ),
+        ("off", "  Suggestions are off here, for this namespace or for this deployment."),
+        # A reason a later server answers.
+        ("later_reason", "  Suggestions are paused."),
+    ],
+)
+def test_paused_reason_prints_its_sentence(
+    paused: str,
+    line: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a paused kind does not say why under its command, says it in other
+    words, or when another kind says it. A kind that is not paused says nothing more
+    (`test_link_suggestion_names_the_read_with_its_hash`)."""
+    _wired(monkeypatch, tmp_path, _Server(kinds=KINDS, paused=paused))
+    code, out, err = _run(capsys, "-v")
+    assert (code, err) == (0, "")
+    headers = _headers(out)
+    assert headers["link_suggestion"][3:] == [line]
+    assert [k for k, lines in headers.items() if line in lines] == ["link_suggestion"]
 
 
 def test_the_commands_it_prints_parse(

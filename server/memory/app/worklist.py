@@ -64,7 +64,7 @@ from server.knowledge.app.worklist import (
 from server.memory.api.models_decision import DecisionReviewQueueInput
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_stewardship import StewardshipItem
-from server.memory.app import capture_review, definition_disputes, stewardship
+from server.memory.app import capture_review, definition_disputes, link_suggestions, stewardship
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.provenance import acting_actor
@@ -82,6 +82,7 @@ from server.memory.domain.worklist import (
     EVIDENCE_CHANGED,
     KINDS,
     LEARNING,
+    LINK_SUGGESTION,
     RUNS_EXAMINED,
     STALE_SECTION,
     UPSTREAM_CHANGED,
@@ -353,6 +354,7 @@ LISTERS: dict[str, Lister] = {
     DISCUSSION_DECISION: _discussion_decisions,
     DOCUMENT_DRAFT: document_drafts_waiting,
     LEARNING: _learnings,
+    LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
     "question": open_questions_for,
     "report": open_reports,
     "review": _reviews,
@@ -366,8 +368,9 @@ LISTERS: dict[str, Lister] = {
 # The kinds whose lister answers every caller of a namespace the same: one read of such
 # a kind answers the calls of them all. The read of a kind not named here is shared by
 # the calls of one caller only, so a lister that reads its caller is left out:
-# `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write, and
-# `LEARNING` shows an admin more seeders than a caller below.
+# `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write, `LEARNING`
+# shows an admin more seeders than a caller below, and `LINK_SUGGESTION` shows a held
+# row's suggestions only to who sees the held row.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         CURATOR_DRAFT_KIND,
