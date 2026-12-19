@@ -10656,6 +10656,24 @@ in ClickHouse as before.
      gate checks that a keyed `memory.update` N wrote, revised by N-1 and resent to N
      after its stored answer is gone, answers N's revision as a committed replay.
 
+518. **A native source's kind options** (`287_native_kind_options_gate.sql`, no
+     statement; `kind_options` on `knowledge.source.add` and `knowledge.source.update`,
+     kept in `loom.knowledge_sources.options_json`). N-1 rewrites `options_json` from the
+     options it knows, so an N-1 `update`, `rotate` or retirement of a source would drop
+     its `kind_options`. N accepts `kind_options` only once `machines.fleet_at` says every
+     live process runs the gate migration: until then a call that sends any answers 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing,
+     and a call that sends none is not gated by it. N reads a stored key it does not know
+     as it is stored and writes it back. An option a later build adds names its own
+     migration (`OptionSpec.gate`), and the call waits for the higher of the two
+     (`source_gates.gate_of`). An N-1 replica answers `kind_options` in `ignored_args`. The
+     metadata keys a native write stamps (`source_created_at`, `source_author`,
+     `source_item_type`) need no gate: N-1 reads none of them, and a document its sync
+     writes carries none until N writes it again. Rolled back to N-1, a rewrite drops the
+     options, and the sources take their kinds' defaults.
+     `tests/unit/test_knowledge_source_kind_options.py` checks the gate; the mixed-version
+     gate does not.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

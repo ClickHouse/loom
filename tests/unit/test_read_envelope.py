@@ -25,6 +25,7 @@ from server.core.read_envelope import (
     ABSENCE_SENTENCE,
     LEG_REASONS,
     LEG_WORDS,
+    LIVE_LEG_WORDS,
     NARROWING_REASONS,
     REASON_WORDS,
     SUMMARY_VIEW_MAX_CHARS,
@@ -217,7 +218,9 @@ def test_summary_shows_words_not_codes() -> None:
             assert reason not in summary or reason in REASON_WORDS[reason], (state, reason)
             assert REASON_WORDS.get(reason, "documents") in summary, (state, reason)
             assert finished.legs[0].reason == reason
-    every_leg = _finish(_block([_leg(name) for name in LEG_WORDS] + [_leg("live:status-page")]))
+    # A live source is named on its own when it was not searched.
+    missed = _leg("live:status-page", "cut_off", "deadline")
+    every_leg = _finish(_block([_leg(name) for name in LEG_WORDS] + [missed]))
     for words in LEG_WORDS.values():
         assert words in every_leg.summary
     assert "live source status-page" in every_leg.summary
@@ -265,25 +268,67 @@ def _search_legs_worst_case() -> Coverage:
 @pytest.mark.parametrize("empty", [False, True])
 def test_the_summary_view_fits_its_bound(empty: bool) -> None:
     """The summary view of the bound's case holds `SUMMARY_VIEW_MAX_CHARS` while every
-    name it leaves out is counted and every leg keeps its state and reason; the full view
-    keeps every name, count and timing."""
+    name it leaves out is counted and every leg but a live source searched keeps its
+    state and reason; the full view keeps every leg, name, count and timing."""
     cov = _search_legs_worst_case()
     short = finish_coverage(cov, empty=empty, view="summary", vector_method="hnsw")
     assert len(json.dumps(short.model_dump(mode="json"))) <= SUMMARY_VIEW_MAX_CHARS
     assert short.sources_current == 97
     assert short.sources_current + len(short.sources) + (short.sources_more or 0) == 100
     assert [(leg.leg, leg.state, leg.reason) for leg in short.legs] == [
-        (leg.leg, leg.state, leg.reason) for leg in cov.legs
+        (leg.leg, leg.state, leg.reason) for leg in cov.legs if leg.leg != "live:status-page"
     ]
     for leg in short.legs[:3]:
         assert len(leg.namespaces or []) + (leg.namespaces_more or 0) == 200
         assert leg.vector is None
     full = finish_coverage(cov, empty=empty, view="full", vector_method="hnsw")
+    assert [leg.leg for leg in full.legs] == [leg.leg for leg in cov.legs]
     assert len(full.sources) == 100 and full.sources_current is None
     assert sum(len(leg.namespaces or []) for leg in full.legs) == 600
     assert sum(len(leg.vector or []) for leg in full.legs) == 600
     assert all(leg.hits == 250 and leg.ms == 1500 for leg in full.legs)
     assert full.summary == short.summary
+
+
+def _live_search(cut: int = 0) -> Coverage:
+    """A search over 16 live sources with names of 40 characters, the last `cut` of them
+    cut at the deadline, beside the indexed legs with their counts and timings."""
+    names = [f"live:{f'team-{i:02d}-'.ljust(40, 'w')}" for i in range(16)]
+    legs = [_timed(_leg(name)) for name in ("memory", "knowledge", "profile", "conversations")]
+    legs.append(_timed(_leg("live", "partial" if cut else "searched")))
+    legs += [_timed(_leg(name)) for name in names[: 16 - cut]]
+    legs += [_leg(name, "cut_off", "deadline") for name in names[16 - cut :]]
+    return _block(legs)
+
+
+@pytest.mark.parametrize("cut", [0, 3])
+def test_the_summary_view_of_sixteen_live_sources_fits_its_bound(cut: int) -> None:
+    """Fails when the summary view lists a live source that was searched, or the summary
+    names one, which past a few sources keeps the block above `SUMMARY_VIEW_MAX_CHARS`:
+    the `live` leg stands for them. A source not searched is still listed and named, and
+    the full view lists every source."""
+    cov = _live_search(cut)
+    short = finish_coverage(cov, empty=False, view="summary")
+    assert len(json.dumps(short.model_dump(mode="json"))) <= SUMMARY_VIEW_MAX_CHARS
+    missed = [leg.leg for leg in cov.legs if leg.state == "cut_off"]
+    assert [leg.leg for leg in short.legs if leg.leg.startswith("live")] == ["live", *missed]
+    assert short.summary.startswith(
+        "Searched memory, documents, the profile, conversations"
+        + ("." if cut else ", live sources.")
+    )
+    assert short.summary.count(f"{LIVE_LEG_WORDS} team-") == cut
+    assert short.complete is not bool(cut)
+    full = finish_coverage(cov, empty=False, view="full")
+    assert [leg.leg for leg in full.legs] == [leg.leg for leg in cov.legs]
+    assert full.summary == short.summary
+
+
+def test_live_sources_without_the_live_leg_are_each_listed() -> None:
+    """A searched live source is folded only into a `live` leg the block holds."""
+    cov = _block([_leg("memory"), _leg("live:team-wiki")])
+    short = finish_coverage(cov, empty=False, view="summary")
+    assert [leg.leg for leg in short.legs] == ["memory", "live:team-wiki"]
+    assert short.summary.startswith("Searched memory, live source team-wiki.")
 
 
 def test_the_summary_view_cuts_end_with_every_name_counted() -> None:

@@ -9493,6 +9493,11 @@ export interface KnowledgeSourceCrawlSubject {
   email: string;
 }
 
+export interface KnowledgeSourceKindOptions {
+  /** Whether the source's documents are to be tagged `author:<name>`, a choice stored and answered that no sync writes a tag from; null keeps the stored value on upd */
+  author_tags?: boolean | null;
+}
+
 export interface SourceRetentionInput {
   /** Days after an item's own time its copy is deleted for good; 0 or unset: no source retention. */
   retention_days?: number | null;
@@ -9538,6 +9543,8 @@ export interface KnowledgeSourceAddInput {
   mine_decisions?: boolean;
   /** Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it */
   repo?: string;
+  /** Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value */
+  kind_options?: KnowledgeSourceKindOptions | null;
   /** slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recor */
   members_notified?: boolean;
   /** slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added */
@@ -9607,6 +9614,10 @@ export interface KnowledgeSourceAddOutput {
   dry_run?: boolean;
   access_rule?: KnowledgeSourceAccessRule | null;
   repo?: string;
+  /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
+  kind_options?: KnowledgeSourceKindOptions | null;
+  /** The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. */
+  author_tag_types?: string[] | null;
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   /** slack only: the notice to post in each channel before members_notified is sent: what Loom reads, who can see it, how long it is kept and how to exclude a thread */
@@ -9995,6 +10006,10 @@ export interface KnowledgeSourceInspectOutput {
   uri_prefix?: string;
   mine_decisions?: boolean;
   repo?: string;
+  /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
+  kind_options?: KnowledgeSourceKindOptions | null;
+  /** The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. */
+  author_tag_types?: string[] | null;
   worker?: KnowledgeSourceWorker | null;
   assignment?: KnowledgeSourceAssignment | null;
   exclusions?: KnowledgeSourceExclusion[];
@@ -10077,6 +10092,10 @@ export interface KnowledgeSourceEntry {
   uri_prefix?: string;
   mine_decisions?: boolean;
   repo?: string;
+  /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
+  kind_options?: KnowledgeSourceKindOptions | null;
+  /** The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. */
+  author_tag_types?: string[] | null;
   worker?: KnowledgeSourceWorker | null;
   excluded?: number;
   channels?: KnowledgeSourceChannel[];
@@ -10515,6 +10534,8 @@ export interface KnowledgeSourceUpdateInput {
   paused?: boolean | null;
   /** Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. Its live documents are tagged again over the next sy */
   repo?: string | null;
+  /** Shared source of a native kind only: the options to set, each null or absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a key the */
+  kind_options?: KnowledgeSourceKindOptions | null;
   /** slack only: true says the caller posted the notice in each channel added or read again; required with add_items, add_links or read_again on a slack source (with */
   members_notified?: boolean | null;
   /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
@@ -10546,6 +10567,10 @@ export interface KnowledgeSourceUpdateOutput {
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
   repo?: string;
+  /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
+  kind_options?: KnowledgeSourceKindOptions | null;
+  /** The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. */
+  author_tag_types?: string[] | null;
   probe?: KnowledgeSourceProbe;
   /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
   copies?: string;
@@ -19243,6 +19268,7 @@ export interface SearchQueryInput {
   bodies?: "full" | "excerpt" | "none" | "unit";
   explain?: boolean;
   live?: boolean;
+  live_deadline_ms?: number | null;
   reviewed_only?: boolean;
   /** True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false  */
   include_scoped?: boolean;
@@ -19266,6 +19292,14 @@ export interface LiveSearchHit {
   live?: true;
 }
 
+export interface Applied {
+  field: string;
+  requested: unknown;
+  served: unknown;
+  setting?: string | null;
+  reason?: string | null;
+}
+
 export interface SearchSection {
   results?: SearchSectionHit[];
   error?: string;
@@ -19282,6 +19316,7 @@ export interface SearchQueryOutput {
   coverage?: Coverage | null;
   tracker?: Record<string, unknown> | null;
   live?: LiveSearchResults | null;
+  applied?: Applied[];
   memory?: SearchSection;
   knowledge?: SearchSection;
   profile?: Record<string, unknown>;
@@ -22346,7 +22381,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "include_hidden": "", "include_turns": ""} },
-  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "tags": "card"} },
+  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "tags": "card"} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.import_archive", group: "knowledge", method: "sourceImportArchive", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
@@ -22362,7 +22397,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": "", "optout_reaction": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "tags": "card"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": "", "optout_reaction": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "tags": "card"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
@@ -22598,7 +22633,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"include_turns": "", "since": "", "until": ""} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"include_turns": "", "live_deadline_ms": "", "since": "", "until": ""} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

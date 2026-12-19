@@ -1356,6 +1356,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an account that sees the projects; notion: an integration token with read content… |
 | `mine_decisions` | `bool` | `True` | Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. |
 | `repo` | `str` | `''` | Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it, so the names it writes as code become anchors there. |
+| `kind_options` | `KnowledgeSourceKindOptions \| None` | `None` | Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value its option refuses); default each kind's. |
 | `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recorded in the audit log with the caller and time. |
 | `backfill_days` | `int \| None` | `None` | slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added later. |
 | `retention` | `SourceRetentionInput \| None` | `None` | Shared credential only: retention in force before the source's first sync pass; default none. |
@@ -1381,6 +1382,8 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `dry_run` | `bool` | True when the call only probed. |
 | `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
+| `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
+| `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel with its name and status; a real add also says when reading started. [] for other kinds. |
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel is added its threads are also read; None for other kinds. |
 | `notice` | `str` | slack only: the notice to post in each channel before members_notified is sent: what Loom reads, who can see it, how long it is kept and how to exclude a thread. '' for other kinds, and when it could not be built. |
@@ -1496,6 +1499,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
 | `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source and one assigned to a worker subject, which are never mined. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
+| `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
+| `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 | `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
 | `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read. |
@@ -1814,6 +1819,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
 | `paused` | `bool \| None` | `None` | Worker source only: true pauses it and false resumes it; default unchanged. |
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
+| `kind_options` | `KnowledgeSourceKindOptions \| None` | `None` | Shared source of a native kind only: the options to set, each null or absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value its option refuses); default unchanged. |
 | `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added or read again; required with add_items, add_links or read_again on a slack source (without it the call checks the channels and answers the notice, writing nothing)… |
 | `read_again` | `list[str]` | *(computed)* | slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, deleted, archived or the app was removed. |
 | `optout_reaction` | `str \| None` | `None` | slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that carries it is left out of its day. |
@@ -1835,6 +1841,8 @@ Add items to a registered document source or remove them, change a gdrive source
 | `added` | `list[dict[str, Any]]` | The items this call added. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
+| `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
+| `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
 | `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
 | `copies_withheld_at` | `str` | With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. |

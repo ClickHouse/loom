@@ -1898,6 +1898,10 @@ same code for any cause. The exceptions are these:
      only, and the error-rate and model metrics leave marked requests out.
      The stored argument map keeps only numeric statement/read/injection work fields.
      Result identifiers, document tags, argument digests and error prose are omitted.
+   - Its live legs ([live broker](live-broker.md#private-work)) go further: a leg's
+     `live.leg` audit row names its registration and operation alone, with no state,
+     reason, count or duration for any reader, and its breaker's transitions leave no
+     row.
 3. A connected source's per-item and per-file codes and `too_many_documents`, to its
    owner, and a source's listing state, as a code, which
    `knowledge.source.inspect` answers in `permission_evidence`: `fresh` (the read check
@@ -3248,6 +3252,76 @@ Rejected: the Events API, which needs a public signed endpoint; the MCP source w
 which lists no thread as JSON and is never mined; `conversations.list`, which names every
 public channel of the workspace.
 
+## Native kinds
+
+Each kind Loom reads itself (`gdrive`, `linear`, `notion`, `recording`, `slack`)
+declares a spec, `KindSpec` in `server/knowledge/domain/kinds/`, one module per kind,
+gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
+
+- the item types a source is configured with, and the document item types its writes
+  stamp (`source_item_type`; '' for a kind's plain documents);
+- its options (`OptionSpec`: the key, its default, its parser, whether only a person may
+  send it, the migration that admits it and how an entry answers it);
+- the document item types `author_tags` covers while it is unset, which is none for
+  every kind;
+- its terms ceiling (`source_contract.Terms`: every copy, or copies for a bounded number
+  of days, which `modes.terms_ceiling` reads as a rung);
+- its capability words ([source contract](source-contract.md)), each `Y`, `P`, `N` or
+  `-`: a word it holds (`Y`, or `P` in part) is one `source_contract.NATIVE_WORDS`
+  declares for it (`PARTIAL_WORDS` for `P`), except for `recording`, for which the source
+  contract declares none, so its words state what its reader does and lift no mode;
+- how stale its copies may get (`KindLag`): its freshness target
+  (`source_contract.FRESHNESS_TARGET_S`, a reporting target, not the content clock's
+  bound; none for `recording`), and the deletion and permission bounds it declares
+  (no permission bound where copies are shown to the whole namespace);
+- the typed origin locator of a document (`document_id`): `{file_id}`, `{page_id}`,
+  `{id}`, `{instance_id, meeting_id}` or `{team, channel, thread_ts | day}`;
+- when a copy was last confirmed current (`synced_at`): for `slack`, the channel's last
+  recent listing for an item that listing reads again, else the channel's last finished
+  walk; for every other kind, the end of the source's last turn that completed without
+  an error (`last_complete_at` in the sync state's detail).
+
+**What a write stamps.** `source_sync.write_document` stamps `source_created_at`,
+`source_author` and `source_item_type` from what each kind's listing says of the item
+(`source_fields.stamped`), each only when known: never the epoch or a time with no
+offset, never an author holding an email address, at most 256 characters of a name. A
+`gdrive` file's author is its first owner (`owners(displayName)` in the listing), a
+`linear` project document's its `creator.displayName`, and a Slack thread's the writer
+of its parent message, by display name or an app's own name (none when only a member id
+names them). A `notion` page has none: the write reads `created_by.name`, and a page
+listing names its creator by id alone. A channel-day and a meeting transcript (a Meet
+export or a recording) have none either. A meeting transcript is created at the time
+its listing names, a Meet export's `createdTime`, and at the meeting's start only when
+the listing names none, as for a recording. A Slack thread is created with its parent
+message, whose time it carries even when retention's cut leaves the message out.
+
+A meeting or chat item's author is kept only while a turn's speaker or a participant
+still names them (`kinds.author_after`): a write checks after the speaker suppression,
+and a rewrite that takes a person's turns out of a stored document (a person's erasure,
+`speaker_documents.rewrite_document`, or a chat source's retention,
+`source_governance`) drops `source_author` and its `author:` tag once its author is
+gone (`kinds.author_kept`). When retention cuts a Slack thread's parent, the thread keeps
+its starter while they have a later message in it, on a sync's write as on the retention
+rewrite.
+
+**`kind_options`.** A shared source of a native kind keeps its options in
+`options_json.kind_options`, each as given; an absent key is the kind's default, and a
+key this build does not know is read and written back as stored. Only a source that
+holds its own credential, is not a worker source and has a spec takes them
+(`kinds.takes_options`); `add` refuses them beside the repository check, before the
+crawl and connected dispatches, and `update` in `_source_to_update`, before any branch.
+An update that sends only `kind_options` is a switch, written under the sources lease on
+the row as it is then. The first option, `author_tags`, records whether the source's
+documents are to be tagged `author:<name>`: `true` every document item type, `false`
+none, unset the kind's default (`kinds.author_types`). Loom stores and answers the
+choice, and no sync writes an `author:` tag.
+
+**The fleet gate.** `source_gates.gate_of` names the highest migration the shapes a
+call would write need: the Slack kind, items the id-list config cannot hold, and each
+sent option (`KIND_OPTIONS_MIGRATION`, and the option's own `OptionSpec.gate`).
+`source_gates.require_fleet` answers 503 `rollout_incomplete` until every live process
+runs it ([rolling upgrades](rolling-upgrades.md), rule 518).
+
 ## Project-tracker issues
 
 Feeding a project tracker's issues and comments into the tracker plane is a design of
@@ -3347,7 +3421,7 @@ ClickHouse, additive migrations:
 
 | Table                              | Key                                                           | Holds                                                                                                                                                                                                                                                                                                                                                               |
 | ---------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off), `secret_enc`                                                                                                     |
+| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off; a shared native source's `kind_options`), `secret_enc`                                                            |
 | `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                                                                                                                                                                               |
 | `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It holds no memory content. Under the Postgres authority it is a Postgres row, which also holds the boot copy's `keeper_copied_at`, and the erase clears `set_at` and keeps the row ([the latch under the Postgres authority](#the-latch-under-the-postgres-authority)). |
 | `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration                                                                                                                                                   |
@@ -3734,6 +3808,9 @@ The redirect URI to register with each store is
 ## Source entry points
 
 - `server/knowledge/domain/sources.py`: kinds, configs, items.
+- `server/knowledge/domain/kinds/`: each native kind's spec and options, and what a
+  native write stamps.
+- `server/knowledge/app/source_gates.py`: the fleet gate of an add or update.
 - `server/knowledge/domain/source_links.py`: the link parser.
 - `server/knowledge/app/sources.py`: the ops.
 - `server/knowledge/app/source_sync.py` and its kind modules: the sync.

@@ -37,6 +37,7 @@ def _render(messages: list[dict[str, Any]], thread_ts: str = "", **kw: Any) -> s
         team_url=URL,
         thread_ts=thread_ts,
         people=kw.get("people", PEOPLE),
+        starter=kw.get("starter"),
     )
     assert found is not None
     return found
@@ -67,6 +68,28 @@ def test_a_thread_over_two_days_has_a_heading_per_utc_day_and_a_paragraph_per_me
     assert [(p.name, p.store_id) for p in tm.participants] == [("Ana Lima", ANA), ("Ben Ode", BEN)]
     assert [t.speaker_ref for t in tm.turns] == [0, 1]
     assert slack.message_text(out.text, tm.turns[1]) == "yes"
+
+
+def test_a_thread_names_its_starter_and_a_channel_day_no_one() -> None:
+    ts = slack.ts_of(AT)
+    parent = _msg(AT, "ship it?", thread_ts=ts)
+    reply = _msg(AT + timedelta(minutes=1), "yes", BEN, thread_ts=ts)
+    assert _render([parent, reply], ts, starter=parent).author == "Ana Lima"
+    # Retention cut the parent: its writer is still the thread's starter.
+    assert _render([reply], ts, starter=parent).author == "Ana Lima"
+    assert _render([_msg(AT, "standup")]).author == ""
+    bot = {"type": "message", "ts": ts, "text": "build ok", "subtype": "bot_message"}
+    started = {**bot, "bot_profile": {"name": "CI"}, "thread_ts": ts}
+    assert _render([started], ts, starter=started).author == "CI"
+    # A member the people lookup could not name, or did not look up: no name.
+    zed = _msg(AT, "hi", "U0000ZED1", thread_ts=ts)
+    assert (
+        _render(
+            [zed], ts, people={"U0000ZED1": Person("U0000ZED1", "U0000ZED1")}, starter=zed
+        ).author
+        == ""
+    )
+    assert _render([reply], ts, starter=zed).author == ""
 
 
 def test_titles_hold_no_message_text() -> None:

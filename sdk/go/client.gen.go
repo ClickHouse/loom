@@ -62,6 +62,9 @@ type AnchoredSymbol = wire.AnchoredSymbol
 // AppendBatchEntry is a model used by Loom operations.
 type AppendBatchEntry = wire.AppendBatchEntry
 
+// Applied is a model used by Loom operations.
+type Applied = wire.Applied
+
 // ApplyDemote is a model used by Loom operations.
 type ApplyDemote = wire.ApplyDemote
 
@@ -2572,6 +2575,9 @@ type KnowledgeSourceInspectInput = wire.KnowledgeSourceInspectInput
 
 // KnowledgeSourceInspectOutput is the response from knowledge.source.inspect.
 type KnowledgeSourceInspectOutput = wire.KnowledgeSourceInspectOutput
+
+// KnowledgeSourceKindOptions is a model used by Loom operations.
+type KnowledgeSourceKindOptions = wire.KnowledgeSourceKindOptions
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
 type KnowledgeSourceListInput = wire.KnowledgeSourceListInput
@@ -14275,8 +14281,8 @@ var appliedFieldOperations = map[string][]appliedField{
 	"erasure.list":               {{"person_email", ""}},
 	"namespace.register":         {{"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"link_suggestions", ""}, {"protected_prefixes", "document_rules"}},
 	"namespace.list_mine":        {{"include_review_counts", ""}},
-	"knowledge.source.add":       {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"tags", "card"}},
-	"knowledge.source.update":    {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"tags", "card"}},
+	"knowledge.source.add":       {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"tags", "card"}},
+	"knowledge.source.update":    {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"tags", "card"}},
 	"knowledge.add":              {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":         {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":           {{"expected_revision", "outcome"}},
@@ -14297,7 +14303,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.set_from_messages":   {{"source_class", ""}},
 	"namespace.worklist":         {{"upstream_key", ""}},
 	"run.active":                 {{"my_repos", ""}, {"pr_number", ""}},
-	"search.query":               {{"include_turns", ""}, {"since", ""}, {"until", ""}},
+	"search.query":               {{"include_turns", ""}, {"live_deadline_ms", ""}, {"since", ""}, {"until", ""}},
 	"session.brief_list":         {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}},
 	"skill.decide":               {{"dry_run", "dry_run"}},
 	"task.counts":                {{"question_namespaces", ""}},

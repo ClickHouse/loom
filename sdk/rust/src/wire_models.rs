@@ -2846,6 +2846,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("description", "card"),
             ("item_descriptions", "card"),
             ("item_tags", "card"),
+            ("kind_options", ""),
             ("tags", "card"),
         ],
     ),
@@ -2862,6 +2863,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("description", "card"),
             ("item_descriptions", "card"),
             ("item_tags", "card"),
+            ("kind_options", ""),
             ("tags", "card"),
         ],
     ),
@@ -2973,7 +2975,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("run.active", &[("my_repos", ""), ("pr_number", "")]),
     (
         "search.query",
-        &[("include_turns", ""), ("since", ""), ("until", "")],
+        &[
+            ("include_turns", ""),
+            ("live_deadline_ms", ""),
+            ("since", ""),
+            ("until", ""),
+        ],
     ),
     (
         "session.brief_list",
@@ -48044,6 +48051,13 @@ pub struct KnowledgeSourceAccessRule {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceKindOptions {
+    #[serde(default = "default_knowledge_source_kind_options_author_tags")]
+    pub author_tags: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceAddOutput {
     #[serde(default = "default_knowledge_source_add_output_crawl_proof")]
     pub crawl_proof: Option<KnowledgeSourceCrawlProof>,
@@ -48064,6 +48078,10 @@ pub struct KnowledgeSourceAddOutput {
     pub access_rule: Option<KnowledgeSourceAccessRule>,
     #[serde(default = "default_knowledge_source_add_output_repo")]
     pub repo: String,
+    #[serde(default = "default_knowledge_source_add_output_kind_options")]
+    pub kind_options: Option<KnowledgeSourceKindOptions>,
+    #[serde(default = "default_knowledge_source_add_output_author_tag_types")]
+    pub author_tag_types: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_add_output_channels")]
     pub channels: Vec<KnowledgeSourceChannel>,
     #[serde(default = "default_knowledge_source_add_output_backfill_days")]
@@ -48127,6 +48145,35 @@ impl KnowledgeSourceCrawlOptions {
             directory_subject: directory_subject.into(),
             subjects,
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub author_tags: Option<Option<bool>>,
+}
+impl Default for KnowledgeSourceAddInputKnowledgeSourceKindOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
+    pub fn new() -> Self {
+        Self { author_tags: None }
+    }
+    pub fn author_tags(mut self, author_tags: bool) -> Self {
+        self.author_tags = Some(Some(author_tags));
+        self
+    }
+    pub fn author_tags_null(mut self) -> Self {
+        self.author_tags = Some(None);
+        self
     }
 }
 
@@ -48330,6 +48377,12 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub kind_options: Option<Option<KnowledgeSourceAddInputKnowledgeSourceKindOptions>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub members_notified: Option<bool>,
@@ -48410,6 +48463,7 @@ impl KnowledgeSourceAddInput {
             credential: None,
             mine_decisions: None,
             repo: None,
+            kind_options: None,
             members_notified: None,
             backfill_days: None,
             retention: None,
@@ -48488,6 +48542,17 @@ impl KnowledgeSourceAddInput {
     }
     pub fn repo(mut self, repo: impl Into<String>) -> Self {
         self.repo = Some(repo.into());
+        self
+    }
+    pub fn kind_options(
+        mut self,
+        kind_options: KnowledgeSourceAddInputKnowledgeSourceKindOptions,
+    ) -> Self {
+        self.kind_options = Some(Some(kind_options));
+        self
+    }
+    pub fn kind_options_null(mut self) -> Self {
+        self.kind_options = Some(None);
         self
     }
     pub fn members_notified(mut self, members_notified: bool) -> Self {
@@ -49297,6 +49362,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub mine_decisions: bool,
     #[serde(default = "default_knowledge_source_inspect_output_repo")]
     pub repo: String,
+    #[serde(default = "default_knowledge_source_inspect_output_kind_options")]
+    pub kind_options: Option<KnowledgeSourceKindOptions>,
+    #[serde(default = "default_knowledge_source_inspect_output_author_tag_types")]
+    pub author_tag_types: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_inspect_output_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
     #[serde(default = "default_knowledge_source_inspect_output_assignment")]
@@ -49461,6 +49530,10 @@ pub struct KnowledgeSourceEntry {
     pub mine_decisions: bool,
     #[serde(default = "default_knowledge_source_entry_repo")]
     pub repo: String,
+    #[serde(default = "default_knowledge_source_entry_kind_options")]
+    pub kind_options: Option<KnowledgeSourceKindOptions>,
+    #[serde(default = "default_knowledge_source_entry_author_tag_types")]
+    pub author_tag_types: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_entry_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
     #[serde(default = "default_knowledge_source_entry_excluded")]
@@ -50664,6 +50737,10 @@ pub struct KnowledgeSourceUpdateOutput {
     pub removed: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_source_update_output_repo")]
     pub repo: String,
+    #[serde(default = "default_knowledge_source_update_output_kind_options")]
+    pub kind_options: Option<KnowledgeSourceKindOptions>,
+    #[serde(default = "default_knowledge_source_update_output_author_tag_types")]
+    pub author_tag_types: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_update_output_probe")]
     pub probe: KnowledgeSourceProbe,
     #[serde(default = "default_knowledge_source_update_output_copies")]
@@ -50682,6 +50759,35 @@ pub struct KnowledgeSourceUpdateOutput {
     pub recording_links: bool,
     #[serde(default = "default_knowledge_source_update_output_card")]
     pub card: Option<SourceCardSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub author_tags: Option<Option<bool>>,
+}
+impl Default for KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
+    pub fn new() -> Self {
+        Self { author_tags: None }
+    }
+    pub fn author_tags(mut self, author_tags: bool) -> Self {
+        self.author_tags = Some(Some(author_tags));
+        self
+    }
+    pub fn author_tags_null(mut self) -> Self {
+        self.author_tags = Some(None);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50772,6 +50878,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub kind_options: Option<Option<KnowledgeSourceUpdateInputKnowledgeSourceKindOptions>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub members_notified: Option<Option<bool>>,
     #[serde(
         default,
@@ -50843,6 +50955,7 @@ impl KnowledgeSourceUpdateInput {
             mine_decisions: None,
             paused: None,
             repo: None,
+            kind_options: None,
             members_notified: None,
             read_again: None,
             optout_reaction: None,
@@ -50923,6 +51036,17 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn repo_null(mut self) -> Self {
         self.repo = Some(None);
+        self
+    }
+    pub fn kind_options(
+        mut self,
+        kind_options: KnowledgeSourceUpdateInputKnowledgeSourceKindOptions,
+    ) -> Self {
+        self.kind_options = Some(Some(kind_options));
+        self
+    }
+    pub fn kind_options_null(mut self) -> Self {
+        self.kind_options = Some(None);
         self
     }
     pub fn members_notified(mut self, members_notified: bool) -> Self {
@@ -92973,6 +93097,18 @@ pub struct LiveSearchResults {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct Applied {
+    pub field: String,
+    pub requested: Value,
+    pub served: Value,
+    #[serde(default = "default_applied_setting")]
+    pub setting: Option<String>,
+    #[serde(default = "default_applied_reason")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SearchOutput {
     #[serde(default = "default_search_output_coverage")]
     pub coverage: Option<Coverage>,
@@ -92980,6 +93116,8 @@ pub struct SearchOutput {
     pub tracker: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_search_output_live")]
     pub live: Option<LiveSearchResults>,
+    #[serde(default = "default_search_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_search_output_memory")]
     pub memory: std::collections::HashMap<String, Value>,
     #[serde(default = "default_search_output_knowledge")]
@@ -93160,6 +93298,12 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub live_deadline_ms: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub reviewed_only: Option<bool>,
@@ -93214,6 +93358,7 @@ impl SearchInput {
             bodies: None,
             explain: None,
             live: None,
+            live_deadline_ms: None,
             reviewed_only: None,
             include_scoped: None,
             page: None,
@@ -93308,6 +93453,14 @@ impl SearchInput {
     }
     pub fn live(mut self, live: bool) -> Self {
         self.live = Some(live);
+        self
+    }
+    pub fn live_deadline_ms(mut self, live_deadline_ms: impl Into<Integer>) -> Self {
+        self.live_deadline_ms = Some(Some(live_deadline_ms.into()));
+        self
+    }
+    pub fn live_deadline_ms_null(mut self) -> Self {
+        self.live_deadline_ms = Some(None);
         self
     }
     pub fn reviewed_only(mut self, reviewed_only: bool) -> Self {
@@ -111055,6 +111208,15 @@ fn default_knowledge_source_add_output_access_rule() -> Option<KnowledgeSourceAc
 fn default_knowledge_source_add_output_repo() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_kind_options_author_tags() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_add_output_kind_options() -> Option<KnowledgeSourceKindOptions> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_add_output_author_tag_types() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_add_output_channels() -> Vec<KnowledgeSourceChannel> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -111415,6 +111577,12 @@ fn default_knowledge_source_inspect_output_mine_decisions() -> bool {
 fn default_knowledge_source_inspect_output_repo() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_kind_options() -> Option<KnowledgeSourceKindOptions> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_author_tag_types() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_worker_interval_seconds() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -111689,6 +111857,12 @@ fn default_knowledge_source_entry_mine_decisions() -> bool {
 }
 fn default_knowledge_source_entry_repo() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_entry_kind_options() -> Option<KnowledgeSourceKindOptions> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_author_tag_types() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_worker() -> Option<KnowledgeSourceWorker> {
     serde_json::from_str("null").expect("schema default")
@@ -111999,6 +112173,12 @@ fn default_knowledge_source_update_output_removed() -> Vec<std::collections::Has
 }
 fn default_knowledge_source_update_output_repo() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_update_output_kind_options() -> Option<KnowledgeSourceKindOptions> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_author_tag_types() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_probe() -> KnowledgeSourceProbe {
     serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\"}").expect("schema default")
@@ -118153,6 +118333,15 @@ fn default_live_search_results_results() -> Vec<LiveSearchHit> {
 }
 fn default_search_output_live() -> Option<LiveSearchResults> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_applied_setting() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_applied_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_search_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_search_output_memory() -> std::collections::HashMap<String, Value> {
     serde_json::from_str("{}").expect("schema default")

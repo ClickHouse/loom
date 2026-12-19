@@ -44,7 +44,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import source_probes
+from server.knowledge.app import source_gates, source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_profile import is_profile_kind
@@ -1914,7 +1914,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     state = {"ready": True, "reads": 0}
 
     async def _fleet_at(ch: Any, migration: int) -> bool:
-        assert migration == app._ITEMS_MIGRATION
+        assert migration == source_gates.ITEMS_MIGRATION
         state["reads"] += 1
         return bool(state["ready"])
 
@@ -2895,8 +2895,10 @@ def test_a_drive_removed_and_added_back_as_its_root_folder_is_refused(
 
 def test_the_fleet_gate_names_the_items_migration() -> None:
     migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
-    found = migrations.glob(f"{app._ITEMS_MIGRATION:03d}_*.sql")
-    assert [p.name for p in found] == [f"{app._ITEMS_MIGRATION:03d}_knowledge_source_items.sql"]
+    found = migrations.glob(f"{source_gates.ITEMS_MIGRATION:03d}_*.sql")
+    assert [p.name for p in found] == [
+        f"{source_gates.ITEMS_MIGRATION:03d}_knowledge_source_items.sql"
+    ]
 
 
 def test_an_include_update_over_an_unshared_kept_file_says_it_can_be_removed(
@@ -3221,7 +3223,7 @@ def test_a_folder_entry_and_a_drive_entry_of_one_id_remove_the_drive_once(
 def test_an_update_naming_nothing_says_what_to_name(fake: _Store, fleet: Any) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
     with pytest.raises(
-        BadConfigError, match="^name an item, a link, include or mine_decisions to change"
+        BadConfigError, match="^name an item, a link, include, mine_decisions or a kind option"
     ):
         asyncio.run(app.handle_knowledge_source_update(_update()))
 

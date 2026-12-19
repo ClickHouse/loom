@@ -568,6 +568,28 @@ def test_a_first_turn_lists_everything_and_writes_each_kind(world: _World) -> No
     assert detail["full_listed_at"]
 
 
+def test_a_written_file_carries_its_creation_time_and_first_owner(world: _World) -> None:
+    created = "2025-12-30T09:15:00.000Z"
+    owners = [{"displayName": "Ann Lee"}, {"displayName": "Bo Chen"}]
+    world.files = [
+        _file("doc1", DOCS, REV1, createdTime=created, owners=owners),
+        _file("doc2", DOCS, REV2, owners=[{"displayName": "ann@example.com"}]),
+    ]
+    world.sources[0] = dataclasses.replace(world.sources[0], kind_options={"author_tags": True})
+    asyncio.run(source_sync.run_sync())
+    by_uri = {inp.source_uri: inp for inp, _ in world.upserts}
+    first = by_uri["https://docs.example.com/document/d/doc1/edit"]
+    assert first.metadata["source_created_at"] == "2025-12-30T09:15:00+00:00"
+    assert first.metadata["source_author"] == "Ann Lee"
+    # A plain file has no item type, and the write itself adds no author tag.
+    assert "source_item_type" not in first.metadata
+    assert not [t for t in first.tags if t.startswith("author:")]
+    # An owner named by an email address, and a file listed without a creation time.
+    second = by_uri["https://docs.example.com/document/d/doc2/edit"]
+    assert "source_author" not in second.metadata
+    assert "source_created_at" not in second.metadata
+
+
 def test_a_later_turn_lists_only_changes_and_skips_unchanged_files(world: _World) -> None:
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
     asyncio.run(source_sync.run_sync())
@@ -3776,8 +3798,8 @@ def test_a_meet_export_is_written_with_its_marker_turns_and_other_docs_without(
     world: _World,
 ) -> None:
     world.files = [
-        _file("meet1", DOCS, "2026-01-01T00:00:00.000Z"),
-        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("meet1", DOCS, "2026-01-01T00:00:00.000Z", owners=[{"displayName": "Speaker A"}]),
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z", owners=[{"displayName": "Ann Lee"}]),
     ]
     world.file_answers["meet1"] = httpx.Response(200, text=MEET_EXPORT)
     asyncio.run(source_sync.run_sync())
@@ -3786,6 +3808,11 @@ def test_a_meet_export_is_written_with_its_marker_turns_and_other_docs_without(
     assert meet.content == MEET_EXPORT  # written as exported
     assert meet.metadata["ingested_format"] == "transcript"
     assert meet.metadata["text_sha256"]
+    # A meeting has no author, not even the export's owner who spoke in it; a file has.
+    assert "source_author" not in meet.metadata
+    assert meet.metadata["source_item_type"] == "meeting_transcript"
+    doc = by_uri["https://docs.example.com/document/d/doc1/edit"]
+    assert doc.metadata["source_author"] == "Ann Lee"
     assert meet.title == "meet1 title"
     tm = world.turn_maps[meet.source_uri]
     assert (tm.time_precision, tm.topic) == ("marker", "Planning")

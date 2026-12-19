@@ -7900,6 +7900,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "description": "card",
         "item_descriptions": "card",
         "item_tags": "card",
+        "kind_options": "",
         "tags": "card",
     },
     "knowledge.source.update": {
@@ -7913,6 +7914,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "description": "card",
         "item_descriptions": "card",
         "item_tags": "card",
+        "kind_options": "",
         "tags": "card",
     },
     "knowledge.add": {
@@ -7990,7 +7992,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
-    "search.query": {"include_turns": "", "since": "", "until": ""},
+    "search.query": {"include_turns": "", "live_deadline_ms": "", "since": "", "until": ""},
     "session.brief_list": {
         "branch": "",
         "key_prefixes": "",
@@ -20958,6 +20960,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     credential: NotRequired[str]
     mine_decisions: NotRequired[bool]
     repo: NotRequired[str]
+    kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[bool]
     backfill_days: NotRequired[Optional[int]]
     retention: NotRequired[Optional["SourceRetentionInput"]]
@@ -20985,6 +20988,12 @@ class KnowledgeSourceCrawlSubject(TypedDict, total=False):
 
     type: Required[Literal["person", "group"]]
     email: Required[str]
+
+
+class KnowledgeSourceKindOptions(TypedDict, total=False):
+    "Options of a shared source of a native kind."
+
+    author_tags: NotRequired[Optional[bool]]
 
 
 class SourceRetentionInput(TypedDict, total=False):
@@ -21021,6 +21030,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     credential: NotRequired[str]
     mine_decisions: NotRequired[bool]
     repo: NotRequired[str]
+    kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[bool]
     backfill_days: NotRequired[Optional[int]]
     retention: NotRequired[Optional["SourceRetentionInput"]]
@@ -21048,6 +21058,8 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
     repo: NotRequired[str]
+    kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
+    author_tag_types: NotRequired[Optional[list[str]]]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
@@ -21274,6 +21286,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
     repo: NotRequired[str]
+    kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
+    author_tag_types: NotRequired[Optional[list[str]]]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
     exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
@@ -21511,6 +21525,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
     repo: NotRequired[str]
+    kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
+    author_tag_types: NotRequired[Optional[list[str]]]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     excluded: NotRequired[int]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
@@ -21926,6 +21942,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
+    kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[Optional[bool]]
     read_again: NotRequired[list[str]]
     optout_reaction: NotRequired[Optional[str]]
@@ -21955,6 +21972,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
+    kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[Optional[bool]]
     read_again: NotRequired[list[str]]
     optout_reaction: NotRequired[Optional[str]]
@@ -21978,6 +21996,8 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
     repo: NotRequired[str]
+    kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
+    author_tag_types: NotRequired[Optional[list[str]]]
     probe: NotRequired["KnowledgeSourceProbe"]
     copies: NotRequired[str]
     copies_withheld_at: NotRequired[str]
@@ -34120,6 +34140,7 @@ class SearchQueryInput(TypedDict, total=False):
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
     include_scoped: NotRequired[bool]
     page: NotRequired[str]
@@ -34152,6 +34173,7 @@ class SearchQueryBody(TypedDict, total=False):
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
     include_scoped: NotRequired[bool]
     page: NotRequired[str]
@@ -34168,6 +34190,7 @@ class SearchQueryOutput(TypedDict, total=False):
     coverage: NotRequired[Optional["Coverage"]]
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
+    applied: NotRequired[list["Applied"]]
     memory: NotRequired["SearchSection"]
     knowledge: NotRequired["SearchSection"]
     profile: NotRequired[dict[str, Any]]
@@ -34190,6 +34213,16 @@ class LiveSearchHit(TypedDict, total=False):
     provider: Required[Literal["gdrive", "notion", "linear"]]
     content: NotRequired[str]
     live: NotRequired[Literal[True]]
+
+
+class Applied(TypedDict, total=False):
+    "A request option the read served differently from how it was asked."
+
+    field: Required[str]
+    requested: Required[Any]
+    served: Required[Any]
+    setting: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
 
 
 SearchSection = dict[str, Any]

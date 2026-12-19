@@ -32,7 +32,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import sequential_reads
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, parse_iso_aware
 from server.knowledge.app import document_state, hold_release, source_controls
 from server.knowledge.app.hold_release import Verdict
 from server.knowledge.domain import slack as slack_domain
@@ -86,7 +86,7 @@ def _verdict(r: Removal, items: dict[str, Any], entries: dict[str, Any]) -> Verd
     read_from = str(item.get("read_from") or "")
     if entry.get("read_from") == read_from and entry.get("status") in _STILL_STOPPED:
         return "remove"  # still stopped
-    again, stopped = slack_domain.aware(read_from), slack_domain.aware(entry.get("stopped_at"))
+    again, stopped = parse_iso_aware(read_from), parse_iso_aware(entry.get("stopped_at"))
     if again is not None and stopped is not None and again > stopped:
         return "cancel"  # read again, and probed public and unshared, after the change
     return "remove"  # no proof: consent first
@@ -146,7 +146,7 @@ async def credential_revoked(
         log.warning("slack credential_revoked release: sync state unread: %s", type(e).__name__)
         return {r.removal_id: "keep" for r in removals}
     detail = json_object((states.get(src.name) or {}).get("detail", ""))
-    since = slack_domain.aware(detail.get("revoked_since"))
+    since = parse_iso_aware(detail.get("revoked_since"))
     return {r.removal_id: _revoked_verdict(r, since) for r in removals}
 
 

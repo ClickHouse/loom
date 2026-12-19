@@ -12,6 +12,7 @@ import type {
   KnowledgeSourceCheckResult,
   KnowledgeSourceDetail,
   KnowledgeSourceExcludeResult,
+  KnowledgeSourceKindOptions,
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
@@ -63,6 +64,8 @@ export interface KnowledgeSourceUpdateChanges {
   optout_reaction?: string;
   /** The source's name, confirming a change that exposes or removes content. */
   confirm?: string;
+  /** A shared source of a native kind: the options to set; one not sent stays as stored. */
+  kind_options?: KnowledgeSourceKindOptions;
 }
 
 export interface KnowledgeSourceUpdateResult {
@@ -78,6 +81,9 @@ export interface KnowledgeSourceUpdateResult {
   notice?: string;
   /** A recording source: its recording links as now in force. */
   recording_links?: boolean;
+  /** A shared source of a native kind: its options and author-tagged types as stored. */
+  kind_options?: KnowledgeSourceKindOptions | null;
+  author_tag_types?: string[] | null;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }

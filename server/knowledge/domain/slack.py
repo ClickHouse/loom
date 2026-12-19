@@ -27,6 +27,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
+from server.core.datetimes import parse_iso_aware
 from server.core.hashing import sha256_text
 from server.knowledge.domain.discussion import AuthorKind, ItemMeta, Participant, Turn, TurnMap
 from server.memory.domain.lineage import item_time_of
@@ -312,15 +313,6 @@ def channel_prefix(team_id: str, channel_id: str) -> str:
     return f"{ADDRESS_PREFIX}{team_id}/{channel_id}/"
 
 
-def aware(stored: Any) -> datetime | None:
-    """A stored ISO time with its offset, in UTC; None for anything else."""
-    try:
-        at = datetime.fromisoformat(str(stored or ""))
-    except ValueError:
-        return None
-    return at.astimezone(UTC) if at.tzinfo is not None else None
-
-
 def iso_second(at: datetime) -> str:
     """A time as the Slack items and sync state store it: ISO UTC to the second."""
     return at.astimezone(UTC).replace(microsecond=0).isoformat()
@@ -385,6 +377,9 @@ class Rendered:
     rich_messages: int
     # Each block type a written message holds that renders nothing, and how many.
     skipped_block_types: dict[str, int]
+    # A thread's starter, the writer of its parent message, by display name or a bot's
+    # own; '' for a channel-day and for a starter only an id names.
+    author: str = ""
 
 
 def ts_key(ts: str) -> tuple[int, int]:
@@ -503,6 +498,17 @@ def _bot_label(message: Mapping[str, Any]) -> str:
     profile = message.get("bot_profile")
     name = profile.get("name") if isinstance(profile, Mapping) else ""
     return _clean_label(str(name or message.get("username") or ""))
+
+
+def _author(message: Mapping[str, Any], people: Mapping[str, Person]) -> str:
+    """Who wrote a message by name: the member as `people` names them or a bot by its own
+    name; '' when only an id, or nothing, names them (`people` holds a member it could not
+    read under their id)."""
+    user = str(message.get("user") or "")
+    if user not in people:
+        return _bot_label(message)
+    name = _clean_label(people[user].name)
+    return "" if name == user else name
 
 
 def people_label(message: Mapping[str, Any], people: Mapping[str, Person]) -> Person:
@@ -764,11 +770,13 @@ def render(
     thread_ts: str,
     people: Mapping[str, Person],
     drop: Callable[[Mapping[str, Any]], bool] | None = None,
+    starter: Mapping[str, Any] | None = None,
 ) -> Rendered | None:
     """A thread (`thread_ts` its parent's) or a channel-day as a document and its turn
     map; None when no message is written. Messages `drop` refuses are left out. Each turn
     of a message a bot, app, integration or webhook wrote has author kind `bot`, any
-    other `person`."""
+    other `person`. `starter`: a thread's parent message, whether `messages` still hold
+    it or retention cut it, whose writer is the thread's author."""
     written = [m for m in _written(messages) if drop is None or not drop(m)]
     if not written:
         return None
@@ -849,6 +857,7 @@ def render(
         newest_edit=max(edits, default=None),
         rich_messages=rich_messages,
         skipped_block_types=dict(skipped),
+        author=_author(starter, people) if starter is not None else "",
     )
 
 
@@ -919,7 +928,7 @@ def lost_content(
     """Whether a rewrite lost what the stored version held: true unless it only
     appended. A stored message now a thread parent (`moved`) counts as kept: its text
     lives on in its thread. Unknown stored figures answer true, the side that purges."""
-    last, read = parse_ts(prior_last_ts), aware(prior_read_at)
+    last, read = parse_ts(prior_last_ts), parse_iso_aware(prior_read_at)
     if last is None or read is None:
         return True
     kept = sum(1 for ts in message_ts if (at := parse_ts(ts)) is not None and at <= last)
@@ -946,7 +955,7 @@ def stored_ts(turn_map: TurnMap) -> frozenset[str] | None:
 def quiet_enough(revision: str, now: datetime) -> bool:
     """Whether a document's last message (its revision stamp) is QUIET_S old: mined only
     then. A stamp that does not parse does not wait."""
-    at = aware(revision)
+    at = parse_iso_aware(revision)
     return at is None or (now - at).total_seconds() >= QUIET_S
 
 
@@ -1168,7 +1177,7 @@ def recheck_meta(copy: Mapping[str, str], *, channel_name: str) -> ItemMeta:
         item_id=str(copy.get("file_id") or ""),
         address=uri,
         item_type="slack_thread",
-        item_time=aware(copy.get("source_revision")),
+        item_time=parse_iso_aware(copy.get("source_revision")),
         title=thread_title(channel_name, started) if started is not None else "",
         topic=f"#{channel_name}",
         channel_id=a.channel_id if a is not None else "",
@@ -1221,7 +1230,7 @@ def stored_item_meta(
         item_id=item_id,
         address=uri,
         item_type=str(metadata.get("source_item_type") or "slack_thread"),
-        item_time=when or aware(metadata.get("source_revision")),
+        item_time=when or parse_iso_aware(metadata.get("source_revision")),
         title=title,
         topic=f"#{channel_name}",
         first_line=_first_line(content, turns[0]) if turns else "",
@@ -1296,7 +1305,6 @@ __all__ = [
     "Rendered",
     "SlackAddress",
     "SlackLink",
-    "aware",
     "channel_entry",
     "channel_prefix",
     "channel_status",

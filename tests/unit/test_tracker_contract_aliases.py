@@ -20,6 +20,8 @@ from server.tracker.store.source import contract_reports as reports
 from tests.unit.clickhouse_local import CLICKHOUSE, run
 from tests.unit.test_tracker_sources import _full_schema
 
+pytestmark = pytest.mark.usefixtures("seed_relations")
+
 DB = "qa_intelligence"
 
 
