@@ -362,16 +362,19 @@ def _embeds(alias: str, where: Path) -> None:
 
 
 def _reranks(alias: str, where: Path) -> None:
-    """Load the files in `where` and score two passages, a pair to each inference run,
-    through the server's own calls; the one that answers the query must score first."""
+    """Load the files in `where` and score two passages through the server's own calls,
+    as a server on this host's thread count would (the image build runs it on the build
+    host's, not a pod's); the one that answers the query must score first."""
     # imported here: the reranker imports this module
     from server.embedding import local_rerank
     from server.embedding.local import onnx_threads
 
-    model = local_rerank.load_model(alias, where, onnx_threads())
+    threads = onnx_threads()
+    model = local_rerank.load_model(alias, where, threads)
     query = "Which file does the image carry?"
     answer, other = "The image carries this model file.", "Rain is forecast for Tuesday."
-    scores = local_rerank.score(model, query, [other, answer], batch=1)
+    batch = local_rerank.batch_for(threads)
+    scores = local_rerank.score(model, query, [other, answer], batch)
     if len(scores) != 2 or not scores[1] > scores[0]:
         raise ModelFileMismatch(f"builtin:local:{alias} does not rank the answer first: {scores}")
 

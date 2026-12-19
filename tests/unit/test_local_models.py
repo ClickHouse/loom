@@ -347,21 +347,22 @@ class _CrossEncoder:
         return [float("model file" in d) for d in documents]
 
 
-def test_fetch_reranker_runs_the_model_as_the_server_does(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(("threads", "batch"), [(4, 1), (8, 4)])
+def test_fetch_reranker_scores_as_a_server_on_the_hosts_threads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, threads: int, batch: int
 ) -> None:
-    """Built on the server's ONNX threads, a pair to each inference run, as a server with
-    few threads runs it (`local_rerank.ONE_PAIR_MAX_THREADS`)."""
+    """Built on the host's ONNX threads and scored in the batches a server on as many
+    threads runs (`local_rerank.batch_for`): a pair at a time on four, four on eight."""
     cross = types.ModuleType("fastembed.rerank.cross_encoder")
     cross.TextCrossEncoder = _CrossEncoder  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "fastembed", types.ModuleType("fastembed"))
     monkeypatch.setitem(sys.modules, "fastembed.rerank", types.ModuleType("fastembed.rerank"))
     monkeypatch.setitem(sys.modules, "fastembed.rerank.cross_encoder", cross)
-    monkeypatch.setattr("server.embedding.local.onnx_threads", lambda: 3)
+    monkeypatch.setattr("server.embedding.local.onnx_threads", lambda: threads)
     monkeypatch.setattr(_CrossEncoder, "made", [])
     monkeypatch.setattr(_CrossEncoder, "batch_sizes", [])
     local_models._reranks("minilm-l6", tmp_path)
     assert _CrossEncoder.made == [
-        {"model_name": LOCAL_RERANK_MODELS["minilm-l6"], "path": str(tmp_path), "threads": 3}
+        {"model_name": LOCAL_RERANK_MODELS["minilm-l6"], "path": str(tmp_path), "threads": threads}
     ]
-    assert _CrossEncoder.batch_sizes == [1]
+    assert _CrossEncoder.batch_sizes == [batch]

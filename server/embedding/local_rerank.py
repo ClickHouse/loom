@@ -11,7 +11,7 @@ fastembed truncates each query and passage pair at the length the model's tokeni
 files state (the longer of the two loses tokens first), which is the pinned input limit:
 the files are checked by sha256, and `fetch-reranker` checks that limit against the pin.
 It pads a batch of pairs to its longest, so a process with few threads runs each pair in a
-batch of its own and one with more runs small batches (`ONE_PAIR_MAX_THREADS`).
+batch of its own and one with more runs small batches (`batch_for`).
 `fastembed` is the optional `local-embedder` extra, imported lazily.
 """
 
@@ -79,6 +79,12 @@ def load_model(alias: str, path: Path, threads: int) -> _CrossEncoder:
         model_name=LOCAL_RERANK_MODELS[alias], specific_model_path=str(path), threads=threads
     )
     return model
+
+
+def batch_for(threads: int) -> int:
+    """The pairs to an inference run for a model on `threads` threads: one up to
+    ONE_PAIR_MAX_THREADS, MANY_THREADS_BATCH above."""
+    return 1 if threads <= ONE_PAIR_MAX_THREADS else MANY_THREADS_BATCH
 
 
 def score(model: _CrossEncoder, query: str, passages: list[str], batch: int) -> list[float]:
@@ -231,7 +237,7 @@ class LocalReranker:
         until it ends. The caller's cut does not bound the inference (`BudgetDeadline`)."""
         model = self.model()
         query = query[:QUERY_CHARS]
-        batch = 1 if self._threads <= ONE_PAIR_MAX_THREADS else MANY_THREADS_BATCH
+        batch = batch_for(self._threads)
         chars = max(1, sum(len(query) + len(p) + PAIR_CHARS for p in passages))
         loop = asyncio.get_running_loop()
         deadline = loop.time() + budget_s
