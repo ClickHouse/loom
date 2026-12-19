@@ -144,7 +144,21 @@ async def test_an_org_whose_name_is_no_dns_label_takes_no_token_and_no_orgs_key(
         assert not revocation.is_revoked("ana@example.com", issued_at=now, org=org)
         assert not revocation.revoked_outright_any_case("ana@example.com", org)
         jwt._check_org_scim({"sub": "ana@example.com", "iat": now}, org)
-        with pytest.raises(PreconditionFailedError, match="not a DNS label"):
+        with pytest.raises(PreconditionFailedError, match="has no org host"):
+            await org_scim.handle_issue(OrgScimIssueInput(org=org))
+    assert not tokens.rows
+
+
+async def test_an_org_whose_name_is_reserved_takes_no_token(
+    tokens: _Tokens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A name kept from before the rule, or reserved after the org took it, is a DNS label
+    with no host: its host answers 421, so a token issued for it could never be used."""
+    monkeypatch.setattr(settings, "org_reserved_names", "acme")
+    for org in ("admin", "acme"):
+        assert revocation.scim_org(org) == org
+        assert not org_host.serves(org)
+        with pytest.raises(PreconditionFailedError, match="has no org host"):
             await org_scim.handle_issue(OrgScimIssueInput(org=org))
     assert not tokens.rows
 

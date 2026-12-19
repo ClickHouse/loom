@@ -283,18 +283,11 @@ async def revocations(ch: Any, named: Collection[tuple[str, str]]) -> list[dict[
             if (org, email) in own and any((org, x) in by_org for x in s):
                 refused.setdefault((org, email), "the contact of a revoked row")
     wanted = set(keys)
-    listed = [{"org": "", **r} for r in revoked if r["subject"] in wanted]
-    listed += [
-        {"org": org, "subject": k, "reason": why}
-        for (org, k), why in sorted(by_org.items())
-        if (org, k) in own
-    ]
-    done = {(r["org"], r["subject"]) for r in listed}
-    return listed + [
-        {"org": org, "subject": k, "reason": why}
-        for (org, k), why in sorted(refused.items())
-        if (org, k) not in done
-    ]
+    out = {("", str(r["subject"])): str(r["reason"]) for r in revoked if r["subject"] in wanted}
+    out |= {pair: why for pair, why in by_org.items() if pair in own}
+    for pair, why in refused.items():
+        out.setdefault(pair, why)
+    return [{"org": org, "subject": k, "reason": why} for (org, k), why in sorted(out.items())]
 
 
 async def org_revoked(named: Collection[tuple[str, str]]) -> dict[tuple[str, str], str]:

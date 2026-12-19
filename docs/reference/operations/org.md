@@ -308,7 +308,7 @@ The org's default retention; 0 when it was never set.
 
 ## `org.scim.issue`
 
-`POST /v1/org.scim.issue` · not served over MCP · role `org_admin` · write · audited · experimental
+`POST /v1/org.scim.issue` · not served over MCP · role `org_admin` · write, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

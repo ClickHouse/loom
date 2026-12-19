@@ -276,10 +276,13 @@ async def test_an_org_tokens_deactivation_revokes_the_subject_in_that_org_alone(
     # address's, each subject asked about in its own org.
     named = [(org, owner.lower()) for org, owner in owners.items()]
     named += [(org, email) for org in owners]
-    assert await instance_export.revocations(ch, named) == [
-        {"org": acme, "subject": owners[acme].lower(), "reason": scim.DEACTIVATED},
-        {"org": acme, "subject": email, "reason": "deactivated by the org's SCIM"},
-    ]
+    assert await instance_export.revocations(ch, named) == sorted(
+        [
+            {"org": acme, "subject": owners[acme].lower(), "reason": scim.DEACTIVATED},
+            {"org": acme, "subject": email, "reason": "deactivated by the org's SCIM"},
+        ],
+        key=lambda r: r["subject"],
+    )
 
     # A reactivation narrows the revocation to the tokens issued before it.
     await scim.update(made["id"], active=True, org=acme)

@@ -878,9 +878,9 @@ async def test_an_email_the_source_refuses_for_a_revocation_or_scim_is_revoked()
         *("p@x", "q@x", "team@x"),
     ]
     assert await exp.revocations(Local(), [("a", k) for k in keys]) == [
-        {"org": "", "subject": "notes", "reason": ""},
         {"org": "", "subject": "c@x", "reason": "the contact of a revoked row"},
         {"org": "", "subject": "eve@x", "reason": "the contact of a revoked row"},
+        {"org": "", "subject": "notes", "reason": ""},
         {"org": "", "subject": "p@x", "reason": "deactivated by SCIM"},
         {"org": "", "subject": "team@x", "reason": "the contact of a revoked row"},
     ]
@@ -929,6 +929,7 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
         return [
             {
                 "subject": first,
+                "reason": "",
                 "id": first,
                 "email": first,
                 "namespace": "",

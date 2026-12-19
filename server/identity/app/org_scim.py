@@ -3,15 +3,15 @@ own SCIM token (`server.auth.org_scim_tokens`).
 
 Under ClickHouse-only there is no table and both answer 503 ORG_REGISTRY_UNAVAILABLE, as the
 org ops do where the deployment keeps no org; SCIM takes the cell's token there. The issue
-refuses (409) without org hosts, and for an org whose name is not a DNS label, which has no
-host: a token is accepted on its org's host alone.
+refuses (409) without org hosts, and for an org this server serves no host for, such as one
+whose name is reserved or is not a DNS label: a token is accepted on its org's host alone.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from server.auth import org_host, org_scim_tokens, revocation
+from server.auth import org_host, org_scim_tokens
 from server.core import pg
 from server.core.errors import OrgRegistryUnavailableError, PreconditionFailedError
 from server.identity.api.models_org_scim import (
@@ -41,10 +41,11 @@ async def handle_issue(input: OrgScimIssueInput) -> OrgScimIssueOutput:
             "an org's own SCIM token is accepted on the org's host alone, and this deployment "
             "has no org hosts (LOOM_ORG_HOST_SUFFIX)"
         )
-    if not revocation.scim_org(org):
+    if not org_host.serves(org):
         raise PreconditionFailedError(
-            f"org {org!r} has no org host, as its name is not a DNS label, and an org's own "
-            "SCIM token is accepted on the org's host alone"
+            f"org {org!r} has no org host on this server (a reserved name or one that is not "
+            "a DNS label has none), and an org's own SCIM token is accepted on the org's host "
+            "alone"
         )
     token, token_id = await org_scim_tokens.issue(org)
     return OrgScimIssueOutput(

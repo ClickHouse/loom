@@ -331,7 +331,7 @@ async def _name_problems(
     ]
     # One the source refused lands with no way to sign in, whatever the target revoked.
     revoked = _revoked(bundle)
-    live = [d for d in fresh if d.account and not revoked_subject(revoked, d.source_org, d.source)]
+    live = {d for d in fresh if d.account and not revoked_subject(revoked, d.source_org, d.source)}
     asked = {(d.target_org, d.target.lower()) for d in live}
     gone = {str(r["subject"]) for r in await revoked_among(ch, sorted({n for _, n in asked}))}
     gone_in_org = await org_revoked(asked)
