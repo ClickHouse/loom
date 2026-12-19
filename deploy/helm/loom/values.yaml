@@ -174,7 +174,9 @@ tls:
 keepAliveSeconds: 75
 
 # uvicorn processes per pod. Empty lets the image size it from the pod's CPU
-# limit and memory (one per CPU, one per GiB, at most 8).
+# limit and memory (one per CPU, one per GiB, at most 8). Each process bounds
+# its cache of live results at an eighth of its share of the pod's memory
+# limit, at least 32 MiB and at most 256 MiB.
 webWorkers: ""
 
 shutdown:

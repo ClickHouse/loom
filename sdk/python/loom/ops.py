@@ -13971,6 +13971,7 @@ class LegCoverage(TypedDict, total=False):
     reason: NotRequired[Optional[str]]
     hits: NotRequired[Optional[int]]
     ms: NotRequired[Optional[int]]
+    retry_after_s: NotRequired[Optional[float]]
     namespaces: NotRequired[Optional[list[str]]]
     namespaces_more: NotRequired[Optional[int]]
     held_back: NotRequired[Optional["HeldBack"]]

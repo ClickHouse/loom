@@ -2016,7 +2016,12 @@ in ClickHouse as before.
      `ALTER TABLE loom.documents MATERIALIZE COLUMN source_link, MATERIALIZE COLUMN dated_at`:
      each is a mutation that rewrites the column in every part, and nothing requires
      it. After a rollback N-1 keeps the columns and the stored keys and reads neither.
-     `tests/unit/test_document_dated_at.py` runs the migration's statements over rows
+     Migration 293 parses the date at millisecond precision in the range check: at
+     second precision ClickHouse 26.8 reads a date before 1970 as 1970-01-01 and the
+     check passes it. A changed expression rewrites no part, so a row stored under the
+     old one whose `source_modified_at` is before 1970 may keep the date 1970-01-01
+     until the same `MATERIALIZE COLUMN dated_at` rewrites it.
+     `tests/unit/test_document_dated_at.py` runs the migrations' statements over rows
      written before and after them; the mixed-version gate does not check this rule.
 
 107. **A replacing bulk load** (`replace` on `knowledge.bulk_add`, `unchanged` on its
@@ -2744,11 +2749,11 @@ in ClickHouse as before.
 140. **The authority mover's tables** (`loom.authority_mover_scopes` and
      `loom.authority_mover_copy`, Postgres migration `018_authority_mover.sql`, and
      `loom.authority_copy`, migration `162_authority_copy.sql`, and the gate
-     `293_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
+     `294_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
      release of a held document and erasure of a user's name in another writer's document do
      not reach a `loom authority migrate` pre-copy, and no removal of a build before 162
      reaches it. So `--precopy` refuses while a live process of any deployment sharing the
-     database reports a schema version below 293, every replica runs N with `LOOM_PG_DSN`
+     database reports a schema version below 294, every replica runs N with `LOOM_PG_DSN`
      set to the mover's Postgres before the first pass, and every other CLI command runs
      from N until the move ends ([authority migration](authority-migration.md)). The gate's
      file takes the number one above the highest on `origin/main` when it merges, as rule

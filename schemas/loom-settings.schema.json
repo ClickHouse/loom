@@ -4671,6 +4671,18 @@
           "type": "integer",
           "description": "Consecutive failures that open a live registration's breaker in a process."
         },
+        "live_cache_max_entries": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Live results one process keeps cached at most; the least recently used leaves first."
+        },
+        "live_cache_ttl_max_s": {
+          "default": 300.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds a live result may be served from a process's cache at most; an operation's cache time, the registration's permission lag and a request's max_age_s only shorten it. 0 caches nothing."
+        },
         "live_leg_min_ms": {
           "default": 200,
           "minimum": 0,

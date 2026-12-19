@@ -5781,6 +5781,8 @@ pub struct LegCoverage {
     pub hits: Option<Integer>,
     #[serde(default = "default_leg_coverage_ms")]
     pub ms: Option<Integer>,
+    #[serde(default = "default_leg_coverage_retry_after_s")]
+    pub retry_after_s: Option<f64>,
     #[serde(default = "default_leg_coverage_namespaces")]
     pub namespaces: Option<Vec<String>>,
     #[serde(default = "default_leg_coverage_namespaces_more")]
@@ -105010,6 +105012,9 @@ fn default_leg_coverage_hits() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_leg_coverage_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_leg_coverage_retry_after_s() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_leg_coverage_namespaces() -> Option<Vec<String>> {

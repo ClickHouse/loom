@@ -950,7 +950,7 @@ def test_a_probe_of_twenty_databases_fits_its_time_bound_at_the_store_s_pace(
     # Each request after the first waits one documented spacing: 7.7 s in all, longer than
     # one live wait yet well inside the probe's own bound, which its draws are held to.
     assert budget_waits == pytest.approx([0.35] * 22)
-    assert source_draw.LIVE_WAIT_S < sum(budget_waits)
+    assert upstream_draw.LIVE_WAIT_S < sum(budget_waits)
     assert sum(budget_waits) < float(settings.knowledge_source_probe_timeout_s) / 2
 
 

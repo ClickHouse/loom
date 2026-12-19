@@ -113,7 +113,8 @@ def search(monkeypatch):
 
 def _result(*outcomes, hits=()):
     contributions = tuple(
-        Contribution(SimpleNamespace(), (hit,), named=named) for named, hit in hits
+        Contribution(SimpleNamespace(), (hit,), named=named, principal="p-asker")
+        for named, hit in hits
     )
     return LiveResult(contributions, 0.0, tuple(outcomes))
 
@@ -332,7 +333,9 @@ async def test_a_live_leg_is_receipted_with_the_hits_the_answer_served(search, m
             locators=tuple(f"{namespace}/{name}/{hit.id}" for hit in hits),
         )
         legs.append(leg)
-        parts[leg.id] = Contribution(SimpleNamespace(), hits, (namespace, name), leg.id)
+        parts[leg.id] = Contribution(
+            SimpleNamespace(), hits, (namespace, name), leg.id, principal="p-asker"
+        )
     contributions, served = live_search._fill(legs, parts, 3, named=True)
     search.result = LiveResult(
         tuple(contributions),
