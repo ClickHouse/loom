@@ -3286,7 +3286,9 @@ offset, never an author holding an email address, at most 256 characters of a na
 of its parent message, by display name or an app's own name (none when only a member id
 names them). A `notion` page has none: the write reads `created_by.name`, and a page
 listing names its creator by id alone. A channel-day and a meeting transcript (a Meet
-export or a recording) have none either. A Slack thread is created with its parent
+export or a recording) have none either. A meeting transcript is created at the time
+its listing names, a Meet export's `createdTime`, and at the meeting's start only when
+the listing names none, as for a recording. A Slack thread is created with its parent
 message, whose time it carries even when retention's cut leaves the message out.
 
 A meeting or chat item's author is kept only while a turn's speaker or a participant
@@ -3314,7 +3316,7 @@ choice, and no sync writes an `author:` tag.
 call would write need: the Slack kind, items the id-list config cannot hold, and each
 sent option (`KIND_OPTIONS_MIGRATION`, and the option's own `OptionSpec.gate`).
 `source_gates.require_fleet` answers 503 `rollout_incomplete` until every live process
-runs it ([rolling upgrades](rolling-upgrades.md), rule 516).
+runs it ([rolling upgrades](rolling-upgrades.md), rule 518).
 
 ## Project-tracker issues
 

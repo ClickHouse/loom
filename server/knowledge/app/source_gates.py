@@ -15,7 +15,6 @@ from typing import Any
 
 from server.auth import machines
 from server.core import ch
-from server.core.errors import OverloadedError
 from server.knowledge.domain import kinds
 from server.knowledge.domain.sources import (
     KIND_OPTIONS_MIGRATION,
@@ -29,12 +28,10 @@ ITEMS_MIGRATION = 96
 
 
 async def require_fleet(at: int) -> None:
-    """503 `rollout_incomplete` until every live process of every deployment runs
-    migration `at`; an unread fleet refuses too. 0 waits for nothing."""
-    if at and not await machines.fleet_at(ch.get_client(), at):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    """`machines.require_fleet` for migration `at`, the gate `gate_of` names; 0 waits for
+    nothing."""
+    if at:
+        await machines.require_fleet(ch.get_client(), at)
 
 
 def gate_of(kind: str, items: Sequence[Mapping[str, Any]], kind_options: Mapping[str, Any]) -> int:

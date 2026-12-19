@@ -139,11 +139,66 @@ def test_an_add_with_an_option_waits_for_the_fleet_and_writes_nothing(
     assert fake.rows == {} and fake.probes == []
 
 
-def test_an_add_without_an_option_reads_no_fleet(fake: _Store, fleet: dict[str, Any]) -> None:
+def test_an_add_or_update_without_an_option_reads_no_fleet(
+    fake: _Store, fleet: dict[str, Any]
+) -> None:
     fleet["at"] = 0
     _added(fake)
     asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
     assert fleet["asked"] == []
+
+
+LATER = 10**9  # a migration no live process runs yet
+
+
+def _gated_on(monkeypatch: pytest.MonkeyPatch, item_id: str) -> list[list[dict[str, Any]]]:
+    """`gate_of` with a row keyed on the item `item_id`, which needs `LATER`, over a fleet
+    that runs every migration below it; each call's items are returned."""
+    seen: list[list[dict[str, Any]]] = []
+    real = source_gates.gate_of
+
+    def gate_of(kind: str, items: Any, kind_options: Any) -> int:
+        seen.append([dict(i) for i in items])
+        return (
+            LATER if any(i.get("id") == item_id for i in items) else real(kind, items, kind_options)
+        )
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        return migration < LATER
+
+    monkeypatch.setattr(source_gates, "gate_of", gate_of)
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    return seen
+
+
+def test_a_drive_update_adding_an_item_a_later_gate_keys_on_waits_before_the_probe(
+    fake: _Store, fleet: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the update gates on the stored items alone: the added one opens no gate."""
+    _added(fake)
+    fake.probes.clear()
+    before = dict(fake.rows)
+    seen = _gated_on(monkeypatch, "1NeWfOlDeRiDxYz")
+    folder = {"type": "folder", "id": "1NeWfOlDeRiDxYz", "recursive": False}
+    detail = _refusal(app.handle_knowledge_source_update(_update(add_items=[folder])))
+    assert _rollout(detail) == ROLLOUT
+    assert folder in seen[-1]
+    assert fake.probes == [] and fake.rows == before
+
+
+def test_a_slack_update_adding_a_channel_a_later_gate_keys_on_waits_before_the_probe(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the Slack update gates on the stored channels alone: the added one opens
+    no gate."""
+    src = _slack_added(world)
+    seen = _gated_on(monkeypatch, "C0123ABCE")
+    link = "https://acme.slack.com/archives/C0123ABCE"
+    body = _slack_update(add_links=[link], members_notified=True)
+    detail = _refusal(app.handle_knowledge_source_update(body))
+    assert _rollout(detail) == ROLLOUT
+    assert "C0123ABCE" in [i["id"] for i in seen[-1]]
+    assert _slack_stored(world) == src and world.slack.requests == []
 
 
 def test_a_dry_run_with_an_option_reads_no_fleet_and_answers_it(

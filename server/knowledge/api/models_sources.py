@@ -925,9 +925,10 @@ _COPIES = (
 
 
 class KnowledgeSourceKindOptions(ClosedModel):
-    """Options of a shared source of a native kind (`gdrive`, `linear`, `notion`,
-    `recording`, `slack`); each null keeps the stored value on update and takes the kind's
-    default on add."""
+    """Options of a shared source of a native kind.
+
+    The native kinds are `gdrive`, `linear`, `notion`, `recording` and `slack`. Each null
+    keeps the stored value on update and takes the kind's default on add."""
 
     author_tags: bool | None = Field(
         default=None,

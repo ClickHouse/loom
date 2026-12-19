@@ -2564,7 +2564,8 @@ async def write_document(
         tags.append(tag)  # its `source-id:<id>`, and no repository tag
     elif repo := source_repo_tag(src):
         tags.insert(1, repo)
-    # No `author:` tag here: the write stamps the author alone (`kinds.author_tags`).
+    # The author goes into the metadata only: no sync write adds an `author:` tag,
+    # whatever the source's `author_tags` option holds.
     metadata: dict[str, Any] = {
         "source_kind": src.kind,
         "source_name": src.name,

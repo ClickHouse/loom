@@ -10656,7 +10656,7 @@ in ClickHouse as before.
      gate checks that a keyed `memory.update` N wrote, revised by N-1 and resent to N
      after its stored answer is gone, answers N's revision as a committed replay.
 
-516. **A native source's kind options** (`287_native_kind_options_gate.sql`, no
+518. **A native source's kind options** (`287_native_kind_options_gate.sql`, no
      statement; `kind_options` on `knowledge.source.add` and `knowledge.source.update`,
      kept in `loom.knowledge_sources.options_json`). N-1 rewrites `options_json` from the
      options it knows, so an N-1 `update`, `rotate` or retirement of a source would drop
