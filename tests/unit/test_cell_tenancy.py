@@ -1471,6 +1471,8 @@ _CELL_CHECKS = {"ensure_held", "is_held"}
 # the name is read: `admit_org` measures the org alone, and a "token" route that takes a
 # namespace (the saved default, the assistant chat route) is not asked here. The cases
 # that send each route a name past the bound are in `tests/unit/test_sent_names_bounded.py`.
+# `/v1/admin/tenant_quota.list`, an "every org" route that reads by the orgs its body
+# lists, is bounded by its model, which the census holds within the org bound.
 _BOUND_CHECKS = {"check_authorized", "admit_org", "sent_name_refusal"}
 # The "named" routes that call none of `_BOUND_CHECKS`, and why none of their reads is
 # keyed by a name the request sends.
@@ -1654,6 +1656,14 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     )
     stale = sorted(bounded & set(_NAME_NOT_SENT))
     assert not stale, f"these routes ask the bound: take them out of _NAME_NOT_SENT: {stale}"
+    from server.insights.app.admin_models import TenantQuotaListInput
+
+    # A character is at most four UTF-8 bytes.
+    listed = TenantQuotaListInput.model_json_schema()["properties"]["orgs"]["items"]
+    assert listed["maxLength"] * 4 <= cell.ORG_MAX_BYTES, (
+        "`/v1/admin/tenant_quota.list` reads by the orgs its body lists and calls none of "
+        f"{sorted(_BOUND_CHECKS)}: its model keeps each within the bound a call may send"
+    )
     optional = {key for key in named if _org_optional(endpoints[key])}
     assert optional == set(_ORG_OPTIONAL), (
         f"list in _ORG_OPTIONAL exactly the named routes whose body may leave the org out: "
