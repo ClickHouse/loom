@@ -694,6 +694,7 @@ def _copy(ch: RecordingCH | None = None) -> RecordingCH:
     ch.on("FROM loom.memory FINAL", [])
     ch.on("AND (memory_id, version) IN", _versions(None))
     ch.on("memory_type = 'profile'", [])  # the profile versions built from a memory
+    ch.on("SELECT DISTINCT version, source_trace FROM loom.memory_versions", [])  # no tombstone
     ch.on(
         "FROM loom.namespace_grants FINAL",
         _grants((BEFORE - timedelta(days=1)).replace(tzinfo=None)),
@@ -1472,7 +1473,7 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     assert _run(_record(tmp_path, *swept), apply=True, ch=copy.ch) == 0
     # The apply's own trace on each (`carry_tombstone` announces nothing and retires
     # strictly).
-    marked = {"expire_reason": "blacklist.sweep:p-1", "trace": f"restore-carry:{_iso(NOW)}@10"}
+    marked = {"expire_reason": "blacklist.sweep:p-1", "trace": f"restore-carry:{_iso(NOW)}@10/1"}
     assert calls == [marked] * 2
     # The audit row of the op the tombstones came from, once: the sweep, naming its pattern.
     ((op, audit),) = copy.audits
@@ -1533,6 +1534,16 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
     assert delete_marks.restore_carry_delete(f"restore-carry:{_iso(NOW)}") is None
     assert delete_marks.restore_carry_delete(f"{TRACE}:") is None
     assert delete_marks.restore_carry_delete("memory.delete_version:10") is None
+    # The copy's head a tombstone was written over, whose text it holds, when it names one.
+    over = delete_marks.restore_carry_trace(_iso(NOW), 10, 4, copied=3)
+    assert over == f"{TRACE}:4/3" and delete_marks.restore_carry_delete(over) == (10, 4)
+    assert delete_marks.restore_carry_copied(over) == 3
+    plain = delete_marks.restore_carry_trace(_iso(NOW), 10, copied=3)
+    assert plain == f"{TRACE}/3" and delete_marks.restore_carry_delete(plain) == (10, None)
+    assert delete_marks.restore_carry_copied(TRACE) is None
+    for malformed in (f"{TRACE}/", f"{TRACE}/x", f"{TRACE}:/3"):
+        assert delete_marks.restore_carry_delete(malformed) is None, malformed
+        assert delete_marks.restore_carry_copied(malformed) is None, malformed
     assert delete_marks.delete_version_checked("memory.delete_version:10") == 10
     assert delete_marks.delete_version_checked(TRACE) is None
     with pytest.raises(pydantic.ValidationError, match="may not start with 'restore-carry:'"):
@@ -1690,7 +1701,8 @@ def test_a_delete_of_a_version_leaves_a_later_write_through_export_and_export_ag
     if status.startswith("skipped"):
         assert traces == []
         return
-    assert traces == [f"restore-carry:{_iso(NOW)}@30:20"]
+    # Over the copy's head, whose version it names.
+    assert traces == [f"restore-carry:{_iso(NOW)}@30:20/{head.version}"]
     later = tmp_path / "later.jsonl"
     applied = {"version": 41, "source_trace": traces[0]}
     assert asyncio.run(restore_carry.export(_store(tombstone=applied), later)) == 0
@@ -1701,7 +1713,7 @@ def test_a_delete_of_a_version_leaves_a_later_write_through_export_and_export_ag
     path = _record(tmp_path, again | {"at": _iso(AFTER)})
     assert _run(path, apply=True, ch=other.ch) == 0
     assert "skipped: the copy holds a later version" in capsys.readouterr().out
-    assert traces == [f"restore-carry:{_iso(NOW)}@30:20"]
+    assert traces == [f"restore-carry:{_iso(NOW)}@30:20/{head.version}"]
 
 
 def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
@@ -1723,7 +1735,7 @@ def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
     copy.heads = {"k1": _head(10)}
     path = _record(tmp_path, _delete(AFTER, "k1", 20), _delete(AFTER, "k1", 60))
     assert _run(path, apply=True, ch=copy.ch) == 0
-    assert traces == [f"restore-carry:{_iso(NOW)}@60"]
+    assert traces == [f"restore-carry:{_iso(NOW)}@60/10"]
     assert f"v60 at {_iso(AFTER)}: skipped: deleted in the copy" in capsys.readouterr().out
     # Its finish is the entry of its kind's: either delete of the key reads it as its own.
     copy.heads = {"k1": _head(61, tombstoned=True, source_trace=traces[0])}
@@ -2497,6 +2509,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             "scrub_head": head,
             # Receivers heard of the redaction the record carries.
             "announce": False,
+            "carried": [],  # the copy holds no tombstone an apply wrote over the version
         }
         (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"
@@ -2506,6 +2519,43 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
         assert calls == [] and audit["subject"]["version"] == 4
     else:
         assert calls == [] and copy.audits == []
+
+
+def test_a_redaction_scrubs_the_tombstone_an_apply_wrote_over_its_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A backup copied loom.memory while v4 was the key's head, and its history once a
+    later version of other text had landed. The apply's tombstone of the copy's head holds
+    v4's text past that version, which the copies a text names stop at, and under a
+    placeholder hash names no text at all: its trace names v4, and the redaction of v4
+    scrubs it with the version. A tombstone over another version, or naming none, is not
+    v4's."""
+    from server.memory.app import curation
+    from server.memory.domain.delete_marks import restore_carry_trace
+
+    entry = _redaction(AFTER)
+
+    def tombstones(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        key = (params["ns"], params["agent"], params["u"], params["sid"], params["key"])
+        assert key == ("n", "a", "u1", "-", "k") and params["mid"] == entry["memory_id"]
+        assert params["v"] == 4
+        return [
+            {"version": 12, "source_trace": restore_carry_trace(_iso(NOW), 10, copied=4)},
+            {"version": 13, "source_trace": restore_carry_trace(_iso(NOW), 10, copied=5)},
+            {"version": 14, "source_trace": restore_carry_trace(_iso(NOW), 10)},
+        ]
+
+    needle = "SELECT DISTINCT version, source_trace FROM loom.memory_versions"
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on(needle, tombstones)))
+    carried: list[list[int]] = []
+
+    async def redact(*args: Any, **kwargs: Any) -> Any:
+        carried.append(kwargs["carried"])
+        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None), (12,)
+
+    monkeypatch.setattr(curation, "redact_version_with_copies", redact)
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    assert carried == [[12]]
 
 
 def test_a_dry_run_lists_the_copies_a_redaction_scrubs_with_its_version(
@@ -4131,9 +4181,7 @@ def test_a_redaction_that_may_have_stopped_before_its_derived_rows_runs_again(
     import server.memory.store as memory_repo
 
     async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
-        return SimpleNamespace(
-            memory_id=memory_id, namespace="n", user_id="u1", redacted_at=redacted_at
-        )
+        return SimpleNamespace(memory_id=memory_id, namespace="n", **_KEY, redacted_at=redacted_at)
 
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
@@ -4175,7 +4223,7 @@ class _Marks:
             if (at := (memory_id, version)) not in self.marks:
                 return None
             return SimpleNamespace(
-                memory_id=memory_id, namespace="n", user_id="u1", redacted_at=self.marks[at]
+                memory_id=memory_id, namespace="n", **_KEY, redacted_at=self.marks[at]
             )
 
         async def redact(org: str, target: Any, version: int, **kwargs: Any) -> Any:
@@ -4397,7 +4445,7 @@ def test_a_redaction_that_ended_after_the_point_by_the_stores_audit_runs_again(
     copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
 
     async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
-        return SimpleNamespace(memory_id=memory_id, namespace="n", user_id="u1", redacted_at=marked)
+        return SimpleNamespace(memory_id=memory_id, namespace="n", **_KEY, redacted_at=marked)
 
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     entry = _redaction(marked) | {"ended_at": _iso(AFTER)}

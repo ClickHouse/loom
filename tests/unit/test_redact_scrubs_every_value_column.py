@@ -399,6 +399,36 @@ async def test_a_redaction_clears_the_reason_of_each_version_it_reaches() -> Non
         ), table
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("live", [None, 5], ids=["no live head", "live head"])
+async def test_a_version_named_as_carried_is_scrubbed_past_other_text(live: int | None) -> None:
+    """`loom restore-carry` names its tombstone of the redacted version, which holds the
+    version's text past a version of other text, where the copies its text names stop:
+    the scrub reaches it with the copies. Fails when `carried` is dropped, or reaches the
+    live head."""
+    from tests.unit.clickhouse_local import ddl
+    from tests.unit.test_profile_redaction import _StatefulLocalCH
+
+    tables = ("memory", "memory_versions")
+    ch = _StatefulLocalCH(
+        *(ddl(t) for t in tables), *(row for t in tables for row in _version_rows(t))
+    )
+    copies = await redaction.redact_versions(
+        _KEY,
+        _MID,
+        1,
+        when=datetime(2026, 1, 1),
+        reason_blob="again|admin",
+        head=None if live is None else (_MID, live),
+        profiles=[],
+        carried=[5],
+        ch=ch,
+    )
+    assert copies == ([2, 3, 4] if live else [2, 3, 4, 5])
+    rows = await ch.query_all("SELECT value FROM loom.memory_versions WHERE version = 5")
+    assert (rows[0]["value"] == SECRET) is (live is not None)
+
+
 @pytest.mark.parametrize("head_live", [True, False])
 async def test_derived_rows_are_purged_except_the_live_heads(head_live: bool) -> None:
     live = {"embeddings": ["the current value"], "chunks": [b"a" * 64]}

@@ -409,6 +409,15 @@ _COPY_HEADS = (
 # When an apply's redaction of each of those versions last ended in the copy since the
 # export: it writes the version's audit row once `redact_version` returned, or once it
 # finds the version marked by an earlier entry's call (`_redaction`).
+# The versions of a key's memory past one version that a tombstone an apply wrote holds,
+# with the trace that names the head it copied (`_carried_copies`).
+_CARRIED_TOMBSTONES = (
+    "SELECT DISTINCT version, source_trace FROM loom.memory_versions "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+    "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
+    "AND memory_id = {mid:UUID} AND version > {v:UInt64} "
+    "AND startsWith(source_trace, {carried:String}) ORDER BY version"
+)
 _REDACTED_BY_APPLY = (
     "SELECT toString(toUUIDOrNull(JSONExtractString(subject, 'memory_id'))) AS mid, "
     "JSONExtractUInt(subject, 'version') AS version, max(ts) AS last "
@@ -2516,15 +2525,17 @@ def _newest_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, int | None]]
     return {k: (d["version"], d["checked"]) for k, d in newest.items()}
 
 
-def _trace(run: _Apply, e: dict[str, Any]) -> str:
-    """The `source_trace` of the tombstone the apply writes for the entry: the record's,
-    and the delete of its key the record holds that removed the newest version, which a
-    later export reads (`_entries`). A later delete of the key is skipped once the first
-    is carried, so its version would be lost."""
+def _trace(run: _Apply, e: dict[str, Any], copied: int | None) -> str:
+    """The `source_trace` of the tombstone the apply writes for the entry over the copy's
+    head at version `copied`: the record's, the delete of its key the record holds that
+    removed the newest version, which a later export reads (`_entries`), and that head,
+    whose text the tombstone holds, which a redaction of it scrubs (`_carried_copies`). A
+    later delete of the key is skipped once the first is carried, so its version would
+    be lost."""
     from server.memory.domain.delete_marks import restore_carry_trace
     from server.memory.store.rows import identity_key
 
-    return restore_carry_trace(run.record, *run.newest[identity_key(e)])
+    return restore_carry_trace(run.record, *run.newest[identity_key(e)], copied=copied)
 
 
 def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
@@ -2532,11 +2543,12 @@ def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
     its trace, with the entry's sweep marker or, for a delete's, none. A key the record
     holds a sweep and a delete of is tombstoned by one of them. The apply writes none for
     an entry the record does not prove (`_memory_delete`)."""
+    from server.memory.domain.delete_marks import restore_carry_copied
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
     if e.get("unproven") or head is None or head.tombstoned_at is None:
         return False
-    if head.source_trace != _trace(run, e):
+    if head.source_trace != _trace(run, e, restore_carry_copied(head.source_trace)):
         return False
     reason = str(head.expire_reason or "")
     return (reason if reason.startswith(SWEEP_REASON_PREFIX) else "") == str(e["swept"])
@@ -2611,10 +2623,11 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     else:
         # The head's history row first, which a backup may lack (`keep_history_row`): a
         # redaction of its version the record carries reaches it there, and the tombstone,
-        # which copies its text, as a later copy of it.
+        # which copies its text and names the version in its trace (`_carried_copies`).
         key, at = identity_key(e), (str(head.memory_id), int(head.version))
         await memory_repo.keep_history_row(key, *at, ch=run.ch)
-        await handlers.carry_tombstone(head, expire_reason=str(e["swept"]), trace=_trace(run, e))
+        trace = _trace(run, e, int(head.version))
+        await handlers.carry_tombstone(head, expire_reason=str(e["swept"]), trace=trace)
     run.tombstoned.add(identity_key(e))
     if (sweep := _sweep(e)) is not None:
         run.sweeps.add(sweep)
@@ -2769,6 +2782,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         gated=False,
         scrub_head=held["head"],
         announce=False,
+        carried=await _carried_copies(run, _target_key(org, target), memory_id, version),
     )
     if out.refused_head:  # a head the batch's read did not see
         return "failed: the version is the copy's head since it was read; run again"
@@ -2780,6 +2794,33 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     await _keep_history(run, e, held, target)
     await _redacted(e)
     return ISSUED
+
+
+async def _carried_copies(run: _Apply, key: IdentityKey, memory_id: str, version: int) -> list[int]:
+    """The versions of the key's memory that a tombstone an apply wrote over the copy's
+    head at `version` holds, whose text is that version's (`_trace`): a redaction of the
+    version scrubs them with it. Its later copies on the key are told by their text, and a
+    backup that copied the history after the head can hold a version of other text
+    between the head and its tombstone, or the head under a placeholder hash, which no
+    text tells; the trace names the head whatever it holds and on every run."""
+    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, restore_carry_copied
+
+    org, namespace, agent, user_id, session_id, memory_key = key
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "u": user_id,
+        "sid": session_id,
+        "key": memory_key,
+        "mid": memory_id,
+        "v": version,
+        "carried": RESTORE_CARRY_TRACE,
+    }
+    rows = await run.ch.query_all(_CARRIED_TOMBSTONES, params=params)
+    return sorted(
+        {int(r["version"]) for r in rows if restore_carry_copied(r["source_trace"]) == version}
+    )
 
 
 async def _keep_history(

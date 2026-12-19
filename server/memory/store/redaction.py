@@ -462,6 +462,7 @@ async def redact_versions(
     reason_blob: str,
     head: tuple[str, int] | None,
     profiles: Sequence[tuple[str, str]],
+    carried: Sequence[int] = (),
     ch: _CHClient | None = None,
 ) -> list[int]:
     """Scrub the named (memory_id, version) of `key`, the later versions of the key that
@@ -469,7 +470,10 @@ async def redact_versions(
     on loom.memory and memory_versions. Under Postgres its rows are scrubbed first, only
     while the key's live head is still `head`, with the heads of `profiles` locked: the
     (session_id, memory_key) of the user's profile keys built from the memory
-    (`profile_keys_built_from`). Returns the later copies scrubbed."""
+    (`profile_keys_built_from`). Under the ClickHouse authority, the only one `loom
+    restore-carry apply` runs under, `carried` names later versions that copy its text past
+    other text, its tombstones, scrubbed with the copies. Returns the later copies
+    scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
@@ -491,6 +495,7 @@ async def redact_versions(
         live = head[1] if head and UUID(str(head[0])) == UUID(str(memory_id)) else None
         history = await _key_history(key, memory_id, version, settings=_SEQUENTIAL, ch=ch)
         copies = later_copies(history, version, live=live)
+        copies = sorted({*copies, *(v for v in carried if live is None or v < live)})
     params = {
         "org": org,
         "ns": namespace,

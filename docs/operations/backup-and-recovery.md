@@ -1272,8 +1272,11 @@ The apply runs an erasure again under its own id, tombstones a key the copy stil
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
 after its unlock, which the restore lost), first writing that head's history row where the
 copy lacks it (a redaction of its version then reaches the row and the tombstone, which
-copies its text), finishes a tombstone an earlier apply of the file wrote and stopped
-after (it retires the rows derived from the value and writes the audit row), and scrubs
+copies its text and names that version in its trace, so the redaction scrubs it on every
+run, past a later version of other text the copy's history holds when the backup copied it
+after the head, and under a placeholder hash), finishes a tombstone an earlier apply of
+the file wrote and stopped after (it retires the rows derived from the value and writes
+the audit row), and scrubs
 again a version the copy holds unredacted, or holds scrubbed by a
 redaction that may not have reached its derived rows and no apply has ended since, in
 place when it is the copy's head (the write that replaced it was lost with the restore),

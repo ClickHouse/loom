@@ -98,25 +98,48 @@ def delete_version_checked(trace: str | None) -> int | None:
     return int(checked) if trace.startswith(DELETE_VERSION_TRACE) and checked.isdigit() else None
 
 
-def restore_carry_trace(exported_at: str, version: int, checked: int | None = None) -> str:
+def restore_carry_trace(
+    exported_at: str, version: int, checked: int | None = None, copied: int | None = None
+) -> str:
     """The trace of the tombstone an apply of the record exported at `exported_at` writes
-    for the delete of `version`, a memory.delete_version of `checked` when given."""
+    for the delete of `version`, a memory.delete_version of `checked` when given, over
+    the copy's head at version `copied`, whose text it holds, when given."""
     carried = f"{int(version)}" if checked is None else f"{int(version)}:{int(checked)}"
-    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}"
+    of = "" if copied is None else f"/{int(copied)}"
+    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}{of}"
 
 
-def restore_carry_delete(trace: str | None) -> tuple[int, int | None] | None:
-    """The version of the delete a `loom restore-carry` tombstone carries and, for a
-    memory.delete_version, the version it checked (else None); None for any other trace.
-    An export time holds no `@`."""
+def _carried_parts(trace: str | None) -> tuple[str, str, str] | None:
+    """A `loom restore-carry` tombstone's trace as the version, the checked version ('' for
+    none) and the copied version ('' for none) it names; None for any other trace. An
+    export time holds no `@` and no `/`."""
     trace = trace or ""
     if not trace.startswith(RESTORE_CARRY_TRACE):
         return None
     _, sep, carried = trace.rpartition("@")
+    carried, slash, copied = carried.partition("/")
     version, colon, checked = carried.partition(":")
     if not sep or not version.isdigit() or (colon and not checked.isdigit()):
         return None
-    return int(version), int(checked) if colon else None
+    if slash and not copied.isdigit():
+        return None
+    return version, checked, copied
+
+
+def restore_carry_delete(trace: str | None) -> tuple[int, int | None] | None:
+    """The version of the delete a `loom restore-carry` tombstone carries and, for a
+    memory.delete_version, the version it checked (else None); None for any other trace."""
+    if (parts := _carried_parts(trace)) is None:
+        return None
+    version, checked, _ = parts
+    return int(version), int(checked) if checked else None
+
+
+def restore_carry_copied(trace: str | None) -> int | None:
+    """The version of the copy's head a `loom restore-carry` tombstone was written over,
+    whose text it holds; None for a trace that names none."""
+    parts = _carried_parts(trace)
+    return int(parts[2]) if parts is not None and parts[2] else None
 
 
 def cascade_trace(cause: str) -> str:
