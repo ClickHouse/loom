@@ -9569,7 +9569,7 @@ export interface KnowledgeSourceAddInput {
   repo?: string;
   /** Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value */
   kind_options?: KnowledgeSourceKindOptions | null;
-  /** slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recor */
+  /** slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source with a channel item u */
   members_notified?: boolean;
   /** slack only: how many days before each channel is added its threads are also read, 0-3,650; default 30; used for channels added later, and changed with knowledge */
   backfill_days?: number | null;
@@ -9619,6 +9619,10 @@ export interface KnowledgeSourceChannel {
   read_floor?: string;
   oldest_seen?: string;
   beyond_api_window?: number;
+  follow?: string;
+  followed_since?: string;
+  pending_since?: string;
+  confirmed_at?: string;
 }
 
 export interface KnowledgeSourceAccessRule {
@@ -9938,6 +9942,18 @@ export interface KnowledgeSourceExclusion {
   title?: string;
 }
 
+export interface KnowledgeSourceFollow {
+  include?: string[];
+  exclude?: string[];
+  resolved_at?: string;
+  read?: string;
+  pending?: number;
+  oldest_pending_since?: string;
+  skipped_count?: number;
+  skipped?: string[];
+  overlap?: string[];
+}
+
 export interface SourceRetirements {
   days: number;
   counts?: RetirementCount[];
@@ -10082,6 +10098,8 @@ export interface KnowledgeSourceInspectOutput {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
+  follow?: KnowledgeSourceFollow | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -10171,6 +10189,8 @@ export interface KnowledgeSourceEntry {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
+  follow?: KnowledgeSourceFollow | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -10612,12 +10632,16 @@ export interface KnowledgeSourceUpdateInput {
   repo?: string | null;
   /** Shared source of a native kind only: the options to set, each null or absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a key the */
   kind_options?: KnowledgeSourceKindOptions | null;
-  /** slack only: true says the caller posted the notice in each channel added or read again, or in every channel when backfill_days widens the window; required with  */
+  /** slack only: true says the caller posted the notice in each channel added, read again or confirmed, or in every channel when backfill_days widens the window; req */
   members_notified?: boolean | null;
   /** slack only: a new backfill window, 0-3,650 days, default unchanged; a wider one needs members_notified. */
   backfill_days?: number | null;
   /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
   read_again?: string[];
+  /** slack only: ids of the follow item's channels waiting for their notice (follow pending_notice) to start reading, after a person posted the source's notice in ea */
+  confirm_channels?: string[];
+  /** With confirm_channels: the SHA-256 hex of the notice the person posted; a different current notice refuses the call (notice_changed) with the new text. '' check */
+  expected_notice_sha256?: string;
   /** slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that */
   optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. Turning it on needs confi */
@@ -10644,6 +10668,7 @@ export interface KnowledgeSourceUpdateOutput {
   config?: Record<string, unknown>;
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
+  confirmed?: string[];
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -18021,6 +18046,34 @@ export interface OrgRetentionOutput {
   retention_applies_by?: string | null;
 }
 
+export interface OrgScimIssueInput {
+  /** The org whose SCIM tokens these are: the caller's own. */
+  org: string;
+}
+
+export interface OrgScimIssueOutput {
+  /** The org the token provisions people of. */
+  org: string;
+  /** The bearer token the org's identity provider sends; answered only here, never again. */
+  token: string;
+  /** The token's id, which org.scim.revoke takes. */
+  token_id: string;
+  /** The SCIM base URL on the org's host, where alone the token is accepted. */
+  scim_url: string;
+}
+
+export interface OrgScimRevokeInput {
+  /** The org whose SCIM tokens these are: the caller's own. */
+  org: string;
+  /** The token to revoke, as org.scim.issue answered it; empty revokes all. */
+  token_id?: string;
+}
+
+export interface OrgScimRevokeOutput {
+  /** How many live tokens this call revoked. */
+  revoked: number;
+}
+
 export interface OrgSetModelCallsInput {
   org: string;
   enabled: boolean;
@@ -21782,6 +21835,8 @@ export type OpName =
   | "org.list"
   | "org.model_calls"
   | "org.retention"
+  | "org.scim.issue"
+  | "org.scim.revoke"
   | "org.set_model_calls"
   | "org.set_retention"
   | "org.sso.delete"
@@ -22340,6 +22395,8 @@ export interface OpMap {
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
+  "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
+  "org.scim.revoke": { input: OrgScimRevokeInput; output: OrgScimRevokeOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
   "org.set_retention": { input: OrgSetRetentionInput; output: OrgRetentionOutput };
   "org.sso.delete": { input: OrgSsoDeleteInput; output: OrgSsoDeleteOutput };
@@ -22898,6 +22955,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
+  { name: "org.scim.revoke", group: "org", method: "scimRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "org.set_retention", group: "org", method: "setRetention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.sso.delete", group: "org", method: "ssoDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },

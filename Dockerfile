@@ -24,7 +24,8 @@ COPY sdk ./sdk
 # so a plain "." install boots green and then crashes on first ingest.
 # [local-embedder] (fastembed plus onnxruntime) ships in the image: the
 # released stack embeds with it, and the runtime stage carries its default
-# model's pinned files, so a stack started with no network still embeds.
+# model's and the default local reranker's pinned files, so a stack started with
+# no network still embeds and reranks with builtin:local.
 # Dependencies come from uv.lock exactly (--locked: the build fails when the
 # lock no longer matches pyproject.toml; hashes checked) into a venv the
 # runtime stage copies at the same path.
@@ -32,11 +33,13 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECO
 RUN uv sync --locked --no-editable --no-cache \
     --extra aws --extra code --extra lemma --extra local-embedder
 
-# The default local embedding model, at its pinned revision and checked by sha256
-# (server/embedding/local_models.py), in a stage keyed on the venv and server/ alone,
-# so a frontend or docs change does not fetch it again.
+# The default local embedding model and the default local reranker (builtin:local), at
+# their pinned revisions and checked by sha256 (server/embedding/local_models.py), in a
+# stage keyed on the venv and server/ alone, so a frontend or docs change does not fetch
+# them again.
 FROM py-builder AS local-models
-RUN LOOM_LOCAL_EMBEDDING_MODEL_DIR=/models /opt/venv/bin/python -m server.embedding.local_models fetch bge-small
+RUN LOOM_LOCAL_EMBEDDING_MODEL_DIR=/models /opt/venv/bin/python -m server.embedding.local_models fetch bge-small \
+    && LOOM_LOCAL_EMBEDDING_MODEL_DIR=/models /opt/venv/bin/python -m server.embedding.local_models fetch-reranker minilm-l6
 
 FROM node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS frontend-builder
 WORKDIR /frontend

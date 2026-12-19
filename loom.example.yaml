@@ -223,7 +223,9 @@ settings:
   # [restart]
   # ch_analysis_max_result_bytes: 4000000
 
-  # Statements the analyst user runs at once across every org and replica. [restart]
+  # Statements the analyst user runs at once across every org and replica; a replica
+  # running that many, or one fewer while its probe waits for a slot, answers another
+  # call RATE_LIMITED. [restart]
   # ch_analysis_max_concurrent: 8
 
   # Threads one statement may use (pinned as a MAX, so a statement cannot take the
@@ -237,6 +239,15 @@ settings:
   # Seconds between two probes of the analyst user in each web process; a problem an
   # admin fixes, or a repair a write makes, shows within one interval. [live]
   # ch_analysis_probe_interval_s: 60.0
+
+  # The operator's settings profile that insights.query's and the SQL surface's profiles
+  # inherit first, under Loom's pins and caps, which win. Empty = none. [restart]
+  # ch_profile_analyst: ""
+
+  # Host of a second compute, on the same storage and access entities, for every
+  # statement run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty =
+  # LOOM_CH_HOST. [restart]
+  # ch_analyst_host: ""
 
   # --- traffic classes ---
 
@@ -340,10 +351,14 @@ settings:
   # `embedding_dim`; a new embedding space needs a full re-embed. [restart]
   # embedding_model: "fake-ngram-3072"
 
-  # Where `local` models live (relative: under the working directory), one directory per
-  # alias and revision; a missing file is fetched there. The image sets it by env.
-  # [restart]
+  # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
+  # (relative: under the working directory), one directory per alias and revision; a
+  # missing file is fetched there. The image sets it by env. [restart]
   # local_embedding_model_dir: "var/models"
+
+  # The `builtin:local` aliases this deployment serves, comma-separated (minilm-l6,
+  # minilm-l12); a name outside it is refused, and "" turns builtin:local off. [restart]
+  # local_rerankers: "minilm-l6"
 
   # Texts per local ONNX inference batch; smaller values reduce peak memory. Every input
   # is still embedded, in order; this does not limit input count or length. `loom code
@@ -871,9 +886,10 @@ settings:
   # while its JWKS cannot be fetched; past it that issuer's tokens answer 503. [live]
   # identity_provider_keys_stale_s: 86400.0
 
-  # Seconds a process keeps an org's sign-in connection rows and token issuer rows, and
-  # the sets of orgs that have an enabled one, before it reads them again (Postgres
-  # authority only); a change made anywhere takes effect everywhere within it. [live]
+  # Seconds a process keeps an org's sign-in connection rows and token issuer rows, the
+  # sets of orgs that have an enabled one, and the set of orgs that hold a live SCIM
+  # token of their own, before it reads them again (Postgres authority only); a change
+  # made anywhere takes effect everywhere within it. [live]
   # org_identity_cache_s: 30.0
 
   # Orgs whose sign-in connection rows, and orgs whose token issuer rows, a process
@@ -2649,14 +2665,17 @@ settings:
 
   # Reranker code.search and code.ask use when the request names none (same values as
   # the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
-  # rerank="none" turns it off). Empty = no default rerank. [restart]
+  # rerank="none" turns it off). Empty = no default rerank. A builtin:local alias that
+  # is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no
+  # fastembed the server refuses to start. [restart]
   # code_search_rerank_default: ""
 
   # Prose question kinds the default rerank applies to (`any` = all); symbol-shaped or
   # constrained searches are never default-reranked. [restart]
   # code_search_rerank_kinds: "responsibility"
 
-  # How many fused units the default rerank reads. [restart]
+  # How many fused units the default rerank reads; builtin:local scores at most the
+  # first 30, the rest keeping their fused order. [restart]
   # code_search_rerank_top: 20
 
   # Characters of each candidate shown to the default rerank (path and signature first,
@@ -3446,10 +3465,16 @@ settings:
 
   # Reranker knowledge.search uses when the request names none (same values as the
   # per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
-  # rerank="none" turns it off for a call). Empty = no default rerank. [live]
+  # rerank="none" turns it off for a call). Empty = no default rerank. A builtin:local
+  # alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load;
+  # a live change naming one is refused, and a stored override a replica cannot run is
+  # ignored there. With no fastembed the server refuses to start, and a live change to
+  # builtin:local is logged once as not used. [live]
   # knowledge_search_rerank_default: ""
 
-  # How many fused hits a rerank reads (the legs fetch at least this many). [live]
+  # How many fused hits a rerank reads (the legs fetch at least this many);
+  # builtin:local scores at most the first 30, the rest keeping their fused order.
+  # [live]
   # knowledge_search_rerank_top: 30
 
   # Characters of each hit a reranker reads: its context (title, description,
@@ -4076,6 +4101,10 @@ settings:
   # a rotation before then deletes nothing. [live]
   # knowledge_source_revoked_purge_days: 10
 
+  # The channels one Slack follow item reads or waits on; past it the rest are named
+  # (follow_capped) and not read, the copies of one read before kept. [live]
+  # knowledge_source_follow_max_channels: 500
+
   # Phrases a source or item description on a source card may not contain,
   # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
   # operation name or a `loom_` word. At most 100, each 1-80 characters. [live]
@@ -4152,6 +4181,10 @@ settings:
   # calls read unavailable: registration_refused and live.source.list shows it stale. At
   # least live_registration_recheck_s. [live]
   # live_registration_check_max_age_s: 7200
+
+  # The operator's settings profile a live ClickHouse registration's user must have
+  # enabled, else its checklist refuses it. Empty = none. [restart]
+  # ch_profile_live: ""
 
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
@@ -5627,8 +5660,9 @@ settings:
   # memory_search_fanout_max_namespaces: 32
 
   # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
-  # builtin:cohere or builtin:openai) may take to answer, connect included; past it the
-  # search keeps its input order and says so in `degraded`. [live]
+  # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
+  # included; past it the search keeps its input order and says so in `degraded`. It
+  # also bounds builtin:local for code.search. [live]
   # memory_search_rerank_timeout_s: 8.0
 
   # Places a memory or knowledge search hit moves down within the served results when
@@ -5681,7 +5715,8 @@ settings:
 
   # Rerank gets the widest pool: a reranker only reorders what the first stage surfaced
   # (measured: items it should promote sat at rank 11-30). Affects rerank-enabled
-  # searches only. [live]
+  # searches only; builtin:local scores at most the first 30, the rest keeping their
+  # fused order. [live]
   # memory_search_pool_multiplier_rerank: 6
 
   # A deep-budget search's pool multiplier (the budget class `deep`). [live]
@@ -7037,9 +7072,8 @@ settings:
   # [restart]
   # pg_dedicated_max_sessions: 4
 
-  # Postgres sessions a process opens outside the pool for work with no statement
-  # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and
-  # its census count, the boot migration, a pre-copy pass's lock) at once; more wait.
+  # Postgres sessions a process opens outside the pool for work the pool's statement
+  # timeout would cut short (docs/operations/postgres.md lists them) at once; more wait.
   # [restart]
   # pg_dedicated_long_max_sessions: 1
 

@@ -4116,6 +4116,22 @@ class OrgOps:
             "_ops.OrgRetentionOutput", await self._agent.call("org.retention", body, **options)
         )
 
+    async def scim_issue(
+        self, body: _ops.OrgScimIssueBody | None = None, /, **options: Any
+    ) -> _ops.OrgScimIssueOutput:
+        """`org.scim.issue`."""
+        return cast(
+            "_ops.OrgScimIssueOutput", await self._agent.call("org.scim.issue", body, **options)
+        )
+
+    async def scim_revoke(
+        self, body: _ops.OrgScimRevokeBody | None = None, /, **options: Any
+    ) -> _ops.OrgScimRevokeOutput:
+        """`org.scim.revoke`."""
+        return cast(
+            "_ops.OrgScimRevokeOutput", await self._agent.call("org.scim.revoke", body, **options)
+        )
+
     async def set_model_calls(
         self, body: _ops.OrgSetModelCallsBody | None = None, /, **options: Any
     ) -> _ops.OrgModelCallsOutput:

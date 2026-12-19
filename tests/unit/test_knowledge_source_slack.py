@@ -597,9 +597,10 @@ def test_an_add_stamps_each_channel_and_starts_its_entries(world: _World) -> Non
     assert src.config == {"backfill_days": 7, "team_id": TEAM} and src.items == out.items
     detail = _detail(world)
     assert detail["slack_config"] == {"team_id": TEAM, "backfill_days": 7}
-    assert detail["slack_channels"][DESIGN] == slack_domain.channel_entry(
-        read_from=stamp, name="design"
+    assert detail["slack_channels"][DESIGN] == slack_domain.stored_entry(
+        slack_domain.channel_entry(read_from=stamp, name="design")
     )
+    assert "follow" not in detail["slack_channels"][DESIGN]  # a channel item stores none
     assert detail["slack_channels"][DESIGN]["status"] == "ok"
 
 
@@ -875,8 +876,8 @@ def test_read_again_restarts_the_channel_from_now_keeping_when_it_stopped(
     assert out.items == [{"type": "channel", "id": DESIGN, "read_from": later.isoformat()}]
     assert out.added == [] and [(c.id, c.status) for c in out.channels] == [(DESIGN, "ok")]
     stored = _detail(world)
-    assert stored["slack_channels"][DESIGN] == slack_domain.channel_entry(
-        read_from=later.isoformat(), name="design", stopped_at=stopped
+    assert stored["slack_channels"][DESIGN] == slack_domain.stored_entry(
+        slack_domain.channel_entry(read_from=later.isoformat(), name="design", stopped_at=stopped)
     )
     assert stored["requested_at"] and not stored.get("full")
     subject = app.source_update_audit_subject(body, out.model_dump())
@@ -924,6 +925,8 @@ def test_an_update_naming_nothing_is_refused(world: _World) -> None:
         {"optout_reaction": ""},
         {"optout_reaction": "x"},
         {"backfill_days": 60},
+        {"confirm_channels": [DESIGN]},
+        {"expected_notice_sha256": "a" * 64},
     ],
 )
 def test_a_slack_option_on_another_kind_is_refused_before_anything_else(
@@ -936,7 +939,8 @@ def test_a_slack_option_on_another_kind_is_refused_before_anything_else(
     detail = _refusal(app.handle_knowledge_source_update(body))
     assert detail["code"] == "BAD_CONFIG"
     assert detail["message"] == (
-        "members_notified, read_again, optout_reaction and backfill_days: options of a slack source"
+        "members_notified, read_again, confirm_channels, expected_notice_sha256, "
+        "optout_reaction and backfill_days: options of a slack source"
     )
 
 
@@ -1108,7 +1112,7 @@ def test_a_channel_shows_what_its_last_completed_walk_saw(world: _World) -> None
     entry["read_from"] = (T0 - timedelta(days=1)).isoformat()
     state["detail"] = json.dumps(_detail(world) | {"slack_channels": {DESIGN: entry}})
     [channel] = slack_sources.channels_answer(
-        src, _detail(world), backfill_days=30, retention_days=0
+        src, _detail(world), backfill_days=30, retention_days=0, notice=""
     )
     assert (channel.oldest_seen, channel.beyond_api_window) == ("", 0)
 

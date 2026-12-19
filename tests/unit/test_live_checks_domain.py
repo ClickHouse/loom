@@ -41,6 +41,16 @@ def test_stored_items_read_back_as_results() -> None:
     assert checks.results_of("") == []
 
 
+def test_a_stored_result_takes_its_codes_item_number() -> None:
+    # A golden check stored as item 11 merges after the profile item, which is 11 now.
+    stored = [{"code": "golden", "ok": True, "item": 11}, {"code": "x", "ok": True, "item": 3}]
+    [golden, unknown] = checks.results_of(json.dumps(stored))
+    assert golden.item == CHECK_ITEMS["golden"].number == 12
+    assert unknown.item == 3
+    merged = checks.merge([golden], [checks.profile_result("live_work", True)])
+    assert [r.code for r in merged] == ["profile", "golden"]
+
+
 def test_refusal_text_is_one_fixed_sentence_per_failure() -> None:
     failing = [
         result("host", False, detail="db.example.com does not resolve"),

@@ -141,11 +141,11 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     assert set(out) == set(erasure_census.census_tables("namespace"))
     # every namespace-scoped substrate, entity, identity, cache, chunk-link and code table,
     # the spelling counts, the org's instance transfers, the lineage edges of mined
-    # decisions, their review records, the turn maps of meeting and chat documents, the
-    # close marks of workstream briefs, the suggestion jobs, suggestions and rejections,
-    # the sources' exclusion rules, the speaker suppression entries, and the live sources'
-    # approved operations
-    assert len(out) == 150 and sum(out.values()) == 0
+    # decisions, their review records and proposed versions, the turn maps of meeting and
+    # chat documents, the close marks of workstream briefs, the suggestion jobs,
+    # suggestions and rejections, the sources' exclusion rules, the speaker suppression
+    # entries, and the live sources' approved operations
+    assert len(out) == 151 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -261,11 +261,12 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.run_intents",
         "loom.code_run_links",
     } <= set(out)
-    # the review records that name the user as a decision's reviewer
-    assert "loom.decision_reviews" in out
+    # the review records that name the user as a decision's reviewer, and the proposed
+    # decision versions quoting the user's documents
+    assert "loom.decision_reviews" in out and "loom.decision_proposals" in out
     # the close and reopen marks on the user's workstream briefs
     assert "loom.session_brief_marks" in out
-    assert len(out) == 96
+    assert len(out) == 97
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

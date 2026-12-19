@@ -8,12 +8,12 @@ site not listed fails, and so does a listed one that no longer matches.
    `E.clear()`. A full cache that empties itself sends every key's next request to its
    miss read at once.
 2. Maps with no bound: a module-level empty dict or set that a function of its module writes
-   into, directly or by passing it to a parameter some function writes into, and that the
-   module never measures with `len()`. Callees are matched by name: a parameter that any
-   function so named writes counts as written, and as measured when every function of the
-   module so named that writes it also measures it. A map passed on through a local name is
-   not followed. Each listed one carries a reason that starts with a tag saying why it stays
-   small.
+   into, directly or by passing it to a parameter some function writes into directly, and
+   that the module never measures with `len()`. Callees are matched by name: a parameter
+   that any function so named writes counts as written, and as measured when every function
+   of the module so named that writes it also measures it. A map passed on through a local
+   name, or by a function that only hands it to another, is not followed. Each listed one
+   carries a reason that starts with a tag saying why it stays small.
 3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
    one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
    other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import functools
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import pytest
@@ -164,6 +165,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/vectors/index/state.py::_verified": _PER_ORG,
     "server/embedding/_cache.py::_INFLIGHT": _IN_FLIGHT,
     "server/embedding/embedder.py::_secondary": _CODE_KEYED,
+    "server/embedding/local_rerank.py::_RERANKERS": "code-keyed: one entry per pinned reranker alias",
     "server/erasure/app/saga.py::_DETACHED": _IN_FLIGHT,
     "server/erasure/store/health.py::_OTEL_INDEX_CACHE": "code-keyed: one entry per telemetry database",
     "server/erasure/workers/retention_restamp.py::_refusals": _CODE_KEYED,
@@ -329,13 +331,17 @@ def clear_on_full(rel: str, tree: ast.Module) -> set[str]:
     return found
 
 
+def _callee(func: ast.expr) -> str:
+    """The function name a call uses: `f` in `f(...)` and in `obj.f(...)`."""
+    return func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+
+
 def _empty_map(value: ast.expr | None) -> bool:
     if isinstance(value, ast.Dict):
         return not value.keys
     if not isinstance(value, ast.Call):
         return False
-    func = value.func
-    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+    name = _callee(value.func)
     if name == "defaultdict":
         return True
     return name in ("dict", "set", "OrderedDict") and not value.args and not value.keywords
@@ -346,12 +352,12 @@ def _empty_map(value: ast.expr | None) -> bool:
 type _Param = tuple[int | None, str, bool]
 
 
-def _uses(node: ast.AST, writers: dict[str, set[_Param]]) -> tuple[set[str], set[str]]:
-    """The names `node` writes into (a subscript assignment, `add`, `setdefault`, `update`,
-    or a parameter of `writers` it passes them to) and the names it measures with `len()`,
+def _uses(nodes: Iterable[ast.AST], writers: dict[str, set[_Param]]) -> tuple[set[str], set[str]]:
+    """The names `nodes` write into (a subscript assignment, `add`, `setdefault`, `update`,
+    or a parameter of `writers` they pass them to) and the names they measure with `len()`,
     directly or by a call where each `writers` entry taking the name measures it."""
     written, measured = set(), set()
-    for sub in ast.walk(node):
+    for sub in nodes:
         if isinstance(sub, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
             targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
             for target in targets:
@@ -367,7 +373,7 @@ def _uses(node: ast.AST, writers: dict[str, set[_Param]]) -> tuple[set[str], set
         if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
             if func.attr in ("add", "setdefault", "update"):
                 written.add(func.value.id)
-        callee = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+        callee = _callee(func)
         bounded: set[str] = set()
         unbounded: set[str] = set()
         for at, param, measures in writers.get(callee, ()):
@@ -381,32 +387,71 @@ def _uses(node: ast.AST, writers: dict[str, set[_Param]]) -> tuple[set[str], set
     return written, measured
 
 
-def map_writers(trees: list[tuple[str, ast.Module]]) -> dict[str, set[_Param]]:
-    """Each function name, with the parameters the function writes into. Names repeat across
-    modules, so a name keeps the parameters of every function so named. A method's positions
-    start after its `self` or `cls`, as a call through an attribute passes them."""
+type _Function = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _functions(tree: ast.Module) -> list[tuple[_Function, bool]]:
+    """Each function in `tree`, and whether it is a method (a def straight in a class body).
+    Only statements hold a def, so the expressions are not walked."""
+    out: list[tuple[_Function, bool]] = []
+    bodies: list[tuple[Sequence[ast.AST], bool]] = [(tree.body, False)]
+    while bodies:
+        body, in_class = bodies.pop()
+        for stmt in body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.append((stmt, in_class))
+            for field in ("body", "orelse", "finalbody", "handlers", "cases"):
+                if inner := getattr(stmt, field, None):
+                    bodies.append((inner, isinstance(stmt, ast.ClassDef)))
+    return out
+
+
+def _handed_callees(nodes: Iterable[ast.AST], maps: set[str]) -> set[str]:
+    """The names of the functions that `nodes` call with one of `maps` as an argument. It
+    must look at every argument `_uses` can match to a parameter, or a write through that
+    argument goes uncounted."""
+    names = set()
+    for sub in nodes:
+        if isinstance(sub, ast.Call):
+            args = sub.args + [k.value for k in sub.keywords]
+            if any(isinstance(arg, ast.Name) and arg.id in maps for arg in args):
+                names.add(_callee(sub.func))
+    return names
+
+
+def map_writers(functions: list[tuple[_Function, bool]]) -> dict[str, set[_Param]]:
+    """Each function name, with the parameters some function so named writes into directly.
+    A parameter it only passes on is not followed: callees match by name, so a transitive
+    closure would grow through every name two functions share. A method's positions start
+    after its `self` or `cls`, as a call through an attribute passes them."""
     out: dict[str, set[_Param]] = {}
-    for _, tree in trees:
-        nodes = list(ast.walk(tree))
-        methods = {id(f) for c in nodes if isinstance(c, ast.ClassDef) for f in c.body}
-        for fn in nodes:
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            positional = [a.arg for a in fn.args.posonlyargs + fn.args.args]
-            static = any(getattr(d, "id", "") == "staticmethod" for d in fn.decorator_list)
-            if id(fn) in methods and not static:
-                positional = positional[1:]
-            params = list(enumerate(positional)) + [(None, a.arg) for a in fn.args.kwonlyargs]
-            written, measured = _uses(fn, {})
-            for at, name in params:
-                if name in written:
-                    out.setdefault(fn.name, set()).add((at, name, name in measured))
+    for fn, method in functions:
+        positional = [a.arg for a in fn.args.posonlyargs + fn.args.args]
+        static = any(getattr(d, "id", "") == "staticmethod" for d in fn.decorator_list)
+        if method and not static:
+            positional = positional[1:]
+        params = list(enumerate(positional)) + [(None, a.arg) for a in fn.args.kwonlyargs]
+        written, measured = _uses(ast.walk(fn), {})
+        for at, name in params:
+            if name in written:
+                out.setdefault(fn.name, set()).add((at, name, name in measured))
     return out
 
 
 @functools.cache
-def _root_map_writers() -> dict[str, set[_Param]]:
-    return map_writers(TREES)
+def _root_functions() -> dict[str, list[tuple[_Function, bool]]]:
+    """The functions of TREES by name."""
+    out: dict[str, list[tuple[_Function, bool]]] = {}
+    for _, tree in TREES:
+        for fn, method in _functions(tree):
+            out.setdefault(fn.name, []).append((fn, method))
+    return out
+
+
+@functools.cache
+def _root_writes(name: str) -> frozenset[_Param]:
+    """The parameters some function of TREES named `name` writes into directly."""
+    return frozenset(map_writers(_root_functions().get(name, [])).get(name, ()))
 
 
 def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
@@ -422,17 +467,20 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
             maps.add(target.id)
     if not maps:
         return set()
-    # The module's own functions too: a planted source is not one of TREES. A same-named
-    # function elsewhere may not be the callee, so only the module's own ones can measure.
-    roots = _root_map_writers()
-    own = map_writers([(rel, tree)])
-    writers = roots | {k: roots.get(k, set()) | v for k, v in own.items()}
-    measured = _uses(tree, own)[1]
+    # Only a callee handed a map can write or measure it, so only functions so named are
+    # read, the module's own as well (a planted source is not in TREES).
+    # A same-named function elsewhere may not be the callee, so only the module's own ones
+    # measure.
+    nodes = list(ast.walk(tree))
+    handed = _handed_callees(nodes, maps)
+    functions = _functions(tree)
+    own = map_writers([(fn, method) for fn, method in functions if fn.name in handed])
+    writers = {name: own.get(name, set()) | _root_writes(name) for name in handed}
+    measured = _uses(nodes, own)[1]
     # Only writes inside a function count: one at import fills the map once.
     written: set[str] = set()
-    for fn in ast.walk(tree):
-        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            written |= _uses(fn, writers)[0]
+    for fn, _ in functions:
+        written |= _uses(ast.walk(fn), writers)[0]
     return {f"{rel}::{name}" for name in (maps & written) - measured}
 
 
@@ -621,6 +669,11 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
         "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef f(m):\n    _planted_put(m, _X)\n",
         "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
         "def f(k):\n    _planted_put(_X, k)\n",
+        # A helper that only hands the map on is not followed, and this case keeps it so:
+        # callees match by name, so following such helpers would keep growing through every
+        # name two functions share.
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef _planted_pass(m, k):\n"
+        "    _planted_put(m, k)\ndef f(k):\n    _planted_pass(_X, k)\n",
     ],
 )
 def test_a_handed_map_the_helper_leaves_unwritten_or_measures_is_not_found(source: str) -> None:

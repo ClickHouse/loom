@@ -5882,6 +5882,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:notice"
     );
     assert_eq!(
+        encoded["follow"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:follow"
+    );
+    assert_eq!(
         encoded["on_hold"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:on_hold"
@@ -6138,6 +6143,11 @@ fn knowledge_source_update() {
         encoded["removed"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.update:removed"
+    );
+    assert_eq!(
+        encoded["confirmed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.update:confirmed"
     );
     assert_eq!(
         encoded["repo"],
@@ -11859,6 +11869,30 @@ fn org_retention() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.retention:retention_applies_by"
     );
+}
+#[test]
+fn org_scim_issue() {
+    let value: clickhouse_loom::OrgScimIssueInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgScimIssueOutput = serde_json::from_str(
+        "{\"org\":\"sample\",\"token\":\"sample\",\"token_id\":\"sample\",\"scim_url\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_scim_revoke() {
+    let value: clickhouse_loom::OrgScimRevokeInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgScimRevokeOutput =
+        serde_json::from_str("{\"revoked\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn org_sso_set() {

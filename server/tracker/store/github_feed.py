@@ -8,8 +8,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core.repo_base import _CHClient
-from server.tracker.domain.columns import feed_columns
-from server.tracker.domain.contract import concrete_type, uuid5_sql
+from server.tracker.domain.columns import COLUMNS_READ
+from server.tracker.domain.contract import concrete_type
+from server.tracker.domain.item_ids import FAMILY_OF_TABLE, item_id_sql
 
 IDENTITY = {
     "org": "String",
@@ -121,20 +122,24 @@ def item_columns(table: str) -> dict[str, str]:
             name: "Nullable(UInt64)"
             if name in {"has_test", "review_requests_test"}
             else concrete_type(kind)
-            for name, kind in feed_columns(table).items()
+            for name, kind in COLUMNS_READ[table].items()
         },
     }
 
 
 def item_view(table: str) -> str:
+    """The definer view of an item table. Its `id` follows the item's stable upstream id,
+    else its `source_id`, so a visibility change or a move keeps it; a row stored before
+    the record held `upstream_id` reads `''` there until its next fetch."""
     if table not in {"github_issues", "github_prs"}:
         raise ValueError("unknown feed view")
     raw = "feed_issues" if table == "github_issues" else "feed_prs"
-    kind = "github_issue" if table == "github_issues" else "github_pr"
     private = "greatest(r.is_private, i.is_private, ifNull(c.is_private, 0))"
-    ident = uuid5_sql(f"concat('{kind}', if(({private}) != 0, '_private', ''), ':', i.source_id)")
+    ident = item_id_sql(
+        FAMILY_OF_TABLE[table], "if(i.upstream_id != '', i.upstream_id, i.source_id)"
+    )
     columns = []
-    for column in feed_columns(table):
+    for column in COLUMNS_READ[table]:
         expression = f"i.`{column}`"
         if column == "id":
             expression = ident
@@ -145,7 +150,8 @@ def item_view(table: str) -> str:
         elif column == "updated_at":
             expression = "greatest(i.version, ifNull(c.published_at, i.version))"
         columns.append(f"{expression} AS `{column}`")
-    return f"""CREATE VIEW IF NOT EXISTS {table} DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+    # replaced, so an older record's view takes the current id
+    return f"""CREATE OR REPLACE VIEW {table} DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT {", ".join(columns)}
 FROM {raw} AS i FINAL
 INNER JOIN feed_repositories AS r FINAL ON i.org = r.org AND i.repository = r.repository
@@ -190,6 +196,9 @@ def statements() -> list[str]:
         create_table("feed_providers", PROVIDER_COLUMNS, "org, repository"),
         create_table("feed_documents", DOCUMENT_COLUMNS, "org, repository, number"),
         create_table("feed_filters", FILTER_COLUMNS, "org, kind, value"),
+        # an older record's item tables gain the column before the views read it
+        "ALTER TABLE feed_issues ADD COLUMN IF NOT EXISTS `upstream_id` String DEFAULT ''",
+        "ALTER TABLE feed_prs ADD COLUMN IF NOT EXISTS `upstream_id` String DEFAULT ''",
         item_view("github_issues"),
         item_view("github_prs"),
         """CREATE VIEW IF NOT EXISTS edges DEFINER = CURRENT_USER SQL SECURITY DEFINER AS

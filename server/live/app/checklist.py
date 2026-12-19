@@ -9,16 +9,17 @@ unless every address is loopback (2), and a login that reads the server's versio
 failed login is told apart by the driver's exception type and ClickHouse's code only, in
 fixed words: the driver's text can name the login and the address.
 
-Items 4 to 10 then judge the user's read-only posture on the login's connection, each
-from what the server answers: read-only mode it cannot leave (4), no DDL (5), limits
-pinned with overflow mode `throw` (6), read access only and no view of other users'
-statements (7), a quota (8), the settings Loom sends being ones it may change (9), and
-every allowed object readable (10), whose columns become the stored description. Every
-item runs, so a refusal names each failing one; a statement that fails for any reason but
-the refusal its item expects fails the item with its fixed sentence, and only the
-statement and its code are logged. The connection sends no `readonly`, and no check
-depends on the client library's own setting checks, which another module of the process
-may change.
+Items 4 to 10 then judge the user's read-only posture and its objects on the login's
+connection, each from what the server answers: read-only mode it cannot leave (4), no DDL
+(5), limits pinned with overflow mode `throw` (6), read access only and no view of other
+users' statements (7), a quota (8), the settings Loom sends being ones it may change (9),
+and every allowed object readable (10), whose columns become the stored description. When
+LOOM_CH_PROFILE_LIVE names the operator's live settings profile, item 11 checks the user
+has it enabled on the same connection. Every item runs, so a refusal names each failing
+one; a statement that fails for any reason but the refusal its item expects fails the item
+with its fixed sentence, and only the statement and its code are logged. The connection
+sends no `readonly`, and no check depends on the client library's own setting checks,
+which another module of the process may change.
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ from server.live.store.remote_clickhouse import (
     MODE_SQL,
     OBJECT_SQL,
     PROCESSES_PLAN_SQL,
+    PROFILE_SQL,
     QUOTA_SQL,
     SETTINGS_SQL,
     TABLES_SQL,
@@ -146,8 +148,8 @@ async def _reach(c: Candidate) -> tuple[list[CheckResult], str]:
 async def run_full(
     c: Candidate, password: str, *, principal: str
 ) -> tuple[list[CheckResult], str, str]:
-    """The ClickHouse checklist before the golden check, items 1 to 10: (results, the
-    server's version, the objects' description as JSON). Items 3 to 10 share one
+    """The ClickHouse checklist before the golden check, items 1 to 11: (results, the
+    server's version, the objects' description as JSON). Items 3 to 11 share one
     connection: a target lost after the login fails the items it no longer answers, each
     in its fixed words. `principal`: the principal set the run is for, whose tag the
     target counts its statements under."""
@@ -366,10 +368,17 @@ async def _objects(client: Any, c: Candidate) -> tuple[CheckResult, str]:
     return result, objects_json
 
 
+async def _profile(client: Any, name: str) -> CheckResult:
+    """Item 11: the user has the operator's live settings profile `name` enabled, so its
+    statements run under the operator's workload, priority or thread settings."""
+    rows, _ = await _ask(client, PROFILE_SQL, {"name": name})
+    return checks.profile_result(name, any(checks.flag(r.get("held")) for r in rows or ()))
+
+
 async def run_read_only_checks(
     client: Any, c: Candidate, version: str, *, principal: str
 ) -> tuple[list[CheckResult], str]:
-    """Items 4 to 10 on the login's `client`: (results, the objects' description as
+    """Items 4 to 11 on the login's `client`: (results, the objects' description as
     JSON)."""
     modes, _ = await _ask(client, MODE_SQL)
     mode = modes[0] if modes else None
@@ -384,4 +393,7 @@ async def run_read_only_checks(
         await _sent(client, values, c, version, principal),
     ]
     objects, objects_json = await _objects(client, c)
-    return [*results, objects], objects_json
+    results.append(objects)
+    if profile := settings.ch_profile_live:
+        results.append(await _profile(client, profile))
+    return results, objects_json
