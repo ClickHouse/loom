@@ -2223,8 +2223,8 @@ class CodeSettings(BaseModel):
     # Reranker code.search and code.ask use when the request names none (same
     # values as the per-request `rerank`: a builtin or a name in
     # LOOM_RERANK_ENDPOINTS_JSON; rerank="none" turns it off). Empty = no default rerank.
-    # A builtin:local this install cannot run (an alias LOOM_LOCAL_RERANKERS does not
-    # list, or no fastembed) fails the load.
+    # A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list
+    # fails the load; with no fastembed the server refuses to start.
     code_search_rerank_default: str = ""
     # Prose question kinds the default rerank applies to (`any` = all);
     # symbol-shaped or constrained searches are never default-reranked.
@@ -2912,9 +2912,10 @@ class KnowledgeSettings(BaseModel):
     # Reranker knowledge.search uses when the request names none (same values as the
     # per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
     # rerank="none" turns it off for a call). Empty = no default rerank.
-    # A builtin:local this install cannot run (an alias LOOM_LOCAL_RERANKERS does not
-    # list, or no fastembed) fails the load; a live change naming one is refused, and a
-    # stored override a replica cannot run is ignored there.
+    # A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list
+    # fails the load; a live change naming one is refused, and a stored override a replica
+    # cannot run is ignored there. With no fastembed the server refuses to start, and a
+    # live change to builtin:local is logged once as not used.
     knowledge_search_rerank_default: Annotated[str, LIVE] = ""
     # How many fused hits a rerank reads (the legs fetch at least this many).
     knowledge_search_rerank_top: Annotated[int, LIVE] = Field(default=30, ge=2, le=100)
@@ -6020,9 +6021,10 @@ def fastembed_installed() -> bool:
     return importlib.util.find_spec("fastembed") is not None
 
 
-def local_rerank_unserved(alias: str, served: tuple[str, ...]) -> str:
+def local_rerank_unserved(alias: str, served: tuple[str, ...], *, package: bool = True) -> str:
     """Why the pinned `alias` is not served here: `served` (`local_rerankers`) does not
-    list it, or fastembed (the `local-embedder` extra) is missing. "" when it is."""
+    list it, or, with `package`, fastembed (the `local-embedder` extra) is missing. ""
+    when it is."""
     if not served:
         return "builtin:local is off here: LOOM_LOCAL_RERANKERS is empty"
     if alias not in served:
@@ -6030,7 +6032,7 @@ def local_rerank_unserved(alias: str, served: tuple[str, ...]) -> str:
             f"builtin:local:{alias} is not served here: "
             f"LOOM_LOCAL_RERANKERS lists {', '.join(served)}"
         )
-    if not fastembed_installed():
+    if package and not fastembed_installed():
         return (
             "builtin:local needs the fastembed package, which this install lacks: "
             "install the server with the local-embedder extra"
@@ -6038,10 +6040,10 @@ def local_rerank_unserved(alias: str, served: tuple[str, ...]) -> str:
     return ""
 
 
-def local_rerank_refusal(name: str, served: tuple[str, ...]) -> str:
+def local_rerank_refusal(name: str, served: tuple[str, ...], *, package: bool = True) -> str:
     """Why `builtin:local[:<alias>]` cannot rerank on this install: an alias that is not
-    pinned, one `served` (`local_rerankers`) does not list, or no fastembed (the
-    `local-embedder` extra). "" when it can, and for any name that is not
+    pinned, one `served` (`local_rerankers`) does not list, or, with `package`, no
+    fastembed (the `local-embedder` extra). "" when it can, and for any name that is not
     `builtin:local[:<...>]`."""
     alias = _local_rerank_named(name)
     if alias is None:
@@ -6051,7 +6053,7 @@ def local_rerank_refusal(name: str, served: tuple[str, ...]) -> str:
             f"unknown local reranker {alias!r}: builtin:local takes "
             f"{', '.join(sorted(LOCAL_RERANK_MODELS))} (default {DEFAULT_LOCAL_RERANK_MODEL})"
         )
-    return local_rerank_unserved(alias, served)
+    return local_rerank_unserved(alias, served, package=package)
 
 
 # A configured rerank endpoint's name: what a request or a namespace sends instead of a URL.

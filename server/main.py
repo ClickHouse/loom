@@ -191,6 +191,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.auth.keyring import weak_keys
 
     boot.require_identity_settings()
+    boot.require_local_rerank_package()
     from server.core import ttl_cache
 
     ttl_cache.warn_unknown_names()

@@ -198,14 +198,13 @@ async def test_a_namespace_row_holding_builtin_local_keeps_it_behind_the_gateway
 @pytest.mark.parametrize(
     "setting", ["LOOM_CODE_SEARCH_RERANK_DEFAULT", "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT"]
 )
-def test_a_search_default_this_install_cannot_run_fails_the_load(
-    monkeypatch: pytest.MonkeyPatch, setting: str
+def test_a_search_default_fails_the_load_on_its_alias_not_on_a_missing_fastembed(
+    not_installed: None, setting: str
 ) -> None:
+    """The load checks the configuration alone: with fastembed missing, an alias that is not
+    pinned or not listed still fails it and a listed one loads; the package is the server's
+    check at boot (`boot.require_local_rerank_package`)."""
     field = setting.removeprefix("LOOM_").lower()
-    monkeypatch.setattr(catalog, "fastembed_installed", lambda: False)
-    with pytest.raises(ValidationError, match=f"{setting}=builtin:local: .*local-embedder"):
-        Settings(_env_file=None, **{field: "builtin:local"})  # type: ignore[call-arg]
-    monkeypatch.setattr(catalog, "fastembed_installed", lambda: True)
     with pytest.raises(ValidationError, match="unknown local reranker 'nope'"):
         Settings(_env_file=None, **{field: "builtin:local:nope"})  # type: ignore[call-arg]
     with pytest.raises(ValidationError, match="LOOM_LOCAL_RERANKERS lists minilm-l6"):
@@ -216,6 +215,40 @@ def test_a_search_default_this_install_cannot_run_fails_the_load(
         **{field: "builtin:local:minilm-l12"},
     )
     assert getattr(loaded, field) == "builtin:local:minilm-l12"
+
+
+def test_settings_with_builtin_local_defaults_load_without_fastembed(
+    monkeypatch: pytest.MonkeyPatch, not_installed: None
+) -> None:
+    """A process that reads the settings, such as an operator's script run from a clone
+    with no extras, loads them with either default naming builtin:local: fails when the
+    load checks the package."""
+    monkeypatch.setenv("LOOM_CODE_SEARCH_RERANK_DEFAULT", "builtin:local")
+    monkeypatch.setenv("LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT", "builtin:local:minilm-l6")
+    loaded = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert loaded.code_search_rerank_default == "builtin:local"
+    assert loaded.knowledge_search_rerank_default == "builtin:local:minilm-l6"
+
+
+@pytest.mark.parametrize(
+    "setting", ["LOOM_CODE_SEARCH_RERANK_DEFAULT", "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT"]
+)
+def test_the_server_refuses_to_start_with_a_builtin_local_default_and_no_fastembed(
+    monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """The boot step names the setting and the extra; with fastembed, or with no default
+    naming builtin:local, it passes. Fails with the step not checking the package."""
+    from server import boot
+
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: False)
+    boot.require_local_rerank_package()  # no default names builtin:local
+    monkeypatch.setattr(settings, setting.removeprefix("LOOM_").lower(), "builtin:local")
+    with pytest.raises(RuntimeError, match=f"refusing to start: {setting}=builtin:local: "):
+        boot.require_local_rerank_package()
+    with pytest.raises(RuntimeError, match="local-embedder extra"):
+        boot.require_local_rerank_package()
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: True)
+    boot.require_local_rerank_package()
 
 
 def test_a_search_default_of_builtin_local_loads_behind_the_gateway(
@@ -489,6 +522,17 @@ async def test_a_stored_alias_the_setting_no_longer_lists_keeps_the_order_and_ne
         " LOOM_LOCAL_RERANKERS lists minilm-l6)"
     ]
     assert failures == [] and stub_model.made == [] and local_rerank._RERANKERS == {}
+
+
+def test_a_live_knowledge_default_is_judged_without_the_package(not_installed: None) -> None:
+    """`loom settings set` judges a change in its own process, which may lack the extra the
+    servers have, so the live check, like the load, reads the configuration alone."""
+    from server.core import settings_overrides
+
+    assert (
+        settings_overrides.check("knowledge_search_rerank_default", "builtin:local")
+        == "builtin:local"
+    )
 
 
 def test_a_live_knowledge_default_this_install_cannot_run_is_refused(installed: None) -> None:

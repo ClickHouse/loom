@@ -516,7 +516,9 @@ async def test_a_finished_mirrored_knowledge_search_outlasts_a_section_cut_at_th
 async def test_a_last_step_reads_the_section_deadline_as_its_cut() -> None:
     """Fails when `finish_section` runs its step without the deadline it cuts it at
     (`cut_deadline`), so a wait in the step that can fail open, the local reranker's for
-    its slot, would run to the cut and lose the section's hits."""
+    its slot, would run to the cut and lose the section's hits. The knowledge step reaches
+    one when it widens: `fanout._knowledge_section` runs `repo_docs.run_repo_search`, whose
+    base knowledge search keeps its reranker."""
     seen: list[float] = []
 
     async def step() -> SectionResult:

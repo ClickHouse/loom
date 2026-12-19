@@ -937,7 +937,11 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   to turn it off. A request or namespace naming another gets a 422 naming the setting,
   and a code or knowledge search default naming one stops startup; a live change of the
   knowledge default naming one is refused, and a stored override a replica cannot run is
-  ignored there. A namespace row stored before its alias left the list keeps each
+  ignored there. Without fastembed (the `local-embedder` extra, which the image has), a
+  request naming `builtin:local` gets a 422, a server refuses to start with either
+  default naming it, and a live change of the knowledge default to it is logged once as
+  not used; a script that only reads the settings, run from a clone with no extras, still
+  loads them. A namespace row stored before its alias left the list keeps each
   search's fused order and says so in `degraded`, with no model loaded. The image
   carries `minilm-l6` (92 MB of files), beside `bge-small`: it reranks with no network,
   under the chart's read-only root filesystem and behind a gateway with no egress.

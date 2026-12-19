@@ -2619,7 +2619,7 @@
         "code_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank. A builtin:local this install cannot run (an alias LOOM_LOCAL_RERANKERS does not list, or no fastembed) fails the load."
+          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no fastembed the server refuses to start."
         },
         "code_search_rerank_excerpt_chars": {
           "default": 300,
@@ -4271,7 +4271,7 @@
         "knowledge_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local this install cannot run (an alias LOOM_LOCAL_RERANKERS does not list, or no fastembed) fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there."
+          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there. With no fastembed the server refuses to start, and a live change to builtin:local is logged once as not used."
         },
         "knowledge_search_rerank_excerpt_chars": {
           "default": 800,

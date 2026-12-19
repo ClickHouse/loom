@@ -2653,9 +2653,9 @@ settings:
 
   # Reranker code.search and code.ask use when the request names none (same values as
   # the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
-  # rerank="none" turns it off). Empty = no default rerank. A builtin:local this install
-  # cannot run (an alias LOOM_LOCAL_RERANKERS does not list, or no fastembed) fails the
-  # load. [restart]
+  # rerank="none" turns it off). Empty = no default rerank. A builtin:local alias that
+  # is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no
+  # fastembed the server refuses to start. [restart]
   # code_search_rerank_default: ""
 
   # Prose question kinds the default rerank applies to (`any` = all); symbol-shaped or
@@ -3448,9 +3448,10 @@ settings:
   # Reranker knowledge.search uses when the request names none (same values as the
   # per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
   # rerank="none" turns it off for a call). Empty = no default rerank. A builtin:local
-  # this install cannot run (an alias LOOM_LOCAL_RERANKERS does not list, or no
-  # fastembed) fails the load; a live change naming one is refused, and a stored
-  # override a replica cannot run is ignored there. [live]
+  # alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load;
+  # a live change naming one is refused, and a stored override a replica cannot run is
+  # ignored there. With no fastembed the server refuses to start, and a live change to
+  # builtin:local is logged once as not used. [live]
   # knowledge_search_rerank_default: ""
 
   # How many fused hits a rerank reads (the legs fetch at least this many). [live]
