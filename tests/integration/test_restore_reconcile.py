@@ -129,11 +129,14 @@ class _Org:
 
 
 async def _settled(org: str) -> None:
-    """Every delivery of the org published."""
+    """Every delivery of the org published. One a lane claimed again stays, settled, until
+    the retention worker sweeps it, and this job runs no background workers."""
     from server.core import pg
 
     async def none_owed() -> bool:
-        n = await pg.fetchval("SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org)
+        n = await pg.fetchval(
+            "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND NOT settled", org
+        )
         return int(n) == 0
 
     await eventually(none_owed, description="the org's deliveries published")

@@ -418,8 +418,10 @@ async def _wait_for_erasure_setup_publication(
         async def acknowledged() -> bool:
             return (
                 await conn.fetchval(
+                    # A delivery a lane claimed again stays, settled, until a sweep.
                     "SELECT NOT EXISTS (SELECT 1 FROM loom.memory_deliveries d "
-                    "WHERE (d.org, d.namespace, d.seq) = (r.org, r.namespace, r.seq)) "
+                    "WHERE (d.org, d.namespace, d.seq) = (r.org, r.namespace, r.seq) "
+                    "AND NOT d.settled) "
                     "FROM loom.memory_current c JOIN loom.memory_journal r "
                     "ON (r.org, r.namespace, r.seq) = (c.org, c.namespace, c.seq) "
                     "WHERE c.org=$1 AND c.namespace=$2 AND c.agent=$3 AND c.user_id=$4 "
