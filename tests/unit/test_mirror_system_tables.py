@@ -27,6 +27,7 @@ SITES = {
     "server/insights/store/usage_measures.py::storage_by_namespace": "source",
     # Never a mirror's rows through the guard.
     "server/cli/authority_mover.py::_staging": "a Postgres temporary table",
+    "server/cli/authority_mover.py::check_fenceable": "a message",
     "server/cli/cell_scan.py::reverse_clickhouse": "DESCRIBE reads no rows",
     "server/cli/cell_scan.py::detached_tables": "a message",
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
