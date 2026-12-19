@@ -288,6 +288,13 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
+def _kind_options(native: dict[str, Any]) -> dict[str, Any]:
+    """A native row's kind options as stored, a key this build does not know kept, so a
+    later build's options survive this build's rewrite."""
+    stored = native.get("kind_options")
+    return dict(stored) if isinstance(stored, dict) else {}
+
+
 def _source(row: dict[str, Any]) -> KnowledgeSource:
     created = row.get("created_at")
     updated = row.get("updated_at")
@@ -336,6 +343,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         # Off only where a native row's options say so: a row without the key mines.
         mine_decisions=native.get("mine_decisions") is not False,
         repo=str(native.get("repo") or ""),
+        kind_options=_kind_options(native),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -775,6 +783,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         stored = {
             **({"mine_decisions": False} if not src.mine_decisions else {}),
             **({"repo": src.repo} if src.repo else {}),
+            **({"kind_options": src.kind_options} if src.kind_options else {}),
         }
     return {
         "kind": src.kind if id_list_config(src) is not None else "",
@@ -1879,7 +1888,8 @@ _TAGGED_COPIES = (
     "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
     "AND actor = {actor:String} AND superseded_at IS NULL"
 )
-# The addresses of one page of `_revisions`, and of one batch of `revisions_at`.
+# The addresses of one page of `_revisions` or `revalidation_page`, and of one batch of
+# `revisions_at`.
 _PAGE_RANGE = "source_uri > {after:String} AND source_uri <= {last:String}"
 _LISTED = "source_uri IN (SELECT source_uri FROM listed)"
 # A read in key order stops near its LIMIT only in blocks of one granule of
@@ -1955,6 +1965,35 @@ async def _revisions(
                 break
             after = uris[-1]
     return found
+
+
+async def revalidation_page(
+    org: str, namespace: str, tag: str, after: str, limit: int, *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of the live copies the sync wrote under `tag` (`domain.home`), in address
+    order past `after`, at most `limit`: each copy's address, when its live version was
+    written and its metadata (which holds its item id, revision and link), never its text;
+    and the page's last address, '' when no address past `after` holds a copy. Two
+    statements: the page's addresses (`page_addresses`), then the copies of the closed
+    range (after, last] under FINAL, so neither reads past the page. A copy retired
+    between the two is left out, so a page may hold fewer rows than addresses, or none,
+    while its last address still moves the reader past them. Decision statements: the
+    page decides which copies are re-read and where the reader's cursor moves."""
+    client = ch or _default_client()
+    with decision_reads():
+        uris = await page_addresses(org, namespace, tag, after, limit, ch=client)
+        if not uris:
+            return [], ""
+        rows = await client.query_all(
+            "SELECT source_uri, ingested_at, metadata "
+            f"FROM loom.documents FINAL {_TAGGED_COPIES} AND {_PAGE_RANGE} ORDER BY source_uri",
+            params={
+                **_revision_params(org, namespace, tag, False),
+                "after": after,
+                "last": uris[-1],
+            },
+        )
+    return rows, uris[-1]
 
 
 async def revisions_at(
@@ -2140,6 +2179,42 @@ async def assigned_copies(
         },
     )
     return [str(r["source_uri"]) for r in rows]
+
+
+async def deleted_copies(
+    org: str,
+    namespace: str,
+    *,
+    tag: str = "",
+    prefix: str = "",
+    since: datetime,
+    after: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """One page, in address order past `after`, of the (address, doc_id) of one source's
+    own copies, as `copies_named` names them, deleted since `since`: those a restore can
+    still bring back. A decision statement: a short page leaves one restorable."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT source_uri, toString(doc_id) AS doc_id FROM loom.documents FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri > {after:String} AND startsWith(source_uri, {prefix:String}) "
+            "AND ({tag:String} = '' OR has(tags, {tag:String})) "
+            "AND actor = {actor:String} AND superseded_at >= {since:DateTime} "
+            "ORDER BY source_uri LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "after": after,
+                "prefix": prefix,
+                "tag": tag,
+                "actor": SYNC_WORKER_ACTOR,
+                "since": since,
+                "limit": limit,
+            },
+        )
+    return [(str(r["source_uri"]), str(r["doc_id"])) for r in rows]
 
 
 # What a turn reads of a copy: its address, the host's document id and revision its
@@ -2378,6 +2453,7 @@ __all__ = [
     "count_assigned_copies",
     "count_copies_by_source",
     "count_documents",
+    "deleted_copies",
     "directory_row",
     "document_at",
     "every_copy",
@@ -2399,6 +2475,7 @@ __all__ = [
     "read_states_across",
     "read_states_by_id",
     "read_states_of",
+    "revalidation_page",
     "revisions_at",
     "source_documents",
     "source_revisions",

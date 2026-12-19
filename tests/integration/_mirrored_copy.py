@@ -45,9 +45,11 @@ async def document(
     embed: str = "",
     access_json: str = "",
     tags: tuple[str, ...] = (),
+    actor: str = "",
 ) -> dict[str, Any]:
-    """Write a document's row and its one chunk, published, and answer the row. The
-    chunk is embedded as `embed`, or as its own text, so a search for that text finds it."""
+    """Write a document's row and its one chunk, published, as `actor`, and answer the
+    row. The chunk is embedded as `embed`, or as its own text, so a search for that text
+    finds it."""
     from server.core import pg
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -70,6 +72,7 @@ async def document(
         "superseded_at": None,
         "ingested_at": datetime.now(UTC).replace(microsecond=0),
         "access_json": access_json,
+        "actor": actor,
     }
     ch = get_client()
     vector = await embedder.embed(embed or content)
@@ -105,9 +108,11 @@ async def install(
     *,
     embed: str = "",
     tags: tuple[str, ...] = (),
+    actor: str = "",
 ) -> MirroredCopy:
     """Register the source and its mirror and write the copy under `access`, embedded
-    as `embed`, or as its own text, with `tags` beside its `source-id:` tag."""
+    as `embed`, or as its own text, with `tags` beside its `source-id:` tag, as `actor`
+    (the sync worker's own copy, which a removal of the source reaches, needs its)."""
     from server.core.naming import new_mirror_name
     from server.knowledge.domain.access_list import to_json
     from server.knowledge.domain.sources import KnowledgeSource
@@ -139,6 +144,7 @@ async def install(
         embed=embed,
         access_json=to_json(access),
         tags=("source-id:" + copy.source, *tags),
+        actor=actor,
     )
     return copy
 

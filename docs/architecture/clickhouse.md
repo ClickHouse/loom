@@ -2922,14 +2922,14 @@ Every statement carries a `log_comment` setting naming its origin, so `system.qu
 groups by operation and joins Loom's ledger. It is a setting, not query text, so plans and
 query hashes are unaffected.
 
-| Origin                          | `log_comment`                                                                                                                                                                                             |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                     |
-| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                  |
-| Worker pass                     | `worker.<name>`                                                                                                                                                                                           |
-| Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored |
-| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                         |
-| Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                              |
+| Origin                          | `log_comment`                                                                                                                                                                                                                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                  |
+| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                               |
+| Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                        |
+| Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
+| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                      |
+| Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                           |
 
 Request statements also send
 `query_id = "<request_id>:<n>:<nonce>"`. `n` counts the request's statements and the
@@ -3276,8 +3276,9 @@ deletion's residue count, the residue count of a released hold's documents and t
 speaker release runner, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
 permission check, the source retirement listing, a document source's reads of its
-stored copies and the idempotency replay read (`tests/unit/test_ch_decision_settings.py`,
-where a new decision statement adds its own).
+stored copies, the idempotency replay read and the keyed revision lookup of a memory
+update resend (`tests/unit/test_ch_decision_settings.py`, where a new decision statement
+adds its own).
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. No statement under `server/` turns the query cache or the condition cache on,

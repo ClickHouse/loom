@@ -15,6 +15,7 @@ import {
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { ROLLOUT_LINE } from "../lib/errorWords";
 import type { KnowledgeSourceDetail, RuleOut, RulePreview, WouldDelete } from "../lib/knowledgeSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { retentionChange, SourcePrivacyDialog } from "./SourcePrivacyDialog";
@@ -528,14 +529,14 @@ describe("SourcePrivacyDialog: retention", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText(new RegExp(line.replace(/[.]/g, "\\.")))).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Delete automatically" })).toBeChecked();
-    expect(screen.queryByText(/Not every Loom server/)).toBeNull();
+    expect(screen.queryByText(ROLLOUT_LINE)).toBeNull();
   });
 
   // Fails when the fleet gate's refusal of a save reads as a busy server, or a busy sources
-  // lease reads as the fleet gate.
+  // lease that asks for the same wait reads as the fleet gate: the reason tells them apart.
   it.each([
-    [refused(503, "OVERLOADED", { retry_after_s: 30 }), "Not every Loom server runs this version yet."],
-    [refused(503, "OVERLOADED", { retry_after_s: 1 }, "busy"), "Loom is busy right now"],
+    [refused(503, "OVERLOADED", { reason: "rollout_incomplete", retry_after_s: 30 }), ROLLOUT_LINE],
+    [refused(503, "OVERLOADED", { retry_after_s: 30 }, "busy"), "Loom is busy right now"],
   ])("words a refused save: %s", async (error, line) => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
     vi.mocked(setSourceRetention)

@@ -610,6 +610,13 @@ def _copy_scim_users(ch: Any, unfinished: Unfinished) -> Step:
     return scim.copy_step(ch)
 
 
+def _copy_sso_links(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: no erasure step reaches a link."""
+    from server.auth import sso_links
+
+    return sso_links.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -802,6 +809,19 @@ def _copy_providers(ch: Any, unfinished: Unfinished) -> Step:
     return provider_configuration.copy_step(ch)
 
 
+# The orgs' model-call switches into their Postgres table (`server.core.pg_model_calls`).
+COPY_MODEL_CALLS = "table_copied:org_model_calls"
+
+
+def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: no erasure saga reaches the table (`model_calls.copy_step` says
+    which orgs the copy skips)."""
+    from server.erasure.store import org_deletions
+    from server.identity.store import model_calls
+
+    return model_calls.copy_step(ch, org_deletions.retired_orgs)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -851,6 +871,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:oauth_state": _copy_oauth_state,
     # Every SCIM user, deactivated and deleted ones too.
     "table_copied:scim_users": _copy_scim_users,
+    # Every single sign-on link, unlinked ones too; the ClickHouse rows stay.
+    "table_copied:sso_links": _copy_sso_links,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
@@ -868,6 +890,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     COPY_COLLECTIONS: _copy_collections,
     COPY_OVERRIDES: _copy_overrides,
     COPY_PROVIDERS: _copy_providers,
+    COPY_MODEL_CALLS: _copy_model_calls,
     # Each source name's, push setup's, mirror's and exclusion list's newest row and each
     # pending retirement; the ClickHouse rows stay.
     "heads_copied:knowledge_sources": _knowledge_sources,

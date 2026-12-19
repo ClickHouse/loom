@@ -1907,7 +1907,10 @@ any other caller.
 To any other caller, for a document or a skill, and on an answer that is not found,
 `suites` is null, `suites_note` is empty and no sentence mentions suites: the answer
 does not say whether a result set exists. The counts are all the comparison shows;
-`knowledge.suites.results` names the cases.
+`knowledge.suites.results` names the cases. They are the newest set's outcomes as
+recorded: a case whose [pinned evidence](regression-suites.md#evidence-pins) drifted
+is counted there, where `knowledge.suites.results` leaves it out and counts it in
+`drifted`.
 
 ## What each client records
 

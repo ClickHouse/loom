@@ -56,7 +56,7 @@ query ProjectDocuments($id: String!, $first: Int!, $after: String) {
   project(id: $id) {
     id
     documents(first: $first, after: $after) {
-      nodes { id title updatedAt url }
+      nodes { id title updatedAt url createdAt creator { displayName } }
       pageInfo { hasNextPage endCursor }
     }
   }

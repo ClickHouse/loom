@@ -153,6 +153,11 @@ class OpCapability(BaseModel):
     # Additive: `held_budget_ms` for each of `shape_budgets_p99_ms`.
     held_shape_budgets_ms: dict[str, int] = Field(default_factory=dict)
     idempotent: bool
+    # Additive: whether a resend of a call sent with an idempotency key is answered with the
+    # first call's answer. False for a read-only op, whose resend reads again, and for a
+    # write that keeps no answer, whose resend runs again. None (absent: an older build): a
+    # key is honoured on an `idempotent` op only.
+    replays: bool | None = None
     audit: bool
     request_fields: list[str] = Field(default_factory=list)
     response_fields: list[str] = Field(default_factory=list)
@@ -210,12 +215,12 @@ class OpsCapabilitiesOutput(BaseModel):
 class OpsIncidentsInput(BaseModel):
     """Whether Loom is degraded now, from its checks, providers, workers and calls.
 
-    It lists failing readiness checks, providers and workers, and the share of the org's
-    calls that failed on the server; beside them, the org's document sources whose last
-    sync failed. Only a caller that reads the org whole (an org admin over `*`, a platform
-    admin) reads the calls and the sources, and for an org admin the sources leave out the
-    collections it holds no grant for; `requests` and `sources.read` say whether they were
-    read.
+    It lists failing readiness checks, providers and workers, the share of the org's
+    calls that failed on the server, and the org's limits it holds 80% or more of; beside
+    them, the org's document sources whose last sync failed. Only a caller that reads the
+    org whole (an org admin over `*`, a platform admin) reads the calls and the sources,
+    and for an org admin the sources leave out the collections it holds no grant for;
+    `requests` and `sources.read` say whether they were read.
     Identity is optional: the org is the token's (role check only; no namespace is
     addressed)."""
 
@@ -226,18 +231,21 @@ class OpsIncident(BaseModel):
     # `readiness` (a check this server must pass to take traffic, such as `clickhouse`,
     # also listed when this server's own `SELECT 1` fails),
     # `provider` (an embedder, model, reranker or other dependency whose last call this
-    # server made failed), `worker` (a background loop with failed passes in a row) or
-    # `requests` (the org's calls of one SLO class failing on the server's side).
-    kind: Literal["readiness", "provider", "worker", "requests"]
-    # Which one: the readiness check, the provider, the worker or the SLO class
-    # (`code`, `search`, `read`, `write`, `admin`).
+    # server made failed), `worker` (a background loop with failed passes in a row),
+    # `requests` (the org's calls of one SLO class failing on the server's side) or `quota`
+    # (the org holds 80% or more of a limit that holds on this deployment).
+    kind: Literal["readiness", "provider", "worker", "requests", "quota"]
+    # Which one: the readiness check, the provider, the worker, the SLO class (`code`,
+    # `search`, `read`, `write`, `admin`) or the limit's unit (`memories`, `documents`,
+    # `code_repos`).
     subject: str
-    # `error` when calls fail or answer without the part that failed; `warn` when
-    # answers are thinner or staler than normal.
+    # `error` when calls fail or answer without the part that failed, or the org is at its
+    # limit; `warn` when answers are thinner or staler than normal, or the org nears it.
     severity: Literal["warn", "error"]
     # What is failing, in one line: the readiness check's reason, the provider's error
-    # kind, the worker's streak and its last error's kind, or the class's failed and total
-    # calls; never a provider's or a worker's error text.
+    # kind, the worker's streak and its last error's kind, the class's failed and total
+    # calls, or the share of the limit the org holds; never a provider's or a worker's
+    # error text, nor the org's count.
     detail: str
     # Seconds since the failure was last seen; null when its source keeps no time.
     age_s: float | None = None

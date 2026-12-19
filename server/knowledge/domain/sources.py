@@ -88,6 +88,10 @@ DOCUMENTS_BEFORE_GATE = 200_000  # not a setting: the bound of the previous rele
 # source whose token stays revoked has its copies removed with it only once every live
 # process runs it, since an older build's `knowledge.restore` cannot answer the cause.
 REVOKED_PURGE_MIGRATION = 282
+# The migration whose build first keeps `kind_options` in a source's options: they are
+# stored only once every live process runs it, since an older build rewrites the options
+# from the fields it knows and would drop them.
+KIND_OPTIONS_MIGRATION = 287
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -226,6 +230,10 @@ class KnowledgeSource:
     # The repository id its documents are tagged `repo:<id>` with, so their names written
     # as code anchor there; '' none. Stored only when set.
     repo: str = ""
+    # The options of its native kind (`server.knowledge.domain.kinds`), each as given; an
+    # absent key takes the kind's default. A key this build does not know (a later
+    # build's) is kept as stored. Stored only when set.
+    kind_options: dict[str, Any] = field(default_factory=dict)
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -318,6 +326,21 @@ def home(src: KnowledgeSource) -> tuple[str, str]:
     if not src.mirror:
         raise ValueError("a mirrored source's mirror is not known")
     return src.mirror, source_id_tag(src.source_id)
+
+
+def has_home(src: KnowledgeSource) -> bool:
+    """Whether `home(src)` answers: a namespace source's always, a mirrored source's once it
+    names its namespace's mirror (`mirrors.homed`). A mirrored source in a namespace with no
+    mirror holds no copy."""
+    return src.access == NAMESPACE_ACCESS or (src.access == MIRRORED_ACCESS and bool(src.mirror))
+
+
+def stored_uri(src: KnowledgeSource, address: str) -> str:
+    """`address` as a copy of `src` is stored: a mirrored source's with its suffix
+    (`mirror_uri`), whether or not the address was given with it; any other unchanged."""
+    if src.access != MIRRORED_ACCESS:
+        return address
+    return mirror_uri(address.removesuffix(mirror_uri_suffix(src.source_id)), src.source_id)
 
 
 BACKFILL_KEY_PREFIX = "discussion_turn_backfill:"
@@ -773,6 +796,13 @@ def served(src: KnowledgeSource) -> bool:
     )
 
 
+def governed(src: KnowledgeSource) -> bool:
+    """Whether a source takes exclusions and document rules: one this build serves, or a
+    mirrored source the sync worker writes into its namespace's mirror (`mirror_synced`).
+    Its copies live at `home(src)`."""
+    return served(src) or mirror_synced(src)
+
+
 def mines(src: KnowledgeSource) -> bool:
     """Whether the sync worker mines `src`'s documents for decisions: a source this
     build serves, with `mine_decisions` on. A mirrored document is shown only to the
@@ -1058,6 +1088,7 @@ def _held_entry(record: dict[str, Any]) -> dict[str, Any]:
         "passed": int(record.get("passed") or 0),
         "failed": int(record.get("failed") or 0),
         "unavailable": int(record.get("unavailable") or 0),
+        "drifted": int(record.get("drifted") or 0),
         "content_sha256": str(record.get("content_sha256") or ""),
     }
 
@@ -1148,6 +1179,7 @@ __all__ = [
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
+    "KIND_OPTIONS_MIGRATION",
     "LISTING_TITLE_RE",
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
@@ -1194,6 +1226,8 @@ __all__ = [
     "check_filters",
     "config_from_items",
     "fits_id_list",
+    "governed",
+    "has_home",
     "home",
     "id_list_config",
     "include_in",
@@ -1227,6 +1261,7 @@ __all__ = [
     "source_tags",
     "state_key",
     "stored_config",
+    "stored_uri",
     "sync_of",
     "sync_shown",
     "takes_later_matches",

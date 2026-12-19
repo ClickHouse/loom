@@ -37,7 +37,6 @@ from collections.abc import Iterable
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
-from server.core import pg_mirrors
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import account_address_refusal, has_aliases
@@ -97,28 +96,55 @@ async def _rows(
     org: str, subject: str, ch: object | None, *, verified: bool = True
 ) -> list[dict[str, Any]]:
     """The accounts tying `subject` to another spelling, matched in any case:
-    by a verified email only, unless `verified` is False."""
-    from server.core.ch import get_client
+    by a verified email only, unless `verified` is False. Under Postgres from the
+    registry's and the links' heads."""
+    from server.core import pg
 
-    client = ch or get_client()
-    only_verified = f"AND {VERIFIED_EMAIL_SQL}" if verified else ""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        rows: list[dict[str, Any]] = await client.query_all(  # type: ignore[attr-defined]
-            f"""
-            SELECT owner_email, contact_email
-            FROM loom.namespaces FINAL
-            WHERE org = {{org:String}} AND ifNull(active, true) = true
-              AND contact_email != '' {only_verified}
-              AND (lower({{sub:String}}) = lower(owner_email)
-                   OR lower({{sub:String}}) = lower(contact_email))
-            LIMIT 8
-            """,
-            params={"org": org, "sub": subject},
-        )
+    if pg.enabled():
+        rows = await _rows_in_postgres(org, subject, verified=verified)
+    else:
+        rows = await _rows_in_clickhouse(org, subject, ch, verified=verified)
     # A stored address that spells another subject ties nothing: it is that principal's name.
     return [
         r for r in rows if not account_address_refusal(str(r.get("contact_email") or "").strip())
     ]
+
+
+async def _rows_in_clickhouse(
+    org: str, subject: str, ch: object | None, *, verified: bool
+) -> list[dict[str, Any]]:
+    from server.core.ch import get_client
+
+    client = ch or get_client()
+    only_verified = f"AND {VERIFIED_EMAIL_SQL}" if verified else ""
+    rows: list[dict[str, Any]] = await client.query_all(  # type: ignore[attr-defined]
+        f"""
+        SELECT owner_email, contact_email
+        FROM loom.namespaces FINAL
+        WHERE org = {{org:String}} AND ifNull(active, true) = true
+          AND contact_email != '' {only_verified}
+          AND (lower({{sub:String}}) = lower(owner_email)
+               OR lower({{sub:String}}) = lower(contact_email))
+        LIMIT 8
+        """,
+        params={"org": org, "sub": subject},
+    )
+    return rows
+
+
+async def _rows_in_postgres(org: str, subject: str, *, verified: bool) -> list[dict[str, Any]]:
+    from server.core import pg, pg_grants
+    from server.core.pg_registry import folded
+
+    only_verified = f"AND {pg_grants.VERIFIED_EMAIL}" if verified else ""
+    return await pg.fetch_rows(
+        "SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n"
+        f" WHERE n.org = $1 AND n.active AND n.contact_email <> '' {only_verified}"
+        f" AND ({folded('n.owner_email')} = {folded('$2::text')}"
+        f" OR {folded('n.contact_email')} = {folded('$2::text')}) LIMIT 8",
+        org,
+        subject,
+    )
 
 
 async def read_aliases(org: str, subject: str, ch: object | None) -> list[str]:
@@ -247,11 +273,17 @@ async def verified_tie(
     return _tied(subject, rows), bool(rows)
 
 
-# `held_by_loom_principal`'s grant branch under the ClickHouse authority.
-_CH_GRANT_HELD = """
+# `held_by_loom_principal`'s account and grant branches under the ClickHouse authority.
+_CH_HEADS_HELD = f"""
+            SELECT 1 FROM loom.namespaces FINAL
+            WHERE org = {{org:String}}
+              AND (lowerUTF8(owner_email) = {{e:String}}
+                   OR (contact_email != '' AND lowerUTF8(contact_email) = {{e:String}}
+                       AND {VERIFIED_EMAIL_SQL}))
             UNION ALL
             SELECT 1 FROM loom.namespace_grants FINAL
-            WHERE org = {org:String} AND lowerUTF8(subject) = {e:String}"""
+            WHERE org = {{org:String}} AND lowerUTF8(subject) = {{e:String}}
+            UNION ALL"""
 
 
 async def held_by_loom_principal(org: str, email: str, *, ch: object | None = None) -> bool:
@@ -269,30 +301,25 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     user erasure, so a doubt answers true: a departed user keeps a Loom user id. Each
     column is folded with `lowerUTF8` and compared with `email.lower()`, the fold the
     erasure predicates give the person's spellings. One statement, read uncached past
-    other replicas' writes; under the Postgres authority the grants are read from their
-    head first (`pg_grants.subject_held`), and the statement reads the rest. Raises when
-    any of it cannot be read."""
+    other replicas' writes; under the Postgres authority the grants and the accounts with
+    their links are read from their heads first (`pg_grants.subject_held`,
+    `_account_held`), and the statement reads the ledger alone. Raises when any of it
+    cannot be read, or before the links' copy has passed."""
     from server.core import pg, pg_grants
     from server.core.ch import class_timeout_s, get_client, own_write_reads, statement_timeout
     from server.core.event_source import ALL_EVENTS
 
     e = email.lower()
-    grants = _CH_GRANT_HELD
+    heads = _CH_HEADS_HELD
     if pg.enabled():
-        # The ClickHouse grants stopped at the head's copy: a later grant is the head's alone.
-        if await pg_grants.subject_held(org, e):
+        # The ClickHouse grants and links stopped at their copies: a later one is the head's.
+        if await pg_grants.subject_held(org, e) or await _account_held(org, e):
             return True
-        grants = ""
+        heads = ""
     client = ch or get_client()
     # The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its last branch.
     sql = f"""
-        SELECT 1 AS held FROM (
-            SELECT 1 FROM loom.namespaces FINAL
-            WHERE org = {{org:String}}
-              AND (lowerUTF8(owner_email) = {{e:String}}
-                   OR (contact_email != '' AND lowerUTF8(contact_email) = {{e:String}}
-                       AND {VERIFIED_EMAIL_SQL})){grants}
-            UNION ALL
+        SELECT 1 AS held FROM ({heads}
             SELECT 1 FROM {ALL_EVENTS}
             WHERE org = {{org:String}} AND kind = 'request'
               AND lowerUTF8(subject) = {{e:String}} AND impersonated_by = ''
@@ -301,13 +328,34 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
         """
     # No sort key orders the ledger by subject, so a false answer reads the org's whole
     # ledger: the DDL class's deadline, as an erasure's whole-org count takes.
-    with (
-        own_write_reads(),
-        pg_mirrors.reading(pg_mirrors.orgs([org])),
-        statement_timeout(class_timeout_s("ddl")),
-    ):
+    with own_write_reads(), statement_timeout(class_timeout_s("ddl")):
         rows = await client.query_all(sql, params={"org": org, "e": e})  # type: ignore[attr-defined]
     return bool(rows)
+
+
+async def _account_held(org: str, lowered: str) -> bool:
+    """`held_by_loom_principal`'s account branch on the registry's and the links' heads: an
+    account of `org` whose handle, or whose verified contact email, is `lowered` in any
+    case, folded as `str.lower()` folds it (`folded_or_wide`). Refuses until the links' copy
+    has passed: a command run beside a booting server would find no link."""
+    from server.auth import pg_sso_links
+    from server.core import mode_steps, pg, pg_grants
+    from server.core.pg_registry import folded_or_wide
+
+    await mode_steps.ready(pg_sso_links.STEP)
+    rows = await pg.fetch_rows(
+        f"SELECT n.owner_email, n.contact_email, {pg_grants.VERIFIED_EMAIL} AS verified"
+        " FROM loom.namespaces AS n WHERE n.org = $1"
+        f" AND ({folded_or_wide('n.owner_email', '$2')}"
+        f" OR (n.contact_email <> '' AND {folded_or_wide('n.contact_email', '$2')}))",
+        org,
+        lowered,
+    )
+    return any(
+        str(r["owner_email"]).lower() == lowered
+        or (r["verified"] and str(r["contact_email"]).lower() == lowered)
+        for r in rows
+    )
 
 
 __all__ = [

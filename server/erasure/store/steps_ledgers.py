@@ -1215,6 +1215,80 @@ async def scrub_decision_reviews_by_user(
     )
 
 
+# A source removal's requester and the admins who wrote, confirmed or removed a source's
+# rules and changes: the requester is blanked, an admin's name becomes `<erased>`. The
+# rules' typed values stay: a rule naming a person keeps that person out. A requester is
+# stored case-folded (`removal_request.requester_of`); an admin's name as its token gave
+# it, so it is compared lower-cased.
+_REQUESTER = "requester IN {forms:Array(String)}"
+
+
+def _admin(column: str) -> str:
+    return f"lowerUTF8({column}) IN {{forms:Array(String)}}"
+
+
+def _erased(column: str) -> str:
+    return f"{column} = if({_admin(column)}, '{ERASED}', {column})"
+
+
+# (table, the rows naming the user, the scrub)
+_SOURCE_REQUESTER_TABLES: tuple[tuple[str, str, str], ...] = (
+    (
+        "loom.knowledge_source_rules",
+        f"({_REQUESTER} OR {_admin('created_by')} OR {_admin('removed_by')})",
+        f"UPDATE requester = if({_REQUESTER}, '', requester), "
+        f"{_erased('created_by')}, {_erased('removed_by')}",
+    ),
+    (
+        "loom.knowledge_source_changes",
+        f"({_REQUESTER} OR {_admin('confirmed_by')})",
+        f"UPDATE requester = if({_REQUESTER}, '', requester), {_erased('confirmed_by')}",
+    ),
+)
+
+
+def requester_forms(spellings: Sequence[str]) -> list[str]:
+    """How a source removal's requester or a source admin's name spells the user: each
+    principal `label_actors` gives, `user:<spelling>`, and each spelling that is an email
+    address. Case-folded and sorted, as `label_actors`."""
+    forms = set(label_actors(spellings))
+    forms |= {f"user:{s}".casefold() for s in spellings}
+    forms |= {s.casefold() for s in spellings if "@" in s}
+    return sorted(forms)
+
+
+async def blank_source_requester_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The source rules and changes naming the user as a removal's requester or as the
+    admin who wrote, confirmed or removed them, in every namespace of the org, rewritten in
+    place (every version), then counted again in sequence. The rows rewritten; raises
+    while a row still names the user."""
+    client = ch or _default_client()
+    params = {"org": org, "forms": requester_forms(spellings)}
+    rewritten = 0
+    for table, names, scrub in _SOURCE_REQUESTER_TABLES:
+        where = f"org = {{org:String}} AND {names}"
+        rewritten += await count_then_mutate(
+            table,
+            count_where=where,
+            mutation=scrub,
+            mutation_where=where,
+            params=params,
+            final=False,
+            ch=client,
+        )
+    with sequential_reads():
+        for table, names, _ in _SOURCE_REQUESTER_TABLES:
+            row = await client.query_one(
+                f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {names}",
+                params=params,
+            )
+            if left := int((row or {}).get("n") or 0):
+                raise RuntimeError(f"{table}: {left} row(s) still name the user")
+    return rewritten
+
+
 async def delete_schema_checks_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

@@ -1,6 +1,6 @@
 """The record of the legal holds under the Postgres authority: loom.legal_holds, one row per
 (org, namespace, hold_no) holding the hold's newest ClickHouse row under the same column
-names (schemas/pg_migrations/119_legal_holds.sql). Every hold write records its row after
+names (schemas/pg_migrations/121_legal_holds.sql). Every hold write records its row after
 its ClickHouse insert (`server/knowledge/store/legal_holds.py`), and `loom reconcile`
 reads the record to bring the store that was restored up to the other
 (`server/knowledge/app/legal_holds_boot.py`). No request reads it: every hold read stays on

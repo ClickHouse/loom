@@ -389,7 +389,7 @@ class TrackerSimilarInput(_TrackerIdentity):
 class TrackerSimilarOutput(BaseModel):
     # [{kind, number, title, state, state_reason, score, why: [lexical|frames|
     #   mentions|vector, component, version, error_code, duplicate_of|
-    #   related_to|fixed_by], relation: duplicate_of|related_to|fixed_by|none
+    #   references|fixed_by], relation: duplicate_of|references|fixed_by|none
     #   (what the tracker graph records between the query item and this one;
     #   the verdict is the caller's), distance (the vector
     #   leg's cosine distance when it saw the item, else null), url, created_at}]
@@ -428,7 +428,7 @@ class TrackerDuplicateCheckInput(_TrackerIdentity):
     (then `related` with a null confidence). `issue_number` names the item
     already filed for this draft (triage): it is left out, the tracker graph's
     recorded relation to each candidate is read (`relation_recorded`), and
-    a candidate the record links as `related_to` is never `duplicate`.
+    a candidate the record links as `references` is never `duplicate`.
     `as_of` walls the candidates at a past moment (a replay). `none` means
     "no calibrated evidence of a duplicate", never clearance: the duplicate
     band is carried by citations (a draft that cites no issue numbers is
@@ -506,7 +506,7 @@ class TrackerDuplicateCheckOutput(BaseModel):
     verdict: str = "none"
     # [{kind, number, repo, url, title, state, state_reason, component, created_at,
     #   score, confidence (null when uncalibrated), relation: duplicate | related,
-    #   relation_recorded: duplicate_of | related_to | fixed_by | none (the QA
+    #   relation_recorded: duplicate_of | references | fixed_by | none (the QA
     #   graph's edge to the filed `issue_number`),
     #   why: [lexical|frames|mentions|vector, component, version, error_code, fix_path],
     #   evidence: [human-readable lines], features {legs, inv_rank, gap, bm25_share,
@@ -746,16 +746,40 @@ class TrackerSourceAddOutput(BaseModel):
     audiences: list[AudienceCheck] = Field(default_factory=list)
 
 
+class TemplateReadiness(BaseModel):
+    """Whether a source provides what one `tracker.answer` template decides on."""
+
+    template: str
+    access: Literal["public", "restricted"]
+    # `unchecked` without a source, or when the source did not answer
+    status: Literal["ready", "not_provided", "unchecked"]
+    # The deciding inputs (`table`, `table.column`, a setting) the source lacks.
+    not_provided: list[str] = Field(default_factory=list)
+    # Part of the answer -> the inputs it lacks; the answer leaves the part out and names it.
+    parts_not_provided: dict[str, list[str]] = Field(default_factory=dict)
+    # Step parameter -> the inputs it would need and the source lacks.
+    when_not_provided: dict[str, list[str]] = Field(default_factory=dict)
+    # Every input the template declares, deciding or shown.
+    inputs: list[str] = Field(default_factory=list)
+
+
 class TrackerContractInput(BaseModel):
     """The record contract as the register page shows it before anyone
     connects: every table loom reads, required or optional,
     each column's family, the type a view writes, whether a default is safe,
     what it holds — and a `CREATE OR REPLACE VIEW` template per table with
-    every column at its typed default. No I/O; the same for every caller."""
+    every column at its typed default; and each template's inputs. No I/O and
+    the same for every caller, unless `source` names a tracker source the
+    caller can view: then each template's readiness on it."""
 
     org: str = Field(..., description="The org.")
     database: str = Field(
         "<database>", description="The database the templates name (default a placeholder)."
+    )
+    source: str = Field(
+        "",
+        description="A tracker source whose readiness to report; empty reports declared "
+        "inputs only.",
     )
 
 
@@ -767,6 +791,8 @@ class TrackerContractOutput(BaseModel):
     tables: list[dict[str, Any]] = Field(default_factory=list)
     # Table name -> a `CREATE OR REPLACE VIEW` template with every column at its typed default.
     templates: dict[str, str] = Field(default_factory=dict)
+    # Each tracker.answer template's inputs; with `source`, its readiness on that source.
+    readiness: list[TemplateReadiness] = Field(default_factory=list)
 
 
 class TrackerSourceInspectInput(BaseModel):
@@ -852,6 +878,8 @@ class TrackerSourceCheckOutput(BaseModel):
     view_templates: dict[str, str] = Field(default_factory=dict)
     # One audience check per restricted namespace that reads the source.
     audiences: list[AudienceCheck] = Field(default_factory=list)
+    # Each tracker.answer template's readiness on the source; `unchecked` when unreachable.
+    readiness: list[TemplateReadiness] = Field(default_factory=list)
 
 
 class TrackerSourceSetAudienceInput(BaseModel):

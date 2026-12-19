@@ -137,7 +137,8 @@ The Holds and erasures page, `loom holds show` and `would_run` count these recor
 | -------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | A complete listing's retirement of a document gone from the store          | `store_retired`                                               | Retired, unless the store lists it again first (the record is cancelled then).        |
 | The old address of a renamed document                                      | `store_retired`                                               | Retired.                                                                              |
-| `knowledge.source.remove` with `delete_documents`                          | `source_retired`                                              | Retired while the source stays removed; cancelled when a source of that name is back. |
+| `knowledge.source.remove` with `delete_documents`                          | `source_removed`, change of the removal                       | Deleted for good: the source was removed with its documents for good.                 |
+| A removed source's documents retired without a removal for good            | `source_retired`                                              | Retired while the source stays removed; cancelled when a source of that name is back. |
 | An assigned source's copies retired by the retirement queue                | `source_retired` or `copy_expired`, change `retirement_queue` | Cancelled: the queue retries the copy and deletes it once the hold is gone.           |
 | A source worker's report that a copy is gone, denied or absent             | `store_retired`                                               | Retired.                                                                              |
 | The privacy purge of a removed document, and its repair of a live head     | the removal's privacy cause                                   | Deleted for good once an evaluator for the cause is registered; until then it waits.  |
@@ -323,7 +324,7 @@ holds before rolling back below it. The rules are in [rolling upgrades](rolling-
 ## A restore
 
 Under the Postgres authority every hold write also records its row in Postgres
-`loom.legal_holds` (`119_legal_holds.sql`, `server/knowledge/store/pg_legal_holds.py`): one
+`loom.legal_holds` (`121_legal_holds.sql`, `server/knowledge/store/pg_legal_holds.py`): one
 row per `(org, namespace, hold_no)` with the columns of the hold's newest ClickHouse row.
 A place, an update, a release, the erasure's mark and the erasure's scrub each insert the
 ClickHouse row and then upsert the record, which keeps the row with the higher version,

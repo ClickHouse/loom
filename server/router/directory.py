@@ -32,6 +32,7 @@ from uuid import UUID
 
 from server.core import cell as cell_state
 from server.core import org_names, pg
+from server.core.background import retrieve_task
 from server.core.cell_identity import IDENTITY_BYTES
 from server.core.paths import ROUTER_MIGRATIONS_DIR
 from server.router import cell_admin, fingerprints, restore
@@ -1411,7 +1412,7 @@ class _ControlOwner:
 
     def start[T](self, work: Callable[[], Awaitable[T]]) -> asyncio.Task[T | _ControlFatal]:
         task = asyncio.create_task(_control_result(work))
-        task.add_done_callback(pg.retrieve_task)
+        task.add_done_callback(retrieve_task)
         return task
 
     async def wait[T](self, task: asyncio.Task[T | _ControlFatal], end: float) -> T:

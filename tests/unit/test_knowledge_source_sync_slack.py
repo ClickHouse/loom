@@ -22,9 +22,11 @@ import pytest
 
 from server.code.app.index import pass_budget
 from server.code.app.index.pass_budget import PassBudget
+from server.core.datetimes import parse_iso_aware
 from server.knowledge.api.models_sources import KnowledgeSourceRotateInput
 from server.knowledge.app import document_state, source_revocation, source_sync, source_sync_slack
 from server.knowledge.app import sources as app
+from server.knowledge.app.discussion_writes import write_item as real_write_item
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap
@@ -354,6 +356,45 @@ def test_a_thread_and_a_channel_day_are_written_with_turn_maps_and_permalinks(
     assert set(day.metadata) == METADATA_KEYS | {"source_day"}
     assert day_kw["description"] == "Slack messages in #design"
     assert day.meta.item_rules_only
+
+
+def test_a_thread_is_stored_with_its_start_and_its_starter(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a stored thread lacks its parent's time or its starter's name, a
+    channel-day names an author, or a starter only a member id names is stored by it."""
+    stored: dict[str, dict[str, Any]] = {}
+
+    async def upsert(request: Any, **kw: Any) -> None:
+        stored[request.source_uri] = request.metadata
+
+    async def write_item(src: KnowledgeSource, f: Any, item: DiscussionItem, **kw: Any) -> bool:
+        await docs.write_item(src, f, item, **kw)  # the turn's own bookkeeping
+        return await real_write_item(src, f, item, **kw)
+
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_upsert", upsert)
+    monkeypatch.setattr(source_sync_slack.discussion_writes, "write_item", write_item)
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    world.slack.messages[DESIGN].append(_msg(DAY + timedelta(hours=1), "standup at ten"))
+    # A thread started by a member Loom cannot name: only their id is known.
+    at = DAY + timedelta(hours=3)
+    zed = _ts(at)
+    parent = _msg(at, "a question", "U0000ZED1", thread_ts=zed, reply_count=1)
+    parent["latest_reply"] = _ts(at + timedelta(hours=1))
+    world.slack.messages[DESIGN].append(parent)
+    reply = _msg(at + timedelta(hours=1), "an answer", BEN, thread_ts=zed)
+    world.slack.threads[(DESIGN, zed)] = [parent, reply]
+    assert _turn(world, src, monkeypatch).status == "ok"
+    thread = stored[_thread_uri(DESIGN, ts)]
+    assert thread["source_created_at"] == DAY.isoformat()
+    assert thread["source_author"] == "Ana Lima"
+    assert thread["source_item_type"] == "slack_thread"
+    day = stored[_day_uri(DESIGN, DAY)]
+    assert day["source_created_at"] == (DAY + timedelta(hours=1)).isoformat()
+    assert "source_author" not in day and day["source_item_type"] == "slack_channel_day"
+    unnamed = stored[_thread_uri(DESIGN, zed)]
+    assert unnamed["source_created_at"] == at.isoformat() and "source_author" not in unnamed
 
 
 def test_the_first_reading_starts_at_the_read_floor(
@@ -1290,7 +1331,7 @@ def test_a_full_request_restarts_the_walk_and_settles_once_every_readable_walk_f
     assert _entry(cut)["before"] == _ts(slack_domain.day_start((asked - timedelta(days=4)).date()))
     world.advance(900)
     served = _turn(world, src, monkeypatch)
-    walked = slack_domain.aware(_entry(served)["walked_at"])
+    walked = parse_iso_aware(_entry(served)["walked_at"])
     assert served.complete and walked is not None and walked >= asked
     assert "five days ago, edited" in docs.items[-1][1].text
 

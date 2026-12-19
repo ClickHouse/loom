@@ -52,10 +52,13 @@ import {
   FILLS_NOTE,
   formFingerprint,
   mappingProblems,
+  notProvidedRows,
   parseClickHouseUrl,
+  samplesLine,
   sourceAddBody,
   sourceFormProblems,
   templatesFile,
+  templatesLine,
   type SourceMapping,
   type TrackerInspectResult,
   type ContractTable,
@@ -66,6 +69,7 @@ import {
   type TrackerSourceAddResult,
   type TrackerSourceForm,
   type TrackerSourceNamespace,
+  type TemplateReadiness,
 } from "../lib/trackerSources";
 import { CopyButton } from "../components/CopyButton";
 import { IconButton } from "../components/IconButton";
@@ -108,15 +112,18 @@ const STATE_ICON: Record<ContractTableRow["state"], { icon: IconName; color: str
   unknown: { icon: "info-in-circle", color: MUTED, word: "unknown" },
 };
 
-/** The schema check, one row per table, and a copyable fix per failing table. */
+/** The schema check, one row per table, and a copyable fix per failing table; with the
+ *  check's `readiness`, the answer templates and parts the source does not provide. */
 export function ContractReportView({
   report,
   templates,
   audiences,
+  readiness,
 }: {
   report: TrackerContractReport;
   templates?: Record<string, string>;
   audiences?: TrackerAudienceCheck[];
+  readiness?: TemplateReadiness[];
 }) {
   const rows = contractRows(report);
   const drafts = Object.entries(templates ?? {});
@@ -139,6 +146,8 @@ export function ContractReportView({
           );
         })}
       </ul>
+      <FeatureList report={report} />
+      {readiness?.some((r) => r.status !== "unchecked") && <ReadinessList rows={readiness} />}
       {drafts.length > 0 && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -214,6 +223,56 @@ export function AudienceChecks({ checks }: { checks: TrackerAudienceCheck[] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Each feature, advertised or not, with what the sample of each of its tables held. */
+function FeatureList({ report }: { report: TrackerContractReport }) {
+  const features = Object.entries(report.features ?? {});
+  if (features.length === 0) return null;
+  return (
+    <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-label="Feature columns">
+      {features.map(([name, on]) => {
+        const held = samplesLine(report.feature_samples?.[name]);
+        return (
+          <li key={name} className={`flex items-center gap-1.5 min-w-0 ${on ? "" : "text-text-muted"}`}>
+            <Icon name={on ? "check-in-circle" : "circle"} size="xs" color={on ? SUCCESS : MUTED} aria-hidden="true" />
+            <span className="font-mono">{name}</span>
+            <span className="sr-only">{on ? "advertised" : "not advertised"}</span>
+            {held && <span className="break-words">({held})</span>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** How many answer templates are ready, then each template, and each part of a ready one,
+ *  the source does not provide, with the inputs it needs. */
+function ReadinessList({ rows }: { rows: TemplateReadiness[] }) {
+  const lacking = notProvidedRows(rows);
+  const ready = rows.filter((r) => r.status === "ready").length;
+  const whole = rows.filter((r) => r.status === "not_provided").length;
+  return (
+    <section aria-label="Answer templates" className="space-y-1">
+      <p className="text-xs">Answer templates: {templatesLine(ready, whole)}</p>
+      {lacking.length > 0 && (
+        <ul className="space-y-1" aria-label="Not provided">
+          {lacking.map((n) => (
+            <li key={`${n.template}/${n.part}`} className="flex items-start gap-2 text-xs min-w-0">
+              <Icon name="info-in-circle" size="xs" color={MUTED} aria-hidden="true" className="shrink-0 mt-0.5" />
+              <span className="font-mono text-text shrink-0">
+                {n.template}
+                {n.part && ` · ${n.part}`}
+              </span>
+              <span className="text-text-muted min-w-0 break-words">
+                needs <span className="font-mono">{n.missing.join(", ")}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

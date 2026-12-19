@@ -3589,10 +3589,22 @@ def test_a_requeue_marks_the_ledger_row_of_an_erasure_the_restored_row_ended(
     assert marked == [(ended, datetime(2026, 1, 2))]
 
 
+def _held(namespace: str, uri: str, uploaded: str = "") -> dict[str, Any]:
+    """A held head as `held_sources` reads it; `uploaded` names an uploaded file."""
+    return {
+        "org": "o",
+        "namespace": namespace,
+        "source_uri": uri,
+        "uploaded": bool(uploaded),
+        "original_filename": uploaded,
+    }
+
+
 def test_a_clickhouse_restore_names_each_knowledge_namespace_to_rechunk(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A document's chunks live in ClickHouse alone, so those of a held head are gone."""
+    """A document's chunks live in ClickHouse alone, so those of a held head are gone. An
+    uploaded file, which `loom rechunk` skips, is named to ingest again instead."""
     from server.memory.app import restore_reconcile
 
     async def none(*a: Any) -> list[Any]:
@@ -3602,9 +3614,10 @@ def test_a_clickhouse_restore_names_each_knowledge_namespace_to_rechunk(
         return 0
 
     async def sources() -> list[dict[str, Any]]:
-        many = [{"org": "o", "namespace": "big", "source_uri": f"kb://{i}"} for i in range(21)]
-        odd = {"org": "o", "namespace": "docs", "source_uri": "https://h/d?id=1&rev=2 x"}
-        return [{"org": "o", "namespace": "docs", "source_uri": "kb://a"}, odd, *many]
+        many = [_held("big", f"kb://{i}") for i in range(21)]
+        odd = _held("docs", "https://h/d?id=1&rev=2 x")
+        upload = _held("docs", "kb://deck.pdf", uploaded="Deck.pdf")
+        return [_held("docs", "kb://a"), odd, upload, *many]
 
     monkeypatch.setattr(replay, "completed_since", none)
     monkeypatch.setattr(replay, "still_open", none)
@@ -3633,6 +3646,12 @@ def test_a_clickhouse_restore_names_each_knowledge_namespace_to_rechunk(
     # Quoted for the shell the operator pastes it into.
     assert "--source-uri 'https://h/d?id=1&rev=2 x' --apply" in out
     assert "loom rechunk --org o --namespace big --apply  (21 sources;" in out
+    # An uploaded file is cut from its original: named to ingest again, never to re-chunk.
+    assert (
+        "to ingest again (an uploaded file, its chunks lost): org o, namespace docs, "
+        "source_uri kb://deck.pdf, file Deck.pdf"
+    ) in out
+    assert "kb://deck.pdf --apply" not in out
 
 
 def test_an_unread_code_registry_refuses_before_any_write(

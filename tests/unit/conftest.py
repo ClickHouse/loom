@@ -117,6 +117,27 @@ def _no_search_scope_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_live_broker_state() -> Iterator[None]:
+    """The live broker keeps a breaker per registration and each org's legs in flight per
+    process, and writes audit rows. Each test starts with none, and the rows go nowhere
+    unless the test captures `broker._emit` itself. Set by hand, not through
+    `monkeypatch`, which would then undo the test's settings after their check."""
+    from server.live.app import broker
+
+    async def no_rows(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    emit = broker._emit
+    broker._BREAKERS.clear()
+    broker._CAPS = broker._Caps()
+    broker._emit = no_rows  # type: ignore[assignment]
+    yield
+    broker._emit = emit  # type: ignore[method-assign]
+    broker._BREAKERS.clear()
+    broker._CAPS = broker._Caps()
+
+
+@pytest.fixture(autouse=True)
 def _no_usage_meter_state() -> Iterator[None]:
     """A metered request or model call adds to this process's usage meter, which would
     start a flush loop on the session's event loop and flush at exit to whatever
@@ -183,6 +204,20 @@ def _no_speaker_suppressions() -> Iterator[None]:
     speaker_entries.entry_ids = no_ids  # type: ignore[assignment]
     yield
     speaker_entries.active_entries, speaker_entries.entry_ids = real  # type: ignore[assignment]
+
+
+@pytest.fixture
+def seed_relations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every namespace's relation registry is the seed vocabulary, with no read: for a
+    test whose tracker reads pass the real source gate, which reads the registry before
+    an edge statement."""
+    from server.identity.app import namespace_ontology
+    from server.identity.domain import relations
+
+    async def seed(org: str, namespace: str) -> relations.RelationIndex:
+        return relations.index(())
+
+    monkeypatch.setattr(namespace_ontology, "load_relations", seed)
 
 
 @pytest.fixture(autouse=True)
@@ -416,6 +451,24 @@ def _no_removal_requests() -> Iterator[None]:
     reports.completed_taking = _no_erasure  # type: ignore[assignment]
     yield
     reports.taken_by_document, reports.taken_by_erasure, reports.completed_taking = before
+
+
+@pytest.fixture(autouse=True)
+def _no_removals_for_good() -> Iterator[None]:
+    """A removed source's retirement, in a sync pass and in the retirement queue, first
+    reads whether it was removed for good (`source_retirements.removal_change_of`). The
+    unit fakes hold no such removal, so each read finds none and the retirement is
+    restorable unless a test answers it. No `monkeypatch`, as above."""
+    from server.knowledge.app import source_retirements
+
+    before = source_retirements.removal_change_of
+
+    async def _none(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    source_retirements.removal_change_of = _none  # type: ignore[assignment]
+    yield
+    source_retirements.removal_change_of = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

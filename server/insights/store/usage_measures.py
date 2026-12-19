@@ -13,7 +13,7 @@ from typing import Any, Final
 
 from server.core import ch_names, ch_params, pg_mirrors
 from server.core.repo_base import _CHClient
-from server.insights.store.cost import MODEL_ENTRY_SQL, scan_source, select_dims
+from server.insights.store.cost import MODEL_ENTRY_SQL, scan_source, scan_table, select_dims
 from server.insights.store.usage import CPU_SQL, on_every_replica
 
 # The schema's tables keyed by org and namespace whose sort key starts with org, so one
@@ -172,7 +172,8 @@ async def compute_rows(
         keys, key_params = ch_params.one_of(f"[{texts}]", tuples, "keys", of="Array(String)")
         bound.update(key_params)
     sql = compute_sql(where, dims=dims, keys=keys, include_marked=include_marked)
-    found = await on_every_replica(ch, sql, "system.query_log", bound)
+    groups = await scan_table(params["org"], dims)
+    found = await on_every_replica(ch, sql, "system.query_log", bound, external_data=groups)
     rows = [r for r in found if not dims or not r["whole"]]
     total = sum(float(r["compute_cpu_s"]) for r in found if r["whole"])
     return rows, round(total, 6)

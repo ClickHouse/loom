@@ -1741,7 +1741,7 @@ async def test_chunks_of_a_write_that_did_not_commit_are_not_served(
     embedder = get_embedder()
     chunks = writes.chunk_text("quokka pending text")
     contexts = [c.context for c in chunks]
-    vectors = await writes._embed_inline_batch(embedder, writes.embedding_texts(chunks))
+    vectors = await embedder.embed_many(writes.embedding_texts(chunks))
     version = head["version"] + 1000
     await knowledge_repo.insert_chunks(
         knowledge_repo.build_chunk_rows(

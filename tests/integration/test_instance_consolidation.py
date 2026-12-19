@@ -26,7 +26,7 @@ import httpx
 import pytest
 import yaml
 
-from server.auth import revocation
+from server.auth import pg_sso_links, revocation
 from server.auth.jit import JIT_TAG
 from server.auth.login import resolve_identity_for_email
 from server.cli.instance_bundle import ORIGINALS, Bundle
@@ -121,6 +121,12 @@ async def _account(
 
 
 async def _link(ch: Any, org: str, name: str, email: str) -> None:
+    """A link of the account `name` to `email`, where the server keeps links."""
+    if pg.enabled():
+        await pg_sso_links.write(
+            email, [(org, name)], "test-suite", linked=True, issuer="https://idp.test"
+        )
+        return
     row = {
         "email": email,
         "org": org,
@@ -842,11 +848,20 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
         params=p,
     )
     assert row is not None and tuple(row.values()) == ("", email, [])
-    link = await ch.query_one(
-        "SELECT email, linked, linked_by, hosted_domain, issuer FROM loom.sso_links FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String}" + SEQ,
-        params=p,
-    )
+    if pg.enabled():
+        links = await pg.fetch_rows(
+            "SELECT email, linked, linked_by, hosted_domain, issuer FROM loom.sso_links "
+            "WHERE org = $1 AND namespace = $2",
+            dst_org,
+            fay,
+        )
+        link = links[0] if links else None
+    else:
+        link = await ch.query_one(
+            "SELECT email, linked, linked_by, hosted_domain, issuer FROM loom.sso_links FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String}" + SEQ,
+            params=p,
+        )
     assert link is not None
     assert tuple(link.values()) == (email, 1, "process:cli:instance", "", "https://idp.test")
     who = await resolve_identity_for_email(email)

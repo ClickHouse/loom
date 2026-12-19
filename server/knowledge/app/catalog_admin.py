@@ -27,6 +27,7 @@ from server.auth import authz, machines
 from server.core import ch
 from server.core.ch import sequential_reads
 from server.core.errors import BadConfigError, NotFoundError, OverloadedError, ValidationError
+from server.core.listed_names import quoted_name
 from server.knowledge.api.models_catalog import CardLintFinding, SourceCardSummary
 from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
@@ -435,7 +436,7 @@ async def update_card(
             live = await store.get_source(input.org, input.namespace, src.name)
         if live is None or live.source_id != src.source_id:
             raise NotFoundError(
-                f"no document source {domain.shown(src.name)} in {input.namespace!r}",
+                f"no document source {domain.shown(src.name)} in {quoted_name(input.namespace)}",
                 code="SOURCE_NOT_FOUND",
             )
         stored = await _stored_card(live.org, live.namespace, live.name, live.source_id)

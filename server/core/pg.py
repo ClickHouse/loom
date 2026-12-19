@@ -43,6 +43,7 @@ from server.core import (
     unconfirmed,
     write_deadline,
 )
+from server.core.background import retrieve_task
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
@@ -979,11 +980,6 @@ def _terminate(conn: Any) -> None:
 
     with suppress(asyncpg.InterfaceError):
         conn.terminate()
-
-
-def retrieve_task(task: asyncio.Task[Any]) -> None:
-    if not task.cancelled():
-        task.exception()
 
 
 def _guarded(
@@ -2053,20 +2049,11 @@ async def lock_thread_user(conn: Any, org: str, user_id: str, *, exclusive: bool
 POLICY_LOCK_KEY = "hashtextextended('loom.policy/' || k.org || '/' || k.scope, 0)"
 
 
-async def bump_policy(org: str, scope: str = "*") -> None:
-    """Advance a policy generation (org '' for the deployment's): an admission that
-    reached its verdict under the old policy starts over (`pg_memory.commit_versions`).
-    Fails closed: the change answers 503 until the generation moves, and its retry
-    moves it."""
-    if not enabled():
-        return
-    async with transaction() as conn:
-        await bump_policy_in(conn, org, scope)
-
-
 async def bump_policy_in(conn: Any, org: str, scope: str = "*") -> None:
-    """`bump_policy` in the caller's transaction, taken last: the org's memory commits wait
-    on its lock until the commit."""
+    """Advance a policy generation (org '' for the deployment's) in the caller's
+    transaction, so an admission that reached its verdict under the old policy starts over
+    (`pg_memory.commit_versions`). Taken last: the org's memory commits wait on its lock
+    until the commit."""
     # After every commit that holds the policy shared (`pg_memory.commit_versions`).
     await conn.execute(
         f"SELECT pg_advisory_xact_lock({POLICY_LOCK_KEY}) "

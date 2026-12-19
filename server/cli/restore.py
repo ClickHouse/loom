@@ -484,8 +484,9 @@ async def _reconcile(
                 f"{behind} ClickHouse holds at an older version"
             )
             # A document's chunks live in ClickHouse alone: the restore lost those of every
-            # live head held here, which `loom rechunk` rebuilds from the stored content.
-            for line in _rechunk_lines(await knowledge_reconcile.held_sources()):
+            # live head held here, which `loom rechunk` cuts again from the stored text, and
+            # for an uploaded file a new ingest of its original.
+            for line in _held_source_lines(await knowledge_reconcile.held_sources()):
                 print(line)
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
@@ -930,22 +931,30 @@ def _print_times(steps: list[StepTime]) -> None:
 _RECHUNK_SOURCES = 20
 
 
-def _rechunk_lines(held: list[dict[str, Any]]) -> list[str]:
-    """The `loom rechunk` to run, once the deployment is up, for each held source: by
-    `--source-uri`, or for a namespace with many, the namespace (which re-embeds every
-    live document in it)."""
+def _held_source_lines(held: list[dict[str, Any]]) -> list[str]:
+    """What to run, once the deployment is up, for each held source: for an uploaded file,
+    which `loom rechunk` skips, a new ingest of its original; for any other, `loom rechunk`
+    by `--source-uri`, or for a namespace with many, the namespace (which rewrites only the
+    documents whose live chunks differ from a cut of their text)."""
     by_ns: dict[tuple[str, str], list[str]] = {}
-    for h in held:
-        by_ns.setdefault((h["org"], h["namespace"]), []).append(h["source_uri"])
     lines = []
+    for h in held:
+        if not h["uploaded"]:
+            by_ns.setdefault((h["org"], h["namespace"]), []).append(h["source_uri"])
+            continue
+        file = f", file {h['original_filename']}" if h["original_filename"] else ""
+        lines.append(
+            f"  to ingest again (an uploaded file, its chunks lost): org {h['org']}, "
+            f"namespace {h['namespace']}, source_uri {h['source_uri']}{file}"
+        )
     for (org, ns), uris in by_ns.items():
         base = f"loom rechunk --org {shlex.quote(org)} --namespace {shlex.quote(ns)}"
         if len(uris) <= _RECHUNK_SOURCES:
             lines += [f"  to re-chunk: {base} --source-uri {shlex.quote(u)} --apply" for u in uris]
         else:
             lines.append(
-                f"  to re-chunk: {base} --apply  ({len(uris)} sources; re-embeds every live "
-                "document of the namespace)"
+                f"  to re-chunk: {base} --apply  ({len(uris)} sources; reads every live "
+                "document of the namespace and rewrites the ones without their chunks)"
             )
     return lines
 

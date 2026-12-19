@@ -17,6 +17,7 @@ from pydantic import (
 
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.input_bounds import ClosedModel
+from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
     AuthorityField,
     CardDescriptionField,
@@ -35,6 +36,8 @@ from server.knowledge.domain.assigned_source import (
     MAX_ITEM_ID_BYTES,
 )
 from server.knowledge.domain.mcp_worker_source import WorkerMode
+from server.knowledge.domain.removal_request import MAX_REQUESTER
+from server.knowledge.domain.removals import Reason
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
@@ -329,6 +332,19 @@ RuleKind = Literal["title_contains", "participant", "meeting", "occurrence", "th
 _RuleValue = Annotated[str, Field(max_length=MAX_LINK_CHARS)]
 
 
+def _reason(default: str) -> Any:
+    return Field(None, description=f"Why: privacy, legal, quality or other; default {default}.")
+
+
+def _requester() -> Any:
+    return Field(
+        "",
+        max_length=MAX_REQUESTER,
+        description="Who asked: an email address or a Loom principal (user:<id>); default the "
+        "caller. Erased with that user.",
+    )
+
+
 class RuleInput(BaseModel):
     """One exclusion rule to add."""
 
@@ -347,8 +363,13 @@ class RuleInput(BaseModel):
     note: str = Field(
         default="",
         max_length=NOTE_CHARS,
-        description="Why the rule exists, for namespace admins; default none.",
+        description="Why the rule exists, for namespace admins; default none, and a mirrored "
+        "source's rule keeps none.",
     )
+    # A `document` rule's alone, which removes the document for good; refused on the other
+    # kinds (`field_not_for_kind`).
+    reason: Reason | None = _reason("privacy, on a document rule only")
+    requester: str = _requester()
 
 
 class RuleSample(BaseModel):
@@ -425,7 +446,11 @@ class RuleOut(BaseModel):
     kind: str = Field(
         ..., description="The rule's kind; unreadable for a rule this server cannot read."
     )
-    value: dict[str, str] = Field(..., description="The rule's typed value; {} when unreadable.")
+    value: dict[str, str] = Field(
+        ...,
+        description="The rule's typed value; {} when unreadable, and for a mirrored source's "
+        "rule, whose address names a copy only the readers its access admits may know of.",
+    )
     note: str = Field(
         default="", description="Why the rule exists; a document rule's note is its title."
     )
@@ -449,7 +474,9 @@ class KnowledgeSourceSetRulesInput(BaseModel):
     items it matches for good, an hour after the confirm (a `document` rule at once).
     Adding a rule that deletes stored items, and removing one, needs `confirm` equal to
     the source's name; adding one that deletes also needs the `preview_sha256` of an
-    unexpired dry run. Namespace admin; not served on MCP."""
+    unexpired dry run. Sending a stored `document` rule again removes its copy when an
+    earlier confirm stopped before it did. A mirrored source takes `document` rules alone,
+    and its answers name no copy's title. Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -697,6 +724,12 @@ class KnowledgeSourceSync(BaseModel):
         description="When the last sync pass ended rate_limited: when the source's upstream "
         "budget lets the next request out, ISO UTC. Empty otherwise.",
     )
+    reader_stats: dict[str, int] = Field(
+        default_factory=dict,
+        description="Only for a source assigned to a worker subject: what its reader counted "
+        "in the last sync pass that reported it, by name, such as Markdown fallbacks and "
+        "redirects followed or refused. Empty for every other source.",
+    )
     slack_changes_reflected_at: str = Field(
         default="",
         description="Slack only: every change Slack's history shows (a message deleted or "
@@ -923,6 +956,31 @@ _COPIES = (
 )
 
 
+class KnowledgeSourceKindOptions(ClosedModel):
+    """Options of a shared source of a native kind.
+
+    The native kinds are `gdrive`, `linear`, `notion`, `recording` and `slack`. Each null
+    keeps the stored value on update and takes the kind's default on add."""
+
+    author_tags: bool | None = Field(
+        default=None,
+        description="Whether the source's documents are to be tagged `author:<name>`, a "
+        "choice stored and answered that no sync writes a tag from; null keeps the stored value "
+        "on update.",
+    )
+
+
+_KIND_OPTIONS = (
+    "A shared source of a native kind's options, each as stored, null where the kind's "
+    "default applies; None for a source that takes none (connected, crawl, a worker "
+    "source) and for a caller not shown the items."
+)
+_AUTHOR_TAG_TYPES = (
+    "The document item types (metadata `source_item_type`, '' for a kind's plain "
+    "documents) the stored `author_tags` choice covers; None when `kind_options` is."
+)
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -975,6 +1033,12 @@ class KnowledgeSourceEntry(BaseModel):
     worker_subject: str = ""
     # The reader an assigned source's worker subject runs; '' for every other source.
     reader: str = ""
+    reader_options: dict[str, Any] | None = Field(
+        default=None,
+        description="The reader profile's options as the worker last reported them, on a "
+        "source assigned to a worker subject; None for every other source, and before the "
+        "first sync pass that reports them.",
+    )
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""
@@ -990,11 +1054,14 @@ class KnowledgeSourceEntry(BaseModel):
     mine_decisions: bool = False
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
     # How many documents the source's exclusion list keeps out of it
-    # (`knowledge.source.exclude`); 0 for a list that cannot be read.
+    # (`knowledge.source.exclude`); 0 for a list that cannot be read, and for a mirrored
+    # source, whose list is not shown.
     excluded: int = 0
     # Slack only, to a caller shown the items: each channel with its name, status and
     # when reading started; [] otherwise.
@@ -1275,6 +1342,12 @@ class KnowledgeSourceAddInput(BaseModel):
         "(a repository id, `owner/name` or a remote URL you read); each document is tagged "
         "with it, so the names it writes as code become anchors there. Default none.",
     )
+    kind_options: KnowledgeSourceKindOptions | None = Field(
+        default=None,
+        description="Shared credential and a native kind only: the kind's options (BAD_CONFIG "
+        "with reason `kind_options` for another source, a key the kind does not take, or a "
+        "value its option refuses); default each kind's.",
+    )
     members_notified: bool = Field(
         False,
         description="slack only: true says the person adding the source posted the notice (the "
@@ -1339,6 +1412,8 @@ class KnowledgeSourceAddOutput(BaseModel):
     access_rule: KnowledgeSourceAccessRule | None = None
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # Slack only: each channel with its name and status; a real add also says when
     # reading started. [] for other kinds.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
@@ -1443,6 +1518,12 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "it; '' clears it and None keeps it. Its live documents are tagged again over the "
         "next sync passes, their text untouched.",
     )
+    kind_options: KnowledgeSourceKindOptions | None = Field(
+        default=None,
+        description="Shared source of a native kind only: the options to set, each null or "
+        "absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a "
+        "key the kind does not take, or a value its option refuses); default unchanged.",
+    )
     members_notified: bool | None = Field(
         None,
         description="slack only: true says the caller posted the notice in each channel "
@@ -1503,6 +1584,8 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     removed: list[dict[str, Any]] = Field(default_factory=list)
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # What the probe of the added items found, or with none added, of the kept file items
     # a changed `include` probes; nothing checked when neither ran.
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
@@ -1683,6 +1766,12 @@ class KnowledgeSourceInspectOutput(BaseModel):
     worker_subject: str = ""
     # The reader an assigned source's worker subject runs; '' for every other source.
     reader: str = ""
+    reader_options: dict[str, Any] | None = Field(
+        default=None,
+        description="The reader profile's options as the worker last reported them, on a "
+        "source assigned to a worker subject; None for every other source, and before the "
+        "first sync pass that reports them.",
+    )
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""
@@ -1698,6 +1787,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     mine_decisions: bool = False
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -1705,7 +1796,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # assigned it wrote it; None for any other caller and every other source.
     assignment: KnowledgeSourceAssignment | None = None
     # The documents the source's exclusion list keeps out of it, in the order they
-    # were excluded, at most 1,000; [] for a list that cannot be read.
+    # were excluded, at most 1,000; [] for a list that cannot be read, and for a mirrored
+    # source, whose list is withheld. Its entries name copies only the readers each copy's
+    # access admits may know of.
     exclusions: list[KnowledgeSourceExclusion] = Field(default_factory=list)
     # Slack only, to a caller shown the items: each channel with its name, status and
     # when reading started; [] otherwise.
@@ -1792,6 +1885,11 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
+    archive_imports: list[KnowledgeSourceArchiveImport] = Field(
+        default_factory=list,
+        description="A chat source's newest five archive import jobs, newest first; namespace "
+        "admins only, [] for anyone else.",
+    )
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1877,22 +1975,26 @@ class KnowledgeSourceRotateOutput(BaseModel):
 
 class KnowledgeSourceRemoveInput(BaseModel):
     """Retire a registered document source: its registry row goes inactive and its
-    credential is cleared. A namespace source's documents stay; with `delete_documents`
-    true the request to retire them is recorded on the row, and the sync worker retires
-    them over its next passes. With `delete_documents` true it also takes a source
+    credential is cleared. Without `delete_documents` a namespace source's documents stay,
+    and a mirrored or assigned source's copies are retired restorably. With
+    `delete_documents` true every copy of the source's documents is removed for good and
+    cannot be restored: the call records `reason` and `requester` on the source's change
+    row, removes copies for up to 20 seconds, answers how many are still live in
+    `documents_pending`, and the sync worker removes the rest. A person gives it, so MCP
+    refuses it, and it waits until every live server runs the version that records them
+    (503 OVERLOADED, reason rollout_incomplete). With it the call also takes a source
     already retired (removed keeping its documents, or retired with its namespace), so
     those documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
     namespace admin may, a connected or worker source's owner with writer, and for a
     crawl source only an admin who also holds the org-wide role; `confirm` must equal
     the name. A worker source keeps its stored registration. A mirrored source, a
-    worker source included, always queues retirement of its own copies, regardless of
-    `delete_documents`, and answers no document count. A crawl source an offline restore
-    retired answers CREDENTIAL_REFUSED: the restore already queued its copies. A source
-    assigned to a worker subject is removed only by the subject that assigned it or by
-    a platform admin (SOURCE_MANAGED_BY_REGISTRANT for anyone else, a namespace
-    administrator included). Its copies always go: the call retires them for up to 20
-    seconds, answers how many are still live in `documents_pending`, and the retirement
-    worker retires the rest."""
+    worker source included, always queues retirement of its own copies and answers no
+    document count. A crawl source an offline restore retired answers CREDENTIAL_REFUSED:
+    the restore already queued its copies. A source assigned to a worker subject is
+    removed only by the subject that assigned it or by a platform admin
+    (SOURCE_MANAGED_BY_REGISTRANT for anyone else, a namespace administrator included).
+    Its copies always go: the call retires them for up to 20 seconds, answers how many are
+    still live in `documents_pending`, and the retirement worker retires the rest."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -1900,25 +2002,32 @@ class KnowledgeSourceRemoveInput(BaseModel):
     confirm: str = Field(..., description="Type the source name to confirm.")
     delete_documents: bool = Field(
         False,
-        description=(
-            "Retire a namespace source's documents (default keep); implied for a mirrored "
-            "source and for one assigned to a worker subject."
-        ),
+        description="Remove every copy of the source's documents for good (default false); "
+        "MCP refuses it.",
     )
+    # With `delete_documents` alone (`needs_delete_documents` otherwise).
+    reason: Reason | None = _reason("privacy, with delete_documents only")
+    requester: str = _requester()
 
 
 class KnowledgeSourceRemoveOutput(BaseModel):
     # The source retired.
     name: str
-    # Live documents still to be retired: a namespace source's with `delete_documents`
-    # (zero without it), and an assigned source's copies the call did not retire itself;
-    # always zero for a mirrored source because its counts are withheld. That includes a
-    # worker source in a mirror.
+    # Live documents still to go that the call did not remove or retire itself: a
+    # namespace source's with `delete_documents` (zero without it), and an assigned
+    # source's copies; always zero for a mirrored source because its counts are withheld.
+    # That includes a worker source in a mirror.
     documents_pending: int = 0
     # With `delete_documents`: the source's live documents a legal hold preserves. They
-    # stay until the hold is released, then are retired. Zero without it.
+    # stay until the hold is released, then are removed. Zero without it.
     documents_on_hold: int = 0
     copies: str = Field(default="", description=_COPIES)
+    # True when a removal for good of a mirrored source's documents answers no count: a
+    # mirror's counts are withheld, and the change row keeps it.
+    documents_withheld: bool = False
+    # With `delete_documents`: the source's change that records the removal, with its
+    # reason, requester and the copies it found. '' without it.
+    change_id: str = ""
 
 
 class KnowledgeSourceExcludeInput(BaseModel):
@@ -1928,12 +2037,18 @@ class KnowledgeSourceExcludeInput(BaseModel):
     list already: the copy is retired at once. `remove` drops entries and records a full
     sync request, so the documents return at the source's next full sync pass. The list
     holds at most 1,000 documents and 256 KiB. A call on a list that cannot be read writes it
-    again from `add` alone. It serves a source whose copies live in the namespace itself.
-    One assigned to a worker subject stores a listed document no more, and only the
-    subject that assigned it or a platform admin may change its list
-    (SOURCE_MANAGED_BY_REGISTRANT for anyone else). One every reader of the namespace
-    reads is changed by a namespace admin, and the sync worker stores a listed document
-    no more."""
+    again from `add` alone. It serves a source whose copies live in the namespace itself,
+    and a mirrored source, whose copies live in the namespace's mirror. One assigned to a
+    worker subject stores a listed document no more, and only the subject that assigned it
+    or a platform admin may change its list (SOURCE_MANAGED_BY_REGISTRANT for anyone
+    else). Any other is changed by whoever may remove it (a connected source's owner or a
+    namespace admin, a crawl source's current operator, otherwise a namespace admin), and
+    the sync worker stores a listed document no more. A mirrored
+    source's list keeps each copy's address alone and is not shown by
+    knowledge.source.inspect, and changing it waits until every live server enforces it
+    (503 OVERLOADED, reason rollout_incomplete). It records why (`reason`) and who asked
+    (`requester`); `mode: privacy` is refused: a removal for good is a document rule
+    (knowledge.source.set_rules)."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -1948,12 +2063,20 @@ class KnowledgeSourceExcludeInput(BaseModel):
         max_length=MAX_ADDRESSES,
         description="Addresses of excluded documents to let back in; default none.",
     )
+    mode: Literal["restorable", "privacy"] = Field(
+        "restorable",
+        description="restorable (default). privacy is refused here: a removal for good is a "
+        "document rule (knowledge.source.set_rules) with its dry run and confirm.",
+    )
+    reason: Reason | None = _reason("other")
+    requester: str = _requester()
 
 
 class KnowledgeSourceExcludeOutput(BaseModel):
     # The source the list belongs to.
     name: str
-    # How many documents the list holds now.
+    # How many documents the list holds now; 0 for a mirrored source, whose list is
+    # withheld as knowledge.source.list and inspect withhold it.
     excluded: int = 0
     # The addresses of the copies this call retired.
     retired: list[str] = Field(default_factory=list)

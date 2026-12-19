@@ -8,12 +8,16 @@ import { ApiError } from "./errors";
 import { humanizeError } from "./errorWords";
 import { momentAhead, utcDate } from "./format";
 import {
+  isRequesterInvalid,
   PRIVACY_WORDS,
+  REMOVAL_WORDS,
   ruleAlreadySays,
   ruleLabel,
   storeStill,
   typedCounts,
   type PendingChange,
+  type RemovalAsk,
+  type RemovalReason,
   type RuleOut,
   type RulePreview,
   type WouldDelete,
@@ -27,6 +31,10 @@ export interface RuleInput {
   kind: RuleKind;
   value: Record<string, string>;
   note?: string;
+  /** A document rule's reason and requester; the server's defaults (privacy, the caller)
+   *  when absent. */
+  reason?: RemovalReason;
+  requester?: string;
 }
 
 /** What Add a rule offers on each source kind: the server's `source_rules.KINDS_OF` without
@@ -103,15 +111,16 @@ export const RULE_WORDS = {
 
 /** The server's bound on a rule's note (`source_rules.NOTE_CHARS`). */
 export const NOTE_CHARS = 200;
-/** The `retry_after_s` of the server's rules fleet gate (`require_rules_fleet`). */
-const FLEET_WAIT_S = 30;
 
 /** The rule that deletes one stored document for good: its address, and its title as the
  *  note, which the source's Excluded list shows in its row. The note is cut by code point,
  *  as the server counts it, so a cut never splits a surrogate pair. */
-export function documentRule(doc: { source_uri: string; title: string }): RuleInput {
+export function documentRule(doc: { source_uri: string; title: string }, asked?: RemovalAsk): RuleInput {
   const note = Array.from(doc.title).slice(0, NOTE_CHARS).join("");
-  return { kind: "document", value: { address: doc.source_uri }, note };
+  const rule: RuleInput = { kind: "document", value: { address: doc.source_uri }, note };
+  if (!asked) return rule;
+  const requester = asked.requester.trim();
+  return { ...rule, reason: asked.reason, ...(requester ? { requester } : {}) };
 }
 
 /** Whether a confirm was refused because the stored items moved since its dry run. */
@@ -127,13 +136,13 @@ export function rulesErrorLine(e: unknown, kind = ""): string {
   if (e instanceof ApiError) {
     const reason = e.detail.reason;
     if (e.code === "AUTH_INSUFFICIENT") return RULE_WORDS.adminOnly;
-    if (e.code === "OVERLOADED" && e.detail.retry_after_s === FLEET_WAIT_S) return PRIVACY_WORDS.fleet;
     if (e.code === "RULE_UNCHECKABLE") return (kind === "slack" && e.serverMessage) || RULE_WORDS.uncheckable;
     if (e.code === "BAD_CONFIG" && reason === "rule_limit") return RULE_WORDS.limit;
     if (isPreviewStale(e)) return RULE_WORDS.stale;
     if (e.code === "PRECONDITION_FAILED" && reason === "change_unreadable") return PRIVACY_WORDS.changeUnreadable;
     if (e.code === "CONFIRM_REQUIRED") return PRIVACY_WORDS.typeName;
     if (e.code === "HOLDS_UNREADABLE") return PRIVACY_WORDS.holds;
+    if (isRequesterInvalid(e)) return REMOVAL_WORDS.requesterInvalid;
     if ((e.code === "BAD_CONFIG" || e.code === "RESOURCE_NOT_FOUND") && e.serverMessage) return e.serverMessage;
   }
   return humanizeError(e);

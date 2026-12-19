@@ -59,6 +59,10 @@ listed again and its written files are skipped by revision. A listing that outla
 pass budget writes nothing (no time is left to write), so a source's listing must fit in
 one pass; the item and walk bounds keep it there.
 
+A turn of a kind whose listing cannot report a removal, a move or a child record's edit
+ends with that kind's revalidation pass (`revalidation`), which hands the kind's
+revalidator its oldest-checked copies and retires nothing.
+
 After the sync, the extraction leg mines into decision rows in the same namespace
 (`decision_extract.extract_document`, as `loom decisions extract` does) each of a
 namespace source's documents (a mirror's, and those of a source with `mine_decisions`
@@ -152,6 +156,7 @@ from server.knowledge.app import (
     document_removals,
     extractors,
     legal_holds,
+    mirrors,
     private_sync,
     source_draw,
     source_gate,
@@ -169,7 +174,7 @@ from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap
 from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
-from server.knowledge.domain.source_controls import RULES_UNREADABLE, merge_blocked
+from server.knowledge.domain.source_controls import RULES_UNREADABLE, Change, merge_blocked
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_rules import RulesUnreadable
@@ -185,6 +190,8 @@ from server.knowledge.domain.sources import (
     TURN_LEASE_TTL_S,
     KnowledgeSource,
     checks_held_in,
+    governed,
+    has_home,
     home,
     include_in,
     is_worker_source,
@@ -1104,17 +1111,22 @@ async def _kind_turn(
     src: KnowledgeSource, state: dict[str, str], run: Pass
 ) -> tuple[TurnResult, source_gate.Gate | None]:
     """The turn's own work in its draw scope, the connected credential checked around it:
-    how it ended, and the gate it opened. Raises SourceGone."""
+    how it ended, and the gate it opened. Its last phase is the kind's revalidation pass
+    (`revalidation`), in the same gate and on the same budget. Raises SourceGone."""
+    # Imported here: it builds on this module's turn types.
+    from server.knowledge.app import revalidation
+
     gate: source_gate.Gate | None = None
     try:
         if src.credential_mode == "connected":
             from server.knowledge.app.source_sync_connected import ensure_current
 
             await ensure_current(src)
-        if served(src):  # retention and holds read first: unread, nothing is listed
-            gate = await source_gate.open_gate(src, state)
+        if governed(src):  # retention, holds and rules read first: unread, nothing is listed
+            gate = await _opened_gate(src, state)
         with source_gate.bound(gate), discussion_writes.pass_reads(run.suppressors, run.holds):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
+            await revalidation.run_phase(src, state, run, turn)
         if src.credential_mode == "connected":
             await ensure_current(src)
     except upstream_budget.Unavailable:
@@ -1131,6 +1143,14 @@ async def _kind_turn(
         turn = TurnResult()
         turn.fail("failed", type(e).__name__)
     return turn, gate
+
+
+async def _opened_gate(src: KnowledgeSource, state: dict[str, str]) -> source_gate.Gate | None:
+    """The gate of a governed source's turn, opened where its copies live. None for a
+    mirrored source whose namespace has no mirror yet: it holds no copy, so nothing is on
+    its list or under its rules, and its turn makes the mirror."""
+    homed = await mirrors.homed(src)
+    return await source_gate.open_gate(homed, state) if has_home(homed) else None
 
 
 def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.DrawScope) -> None:
@@ -1317,6 +1337,7 @@ async def _read_held(src: KnowledgeSource, state: dict[str, str]) -> dict[str, s
                 passed=check.passed,
                 failed=check.failed,
                 unavailable=check.unavailable,
+                drifted=check.drifted,
             )
     detail["checks_held"] = records
     if released:
@@ -2184,6 +2205,7 @@ async def _fetch_and_write(
             return "skipped"
     try:
         if fetched.ingested_format == "transcript":  # a Meet export: a meeting with its turns
+            # No author: the file's owner holds the export, and a meeting has no creator.
             item = _meet_export(f, uri, fetched.content, extra)
             written = await discussion_writes.write_item(
                 src, f, item, ingested_format="transcript", permissions=permissions
@@ -2191,7 +2213,8 @@ async def _fetch_and_write(
         else:
             written = await write_document(
                 src,
-                f,
+                # A file's author is its first owner, as the store names them.
+                {**f, "author": gdrive.owner_name(f)},
                 uri,
                 fetched.content,
                 ingested_format=fetched.ingested_format,
@@ -2419,8 +2442,8 @@ async def _may_write(src: KnowledgeSource, uri: str) -> bool:
     and its turn does not complete."""
     if not await _free(src, uri):
         return False
-    if not served(src):
-        return True  # only a source this build serves has a list (`source_exclusions`)
+    if not governed(src):
+        return True  # only a served or mirrored source has a list (`source_exclusions`)
     from server.knowledge.app import source_exclusions  # it imports this module
 
     return not await source_exclusions.refuses(src, uri)
@@ -2522,8 +2545,10 @@ async def write_document(
     description: str | None = None,
     item_meta: ItemMeta | None = None,
 ) -> bool:
-    """Write one item (`f`: its `id`, `name`, `modifiedTime` and, with an original,
-    its `mimeType`) at `uri` in the source's home (`domain.home`) with
+    """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
+    `mimeType`, and what the upstream says of it: `createdTime`, `author` and
+    `item_type`, each stamped when known (`source_fields.stamped`)) at `uri` in the
+    source's home (`domain.home`) with
     `knowledge.upsert`, as the sync worker: tagged `source-kind:design_doc`,
     `source:<name>`, in a mirror `source-id:<id>` and, on a repository's trunk code
     namespace, its `repo:<id>`, class `imported`, with the source's kind and name, the
@@ -2551,12 +2576,19 @@ async def write_document(
         tags.append(tag)  # its `source-id:<id>`, and no repository tag
     elif repo := source_repo_tag(src):
         tags.insert(1, repo)
+    # The author goes into the metadata only: no sync write adds an `author:` tag,
+    # whatever the source's `author_tags` option holds.
     metadata: dict[str, Any] = {
         "source_kind": src.kind,
         "source_name": src.name,
         "source_revision": str(f.get("modifiedTime") or ""),
         "ingested_from": str(f["id"]),
         "ingested_format": ingested_format,
+        **source_fields.stamped(
+            str(f.get("createdTime") or ""),
+            str(f.get("author") or ""),
+            item_type=str(f.get("item_type") or ""),
+        ),
         **(extra_metadata or {}),
     }
     with sequential_reads():  # a replica behind the person's write would say free
@@ -2748,6 +2780,10 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         error=turn.error or turn.state_error,
         paused_until=turn.paused_until,
     )
+    if turn.status == "ok" and turn.complete:
+        # When every copy was last confirmed current, for a kind without a finer clock; a
+        # turn that fails or stops short keeps the last one.
+        detail["last_complete_at"] = now
     detail.update(turn.kind_state)
     blocked = merge_blocked(detail.get("blocked"), checked=turn.block_checked, found=turn.blocked)
     if blocked:
@@ -2864,6 +2900,14 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
         latest = await store.latest_source(src.org, src.namespace, src.name)
     if latest is not None and latest.source_id == src.source_id and is_worker_source(latest):
         return
+    from server.knowledge.app import source_retirements  # it imports this module
+
+    # Unread, it raises: the source fails this pass and its documents wait, never retired
+    # restorably in place of a removal for good.
+    change = await source_retirements.removal_change_of(src)
+    if change is not None:
+        await _remove_all_for_good(src, change, run, result)
+        return
     held = await _held_or_none(src)
     if held is None:
         return
@@ -2886,6 +2930,31 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
     with sequential_reads():
         if await store.count_documents(src.org, *home(src)) > len(kept):
             return
+    await _clear_delete_request(src)
+
+
+async def _remove_all_for_good(
+    src: KnowledgeSource, change: Change, run: Pass, result: PassResult
+) -> None:
+    """`_retire_all` for a source removed with its documents for good: every live copy
+    removed for privacy (`source_retirements.remove_for_good`, inside the pass's bounds),
+    then the request cleared once each copy left is one a legal hold keeps, with its
+    deferred record."""
+    from server.knowledge.app import source_retirements  # it imports this module
+
+    out = await source_retirements.remove_for_good(src, change, run=run)
+    result.retired += out.removed
+    if not out.done:
+        result.cut_on(run.cut_by())
+        return
+    with sequential_reads():
+        if await store.count_documents(src.org, *home(src)) > out.held:
+            return
+    await _clear_delete_request(src)
+
+
+async def _clear_delete_request(src: KnowledgeSource) -> None:
+    """Clear the delete request of the removed source `src`, under the sources lease."""
     try:
         async with source_ops.sources_lease(src.org, src.namespace):
             with sequential_reads():
