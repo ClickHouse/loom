@@ -84,7 +84,10 @@ vi.mock("../../api/reviewWork", async (importOriginal) => ({
 }));
 // The pending suggestions, which the page's worklist count leaves out: none wait unless a
 // test says so.
-vi.mock("../../api/suggestionCount", () => ({ countSuggestions: vi.fn(async () => 0) }));
+vi.mock("../../api/suggestionCount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/suggestionCount")>()),
+  countSuggestions: vi.fn(async () => 0),
+}));
 // The Suggestions tab's list, which no other tab reads: none listed.
 vi.mock("../../api/suggestions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suggestions")>()),

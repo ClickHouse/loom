@@ -42,7 +42,7 @@ import {
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
-import { countSuggestions } from "../../api/suggestionCount";
+import { countSuggestions, SUGGESTION_KIND } from "../../api/suggestionCount";
 import { CuratorPanel } from "./Curator";
 import {
   ACCEPTED_AND_RESOLVED,
@@ -246,9 +246,6 @@ export const OTHER_KINDS = [
   "question",
 ];
 
-/** The Suggestions tab's count, which `withSuggestions` adds under this name. */
-const SUGGESTIONS = "link_suggestion";
-
 /** The worklist's counts with the pending suggestions', which its read leaves out
  *  (`REVIEW_KINDS`); a writer decides those. Null until both are read; a suggestions count
  *  that could not be read is not known. */
@@ -257,7 +254,7 @@ function withSuggestions(work: ReviewWork | "failed" | undefined, n: number | nu
   if (work === "failed" || n === null) return work;
   return n === undefined
     ? null
-    : { ...work, counts: { ...work.counts, [SUGGESTIONS]: { n, capped: false, settleRole: "writer" } } };
+    : { ...work, counts: { ...work.counts, [SUGGESTION_KIND]: { n, capped: false, settleRole: "writer" } } };
 }
 
 /** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
@@ -266,7 +263,7 @@ function withSuggestions(work: ReviewWork | "failed" | undefined, n: number | nu
 const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName; own?: GatedNamespaceOp }[] = [
   { tab: "conflicts", kinds: ["conflict"], icon: "warning" },
   { tab: "proposals", kinds: ["proposal"], icon: "question", own: "memory.proposal_decide" },
-  { tab: "suggestions", kinds: [SUGGESTIONS], icon: "share-network" },
+  { tab: "suggestions", kinds: [SUGGESTION_KIND], icon: "share-network" },
   { tab: "skills", kinds: ["skill_draft"], icon: "puzzle-piece" },
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },

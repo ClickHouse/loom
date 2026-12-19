@@ -5,7 +5,8 @@
 // client (`api/suggestions.ts`), so only the page loads it.
 import { post } from "../api";
 
-const KIND = "link_suggestion";
+/** The pending suggestions' worklist kind, and the Review queue's name for their count. */
+export const SUGGESTION_KIND = "link_suggestion";
 
 /** The namespace's pending suggestions: 0 from a server a release behind, which names the
  *  kind in `unknown_kinds` and makes none, and null when the kind was not counted. `fresh`
@@ -19,11 +20,11 @@ export async function countSuggestions(
     {
       org: scope.org,
       namespace: scope.namespace,
-      kinds: [KIND],
+      kinds: [SUGGESTION_KIND],
       count_only: true,
       ...(fresh ? { fresh: true } : {}),
     },
   );
-  if (r.unknown_kinds?.includes(KIND)) return 0;
-  return r.kinds?.find((k) => k.kind === KIND)?.total ?? null;
+  if (r.unknown_kinds?.includes(SUGGESTION_KIND)) return 0;
+  return r.kinds?.find((k) => k.kind === SUGGESTION_KIND)?.total ?? null;
 }
