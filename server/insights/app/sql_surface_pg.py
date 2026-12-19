@@ -236,7 +236,7 @@ async def _computes(ch: Any, problems: list[str] | None = None) -> AsyncIterator
         yield [ch]
         return
     try:
-        analyst = await _analyst()
+        analyst = await _analyst(host)
     except Exception as e:  # re-raised with its cause, or the doctor's finding
         cause = f"Loom could not connect to LOOM_CH_ANALYST_HOST ({host}): {error_line(e, 200)}"
         if problems is None:
@@ -250,8 +250,8 @@ async def _computes(ch: Any, problems: list[str] | None = None) -> AsyncIterator
         await analyst.disconnect()
 
 
-async def _analyst() -> Any:
-    client = AnalystCHClient(settings.ch_analyst_host)
+async def _analyst(host: str) -> Any:
+    client = AnalystCHClient(host)
     await client.connect()
     return client
 

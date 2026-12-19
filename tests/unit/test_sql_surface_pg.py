@@ -515,7 +515,7 @@ def _analyst_compute(
         analyst.on(NO_ROW, [{"n": 0}])
         analyst.on("loom.sql_surface_link_pg", [{"n": 0}])
 
-    async def connected() -> _CH:
+    async def connected(host: str) -> _CH:
         return analyst
 
     monkeypatch.setattr(settings, "ch_analyst_host", "analyst.internal")
