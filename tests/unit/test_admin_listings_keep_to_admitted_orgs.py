@@ -450,6 +450,29 @@ async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
 
 
 @needs_clickhouse
+def test_a_listing_by_subject_finds_a_removal_under_every_subject_it_cuts_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An org name from before the DNS-label rule may hold `/`, so the removal of `c` in
+    org `a/b` and of `b/c` in org `a` share one key, and its cutoff ends both. A listing by
+    either subject finds it, read at its first `/` as every listing reads it; one by `b`
+    does not."""
+    keys = [_OA + "a/b/c", _OA + "x/c", _OA + "a/bc"]
+    _stored(tmp_path, monkeypatch, [(key, "") for key in keys])
+
+    def listed(subject: str, orgs: list[str] | None = None) -> list[tuple[str, str]]:
+        rows = asyncio.run(revocation.list_active(subject, orgs=orgs))
+        return [(r["org"], r["jti"]) for r in rows]
+
+    assert listed("c") == [("x", "c"), ("a", "b/c")]
+    assert listed("b/c") == [("a", "b/c")]
+    assert listed("bc") == [("a", "bc")]
+    assert listed("b") == []
+    assert listed("c", orgs=["x"]) == [("x", "c")]
+    assert sorted(asyncio.run(revocation.named_orgs("c"))) == ["a", "x"]
+
+
+@needs_clickhouse
 def test_revocations_list_a_bots_rows_where_its_org_admits_the_caller(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

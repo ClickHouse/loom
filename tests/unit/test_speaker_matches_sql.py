@@ -95,7 +95,7 @@ def test_s7_answers_no_row_for_another_addresss_map_at_the_revision() -> None:
 
 
 def test_s0_leaves_reserved_names_out_on_both_legs() -> None:
-    assert sm.DISCUSSION_NAMESPACES.count(not_reserved_sql()) == 2
+    assert sm.discussion_namespaces_sql().count(not_reserved_sql()) == 2
     rows = _rows(
         [
             _map("eng", "zoom://a", 1, 1, ["name:ana"]),
@@ -103,7 +103,7 @@ def test_s0_leaves_reserved_names_out_on_both_legs() -> None:
             _doc("ops", "zoom://b", 1),
             _doc(RESERVED, "zoom://b", 1),
         ],
-        sm.DISCUSSION_NAMESPACES,
+        sm.discussion_namespaces_sql(),
         {"org": "acme", "limit": 10},
     )
     assert [r["namespace"] for r in rows] == ["eng", "ops"]

@@ -7135,6 +7135,7 @@ type ErasureSpeakerPreviewOutput struct {
 	Mirrored            *bool                     `json:"mirrored,omitempty"`
 	Degraded            *[]string                 `json:"degraded,omitempty"`
 	Namespaces          []SpeakerPreviewNamespace `json:"namespaces"`
+	PreviewID           string                    `json:"preview_id"`
 	PreviewSHA256       string                    `json:"preview_sha256"`
 	LeadsWithUnchecked  bool                      `json:"leads_with_unchecked"`
 	AsOf                string                    `json:"as_of"`

@@ -371,6 +371,20 @@ def require_identity_settings() -> None:
     org_host.require_settings()
 
 
+def require_local_rerank_package() -> None:
+    """Refuse to start when a code or knowledge search default names `builtin:local` and
+    fastembed (the `local-embedder` extra) is missing: the reranker fails open, so every
+    such search would go without its rerank. The settings load leaves this to the server,
+    so a script that only reads the settings runs without the package. Settings only: run
+    before anything touches a store."""
+    from server.settings import local_rerank_refusal
+
+    served = settings.local_reranker_aliases()
+    for env, name in settings.rerank_defaults().items():
+        if refusal := local_rerank_refusal(name, served):
+            raise RuntimeError(f"refusing to start: {env}={name}: {refusal}")
+
+
 def warn_body_pools(memory: float | None = None) -> bool:
     """Warn, and still start, when the request-body pools could take more than half of
     this process's memory: the limit over the web workers on a server, half of it on chDB,
@@ -869,6 +883,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
+    # Before the task copy, which reads from this head the spellings of the users of
+    # unfinished erasures.
+    COPY_NAMESPACES: _copy_namespaces,
     # The live tasks, then the lease KeeperMap emptied and the task stamps moved past
     # ClickHouse's.
     "tasks_copied": _tasks_copied,
@@ -894,7 +911,6 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:machine_identities": _copy_machine_identities,
     # The invitations the ClickHouse TTL still keeps, a week past their expiry.
     "table_copied:namespace_invites": _copy_namespace_invites,
-    COPY_NAMESPACES: _copy_namespaces,
     COPY_CODE_REPOS: _copy_code_repos,
     # The live conflict-allowlist pairs; the ClickHouse table is kept.
     "heads_copied:conflict_allowlist": _conflict_allowlist,
