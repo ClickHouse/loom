@@ -3012,6 +3012,61 @@ exclusion rules, retention, privacy removal and an admin's delete reach them as 
 reach any copy. A live write of the address drops the key, and the address is live
 sync's from then on.
 
+### A revoked token
+
+A token Slack refuses with `token_revoked`, `account_inactive` or
+`team_access_not_granted` is one whose app was removed, whose bot user or workspace was
+deleted, or that its workspace no longer lets in (`source_revocation.REVOKED_CODES`;
+`slack.TokenRefused.code` carries the word). The first turn so refused writes
+`revoked_since` to the sync state, and each later one keeps it. A turn whose `auth.test`
+passes, or that is refused with any other word (`invalid_auth`, which a call from outside
+the workspace's allowed IP ranges also gets, or a missing scope), clears it and
+`revoked_purged_at` (`domain.revoked_clock_cleared`): the refusals are no longer
+consecutive revoked ones, so a token that alternates never purges. A turn with no answer
+about the token (a rate limit, a 5xx, a network error) leaves them.
+`knowledge.source.rotate` clears them under the sources lease as it stores the new
+credential, for every kind.
+
+A refused turn ends `credential_invalid`, and `credential_revoked` once `revoked_since` is
+24 hours old (`REVOKED_AFTER`). Neither status is passed, so the failing-sources read of
+`ops.incidents` lists the source, and the pass counts the turn as a refused credential.
+`sync.revoked_purge_at` is `revoked_since` plus `knowledge_source_revoked_purge_days`,
+derived as the source is read, so a changed setting shows at once.
+
+Once `revoked_purge_at` has passed and `machines.fleet_at(REVOKED_PURGE_MIGRATION)`, each
+refused turn reads the source's live copies (`every_copy`, the ones a hold already
+deferred left out) and hands them to `privacy_remove` with the cause
+`credential_revoked`, unheld ones first, 200 a call (`PURGE_SLICE`), until the pass
+bound. Each call runs under the namespace's sources lease after reading the source and
+its sync state again, without the maps keyed by document: it removes nothing once the
+source is gone, holds another credential, items or config (`sources._moved`), or its
+stored `revoked_since` changed, so a rotation's write and a purge never interleave. The
+removal records first, tombstones through the document funnel, writes the
+`knowledge.document.removed` and `.deferred` audit rows and leaves the versions and
+copies to the purge worker; a held document gets a `deferred` record. Only live copies
+are handed: a copy the source had already retired, such as a document of a channel
+removed from the source, stays restorable through `knowledge.restore` until its restore
+window ends, and `knowledge_retired_purge` deletes its versions 90 days after it was
+retired.
+
+The first turn that finds no live copy left but deferred ones, with `revoked_purged_at`
+unset, writes one `knowledge.source.copies_purged` audit row in the source's namespace
+(`removals.COPIES_PURGED`, its subject built by `removals.receipt_subject`): the source's
+name, id and kind, the cause, the mechanism `revocation`, the records of the cause
+changed since `revoked_since` in states `removed` and `purged` (`removed`) and
+`deferred` (`deferred`), and `done_at`. Right after the row it sets `revoked_purged_at`
+under the sources lease, while the stored `revoked_since` is unchanged, rather than with
+the turn's state at its end, so a later failure of the turn does not lose the mark. A
+receipt that could not be written is written by a later turn; only a failure between the
+row and its mark writes the row a second time.
+
+The release leg's evaluator for (`slack`, `credential_revoked`) removes a released
+document while the clock that wrote its record still runs, one that began no later than
+the record's `changed_at`, or when the source is gone. It cancels the record once that
+clock stopped, whether a newer clock runs or none: a rotation, a passing token or a
+refusal with another word came in between, and a newer clock's purge hands the document
+again once it is due. It keeps the record while the sync state cannot be read.
+
 ### Token lanes
 
 A pass turns its sources in the rotation's order. Each run of consecutive Slack sources
@@ -3364,6 +3419,13 @@ statements and census keys against these, and its tests pin each one:
   unreadable, so its turns of that source end `blocked` and read, write and remove
   nothing until it is replaced; one that does not know `optout_reaction` serves an update
   without it and names it in `ignored_args`.
+- **A revoked token's purge waits for N everywhere.** The removal cause
+  `credential_revoked` is written only once every live process runs
+  `282_revoked_purge_gate.sql` (`REVOKED_PURGE_MIGRATION`): an older build's
+  `knowledge.restore` cannot answer it. Until then a due purge removes nothing and the
+  clock keeps running. The status `credential_revoked` needs no gate: an older build
+  counts it as failing, shows its default badge, and counts the turn as failed rather
+  than refused.
 - **The new modes wait for N everywhere.** `add` and `update` answer 503 `OVERLOADED`
   (`retry_after_s`) for a source stored with `kind` empty while any live process of any
   deployment on the ClickHouse service reports a schema version below the migration that
@@ -3445,6 +3507,7 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false   | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40      | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound |
 | `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10    | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired    |
+| `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10      | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14               |
 | `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset   | the shared-folder store's OAuth client; unset, those connections are off                                   |
 | `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset   | the page store's public integration                                                                        |
 | `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset   | the project tracker's OAuth application                                                                    |

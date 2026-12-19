@@ -10815,6 +10815,8 @@ type KnowledgeSourceSync struct {
 	SlackChangesReflectedAt       *string               `json:"slack_changes_reflected_at,omitempty"`
 	SlackReplyEditsReflectedAt    *string               `json:"slack_reply_edits_reflected_at,omitempty"`
 	SlackOldReplyEditsReflectedAt *string               `json:"slack_old_reply_edits_reflected_at,omitempty"`
+	RevokedSince                  *string               `json:"revoked_since,omitempty"`
+	RevokedPurgeAt                *string               `json:"revoked_purge_at,omitempty"`
 	DocumentsSeen                 *int64                `json:"documents_seen,omitempty"`
 	Changed                       *int64                `json:"changed,omitempty"`
 	Removed                       *int64                `json:"removed,omitempty"`

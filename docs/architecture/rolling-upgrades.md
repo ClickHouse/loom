@@ -10534,7 +10534,6 @@ in ClickHouse as before.
      the orgs they remove. `tests/unit/test_governance_journal_record.py` and
      `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
      check this rule.
-
 510. **Archive import jobs, the hold on their parts and the absence guard** (migration
      `280_knowledge_source_archive_imports.sql`): N creates
      `loom.knowledge_source_archive_imports`, which N-1 never reads. N's originals sweep
@@ -10554,6 +10553,24 @@ in ClickHouse as before.
      deciding principals' names, no memory content
      ([document sources](document-sources.md#archive-import)). The mixed-version gate does
      not check this rule.
+511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
+     N removes the copies of a Slack source whose token stayed revoked past
+     `knowledge_source_revoked_purge_days` as privacy removals with the cause
+     `credential_revoked`, a value N-1's `knowledge.restore` cannot answer (its
+     `purge_cause` does not list it). N writes the cause only once `machines.fleet_at`
+     says every live process runs the gate; until then a due purge removes nothing and the
+     clock keeps running. The status `credential_revoked` and the sync-state keys
+     `revoked_since` and `revoked_purged_at` need no gate: N-1 counts the
+     status as failing, its dashboard shows its default badge, its `_tally` counts the
+     turn as failed rather than refused (a metric only), and its `_write_state` keeps the
+     keys it does not know. A turn N-1 runs on the source ends `credential_invalid` and
+     neither clears nor moves the clock. The answer fields `sync.revoked_since` and
+     `sync.revoked_purge_at` are additive. A rollback leaves the records N wrote: N-1's
+     release leg has no evaluator for the cause and keeps a deferred one, and its
+     `knowledge.restore` of an address purged with the cause answers an error until N
+     serves again.
+     `tests/unit/test_source_revocation.py` checks the gate, and the mixed-version gate
+     does not check this rule.
 
 511. **A source's document bound above 200,000** (`281_source_max_documents_gate.sql`,
      no statement). In N `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` has no upper bound and
@@ -10584,7 +10601,7 @@ in ClickHouse as before.
      `tests/unit/test_repo_documents.py` check N's side; the mixed-version gate does not
      check this rule.
 
-512. **In `login@host:path` the digits after the `:` are a part of the path** (no
+513. **In `login@host:path` the digits after the `:` are a part of the path** (no
      migration, no stored form): N reduces a remote or a reference written
      `login@host:path`, with no scheme and no `:` in its login, without reading a port,
      so `git@host:1234/name.git` names `host/1234/name` and the id of that text, as

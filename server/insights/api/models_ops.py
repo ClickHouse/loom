@@ -251,7 +251,8 @@ class OpsFailingSource(BaseModel):
     namespace: str
     # The source's name, as `knowledge.source.list` lists it.
     name: str
-    # How its last sync turn ended: `failed`, `rate_limited` or `credential_invalid`.
+    # How its last sync turn ended: `failed`, `rate_limited`, `credential_invalid` or
+    # `credential_revoked` (a Slack token refused as revoked for a day).
     status: str
 
 
