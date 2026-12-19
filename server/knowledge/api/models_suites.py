@@ -23,6 +23,9 @@ _SourceUri = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 _SourceUriPrefix = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 
 CaseKind = Literal["expect", "decline", "must_not_state"]
+# What a pin names: a document's revision, a memory key's version, or an indexed file at a
+# commit.
+PinKind = Literal["document_revision", "memory_version", "commit"]
 
 
 class SuiteOrigin(BaseModel):
@@ -34,6 +37,28 @@ class SuiteOrigin(BaseModel):
     # answered when you filed it: 32 lower-case hex characters. Empty in an entry that
     # names a run: an entry names a run or a report, exactly one.
     report_id: str = Field(default="", pattern=r"^([0-9a-f]{32})?$")
+
+
+class SuitePin(BaseModel):
+    # `document_revision`: a document of the namespace by its address. `memory_version`:
+    # a memory key the namespace itself holds, under no user and no session. `commit`:
+    # an indexed file of the namespace's repository by its path.
+    kind: PinKind
+    # The namespace that holds the item; empty means the suite's own, the only one a pin
+    # may name.
+    namespace: str = Field(default="", max_length=NAMESPACE_MAX_LEN)
+    # The document's address (`source_uri`) or the memory key; empty for `commit`.
+    key: str = Field(default="", max_length=1024)
+    # The indexed file's path, for `commit` only.
+    path: str = Field(default="", max_length=1024)
+    # The revision pinned: a document's revision or a memory version as a decimal
+    # number, or the commit the file was indexed at. Empty pins the current one, which
+    # the server fills in; another value must be the current one.
+    revision: str = Field(default="", pattern=r"^([0-9]{1,20}|[0-9a-f]{40}|[0-9a-f]{64})?$")
+    # The item's content digest at the pinned revision, set by the server (a value sent
+    # with a publish is replaced): the SHA-256 of a document's title and text or of a
+    # memory value as a read serves it, or a file's git blob id.
+    digest: str = Field(default="", pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})?$")
 
 
 class SuiteCase(BaseModel):
@@ -53,6 +78,12 @@ class SuiteCase(BaseModel):
     # case was drafted or first published with, and a read serves only those whose run
     # or report the caller can read.
     origin: list[SuiteOrigin] = Field(default_factory=list, max_length=8)
+    # The evidence the case rests on, at most 8 items of the suite's namespace. A
+    # publish stores each pin's current revision and digest; once an item changes, the
+    # case reads drifted and leaves the pass and fail counts until a revision pins the
+    # current evidence. A pin that names a stored pin of the case with its revision keeps
+    # it as stored.
+    pins: list[SuitePin] = Field(default_factory=list, max_length=8)
 
 
 class SuiteCaseDraft(BaseModel):
@@ -213,6 +244,8 @@ class KnowledgeSuitesGetOutput(BaseModel):
     # Whether accepting a proposal on a key the suite covers needs satisfied checks, as
     # of the revision read.
     required: bool = False
+    # The ids of the revision's cases whose pinned evidence changed or is gone, sorted.
+    drifted: list[str] = Field(default_factory=list)
 
 
 class KnowledgeSuitesListInput(BaseModel):
@@ -305,13 +338,17 @@ class KnowledgeSuitesSubmitResultsInput(BaseModel):
 
 
 class KnowledgeSuitesSubmitResultsOutput(BaseModel):
-    # What the recorded set says: `failed` when a case failed, `missing` when none
-    # failed and one could not run, `satisfied` when every case passed.
+    # What the recorded set says, as `knowledge.suites.results` reads it for this
+    # content: `failed` when a case failed, `missing` when none failed and one could not
+    # run or drifted, `satisfied` when every case passed.
     state: Literal["satisfied", "failed", "missing"]
-    # Cases of the set by their outcome with the candidate.
+    # Cases of the set by their outcome with the candidate, a drifted case left out.
     passed: int
     failed: int
     unavailable: int
+    # The revision's cases whose pinned evidence changed or is gone: no evidence until a
+    # revision pins the current evidence.
+    drifted: int = 0
 
 
 class KnowledgeSuitesResultsInput(BaseModel):
@@ -344,6 +381,9 @@ class SuiteCaseResult(BaseModel):
     # `same`: both sides agree. `unavailable`: either side could not run.
     # `no_baseline`: the runner sent no baseline.
     change: Literal["fixed", "regressed", "same", "unavailable", "no_baseline"]
+    # True when the case's pinned evidence changed or is gone: its outcome is not
+    # counted in `passed`, `failed` or `unavailable`.
+    drifted: bool = False
 
 
 class KnowledgeSuitesResultsOutput(BaseModel):
@@ -361,10 +401,15 @@ class KnowledgeSuitesResultsOutput(BaseModel):
     # document has no result set, and `outdated` when its only sets are for other
     # content or an earlier revision. Empty when not covered.
     state: Literal["satisfied", "failed", "missing", "outdated", ""] = ""
-    # Cases of the deciding set by their outcome with the candidate; zeros without one.
+    # Cases of the deciding set by their outcome with the candidate, a drifted case left
+    # out; zeros without one.
     passed: int = 0
     failed: int = 0
     unavailable: int = 0
+    # The current revision's cases whose pinned evidence changed or is gone. They are no
+    # evidence: with no failing case, the state is `missing` until a revision pins the
+    # current evidence.
+    drifted: int = 0
     # The actor that recorded the deciding set, what it said produced the outcomes, and
     # when the server stored it (UTC); empty and None without one.
     runner: str = ""

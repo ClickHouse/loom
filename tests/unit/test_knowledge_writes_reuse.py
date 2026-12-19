@@ -1,6 +1,7 @@
 """Every knowledge write path embeds through `vector_reuse.embed_reusing`, naming itself
 and the addresses whose stored vectors it reads: those of its documents that hold a live
-row, which a new address does not, in one call for a bulk write's batch."""
+row, which a new address does not, in one call for a bulk write's batch. Each also names
+every address it stores at, live or not, whose copies a mirror's other sources keep."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.cli.ops import rechunk_namespace
+from server.cli.ops import rechunk_documents
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
@@ -24,6 +25,7 @@ from server.knowledge.store import documents as documents_repo
 from server.memory.domain.provenance import pipeline_actor
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.embedder_tokens import TokenEmbedder, unit_vector
+from tests.unit.rechunk_stubs import offline
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_document_row_builder import _doc
 from tests.unit.test_knowledge_upsert_turn_map import _map
@@ -35,8 +37,9 @@ ORG, NS = "o", "n"
 
 
 class _Calls:
-    """Each `embed_reusing` call's scope, path, addresses and reuse flag, and the lookups
-    of stored vectors it sent (`vectors_by_input`), which find none."""
+    """Each `embed_reusing` call's scope, path, addresses, copied addresses and reuse
+    flag, and the lookups of stored vectors it sent (`vectors_by_input`), which find
+    none."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -54,8 +57,10 @@ class _Calls:
         monkeypatch.setattr(vector_reuse, "embed_reusing", recorded)
         monkeypatch.setattr(chunks_repo, "vectors_by_input", found_none)
 
-    def paths(self) -> list[tuple[str, list[str], bool]]:
-        return [(c["path"], c["source_uris"], c.get("reuse", True)) for c in self.calls]
+    def paths(self) -> list[tuple[str, list[str], list[str], bool]]:
+        return [
+            (c["path"], c["source_uris"], c["copies_of"], c.get("reuse", True)) for c in self.calls
+        ]
 
 
 def _body(uri: str = "doc-a", **over: Any) -> dict[str, Any]:
@@ -67,7 +72,7 @@ def test_an_add_and_an_upsert_embed_as_one_in_their_scope(monkeypatch: pytest.Mo
     calls = _Calls(monkeypatch)
     asyncio.run(kh.handle_knowledge_add(KnowledgeAddInput(**_body())))
     asyncio.run(kh.handle_knowledge_upsert(KnowledgeUpsertInput(**_body())))
-    assert [path for path, _, _ in calls.paths()] == ["upsert", "upsert"]
+    assert [path for path, *_ in calls.paths()] == ["upsert", "upsert"]
     assert {c["scope"] for c in calls.calls} == {(ORG, NS)}
 
 
@@ -84,10 +89,11 @@ def test_a_write_reads_its_address_only_when_it_holds_a_live_document(
     monkeypatch: pytest.MonkeyPatch, prior: Any, listed: list[str]
 ) -> None:
     # An address with no live document holds no live chunk: its few inputs are probed alone.
+    # Its copies elsewhere in a mirror may hold one, so the address is named for them.
     _Store(monkeypatch, prior)
     calls = _Calls(monkeypatch)
     asyncio.run(kh.handle_knowledge_upsert(KnowledgeUpsertInput(**_body())))
-    assert calls.paths() == [("upsert", listed, True)]
+    assert calls.paths() == [("upsert", listed, ["doc-a"], True)]
     assert calls.lookups == ([listed, None] if listed else [None])
 
 
@@ -101,7 +107,7 @@ def test_an_in_process_writer_names_its_path_and_may_embed_again(
             KnowledgeUpsertInput(**_body()), embed_path="sync", reuse_vectors=False
         )
     )
-    assert calls.paths() == [("sync", [], False)]
+    assert calls.paths() == [("sync", [], ["doc-a"], False)]
     assert calls.lookups == []
 
 
@@ -123,7 +129,7 @@ def test_a_sync_write_embeds_as_a_sync_or_a_discussion(
                 _source(), item, "doc-a", "body text", ingested_format="markdown", turn_map=turn_map
             )
         )
-    assert calls.paths() == [(path, [], True)]
+    assert calls.paths() == [(path, [], ["doc-a"], True)]
 
 
 def test_a_worker_put_embeds_as_one(
@@ -131,8 +137,9 @@ def test_a_worker_put_embeds_as_one(
 ) -> None:
     calls = _Calls(monkeypatch)
     world.assign()
-    assert ops._put(ops._claim().claim, ops._upload()).status == "stored"
-    assert calls.paths() == [("worker_put", [], True)]
+    put = ops._put(ops._claim().claim, ops._upload())
+    assert put.status == "stored"
+    assert calls.paths() == [("worker_put", [], [put.source_uri], True)]
 
 
 def test_a_rechunk_embeds_as_one(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -143,10 +150,11 @@ def test_a_rechunk_embeds_as_one(monkeypatch: pytest.MonkeyPatch) -> None:
     async def listed(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return [{"source_uri": "doc-a", "ingested_at": head.ingested_at}]
 
-    monkeypatch.setattr(documents_repo, "list_with_chunk_counts", listed)
-    out = asyncio.run(rechunk_namespace(ORG, NS))
-    assert (out["rechunked"], out["failed"]) == (1, [])
-    assert calls.paths() == [("rechunk", ["doc-a"], True)]
+    monkeypatch.setattr(documents_repo, "live_addresses", listed)
+    offline(monkeypatch, TokenEmbedder(dim=4))
+    out = asyncio.run(rechunk_documents(ORG, NS, dry_run=False))
+    assert (out.rewritten, out.failed) == (1, [])
+    assert calls.paths() == [("rechunk", ["doc-a"], ["doc-a"], True)]
 
 
 def _bulk(monkeypatch: pytest.MonkeyPatch, live: set[str]) -> tuple[_Calls, list[dict[str, Any]]]:
@@ -189,12 +197,13 @@ def test_a_bulk_add_reads_only_the_addresses_that_hold_a_live_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls, _ = _bulk(monkeypatch, {"doc-b"})
-    assert calls.paths() == [("bulk_add", ["doc-b"], True)]
+    # Every entry's address is named for its copies, the new ones too.
+    assert calls.paths() == [("bulk_add", ["doc-b"], ["doc-a", "doc-b", "doc-c"], True)]
     assert calls.lookups[0] == ["doc-b"]
 
 
 def test_a_bulk_add_of_new_documents_reads_no_address(monkeypatch: pytest.MonkeyPatch) -> None:
     calls, _ = _bulk(monkeypatch, set())
-    assert calls.paths() == [("bulk_add", [], True)]
+    assert calls.paths() == [("bulk_add", [], ["doc-a", "doc-b", "doc-c"], True)]
     # No by-address read: the few inputs are probed namespace-wide alone.
     assert calls.lookups == [None]

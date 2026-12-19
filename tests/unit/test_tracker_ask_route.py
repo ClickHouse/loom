@@ -182,6 +182,35 @@ async def test_release_and_component_shapes(wired) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_component_or_release_without_a_current_snapshot_says_what_was_counted(
+    wired,
+) -> None:
+    """The snapshot pipeline stopped: the reads have no current row, only what they
+    counted. The answer says so beside what else it knows, and with nothing else known
+    the route stays silent."""
+    risk = {"Keeper": {"counted": {"latest_per": "component", "window_days": 7}}}
+    health = {
+        "item_kind": "health",
+        "item_ref": "health",
+        "counted": {"latest_per": "release_version", "window_days": 365},
+    }
+    blocker = {"item_kind": "blocker", "item_ref": "acme/widgets#5", "status": "Blockers"}
+    issue = {"number": 7, "title": "Keeper crash", "severity_level": "critical"}
+    wired(_Source(release=[blocker, health], risk=risk, issues=[issue]))
+    out = await r.qa_route_answer("is 26.3 ready to ship? blockers?", _inp(), settings, [], "m")
+    assert out is not None and out.answer.endswith(
+        "No health snapshot (counted: latest per release_version in 365 days)."
+    )
+    out = await r.qa_route_answer("how risky is Keeper", _inp(), settings, [], "m")
+    assert out is not None and out.answer.startswith(
+        "Keeper: no risk snapshot (counted: latest per component in 7 days)."
+    )
+    wired(_Source(release=[health], risk=risk))
+    assert await r.qa_route_answer("is 26.3 ready to ship?", _inp(), settings, [], "m") is None
+    assert await r.qa_route_answer("how risky is Keeper", _inp(), settings, [], "m") is None
+
+
+@pytest.mark.asyncio
 async def test_absence_unbound_unavailable_and_off_are_none(wired, monkeypatch) -> None:
     wired(_Source(flaky=[]))
     assert (

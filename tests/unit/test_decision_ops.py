@@ -922,7 +922,7 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
                 files=files,
                 source_resource_id=source,
                 source_class="derived",
-                tags=["team:db", "decision:owner:db", "decision:category:legacy"],
+                tags=["team:db", "decision:area:db", "decision:category:legacy"],
             )
         )
     )
@@ -948,7 +948,7 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
     assert after.source_resource_id == source and after.source_class == "derived"
     # The caller's tags stay beside the rebuilt `decision` ones, each once, including a
     # caller tag that happens to start with `decision:`.
-    assert {"team:db", "decision:owner:db", "decision:outcome-known"} <= set(after.tags)
+    assert {"team:db", "decision:area:db", "decision:outcome-known"} <= set(after.tags)
     assert "decision:category:legacy" in after.tags
     assert after.tags.count("decision") == 1
 

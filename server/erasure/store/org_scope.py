@@ -253,8 +253,12 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.oauth_state", (("record_type", "text"), ("id", "text"))),
     # The org's invitations: no link of a deleted org admits anyone.
     Batch("loom.namespace_invites", (("namespace", "text"), ("invite_id", "text"))),
-    # An org's SCIM users; the cell's are under org '', which no org deletion reaches.
+    # An org's SCIM tokens, then its SCIM users; the cell's users are under org '', which no
+    # org deletion reaches.
+    Batch("loom.org_scim_tokens", (("token_hash", "text"),)),
     Batch("loom.scim_users", (("id", "text"),)),
+    # The org's single sign-on links: a deleted org's account signs in nobody.
+    Batch("loom.sso_links", (("namespace", "text"), ("email", "text"))),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),
@@ -372,6 +376,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
     ),
     Batch("loom.org_model_calls", ()),
+    Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
+    Batch("loom.org_retention", ()),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

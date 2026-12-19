@@ -80,6 +80,7 @@ from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock, pg_delete_checks
 from server.memory.store.delete_checks import checked_state_sha256
@@ -88,6 +89,7 @@ from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
 from server.memory.store.rows import (
     Identity,
+    MemoryRow,
     key_in_namespace,
     next_version,
     row_field,
@@ -634,6 +636,50 @@ async def rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
     return await memory_repo.get_many_by_keys(wide, keys, scope=request_scope())
 
 
+# The namespace's own rows: those stored under no user and no session.
+_NAMESPACE_OWN = ReadFilters(scope="own_session", user_id=SENTINEL, session_id=SENTINEL)
+
+
+async def namespace_rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
+    """The served row of each of `keys` the namespace itself holds, under no user and no
+    session, whichever agent wrote it, picked as `rows_by_keys` picks one. The request's
+    read scope does not narrow it, so its answer is the same for every caller. A key held
+    only by a user's or a session's row, by a row graded `high`, or by a row no read
+    serves (a pending proposal) is absent. No receipt, audit row or exposure is
+    recorded: the caller serves no value."""
+    import server.memory.store as memory_repo
+
+    wide = memory_repo.Identity(org=org, namespace=namespace, agent="*")
+    rows = await memory_repo.get_many_by_keys(
+        wide, keys, scope=_NAMESPACE_OWN, exclude_high_sensitivity=True
+    )
+    return [row for row in rows if row.status in SERVED_STATUSES]
+
+
+async def namespace_head_versions(
+    org: str, namespace: str, keys: list[str]
+) -> dict[str, tuple[int, bool]] | None:
+    """The version of the row `namespace_rows_by_keys` answers for each of `keys`, and
+    whether a redaction rewrote it at that version, read with no part of its value: a
+    row at a version read before, and not redacted, serves the value it served then.
+    None under the Postgres authority (`head_versions_by_keys`): read the rows with
+    `namespace_rows_by_keys`."""
+    import server.memory.store as memory_repo
+
+    # The same arguments as `namespace_rows_by_keys`: the two locate the same row.
+    wide = memory_repo.Identity(org=org, namespace=namespace, agent="*")
+    rows = await memory_repo.head_versions_by_keys(
+        wide, keys, scope=_NAMESPACE_OWN, exclude_high_sensitivity=True
+    )
+    if rows is None:
+        return None
+    return {
+        str(r["memory_key"]): (int(r["version"]), bool(r["redacted"]))
+        for r in rows
+        if r["status"] in SERVED_STATUSES
+    }
+
+
 async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     from server.operations import read_projection
 
@@ -708,6 +754,21 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
     return past_output(answer, read.coverage)
 
 
+async def _audit_sensitive_get(input: MemoryGetInput, row: MemoryRow) -> None:
+    if str(getattr(row, "sensitivity", "") or "") == "high":
+        from server.observability import audit as _audit
+
+        note_budget_shape("audited")
+        await _audit.emit(
+            "memory.sensitive_read",
+            org=input.org,
+            namespace=input.namespace,
+            # The reader, from the token: a bulk or wildcard read names no agent.
+            actor=writer_actor(input.agent),
+            subject={"memory_key": input.memory_key, "memory_id": str(row.memory_id)},
+        )
+
+
 async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     import server.memory.store as memory_repo
 
@@ -747,20 +808,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             pinned=bool(getattr(row, "pinned", False)),
         )
 
-    if str(getattr(row, "sensitivity", "") or "") == "high":
-        # Key-only reads of a 'high' row are the one path that returns it;
-        # each one is an audit row. Never raises.
-        from server.observability import audit as _audit
-
-        note_budget_shape("audited")
-        await _audit.emit(
-            "memory.sensitive_read",
-            org=input.org,
-            namespace=input.namespace,
-            # The reader, from the token: a bulk or wildcard read names no agent.
-            actor=writer_actor(input.agent),
-            subject={"memory_key": input.memory_key, "memory_id": str(row.memory_id)},
-        )
+    await _audit_sensitive_get(input, row)
 
     # content_sha256 isn't stored on loom.memory; compute from canonical
     # JSON so the wire shape matches the SDK precondition.
@@ -977,10 +1025,11 @@ async def handle_memory_delete(
     The complete row remains available for history; ordinary reads exclude its
     tombstone, and later intake cannot restore the removed content.
 
-    `expected_version` is the head its caller resolved (memory.apply under Postgres): the
-    key is read under the call's exact identity, 409 when its live head is another version,
-    and only the chunks of the removed value that no other served row of the key holds are
-    retired, as memory.delete_version retires them.
+    `expected_version` is the head its caller resolved (the forget step of
+    memory.set_from_messages, and memory.apply under Postgres): the key is read under the
+    call's exact identity, 409 when its live head is another version, and only the chunks of
+    the removed value that no other served row of the key inside the request's read scope
+    holds are retired, as memory.delete_version retires them.
     """
     import server.memory.store as memory_repo
     from server.observability.otel import traced
@@ -1234,9 +1283,10 @@ async def finish_delete_check(
     `tombstone` when recovery wrote it again), and its answer: when the key moved on
     (`_key_moved_on`) nothing derived is retired; otherwise the delete stands and what
     `existing` (the removed version) derived retires. The recorded check is then marked
-    done. Safe to run again: a retry and the delete_version_check worker run it for a
-    delete whose own run failed. `deadline` bounds the wait for ClickHouse
-    (`_history_in_clickhouse`)."""
+    done. A retry and the delete_version_check worker run it again for a delete whose own
+    run failed or was not marked done; a run under a narrower read scope than an earlier one
+    (the worker's) retires again a chunk that run put back for a row outside it. `deadline`
+    bounds the wait for ClickHouse (`_history_in_clickhouse`)."""
     checked = int(check["checked"])
     tombstone = int(check["tombstone"]) if tombstone is None else tombstone
     # Not for the delete's own tombstone: `_after_checked` sets it aside, and one whose
@@ -1261,7 +1311,7 @@ async def finish_delete_check(
             note_webhook_shape()
     try:
         await _close_check(check)
-    except Exception as e:  # noqa: BLE001 — a check left open runs again, harmlessly
+    except Exception as e:  # noqa: BLE001 — a check left open runs again
         log.warning("memory.delete_version: the check ran but was not marked done: %s", e)
     return answer
 
@@ -1450,18 +1500,20 @@ async def _head_carries(existing: Any, top: int, row: Any) -> bool:
     return all(mine[c] == theirs[c] for c in mine if c not in skip)
 
 
-async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> None:
+async def _restore_newer_chunks(
+    existing: Any, *, tombstone: int, op: str, scope: ReadFilters
+) -> None:
     """Put back the chunks the removed row `existing` shares with a value search still
-    serves: the key's newest value after it, and every other row of the key in the
-    namespace, since a key's memory.set chunk rows are shared by every user, agent and
-    session holding it. A chunk row is named by its index and text, so a value keeping a
-    passage at the same index shares the row, and its write may land after the delete's
-    check but before the retire. On ClickHouse a write inserts its row before its chunks,
-    and this read follows the retire, so it sees any write whose chunks it caught; under
-    Postgres a first write's row may follow its chunks, so the values are read from the
-    authority's heads (`served_key_rows`), the deleter's own newer head included. The
-    values are read again after the restore: a delete, or a write the chunks no longer
-    serve, that found them retired and left them has them retired again."""
+    serves: the key's newest value after it, and every other row of the key `scope` may
+    read, since a key's memory.set chunk rows are shared by every user, agent and session
+    holding it. A chunk row is named by its index and text, so a value keeping a passage at
+    the same index shares the row, and its write may land after the delete's check but
+    before the retire. On ClickHouse a write inserts its row before its chunks, and this
+    read follows the retire, so it sees any write whose chunks it caught; under Postgres a
+    first write's row may follow its chunks, so the values are read from the authority's
+    heads (`served_key_rows`), the deleter's own newer head included. The values are read
+    again after the restore: a delete, or a write the chunks no longer serve, that found
+    them retired and left them has them retired again."""
     from server.memory.app import set_chunks as _set_chunks
 
     removed = _set_chunks.passage_identities(existing.value, existing.memory_type)
@@ -1475,14 +1527,14 @@ async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> No
         "user_id": str(existing.user_id or "-"),
     }
     try:
-        shared = removed & await _served_chunks(existing, tombstone=tombstone)
+        shared = removed & await _served_chunks(existing, tombstone=tombstone, scope=scope)
         if not await _set_chunks.restore_set_chunks(identities=shared, ch=ch, **key_chunks):
             return
     except Exception as e:  # noqa: BLE001 — the newer row stands; its chunks only aid search
         log.warning("%s: shared chunks of %s not restored: %s", op, existing.memory_key, e)
         return
     try:
-        stale = shared - await _served_chunks(existing, tombstone=tombstone)
+        stale = shared - await _served_chunks(existing, tombstone=tombstone, scope=scope)
     except Exception as e:  # noqa: BLE001 — unread, the restored chunks retire again
         log.warning("%s: head of %s unread: %s", op, existing.memory_key, e)
         stale = shared
@@ -1494,21 +1546,26 @@ async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> No
         log.warning("%s: restored chunks of %s not retired again: %s", op, existing.memory_key, e)
 
 
-async def _served_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple[int, str]]:
+async def _served_chunks(
+    existing: Any, *, tombstone: int, scope: ReadFilters
+) -> frozenset[tuple[int, str]]:
     """The chunk identities search still serves under the key of `existing`: those of its
     own newest value after it (other than the delete's own `tombstone`), and those of every
-    other row of the key in the namespace that search serves. A row counts when it is
+    other row of the key that `scope` may read and search serves. A row counts when it is
     embedded too (a high row's chunks stay retired). Under Postgres the authority's heads
     hold the own newest value as well (`served_key_rows`), so no history is read."""
     import server.memory.store as memory_repo
     from server.memory.app import set_chunks as _set_chunks
 
     served: set[tuple[int, str]] = set()
+    # Only rows inside the scope: under a token bounded to one user, whether a chunk comes
+    # back must not tell the caller that another user's row holds its passage.
     for r in await memory_repo.served_key_rows(
         existing.org,
         existing.namespace,
         existing.memory_key,
         besides=(existing.agent, existing.user_id, existing.session_id),
+        scope=scope,
     ):
         value = memory_repo.parse_memory_value(str(r["value"]))
         served |= _set_chunks.set_chunk_identities(
@@ -1731,7 +1788,7 @@ async def _retire_derived(
             existing, ch=ch, only_its_own=only_its_chunks
         )
         if only_its_chunks:
-            await _restore_newer_chunks(existing, tombstone=version, op=op)
+            await _restore_newer_chunks(existing, tombstone=version, op=op, scope=request_scope())
 
     # A procedure's run ledger must not outlive the procedure.
     # Best-effort: the tombstone above is the erasure of record; a ledger

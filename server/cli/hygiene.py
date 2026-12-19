@@ -10,6 +10,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from server.auth import namespace_rows
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, check_mode_steps, dry_run_orgs, reads, run_connected, writes
 from server.core import pg, pg_mirrors, pg_registry
@@ -320,7 +321,6 @@ async def _adopt_run(ch: Any, args: argparse.Namespace) -> int:
     from datetime import UTC, datetime
 
     import server.operations  # noqa: F401 — wires handlers before importing one
-    from server.auth.authz import identity_write
     from server.identity.api.models import NamespaceRegisterInput
     from server.identity.app.namespace import registry_row
     from server.identity.app.namespace_autoregister import (
@@ -379,12 +379,8 @@ async def _adopt_run(ch: Any, args: argparse.Namespace) -> int:
     for row in batch:
         row["updated_at"] = AUTO_ROW_VERSION  # an explicit row always wins
     for i in range(0, len(batch), 500):
-        if pg.enabled():
-            # Beside an autoregistration's: below any explicit row's version.
-            await pg_registry.autoregister(batch[i : i + 500])
-            continue
-        with identity_write(args.org):
-            await ch.insert("loom.namespaces", batch[i : i + 500])
+        # Beside an autoregistration's: below any explicit row's version.
+        await namespace_rows.write(args.org, batch[i : i + 500], autoregister=True, ch=ch)
     print(f"adopted {len(batch)} namespace(s); retention_days=0 on every row, no TTL altered")
     return 0
 
@@ -955,15 +951,17 @@ async def _document_people_left(
     *,
     resume: bool,
 ) -> int:
-    """For a user saga, the document versions of any writer that name the user, before
-    its census, as the person who published them from a draft, protected them or chose
-    their hidden passages (`PERSON_COLUMNS`), which an erasure run by a build with no
-    rewrite for them leaves: counted, and with `resume` rewritten under the saga's
-    documents step, in the Postgres authority's heads and owed rows first, as the step
-    does: a head still naming the user would carry the name into the next version written
-    from it. A document under legal hold keeps the name, as the step keeps it. How many
-    are left; 0 for a namespace, whose documents are erased whole."""
-    from server.erasure.app.saga_steps import beside_holds
+    """For a user saga, the document versions of any writer that name the user, before its
+    census, as the person who published them from a draft, protected them or chose their
+    hidden passages (`PERSON_COLUMNS`), which an erasure run by a build with no rewrite for
+    them leaves: counted, and with `resume` rewritten under the saga's documents step, in
+    the Postgres authority's heads and owed rows first, as the step does: a head still
+    naming the user would carry the name into the next version written from it. Then, on
+    every `resume`, the saga's copy step takes the user's namespaces out of a
+    `loom authority migrate` pre-copy. A document under legal hold keeps the name, as the
+    step keeps it. How many are left; 0 for a namespace, whose documents are erased
+    whole."""
+    from server.erasure.app.saga_steps import beside_holds, forget_copy_by_user
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents, steps_pg
 
@@ -977,7 +975,7 @@ async def _document_people_left(
         )
 
     found = await count()
-    if not found or not resume:
+    if not resume:
         print(f"    documents naming the user before the census: {found}")
         return found
 
@@ -985,14 +983,19 @@ async def _document_people_left(
         await steps_pg.scrub_pg_document_people(org, spellings, before=cut)
         return await steps_living_documents.scrub_document_people(org, spellings, before=cut, ch=ch)
 
-    with (
-        erasure_mutations.saga_scope(str(row["id"])),
-        erasure_mutations.step_scope("documents.tombstone"),
-    ):
-        rewritten = await beside_holds(
-            org, scope_type, scope, scrub, user_id=_held_user(scope_type, scope), ch=ch
-        )
-    left = await count()
+    rewritten = 0
+    if found:
+        with (
+            erasure_mutations.saga_scope(str(row["id"])),
+            erasure_mutations.step_scope("documents.tombstone"),
+        ):
+            rewritten = await beside_holds(
+                org, scope_type, scope, scrub, user_id=_held_user(scope_type, scope), ch=ch
+            )
+    # Even with ClickHouse clean: a run after this step failed has nothing left to rewrite,
+    # and the copy may still hold the name.
+    await forget_copy_by_user(org, str(scope))
+    left = await count() if found else 0
     print(f"    documents naming the user before the census: rewrote {rewritten}; left {left}")
     return left
 

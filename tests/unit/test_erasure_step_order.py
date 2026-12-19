@@ -301,6 +301,8 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "decision_sources.delete",
         ((L, "loom.decision_sources"), ("OTHER", "INSERT"), (L, "loom.decision_sources")),
     ),
+    # the proposals of the namespace's decisions and those quoting its documents
+    ("decision_proposals.delete", ((L, "loom.decision_proposals"),)),
     ("entity_communities.delete", ((D, "loom.entity_communities"),)),
     ("ask_precedents.delete", ((D, "loom.memory_ask_precedents"),)),
     ("llm_response_cache.delete", ((D, "loom.llm_response_cache"),)),
@@ -602,6 +604,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _CHUNK_VECTORS_USER,
     # the edges quoting the user's documents stamped, their older versions deleted
     ("decision_sources.scrub", (("OTHER", "INSERT"), (L, "loom.decision_sources"))),
+    # the proposals quoting the user's documents
+    ("decision_proposals.delete_by_user", ((L, "loom.decision_proposals"),)),
     (
         "documents.tombstone",
         (
@@ -626,6 +630,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
+    (
+        "source_rules.blank_requester",
+        ((U, "loom.knowledge_source_rules"), (U, "loom.knowledge_source_changes")),
+    ),
     (
         "schema_checks.scrub",
         (
@@ -790,6 +798,15 @@ async def test_namespace_saga_trace(
             (
                 ("OTHER", "INSERT"),
                 (D, "loom.query_history_sources"),
+                (D, "loom._migration_lock"),
+            ),
+        ),
+        (
+            "live_sources.delete",
+            (
+                ("OTHER", "INSERT"),
+                (D, "loom.live_sources"),
+                (D, "loom.live_specs"),
                 (D, "loom._migration_lock"),
             ),
         ),

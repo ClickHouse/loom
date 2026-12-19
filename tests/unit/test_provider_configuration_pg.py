@@ -72,12 +72,15 @@ class _Postgres:
         stored = dict(row, created_at=row["created_at"].replace(tzinfo=UTC))
         self.rows[UUID(str(row["config_id"]))] = stored
 
-    async def fetchval(self, sql: str, *args: Any) -> Any:
-        assert sql == pg_generations._READ
-        self.log.append(("generation", args[1]))
-        return self.generations.get((args[0], args[1]))
-
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        if sql == pg_generations._KIND_OF:
+            kind, orgs = args
+            self.log.append(("generation", kind))
+            return [
+                {"org": o, "generation": self.generations[(o, kind)]}
+                for o in orgs
+                if (o, kind) in self.generations
+            ]
         assert sql == pg_pc._ROWS
         self.log.append("rows")
         return sorted((dict(r) for r in self.rows.values()), key=lambda r: -r["version"])
@@ -127,7 +130,6 @@ class _Conn:
 def db(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
     db = _Postgres()
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetchval", db.fetchval)
     monkeypatch.setattr(pg, "fetch", db.fetch)
     monkeypatch.setattr(pg, "transaction", db.transaction)
     return db
@@ -353,12 +355,13 @@ async def test_a_failed_generation_read_keeps_the_rows_and_retries(
     reads = [0]
 
     async def flaky(sql: str, *args: Any) -> Any:
-        reads[0] += 1
-        if reads[0] == 2:
-            raise pg.PostgresUnavailableError("Postgres did not answer")
-        return await db.fetchval(sql, *args)
+        if sql == pg_generations._KIND_OF:
+            reads[0] += 1
+            if reads[0] == 2:
+                raise pg.PostgresUnavailableError("Postgres did not answer")
+        return await db.fetch(sql, *args)
 
-    monkeypatch.setattr(pg, "fetchval", flaky)
+    monkeypatch.setattr(pg, "fetch", flaky)
     applied = await _refresh(monkeypatch, 3)
     assert len(applied) == 2 and db.log.count("rows") == 1
     assert "retaining last successfully loaded settings" in caplog.text

@@ -39,7 +39,7 @@ KNOWLEDGE_OUTCOME: Final[Mapping[tuple[str, str | None], tuple[str, str]]] = {
 # (a native client's, a transient network failure).
 _BREAKER_CLASSES: Final = frozenset({"", "timeout", "other"})
 # The bounds an engine stops a leg at itself, which end an answer, not an outage.
-_OWN_BOUNDS: Final = frozenset({"bytes", "rows", "hits", "series"})
+_OWN_BOUNDS: Final = frozenset({"bytes", "hits", "series"})
 
 # The fixed reasons a live call is refused with.
 REFUSAL_REASONS: Final = frozenset(

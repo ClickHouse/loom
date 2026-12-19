@@ -172,6 +172,7 @@ async def _remove_slice(
             pass_id=run.pass_id,
             actor=SYNC_WORKER_ACTOR,
             held=held,
+            decided=document_removals.decided_for(src, "revocation"),
         )
 
 

@@ -1401,6 +1401,10 @@ answers without the session's reads while a rolling upgrade lasts
 
 - **A read that wrote no receipt**: the cases of
   [what gets none](../architecture/read-receipts.md#what-gets-none).
+- **A read that recalled no item.** The list holds the memory rows, documents and skills
+  an answer carried, and kept catch-up positions. The entries of a list read
+  (`memory.list`, `knowledge.list`), a source's copy and a live source's operations and
+  hits leave receipts of their own kinds, which it does not read.
 - **A private answer**: a request that runs a mirror leg, an answer made under private
   work and one that carries an item under a reserved name write their receipts to
   `loom.read_receipts_private`, which the list does not read
@@ -1907,7 +1911,10 @@ any other caller.
 To any other caller, for a document or a skill, and on an answer that is not found,
 `suites` is null, `suites_note` is empty and no sentence mentions suites: the answer
 does not say whether a result set exists. The counts are all the comparison shows;
-`knowledge.suites.results` names the cases.
+`knowledge.suites.results` names the cases. They are the newest set's outcomes as
+recorded: a case whose [pinned evidence](regression-suites.md#evidence-pins) drifted
+is counted there, where `knowledge.suites.results` leaves it out and counts it in
+`drifted`.
 
 ## What each client records
 

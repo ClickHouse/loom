@@ -27,7 +27,25 @@ SID = "6f1c9a52-0d7e-4c8b-9a3e-2b1d4c5e6f70"
 NAMES = [f["name"] for f in SCHEMA_FIELDS]
 # The fields a build before decision provenance registered.
 OLD = NAMES[:10]
-NEW = ["answered_via", "addressed_to", "question_id"]
+PROVENANCE = ["answered_via", "addressed_to", "question_id"]
+# The people fields and the version keys, after the provenance fields.
+LINEAGE = [
+    "decision_maker_basis",
+    "decision_maker_ref",
+    "owner",
+    "owner_basis",
+    "owner_ref",
+    "due",
+    "due_basis",
+    "due_text",
+    "scope",
+    "origin_item",
+    "source_gone",
+    "rederived_from",
+    "scrubbed",
+    "revision",
+]
+NEW = [*PROVENANCE, *LINEAGE]
 
 
 def _store(monkeypatch: pytest.MonkeyPatch, stored: list[str] | None) -> RecordingCH:
@@ -42,12 +60,19 @@ def _store(monkeypatch: pytest.MonkeyPatch, stored: list[str] | None) -> Recordi
     return ch.install(monkeypatch, "server.memory.app.records")
 
 
-def test_the_provenance_fields_are_appended_optional() -> None:
+def test_the_later_fields_are_appended_optional() -> None:
     """A writer of a build that predates them omits them, so none may be required, and an
-    identity field would change every key."""
+    identity field would change every key. Each is a scalar: a person's ref is a JSON
+    string."""
     assert NAMES[10:] == NEW
     assert all(not f.get("required") and not f.get("identity") for f in SCHEMA_FIELDS[10:])
-    assert all(f["type"] == "string" for f in SCHEMA_FIELDS[10:])
+    types = {f["name"]: f["type"] for f in SCHEMA_FIELDS[10:]}
+    assert {n for n, t in types.items() if t != "string"} == {"source_gone", "scrubbed", "revision"}
+    assert (types["source_gone"], types["scrubbed"], types["revision"]) == (
+        "boolean",
+        "boolean",
+        "integer",
+    )
 
 
 @pytest.mark.asyncio
@@ -96,7 +121,7 @@ async def test_a_fresh_namespace_registers_every_field(monkeypatch: pytest.Monke
     (schema,) = ch.inserted("loom.memory_schemas")
     assert schema["name"] == "decision" and schema["status"] == "active"
     rows = ch.inserted("loom.memory_schema_fields")
-    assert sorted(r["field_name"] for r in rows) == sorted(NAMES) and len(rows) == 13
+    assert sorted(r["field_name"] for r in rows) == sorted(NAMES) and len(rows) == len(NAMES)
     assert {r["schema_id"] for r in rows} == {schema["schema_id"]}
 
 

@@ -677,7 +677,8 @@ def revised_tags(tags: Iterable[Any]) -> list[str]:
 
 def _revised_tags(input: Any, existing: MemoryRow) -> list[str]:
     """The revision's tags; the row's own when the input leaves them None. New tags keep
-    the head's kind status and set-aside tags (`carry_state`), in their case."""
+    the head's reserved tags (kind status, set-aside and decision people, `carry_state`), in
+    their case."""
     if input.tags is None:
         return list(existing.tags or [])
     return carry_state(revised_tags(input.tags), existing.tags or ())

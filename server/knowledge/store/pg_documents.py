@@ -940,10 +940,14 @@ async def hold_heads(keys: Sequence[tuple[str, str, str]]) -> int:
 
 
 async def held_sources() -> list[dict[str, Any]]:
-    """(org, namespace, source_uri) of each live head `hold_for_republish` and
-    `hold_heads` hold: a deleted one has no chunks to build again."""
+    """(org, namespace, source_uri, uploaded, original_filename) of each live head
+    `hold_for_republish` and `hold_heads` hold, `uploaded` for a file knowledge.ingest
+    stored: a deleted one has no chunks to build again."""
     rows = await pg.fetch(
-        "SELECT DISTINCT d.org, d.namespace, d.source_uri FROM loom.knowledge_deliveries d "
+        "SELECT DISTINCT d.org, d.namespace, d.source_uri, "
+        "COALESCE(h.row->>'artifact_sha256', '') <> '' AS uploaded, "
+        "COALESCE(h.row->>'original_filename', '') AS original_filename "
+        "FROM loom.knowledge_deliveries d "
         "JOIN loom.knowledge_heads h USING (org, namespace, source_uri) "
         "WHERE d.lease_until = 'infinity' AND d.last_error = $1 AND NOT h.deleted "
         "ORDER BY d.org, d.namespace, d.source_uri",

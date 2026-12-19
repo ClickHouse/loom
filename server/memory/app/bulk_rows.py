@@ -796,8 +796,9 @@ def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) ->
 
 
 def _carried_tags(state: _BulkWriteState, entry: Any) -> list[str]:
-    """The entry's tags over its key's live head: the head's kind status and set-aside tags
-    are the server's, so an entry's tags replace only the others (`carry_state`)."""
+    """The entry's tags over its key's live head: the head's reserved tags (kind status,
+    set-aside and decision people) are the server's, so an entry's tags replace only the
+    others (`carry_state`)."""
     live = state.existing_rows.get(entry.memory_key)
     return carry_state(entry.tags or (), live.tags if live is not None else ())
 

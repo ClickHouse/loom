@@ -32,6 +32,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from server.core import pg
 from server.core.ch import get_client
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
@@ -827,6 +828,20 @@ async def namespace_conflict_policy(org: str, namespace: str, *, ch: Any) -> str
     return policy_from(await _conflicts_repo.namespace_write_row(org, namespace, ch=ch))
 
 
+async def _prefetched_type(org: str, namespace: str, memory_type: str) -> Any:
+    """The type row for the prefetch. Under Postgres a failed read is None, unread, not
+    the empty row: the expiry path then reads it again strictly (`type_config_for`)."""
+    from server.memory.app.namespace_types import get_type_config
+
+    if not pg.enabled():
+        return await get_type_config(org, namespace, memory_type)
+    try:
+        return await get_type_config(org, namespace, memory_type, strict=True)
+    except Exception as e:  # noqa: BLE001 — the thresholds take the namespace's defaults
+        log.warning("namespace_types prefetch failed (read again for the expiry): %s", e)
+        return None
+
+
 async def prefetch_write_config(
     org: str, namespace: str, memory_type: str, memory_key: str
 ) -> WriteConfig:
@@ -837,11 +852,9 @@ async def prefetch_write_config(
     reads each value it needs on its own."""
     import asyncio
 
-    from server.memory.app.namespace_types import get_type_config
-
     try:
         type_cfg, ns_row, allow = await asyncio.gather(
-            get_type_config(org, namespace, memory_type),
+            _prefetched_type(org, namespace, memory_type),
             _conflicts_repo.namespace_write_row(org, namespace, ch=get_client()),
             _allowlisted_keys(org, namespace, memory_key),
         )
@@ -863,13 +876,16 @@ def start_write_config(org: str, namespace: str, memory_type: str, memory_key: s
 
 async def type_config_for(cfg_task: Any, ident: Any, memory_type: str) -> Any:
     """The type row the prefetch already read when it is this type's; else
-    one read (the retention lookup may use the pre-retype type)."""
+    one read (the retention lookup may use the pre-retype type). Under Postgres that read
+    is strict: its retention_days sets the new row's expiry, so a failure refuses the write
+    (503 for a busy or unreachable Postgres) rather than commit a row that outlives the
+    type's retention."""
     cfg = await cfg_task
     if cfg.type_config is not None and cfg.memory_type == memory_type:
         return cfg.type_config
     from server.memory.app.namespace_types import get_type_config
 
-    return await get_type_config(ident.org, ident.namespace, memory_type)
+    return await get_type_config(ident.org, ident.namespace, memory_type, strict=pg.enabled())
 
 
 async def auto_reinforce_peer(ident: Any, peer_id: str, *, ch: Any, cfg: Any = None) -> None:
@@ -1394,7 +1410,6 @@ async def without_erased(
     """The peers an erasure has not removed from the Postgres authority. ClickHouse still
     holds a peer until the erasure's ClickHouse steps run, and a verdict linking it is
     refused at commit (`pg_memory.PeerErased`)."""
-    from server.core import pg
     from server.memory.store import pg_memory
 
     if not rows or not pg.enabled():

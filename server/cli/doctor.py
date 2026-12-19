@@ -8,11 +8,14 @@ import functools
 import json
 import sys
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server import __version__
 from server.cli._ch import connect_declared, disconnect, reads
 from server.core.ch_names import database, qualify, quote
+
+if TYPE_CHECKING:
+    from server.core.object_store import ReplicaRule
 
 
 def _version() -> str:
@@ -281,6 +284,78 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
     if problems:
         return ("signing_keyring", WARN, "; ".join(problems))
     return ("signing_keyring", PASS, f"signs as {st['signing_kid']}; {len(rows)} row(s)")
+
+
+def _doctor_bucket_lifecycle_check(settings: Any) -> tuple[str, str, str]:
+    """The `document_bucket_lifecycle` line: whether an erased or removed original's last
+    version leaves the document bucket and each bucket it replicates into. Loom deletes the
+    current object; a versioned bucket keeps it as a noncurrent version until a lifecycle
+    rule expires it, and a replica keeps its copy unless delete markers are replicated
+    and its own rule expires it. A missing rule fails and a refused read warns, since
+    Loom cannot tell then. The window a rule sets is the deployment's restore window for
+    erased originals, so any covering rule passes, naming how long it keeps them. Never
+    prints a bucket's name."""
+    name = "document_bucket_lifecycle"
+    bucket = settings.document_s3_bucket
+    if not bucket:
+        return (name, PASS, "no document bucket")
+    from server.core import object_store
+
+    try:
+        rules = object_store.bucket_rules(bucket, object_store.root_prefix())
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return (name, WARN, f"bucket rules unreadable ({type(e).__name__})")
+    if rules.refused:
+        return (
+            name,
+            WARN,
+            f"bucket rules unreadable ({rules.error}): grant {rules.refused} to check that "
+            "erased originals expire",
+        )
+    if rules.error:
+        return (name, WARN, f"bucket rules unreadable ({rules.error})")
+    if not rules.versioned:
+        return (name, PASS, "not versioned: a delete is final")
+    if rules.days is None:
+        return (
+            name,
+            FAIL,
+            "versioned with no noncurrent-version expiry under the document prefix: erased "
+            "originals stay as noncurrent versions; add NoncurrentVersionExpiration "
+            "(NoncurrentDays 1)",
+        )
+    lines = [
+        (
+            PASS,
+            f"noncurrent versions expire after {rules.days} day(s): an erased original's "
+            f"last version is gone within {object_store.bound_hours(rules.days)} h",
+        )
+    ]
+    lines += [_replica_line(n, r) for n, r in enumerate(rules.replicas, 1)]
+    worst = max((grade for grade, _ in lines), key=(PASS, WARN, FAIL).index)
+    return (name, worst, "; ".join(words for _, words in lines))
+
+
+def _replica_line(n: int, replica: ReplicaRule) -> tuple[str, str]:
+    """The grade and words of the `n`th bucket the document bucket replicates into,
+    numbered, never named."""
+    from server.core.object_store import bound_hours
+
+    if not replica.delete_markers:
+        return (
+            FAIL,
+            f"replica {n} does not replicate delete markers: it keeps erased originals as "
+            "current versions",
+        )
+    if not replica.readable:
+        return (
+            WARN,
+            f"replica {n}: lifecycle not readable with this credential; check its noncurrent "
+            "expiry",
+        )
+    if replica.days is None:
+        return (FAIL, f"replica {n} has no noncurrent-version expiry")
+    return (PASS, f"replica {n}: delete markers replicated, {bound_hours(replica.days)} h")
 
 
 # The attempt kinds keyed by the caller's address (`server.auth.attempts.client_address`).
@@ -987,7 +1062,11 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     # 4b. The OTel erasure index and the signing keyring: only once ClickHouse answered.
     checks += _doctor_ch_read_checks(settings if settings_ok and ch_ok else None)
 
-    # 4c. A cell's state, its tenancy marker and its org triggers (LOOM_CELL set only).
+    # 4c. The document bucket's noncurrent-version expiry; a bucket read, no ClickHouse.
+    if settings_ok:
+        checks.append(_doctor_bucket_lifecycle_check(settings))
+
+    # 4d. A cell's state, its tenancy marker and its org triggers (LOOM_CELL set only).
     if settings_ok and ch_ok and settings.cell:
         from server.cli import doctor_cell
 

@@ -4,7 +4,7 @@
 import { post } from "../api";
 import { utcDay } from "../lib/format";
 
-export type MatchBasis = "email" | "slack_id" | "name_only";
+export type MatchBasis = "email" | "uid" | "slack_id" | "name_only";
 
 export type UncheckedReason =
   | "no_participant_emails"
@@ -260,6 +260,7 @@ export function personText(ids: Record<string, unknown>): string {
   const parts = [
     n("emails") ? count(n("emails"), "email", "emails") : "",
     n("slack_user_ids") ? count(n("slack_user_ids"), "Slack ID", "Slack IDs") : "",
+    n("upstream_ids") ? count(n("upstream_ids"), "account", "accounts") : "",
     n("speaker_names") ? count(n("speaker_names"), "name", "names") : "",
   ].filter(Boolean);
   return parts.length ? `a person (${parts.join(", ")})` : "a person";
@@ -290,9 +291,13 @@ export function speakerCountsText(r: {
 }
 
 /** What a words-kept-out entry kept out: "31 turns kept out of 4 documents since Dec 3,
- *  2026, last Dec 9, 2026". */
+ *  2026, last Dec 9, 2026", with "and 2 comments out of change history" after the
+ *  documents when it kept change-history comments out. */
 export function keptOutText(e: SuppressionEntry): string {
-  const kept = `${count(e.turns_dropped, "turn", "turns")} kept out of ${count(e.documents_dropped, "document", "documents")} since ${utcDay(e.created_at)}`;
+  const comments = e.comments_dropped
+    ? ` and ${count(e.comments_dropped, "comment", "comments")} out of change history`
+    : "";
+  const kept = `${count(e.turns_dropped, "turn", "turns")} kept out of ${count(e.documents_dropped, "document", "documents")}${comments} since ${utcDay(e.created_at)}`;
   return e.last_dropped_at ? `${kept}, last ${utcDay(e.last_dropped_at)}` : kept;
 }
 
@@ -300,7 +305,7 @@ export function keptOutText(e: SuppressionEntry): string {
  *  It names the person by counts only, never an identifier. */
 export interface SuppressionEntry {
   entry_id: string;
-  identifiers: { emails: number; slack_user_ids: number; speaker_names: number };
+  identifiers: { emails: number; slack_user_ids: number; speaker_names: number; upstream_ids?: number };
   erasure_id: string;
   reference: string;
   created_at: string;
@@ -309,6 +314,10 @@ export interface SuppressionEntry {
   requester: string;
   /** Each document counted once, at its largest drop. */
   turns_dropped: number;
+  /** Change-history rows (a change's or an issue's own text, a review comment) written
+   *  without their text; not in `documents_dropped`. */
+  comments_dropped?: number;
+  /** The documents it kept turns out of. */
   documents_dropped: number;
   last_dropped_at: string | null;
   retitle_later: boolean;

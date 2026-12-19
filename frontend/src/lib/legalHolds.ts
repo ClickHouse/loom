@@ -154,6 +154,7 @@ export const CAUSE_WORDS: Record<string, string> = {
   optout: "opted out",
   erasure: "erased",
   credential_revoked: "credential revoked",
+  source_removed: "source removed",
   source_retired: "source retired",
   store_retired: "gone from {store}",
   copy_expired: "copy expired",
@@ -173,6 +174,7 @@ export const CAUSE_BY: Record<string, string> = {
   optout: "by the opt-out reaction",
   erasure: "by an erasure",
   credential_revoked: "after its credential was revoked",
+  source_removed: "with its source",
 };
 /** The causes whose released documents stay restorable for 89 days. */
 export const RESTORE_WINDOW_CAUSES: readonly string[] = ["source_retired", "store_retired"];
