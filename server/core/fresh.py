@@ -70,12 +70,9 @@ class FreshItem:
     kind: str
     # The copy's upstream id (its `ingested_from`).
     upstream_id: str
-    # The upstream container the item sits in; '' when its reader takes it from the address.
-    container: str
     # The revision and content hash the copy was written with.
     stored_revision: str
     stored_sha256: str
-    synced_at: datetime | None
     # The copy sits in its namespace's mirror, each item under its own access list.
     mirrored: bool
     # The characters [start, end) of the copy the caller read; None reads no text.

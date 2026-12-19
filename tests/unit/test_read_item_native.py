@@ -140,13 +140,19 @@ async def test_a_thread_whose_parent_stays_reads_unknown(fake: FakeSlack) -> Non
     assert got == ItemRead(state="unknown")
 
 
-async def test_a_tombstoned_parent_reads_gone(fake: FakeSlack) -> None:
+async def test_a_tombstoned_parent_reads_present_and_changed(fake: FakeSlack) -> None:
+    """Its replies stay, and the sync writes the thread again without the parent at the
+    same revision: the copy changed, the thread is not gone."""
     fake.threads[(CHANNEL, PARENT)] = [
-        {"ts": PARENT, "subtype": "tombstone"},
+        {"ts": PARENT, "subtype": "tombstone", "reply_count": 1, "latest_reply": REPLY},
         {"ts": REPLY, "text": "answer"},
     ]
     got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
-    assert got.state == "gone"
+    at = slack_domain.parse_ts(REPLY)
+    assert at is not None
+    assert got == ItemRead(
+        state="present", revision=source_sync.stamp_of(at), source_modified_at=at, changed=True
+    )
 
 
 async def test_a_throttled_thread_reads_rate_limited_with_the_wait(fake: FakeSlack) -> None:

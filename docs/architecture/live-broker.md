@@ -275,12 +275,12 @@ sync wrote, under the source's tag, or for a mirrored copy under its registratio
 
 Each kind registers one reader (`server/knowledge/app/read_item.py`):
 
-| Kind     | Re-reads                                                                                                                                                         | `gone` on                                                                                                                 |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `slack`  | a thread's parent in one request: its newest reply's time, as the sync stamps the revision; a channel-day has no reader                                          | a deleted parent, or not found and missing from the channel's history while Slack returns an older message of the channel |
-| `linear` | a document's state, last update and link in one request; its text as for `notion`, while it is in one of the source's projects; in another project it is `moved` | trashed, archived or not found                                                                                            |
-| `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's                                          | in the trash or not found                                                                                                 |
-| `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions                                 | trashed or not found                                                                                                      |
+| Kind     | Re-reads                                                                                                                                                                                         | `gone` on                                                                                                                     |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `slack`  | a thread's parent in one request: its newest reply's time, as the sync stamps the revision; a deleted parent leaves the replies the sync keeps, so it reads changed; a channel-day has no reader | not found, and missing from the channel's history while Slack returns an older message of the channel, or shown deleted there |
+| `linear` | a document's state, last update and link in one request; its text as for `notion`, while it is in one of the source's projects; in another project it is `moved`                                 | trashed, archived or not found                                                                                                |
+| `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's                                                                          | in the trash or not found                                                                                                     |
+| `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions                                                                 | trashed or not found                                                                                                          |
 
 A not-found the kind's evidence does not confirm reads `unknown`, which answers
 `unavailable`, never `gone`: the evidence is the one the kind's sync removes a copy on,
@@ -295,16 +295,19 @@ nothing. The live plane imports the readers inside its functions.
   the call; anyone else, or a caller with no person, reads `not_permitted`. Any other
   credential mode, a kind with no reader, an address its reader does not bind, and a
   mirrored copy of an earlier source of the same name read `no_binding`.
-- **Exclusion rules.** Before the leg runs, the source's exclusion rules are read and the
-  copy is judged as governance's sweep judges it (`read_item.excluded`, through
-  `source_rules.copies_matched`): a field rule on the copy as stored, such as its
-  channel, its starter from its turn map or its text's length. A copy a rule removes
-  whole reads `excluded` and its upstream is not read: a fresh read reads nothing of a
-  copy governance removes. Rules that cannot be read answer `unavailable`, as they block
-  a sync turn. What the read returns is not judged again: an item that changed upstream
-  into a rule's match reads changed, so its source's sync is asked to run, and that
-  sync's gate keeps the item from being stored and notes the copy for governance to
-  remove.
+- **Exclusion rules.** Before the leg runs, the source's active exclusion rules are read
+  and each is judged on the copy as stored (`read_item.excluded`, through
+  `source_rules.copies_matched`, in the mirror for a mirrored source): a field rule on
+  the copy's channel, its starter from its turn map or its text's length. A copy a rule
+  removes whole reads `excluded` and its upstream is not read. A fresh read is an
+  upstream read, so it applies the rules as the sync gate does, every active rule from
+  its save, a rule whose change is still pending included; governance's sweep waits for
+  that change to apply before it removes the copy, so while it is pending a fresh read
+  refuses a copy that search still serves. Rules that cannot be read answer
+  `unavailable`, as they block a sync turn. What the read returns is not judged again:
+  an item that changed upstream into a rule's match reads changed, so its source's sync
+  is asked to run, and that sync's gate keeps the item from being stored and notes the
+  copy for governance to remove.
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
   verified identity, the list's owner and the source's group evidence within

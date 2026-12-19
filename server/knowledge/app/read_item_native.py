@@ -55,7 +55,9 @@ async def slack_thread_item(
     src: KnowledgeSource, address: str, opts: ReadOptions
 ) -> ItemRead | ReadUnavailable:
     """A thread's newest reply time, stamped as its sync stamps the copy's revision, from
-    its parent: one request, however long the thread. A thread outside the source's
+    its parent: one request, however long the thread. A thread whose parent was deleted
+    is present and changed, since its sync keeps the replies; it is `gone` only on the
+    evidence a turn removes its copy on (`thread_removed`). A thread outside the source's
     channels is read nothing of."""
     parsed = slack_domain.parse_address(address)
     if parsed is None or not parsed.thread_ts:
@@ -82,8 +84,6 @@ async def slack_thread_item(
     if not page.messages:
         return _UNKNOWN
     parent = page.messages[0]
-    if parent.get("subtype") == "tombstone":
-        return _GONE
     at = slack_domain.parse_ts(
         max(ts, str(parent.get("latest_reply") or ts), key=slack_domain.ts_key)
     )
@@ -91,6 +91,8 @@ async def slack_thread_item(
         state="present",
         revision=sync.stamp_of(at) if at is not None else None,
         source_modified_at=at,
+        # A deleted parent leaves its replies, which the sync writes again without it.
+        changed=parent.get("subtype") == "tombstone",
     )
 
 

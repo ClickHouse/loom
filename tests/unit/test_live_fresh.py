@@ -27,6 +27,7 @@ from server.core.fresh import Fresh, FreshItem, FreshUnavailable
 from server.core.hashing import sha256_text
 from server.knowledge.app import (
     connected_accounts,
+    mirrors,
     read_item,
     source_access,
     source_draw,
@@ -40,6 +41,7 @@ from server.knowledge.domain.source_rules import parse_rule
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import discussion_turns
 from server.knowledge.store import source_access as access_store
+from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store import sources as source_store
@@ -221,10 +223,8 @@ def _item(**over: Any) -> FreshItem:
         "source_name": "issues",
         "kind": KIND,
         "upstream_id": "ISSUE-7",
-        "container": "",
         "stored_revision": "r1",
         "stored_sha256": sha256_text("old text"),
-        "synced_at": None,
         "mirrored": False,
         "range": None,
         "source_uri": URI,
@@ -303,6 +303,18 @@ async def test_an_unchanged_item_asks_no_sync(
     got = await _verify(_item(range=(0, 4)))
     assert isinstance(got, Fresh) and (got.changed, got.text) == (False, None)
     assert asked == []
+
+
+async def test_an_item_its_reader_finds_changed_at_the_same_revision_reads_changed(
+    upstream: _Upstream, registry: dict[str, KnowledgeSource], asked: list[tuple[str, bool]]
+) -> None:
+    """A change its revision does not show, as a slack thread whose parent was deleted,
+    reads changed and asks the sync."""
+    registry["issues"] = _source()
+    upstream.script(ItemRead("present", revision="r1", changed=True))
+    got = await _verify(_item())
+    assert isinstance(got, Fresh) and (got.state, got.changed) == ("present", True)
+    assert asked == [("issues", False)]
 
 
 async def test_a_changed_item_serves_the_live_text_over_the_range(
@@ -513,9 +525,8 @@ async def test_a_copy_an_exclusion_rule_removes_reads_excluded_and_reads_nothing
     asked: list[tuple[str, bool]],
     rows: list[dict[str, Any]],
 ) -> None:
-    """A fresh read reads nothing of a copy governance removes: the copy is judged as
-    governance's sweep judges it, a container rule on its channel, and no upstream call
-    is made."""
+    """A copy an active rule removes is not read upstream: the copy is judged as stored,
+    a container rule on its channel, and no upstream call is made."""
     slack = FakeSlack().install(monkeypatch)
     slack.channel(CHANNEL, "eng")
     slack.threads[(CHANNEL, PARENT)] = [{"ts": PARENT, "text": "question"}]
@@ -559,6 +570,38 @@ async def test_rules_that_cannot_be_read_refuse_the_read(
     monkeypatch.setattr(rules_store, "read_active", down)
     assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
     assert upstream.calls == 0
+
+
+async def test_a_rule_whose_change_is_pending_keeps_the_copy_from_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, KnowledgeSource],
+    rule_rows: list[dict[str, Any]],
+    asked: list[tuple[str, bool]],
+) -> None:
+    """A fresh read applies a rule from its save, as the sync gate does, though governance
+    waits for the rule's change to apply before it removes the copy."""
+    slack = FakeSlack().install(monkeypatch)
+    slack.channel(CHANNEL, "eng")
+    slack.threads[(CHANNEL, PARENT)] = [{"ts": PARENT, "text": "question"}]
+    registry["chat"] = _source(
+        "chat", kind="slack", items=[{"type": "channel", "id": CHANNEL, "read_from": ""}]
+    )
+    uri = slack_domain.thread_address(TEAM, CHANNEL, PARENT)
+    _thread_copy(monkeypatch, uri)
+    rule_rows.append(_rule_row("container", {"container_id": CHANNEL}, source_kind="slack"))
+
+    async def read_changes(
+        org: str, namespace: str, names: Sequence[str], **kwargs: Any
+    ) -> list[dict[str, Any]]:
+        # The rule's change waits on its hour.
+        return [{"cause": "rule", "rule_id": "r_1", "source_id": SOURCE_ID, "state": "pending"}]
+
+    monkeypatch.setattr(controls_store, "read_changes", read_changes)
+    item = _item(
+        source_name="chat", kind="slack", upstream_id=f"{CHANNEL}/{PARENT}", source_uri=uri
+    )
+    assert await _verify(item) == FreshUnavailable(reason="excluded")
+    assert slack.requests == [] and asked == []
 
 
 # --- rate limits and the budget ----------------------------------------------------------
@@ -827,6 +870,21 @@ async def test_the_owner_passes_their_own_accounts_list(
     assert isinstance(got, Fresh) and got.state == "present"
 
 
+async def test_a_connected_copy_is_judged_by_its_rules_in_the_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: _Upstream,
+    connected: KnowledgeSource,
+    rule_rows: list[dict[str, Any]],
+) -> None:
+    other = "https://docs.example.com/document/d/y/edit"
+    _mirror_copy(monkeypatch, rule_rows, other)
+    got = await _read_connected("alice@example.com")
+    assert isinstance(got, Fresh) and got.state == "present"
+    _mirror_copy(monkeypatch, rule_rows, _mirrored_item().source_uri)
+    assert await _read_connected("alice@example.com") == FreshUnavailable(reason="excluded")
+    assert upstream.calls == 1
+
+
 async def test_a_headless_caller_reads_not_permitted(
     upstream: _Upstream, connected: KnowledgeSource
 ) -> None:
@@ -893,6 +951,31 @@ def drive(monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource])
     return world
 
 
+def _mirror_copy(
+    monkeypatch: pytest.MonkeyPatch, rule_rows: list[dict[str, Any]], address: str
+) -> list[tuple[str, str]]:
+    """The drive source's copy in the namespace's mirror, the mirror the registry row
+    does not name, and a `document` rule on `address`; the (namespace, tag) of each
+    copies read."""
+    uri = _mirrored_item().source_uri
+    reads: list[tuple[str, str]] = []
+
+    async def mirrors_of(org: str, namespaces: list[str], **kwargs: Any) -> dict[str, str]:
+        return {MIRROR: "team"}
+
+    async def stored_copies(
+        org: str, namespace: str, tag: str, uris: Sequence[str], **kwargs: Any
+    ) -> dict[str, StoredItem]:
+        reads.append((namespace, tag))
+        copy = StoredItem(uri, "Plan", 1, {"ingested_from": FILE_ID}, "", False)
+        return {u: copy for u in uris if u == uri}
+
+    monkeypatch.setattr(mirrors, "mirrors_of", mirrors_of)
+    monkeypatch.setattr(gov_store, "stored_copies", stored_copies)
+    rule_rows[:] = [_rule_row("document", {"address": address}, source_kind="gdrive")]
+    return reads
+
+
 def _mirrored_item(**over: Any) -> FreshItem:
     values: dict[str, Any] = {
         "source_name": "drive",
@@ -912,6 +995,19 @@ async def _read_mirrored(
 ) -> Fresh | FreshUnavailable:
     with request_work.bind(request_work.begin()):
         return await _verify(item, reader=reader)
+
+
+async def test_a_mirrored_copy_is_judged_by_its_rules_in_the_mirror(
+    monkeypatch: pytest.MonkeyPatch, drive: dict[str, Any], rule_rows: list[dict[str, Any]]
+) -> None:
+    """The registry row names no mirror: the rules judge the copy where it lives."""
+    item = _mirrored_item()
+    reads = _mirror_copy(monkeypatch, rule_rows, "https://docs.example.com/document/d/y/edit")
+    got = await _read_mirrored(item)
+    assert isinstance(got, Fresh) and got.state == "present"
+    _mirror_copy(monkeypatch, rule_rows, item.source_uri)
+    assert await _read_mirrored(item) == FreshUnavailable(reason="excluded")
+    assert reads == [(MIRROR, f"source-id:{SOURCE_ID}")]
 
 
 async def test_a_mirrored_file_reads_for_a_reader_its_list_admits(

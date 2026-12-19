@@ -11,9 +11,10 @@ can re-read. `verify` reads it:
   under the owner's own account; any other source, a kind with no reader, an address its
   reader does not bind and a copy of an earlier source of the same name read
   `no_binding`;
-- a copy one of the source's exclusion rules removes, judged on the copy as governance's
-  sweep judges it, reads `excluded`, and its upstream is not read: a fresh read reads
-  nothing of a copy governance removes. Rules that cannot be read answer `unavailable`;
+- a copy one of the source's active exclusion rules removes, judged on the copy as
+  stored, reads `excluded`, and its upstream is not read: like the sync gate, a fresh
+  read applies a rule from its save, a rule whose change is still pending included.
+  Rules that cannot be read answer `unavailable`;
 - a copy in a mirror is shown only when the item's current access list, as read now,
   admits the caller; else it reads `no_access` and nothing else;
 - an item that is gone, moved or changed asks its source's sync to run, once a source
@@ -30,7 +31,6 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Mapping
-from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth.context import current_auth
@@ -115,17 +115,14 @@ def item_of(
         return None
     if not mirrored and (copy_namespace != namespace or source_tag(name) not in tags):
         return None
-    synced_at = document.get("ingested_at")
     return FreshItem(
         org=org,
         namespace=namespace,
         source_name=name,
         kind=kind,
         upstream_id=str(metadata.get("ingested_from") or ""),
-        container="",
         stored_revision=str(metadata.get("source_revision") or ""),
         stored_sha256=str(document.get("content_sha256") or ""),
-        synced_at=synced_at if isinstance(synced_at, datetime) else None,
         mirrored=mirrored,
         range=range,
         source_uri=uri,
@@ -313,7 +310,7 @@ async def _fresh(
             item.org, item.copy_namespace, src.source_id, access, reader=reach.reader
         ):
             return no_access
-    if read.state != "present":
+    if read.state != "present" or read.changed:
         changed = True
     elif read.revision and item.stored_revision:
         changed = read.revision != item.stored_revision
