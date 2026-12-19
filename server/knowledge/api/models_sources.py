@@ -924,6 +924,30 @@ _COPIES = (
 )
 
 
+class KnowledgeSourceKindOptions(ClosedModel):
+    """Options of a shared source of a native kind (`gdrive`, `linear`, `notion`,
+    `recording`, `slack`); each null keeps the stored value on update and takes the kind's
+    default on add."""
+
+    author_tags: bool | None = Field(
+        default=None,
+        description="Whether the source's documents are to be tagged `author:<name>`, a "
+        "choice stored and answered that no sync writes a tag from; null keeps the stored value "
+        "on update.",
+    )
+
+
+_KIND_OPTIONS = (
+    "A shared source of a native kind's options, each as stored, null where the kind's "
+    "default applies; None for a source that takes none (connected, crawl, a worker "
+    "source) and for a caller not shown the items."
+)
+_AUTHOR_TAG_TYPES = (
+    "The document item types (metadata `source_item_type`, '' for a kind's plain "
+    "documents) the stored `author_tags` choice covers; None when `kind_options` is."
+)
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -991,6 +1015,8 @@ class KnowledgeSourceEntry(BaseModel):
     mine_decisions: bool = False
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -1276,6 +1302,12 @@ class KnowledgeSourceAddInput(BaseModel):
         "(a repository id, `owner/name` or a remote URL you read); each document is tagged "
         "with it, so the names it writes as code become anchors there. Default none.",
     )
+    kind_options: KnowledgeSourceKindOptions | None = Field(
+        default=None,
+        description="Shared credential and a native kind only: the kind's options (BAD_CONFIG "
+        "with reason `kind_options` for another source, a key the kind does not take, or a "
+        "value its option refuses); default each kind's.",
+    )
     members_notified: bool = Field(
         False,
         description="slack only: true says the person adding the source posted the notice (the "
@@ -1340,6 +1372,8 @@ class KnowledgeSourceAddOutput(BaseModel):
     access_rule: KnowledgeSourceAccessRule | None = None
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # Slack only: each channel with its name and status; a real add also says when
     # reading started. [] for other kinds.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
@@ -1444,6 +1478,12 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "it; '' clears it and None keeps it. Its live documents are tagged again over the "
         "next sync passes, their text untouched.",
     )
+    kind_options: KnowledgeSourceKindOptions | None = Field(
+        default=None,
+        description="Shared source of a native kind only: the options to set, each null or "
+        "absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a "
+        "key the kind does not take, or a value its option refuses); default unchanged.",
+    )
     members_notified: bool | None = Field(
         None,
         description="slack only: true says the caller posted the notice in each channel "
@@ -1504,6 +1544,8 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     removed: list[dict[str, Any]] = Field(default_factory=list)
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # What the probe of the added items found, or with none added, of the kept file items
     # a changed `include` probes; nothing checked when neither ran.
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
@@ -1699,6 +1741,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     mine_decisions: bool = False
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None

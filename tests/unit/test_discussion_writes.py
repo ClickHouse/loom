@@ -70,7 +70,8 @@ async def test_write_item_hands_the_item_and_its_map_to_write_document(
 ) -> None:
     assert await discussion_writes.write_item(SRC, F, _item(), ingested_format="transcript")
     (call,) = written
-    assert call["f"] == {**F, "name": "Weekly sync"}
+    stamps = {"createdTime": "", "author": "", "item_type": "meeting_transcript"}
+    assert call["f"] == {**F, "name": "Weekly sync", **stamps}
     assert call["f"]["modifiedTime"] == F["modifiedTime"]  # the revision key, byte for byte
     assert (call["uri"], call["content"]) == ("zoom://m/1", "Ana: hi")
     assert call["turn_map"] == _map()
@@ -80,6 +81,20 @@ async def test_write_item_hands_the_item_and_its_map_to_write_document(
     assert call["ingested_format"] == "transcript"
     # The write-time rule recheck judges what the item said of itself.
     assert call["item_meta"] == _item().meta
+
+
+async def test_a_meeting_is_created_at_its_start_unless_the_listing_says(
+    written: list[dict[str, Any]],
+) -> None:
+    starts = datetime(2026, 11, 3, 13, 0, tzinfo=UTC)
+    meta = ItemMeta("rec1", "zoom://m/1", "meeting_transcript", WHEN, "Weekly", starts_at=starts)
+    item = DiscussionItem(meta, "Weekly sync", "Ana: hi", _map(), {})
+    await discussion_writes.write_item(SRC, F, item, ingested_format="transcript")
+    listed = {**F, "createdTime": "2026-11-03T12:59:00Z"}
+    await discussion_writes.write_item(SRC, listed, item, ingested_format="transcript")
+    first, second = written
+    assert first["f"]["createdTime"] == starts.isoformat()
+    assert second["f"]["createdTime"] == "2026-11-03T12:59:00Z"
 
 
 async def test_write_item_without_an_item_time_keeps_the_listing_date(
@@ -277,6 +292,7 @@ class Suppressed:
 
         self.entry = sw.entry_of(sw.stored(sw.request()))
         self.stored: list[str] = []
+        self.authors: list[str] = []  # each write's `author`, after the suppression
         self.held_sets: list[str] = []
         self.hold_reads: list[str] = []
         self.hold_namespaces: list[str] = []
@@ -290,6 +306,7 @@ class Suppressed:
 
         async def write_document(src: Any, f: Any, uri: str, content: str, **kw: Any) -> bool:
             self.stored.append(content)
+            self.authors.append(str(f.get("author") or ""))
             return True
 
         async def held_set(org: str, ns: str) -> HeldSet:
@@ -364,10 +381,12 @@ async def test_an_ungated_write_drops_the_persons_turns_and_audits_them(
 
     s = Suppressed(monkeypatch)
     assert await discussion_writes.write_item(
-        SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+        SPEAKER_SRC, {**F, "author": "Ana Ruiz"}, _ana_item(), ingested_format="transcript"
     )
     [text] = s.stored
     assert sw.SHIP not in text and sw.DEMO in text
+    # The person the suppression took out of the text leaves the author too.
+    assert s.authors == [""]
     [(namespace, [subject])] = s.audits
     assert namespace == "eng" and subject["entry_id"] == s.entry.entry_id
     assert subject["turns"] == 1
@@ -411,9 +430,10 @@ async def test_a_held_write_stores_the_persons_turns_and_writes_a_wait_row(
     s = Suppressed(monkeypatch, holds=(4,))
     with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {"other://doc": (9,)})):
         await discussion_writes.write_item(
-            SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+            SPEAKER_SRC, {**F, "author": "Ana Ruiz"}, _ana_item(), ingested_format="transcript"
         )
     assert sw.SHIP in s.stored[0]  # a hold wins
+    assert s.authors == ["Ana Ruiz"]
     assert s.hold_reads == ["zoom://m/1"]
     [(namespace, wait)] = s.waits
     assert namespace == "eng" and wait["suppression_entry"] == s.entry.entry_id

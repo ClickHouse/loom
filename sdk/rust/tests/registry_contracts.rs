@@ -5832,6 +5832,16 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:repo"
     );
     assert_eq!(
+        encoded["kind_options"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:kind_options"
+    );
+    assert_eq!(
+        encoded["author_tag_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:author_tag_types"
+    );
+    assert_eq!(
         encoded["worker"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:worker"
@@ -6038,6 +6048,16 @@ fn knowledge_source_add() {
         "knowledge.source.add:repo"
     );
     assert_eq!(
+        encoded["kind_options"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:kind_options"
+    );
+    assert_eq!(
+        encoded["author_tag_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:author_tag_types"
+    );
+    assert_eq!(
         encoded["channels"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.add:channels"
@@ -6108,6 +6128,16 @@ fn knowledge_source_update() {
         encoded["repo"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.update:repo"
+    );
+    assert_eq!(
+        encoded["kind_options"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:kind_options"
+    );
+    assert_eq!(
+        encoded["author_tag_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:author_tag_types"
     );
     assert_eq!(encoded["probe"], serde_json::from_str::<serde_json::Value>("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\"}").unwrap(), "knowledge.source.update:probe");
     assert_eq!(

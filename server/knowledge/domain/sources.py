@@ -88,6 +88,10 @@ DOCUMENTS_BEFORE_GATE = 200_000  # not a setting: the bound of the previous rele
 # source whose token stays revoked has its copies removed with it only once every live
 # process runs it, since an older build's `knowledge.restore` cannot answer the cause.
 REVOKED_PURGE_MIGRATION = 282
+# The migration whose build first keeps `kind_options` in a source's options: they are
+# stored only once every live process runs it, since an older build rewrites the options
+# from the fields it knows and would drop them.
+KIND_OPTIONS_MIGRATION = 287
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -226,6 +230,10 @@ class KnowledgeSource:
     # The repository id its documents are tagged `repo:<id>` with, so their names written
     # as code anchor there; '' none. Stored only when set.
     repo: str = ""
+    # The options of its native kind (`server.knowledge.domain.kinds`), each as given; an
+    # absent key takes the kind's default. A key this build does not know (a later
+    # build's) is kept as stored. Stored only when set.
+    kind_options: dict[str, Any] = field(default_factory=dict)
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -1148,6 +1156,7 @@ __all__ = [
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
+    "KIND_OPTIONS_MIGRATION",
     "LISTING_TITLE_RE",
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",

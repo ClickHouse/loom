@@ -2193,6 +2193,7 @@ async def _fetch_and_write(
             return "skipped"
     try:
         if fetched.ingested_format == "transcript":  # a Meet export: a meeting with its turns
+            # No author: the file's owner holds the export, and a meeting has no creator.
             item = _meet_export(f, uri, fetched.content, extra)
             written = await discussion_writes.write_item(
                 src, f, item, ingested_format="transcript", permissions=permissions
@@ -2200,7 +2201,8 @@ async def _fetch_and_write(
         else:
             written = await write_document(
                 src,
-                f,
+                # A file's author is its first owner, as the store names them.
+                {**f, "author": gdrive.owner_name(f)},
                 uri,
                 fetched.content,
                 ingested_format=fetched.ingested_format,
@@ -2531,8 +2533,10 @@ async def write_document(
     description: str | None = None,
     item_meta: ItemMeta | None = None,
 ) -> bool:
-    """Write one item (`f`: its `id`, `name`, `modifiedTime` and, with an original,
-    its `mimeType`) at `uri` in the source's home (`domain.home`) with
+    """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
+    `mimeType`, and what the upstream says of it: `createdTime`, `author` and
+    `item_type`, each stamped when known (`source_fields.stamped`)) at `uri` in the
+    source's home (`domain.home`) with
     `knowledge.upsert`, as the sync worker: tagged `source-kind:design_doc`,
     `source:<name>`, in a mirror `source-id:<id>` and, on a repository's trunk code
     namespace, its `repo:<id>`, class `imported`, with the source's kind and name, the
@@ -2560,12 +2564,18 @@ async def write_document(
         tags.append(tag)  # its `source-id:<id>`, and no repository tag
     elif repo := source_repo_tag(src):
         tags.insert(1, repo)
+    # No `author:` tag here: the write stamps the author alone (`kinds.author_tags`).
     metadata: dict[str, Any] = {
         "source_kind": src.kind,
         "source_name": src.name,
         "source_revision": str(f.get("modifiedTime") or ""),
         "ingested_from": str(f["id"]),
         "ingested_format": ingested_format,
+        **source_fields.stamped(
+            str(f.get("createdTime") or ""),
+            str(f.get("author") or ""),
+            item_type=str(f.get("item_type") or ""),
+        ),
         **(extra_metadata or {}),
     }
     with sequential_reads():  # a replica behind the person's write would say free
@@ -2757,6 +2767,10 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         error=turn.error or turn.state_error,
         paused_until=turn.paused_until,
     )
+    if turn.status == "ok" and turn.complete:
+        # When every copy was last confirmed current, for a kind without a finer clock; a
+        # turn that fails or stops short keeps the last one.
+        detail["last_complete_at"] = now
     detail.update(turn.kind_state)
     blocked = merge_blocked(detail.get("blocked"), checked=turn.block_checked, found=turn.blocked)
     if blocked:
