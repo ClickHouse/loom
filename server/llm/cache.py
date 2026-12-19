@@ -301,6 +301,9 @@ class CachedLLMClient:
             return await self.inner.complete(
                 system, user, max_tokens=max_tokens, response_format=response_format, **kw
             )
+        from server.settings import settings
+
+        root = settings.local_llm_root() if self.provider == "local" else None
         key = scoped_key(
             system,
             user,
@@ -313,6 +316,11 @@ class CachedLLMClient:
         )
         t0 = time.perf_counter()
         row = await self._get(key)
+        if root is not None and root != settings.local_llm_root():
+            # The lookup belongs to a different server. Leave its cache untouched.
+            return await self.inner.complete(
+                system, user, max_tokens=max_tokens, response_format=response_format, **kw
+            )
         if row and str(row.get("text") or ""):
             ms = (time.perf_counter() - t0) * 1000.0
             _hit_ms.append(ms)
@@ -353,6 +361,7 @@ class CachedLLMClient:
         if (
             getattr(res, "text", "")
             and complete
+            and (root is None or root == settings.local_llm_root())
             and str(getattr(res, "model", "") or self.model) == self.model
         ):
             self._put(key, res)
