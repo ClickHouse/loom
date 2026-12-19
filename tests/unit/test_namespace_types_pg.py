@@ -459,9 +459,7 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     assert db.rows[("acme", "b", "fact")]["created_at"] == _AT.replace(tzinfo=UTC)
     assert db.rows[("zeta", "a", "fact")]["retention_days"] == 99
     # The table walked by its org partitions.
-    assert walk.tables == {
-        (_CH, "loom.namespace_types", _KEY, pg_namespace_types.COLUMNS, ("org",))
-    }
+    assert walk.calls == {(_CH, "loom.namespace_types", _KEY, pg_namespace_types.COLUMNS, ("org",))}
     # A cursor past each full page, and the retired orgs asked of each page's orgs.
     assert walk.reads == [
         None,

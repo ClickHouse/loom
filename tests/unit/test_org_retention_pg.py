@@ -248,18 +248,10 @@ async def test_a_change_upserts_the_orgs_row_and_reads_it_back_from_postgres(
     assert admitted == ["acme"]  # checked against the hold lists
 
 
-async def test_text_postgres_cannot_store_is_refused_before_any_statement(db: _Postgres) -> None:
-    from server.core.errors import ValidationError
-
-    row = {**_org(5, CHANGED, EPOCH, EPOCH), "org": "acme", "updated_by": "a\x00b"}
-    with pytest.raises(ValidationError):
-        await repo.insert_org_row(row)
-    assert db.log == []
-
-
-async def test_a_lowered_default_is_journalled_against_the_postgres_row(
-    db: _Postgres, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def journal(db: _Postgres, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The governance journal's records, logged in `db.log` with the statements; the stored
+    rows are read from `db` as in a deployment."""
     changes: list[Any] = []
 
     async def record(found: list[Any], *, pg_conn: Any = None) -> list[str]:
@@ -268,14 +260,33 @@ async def test_a_lowered_default_is_journalled_against_the_postgres_row(
         return [c.record_id for c in found]
 
     monkeypatch.setattr(governance_journal, "record", record)
-    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "postgres")
     monkeypatch.setattr(governance_journal, "_held", HELD)
     monkeypatch.setattr(governance_journal, "_actor", lambda: "user:ops")
+    return changes
+
+
+async def test_text_postgres_cannot_store_is_refused_before_any_statement(
+    db: _Postgres, journal: list[Any]
+) -> None:
+    from server.core.errors import ValidationError
+
+    db.orgs["acme"] = _org(90, CHANGED, EPOCH, EPOCH)
+    row = {**_org(30, CHANGED, CHANGED, EPOCH), "org": "acme", "updated_by": "a\x00b"}
+    with pytest.raises(ValidationError):
+        await repo.insert_org_row(row)
+    # No stored read and no restrictive record of a lowering that did not happen.
+    assert db.log == [] and journal == []
+    assert db.orgs["acme"]["retention_days"] == 90
+
+
+async def test_a_lowered_default_is_journalled_against_the_postgres_row(
+    db: _Postgres, journal: list[Any]
+) -> None:
     db.orgs["acme"] = _org(90, CHANGED, EPOCH, EPOCH)
     await repo.insert_org_row({**_org(30, CHANGED, CHANGED, EPOCH), "org": "acme"})
     # The stored row is Postgres's, and the restriction is recorded before the write.
     assert db.log == [("stored", ["acme"]), ("record", ["restrictive"]), ("upsert", "acme")]
-    (change,) = changes
+    (change,) = journal
     assert change.kind == "org_retention" and change.org == "acme"
     (entry,) = change.body["rows"]
     assert entry["key"] == {"org": "acme"} and set(entry["fields"]) == {"retention_days"}
@@ -495,7 +506,7 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     assert (acme["retention_days"], acme["updated_by"], acme["version"]) == (90, "ops\ufffd", 5)
     assert acme["retention_changed_at"] == CHANGED and acme["updated_at"] == CHANGED
     assert db.orgs["zeta"]["retention_days"] == 20 and db.orgs["zeta"]["version"] == 20
-    assert walk.tables == {(_CH, "loom.org_retention", _KEY, pg_org_retention.COLUMNS, ())}
+    assert walk.calls == {(_CH, "loom.org_retention", _KEY, pg_org_retention.COLUMNS, ())}
     assert walk.reads == [None, ["beta"], ["leaving"]]
     retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]
     assert retired == [

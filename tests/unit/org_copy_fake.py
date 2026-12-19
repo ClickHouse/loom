@@ -11,13 +11,13 @@ from typing import Any
 
 class Walk:
     """`boot_copies.walk` over `rows` in the order of `key`, two rows a page, a full page's
-    cursor its last key. `tables` holds the client, table, key, columns and partition each
+    cursor its last key. `calls` holds the client, table, key, columns and partition each
     call named, and `reads` the key each page started past."""
 
     def __init__(self, rows: list[dict[str, Any]], key: Sequence[str]) -> None:
         self.key = tuple(key)
         self.rows = sorted(rows, key=self._key)
-        self.tables: set[tuple[Any, ...]] = set()
+        self.calls: set[tuple[Any, ...]] = set()
         self.reads: list[list[str] | None] = []
 
     def _key(self, row: dict[str, Any]) -> list[str]:
@@ -33,7 +33,7 @@ class Walk:
         *,
         partition: Sequence[str] = (),
     ) -> tuple[list[dict[str, Any]], str | None]:
-        self.tables.add((ch, table, tuple(key), tuple(columns), tuple(partition)))
+        self.calls.add((ch, table, tuple(key), tuple(columns), tuple(partition)))
         start = None if after is None else json.loads(after)
         self.reads.append(start)
         found = [r for r in self.rows if start is None or self._key(r) > start][:2]

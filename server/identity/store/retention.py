@@ -84,7 +84,11 @@ async def org_row(org: str, *, ch: _CHClient | None = None) -> dict[str, Any] | 
 
 
 async def insert_org_row(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
-    """Write the org's default, committed before it returns (the next read must see it)."""
+    """Write the org's default, committed before it returns (the next read must see it).
+    Under Postgres, text it cannot store is refused (422) before the journal reads or
+    records anything."""
+    if pg.enabled():
+        pg_org_retention.refuse(row)
 
     async def write() -> None:
         if pg.enabled():

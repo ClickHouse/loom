@@ -257,7 +257,7 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     assert acme["updated_at"] == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
     assert db.rows["beta"]["enabled"] is True and db.rows["zeta"]["enabled"] is True
     # The table, not partitioned, walked in org order.
-    assert walk.tables == {(_CH, "loom.org_model_calls", _KEY, pg_model_calls.COLUMNS, ())}
+    assert walk.calls == {(_CH, "loom.org_model_calls", _KEY, pg_model_calls.COLUMNS, ())}
     # A cursor past each full page, and the retired orgs asked of each page's orgs.
     assert walk.reads == [None, ["beta"], ["leaving"]]
     retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]

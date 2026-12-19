@@ -79,19 +79,24 @@ def _ch_time(at: datetime) -> str:
     return at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
+def refuse(row: Mapping[str, Any]) -> None:
+    """ValidationError (422) when the row holds text Postgres cannot store. The caller
+    refuses before the governance journal records the change, so no record names a write
+    that never happened."""
+    pg.refuse_unstorable({k: str(row[k]) for k in ("org", "updated_by")})
+
+
 async def write(row: Mapping[str, Any]) -> None:
-    """Store the org's default; its version is Postgres's, not the row's. Text Postgres
-    cannot store is refused (422) before the statement."""
-    text = {k: str(row[k]) for k in ("org", "updated_by")}
-    pg.refuse_unstorable(text)
+    """Store the org's default, which `refuse` passed; its version is Postgres's, not the
+    row's."""
     await pg.execute(
         _UPSERT,
-        text["org"],
+        str(row["org"]),
         int(row["retention_days"]),
         _utc(row["retention_changed_at"]),
         _utc(row["retention_lowered_at"]),
         _utc(row["retention_lengthened_at"]),
-        text["updated_by"],
+        str(row["updated_by"]),
         _utc(row["updated_at"]),
     )
 
