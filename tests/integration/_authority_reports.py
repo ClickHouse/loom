@@ -43,7 +43,9 @@ UNSTABLE: dict[str, tuple[str, tuple[str, ...]]] = {
     "namespace.audit": ("summary", ("ledger_calls", "written_in_window"))
 }
 # The refusals of an authority that is behind or does not answer: sent again.
-RETRYABLE = frozenset({"POSTGRES_UNAVAILABLE", "PROJECTION_BEHIND"})
+# A report's grant read is the authority's too: with its sessions cut, the grant map
+# refuses with its own retryable code (`grant_cache._load`).
+RETRYABLE = frozenset({"POSTGRES_UNAVAILABLE", "PROJECTION_BEHIND", "BACKEND_UNAVAILABLE"})
 # How long a report may keep refusing before the test fails.
 ANSWER_WITHIN_S = 30.0
 
