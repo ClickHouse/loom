@@ -193,8 +193,11 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
         leaving,
     )
     try:
-        step = boot.MODE_STEPS[boot.COPY_MODEL_CALLS](client, Unfinished())
-        assert await mode_steps.run_once(boot.COPY_MODEL_CALLS, step) >= 1
+        # Tagged as the boot tags the step, the one sender the moved-table check lets read
+        # the ClickHouse table once the step passed (tests/integration/_moved_tables.py).
+        with query_tag(f"boot.{boot.COPY_MODEL_CALLS}"):
+            step = boot.MODE_STEPS[boot.COPY_MODEL_CALLS](client, Unfinished())
+            assert await mode_steps.run_once(boot.COPY_MODEL_CALLS, step) >= 1
         head = await _row(dsn, kept)
         assert head["enabled"] is False and head["locked"] is True
         assert (head["reason"], head["updated_by"], head["locked_by"]) == ("AI off", "ops", "root")
@@ -204,8 +207,9 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
             dsn, "SELECT 1 FROM loom.org_model_calls WHERE starts_with(org, $1)", nul
         )
         # A second boot finds the step passed.
-        again = boot.MODE_STEPS[boot.COPY_MODEL_CALLS](client, Unfinished())
-        assert await mode_steps.run_once(boot.COPY_MODEL_CALLS, again) == 0
+        with query_tag(f"boot.{boot.COPY_MODEL_CALLS}"):
+            again = boot.MODE_STEPS[boot.COPY_MODEL_CALLS](client, Unfinished())
+            assert await mode_steps.run_once(boot.COPY_MODEL_CALLS, again) == 0
 
         # The copied row is served, and a later write replaces it.
         assert await customer.switched_off(kept) is True

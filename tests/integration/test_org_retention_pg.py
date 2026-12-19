@@ -179,8 +179,11 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
     finally:
         await conn.close()
     try:
-        step = boot.MODE_STEPS[boot.COPY_ORG_RETENTION](client, Unfinished())
-        assert await mode_steps.run_once(boot.COPY_ORG_RETENTION, step) >= 1
+        # Tagged as the boot tags the step, the one sender the moved-table check lets read
+        # the ClickHouse table once the step passed (tests/integration/_moved_tables.py).
+        with query_tag(f"boot.{boot.COPY_ORG_RETENTION}"):
+            step = boot.MODE_STEPS[boot.COPY_ORG_RETENTION](client, Unfinished())
+            assert await mode_steps.run_once(boot.COPY_ORG_RETENTION, step) >= 1
         head = await _row(dsn, kept)
         assert head is not None
         assert (head["retention_days"], head["updated_by"], head["version"]) == (45, "ops", 11)
@@ -189,8 +192,9 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
         assert head["retention_lengthened_at"] == datetime(1970, 1, 1, tzinfo=UTC)
         assert await _row(dsn, leaving) is None
         # A second boot finds the step passed.
-        again = boot.MODE_STEPS[boot.COPY_ORG_RETENTION](client, Unfinished())
-        assert await mode_steps.run_once(boot.COPY_ORG_RETENTION, again) == 0
+        with query_tag(f"boot.{boot.COPY_ORG_RETENTION}"):
+            again = boot.MODE_STEPS[boot.COPY_ORG_RETENTION](client, Unfinished())
+            assert await mode_steps.run_once(boot.COPY_ORG_RETENTION, again) == 0
 
         # The copied row is served, and a later write versions above it.
         read = await org_retention.handle_org_retention(OrgRetentionInput(org=kept))
