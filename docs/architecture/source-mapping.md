@@ -532,8 +532,11 @@ turn's deadline bounds them: a turn whose time ends first, before a question or 
 one, reports no `absent` and still ends `complete`. The listing named every document,
 and a turn due again at once would ask the same questions. Its last commit carries
 `absence_cut`, so the server reads the listing as no evidence about the copies it did
-not name: a retirement the share guard holds stays held, and a request that accepts
-one waits, so the next turn starts at once with it.
+not name: a retirement the share guard holds stays held. The turn still answers its
+request, an acceptance included, and the source waits its interval: a request kept
+for the next turn would start it at once, to be cut at the same place. The commit op
+refuses `absence_cut` on a commit that is not `done` with `listing: complete` and no
+`error`, and on a turn that reported a copy `absent`.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a

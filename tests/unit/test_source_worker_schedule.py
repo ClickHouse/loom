@@ -452,20 +452,23 @@ def test_a_first_pass_of_two_turns_keeps_no_gap() -> None:
     assert schedule.shown(rest, interval=FULL, **at)["verified_gap_seconds"] == FULL
 
 
-def test_ended_keeps_an_acceptance_for_a_turn_whose_absence_check_ran() -> None:
-    """Fails when a complete turn whose absence check the turn's time cut answers the
-    request that accepts a held retirement, so the acceptance is used up with nothing
-    retired, or keeps a plain request, which would start the next turn at once only to
-    be cut again."""
+def test_a_complete_turn_answers_an_acceptance_and_waits_its_interval() -> None:
+    """Fails when a complete turn keeps the request that accepts a held retirement, or
+    leaves the source due before its interval: a kept request starts the next turn at
+    once and full, so a source whose absence check never fits in one turn would run full
+    turns back to back with no back-off. The commit op calls `ended` the same way for a
+    turn whose absence check its time cut."""
     asked = (NOW - timedelta(minutes=1)).isoformat(timespec="microseconds")
     accepting = {"requested_at": asked, "full": True, "accept_absent": asked}
-    kept = _ended(accepting, absence_cut=True)
+    after = _ended(accepting)
+    assert not accepting.keys() & after.keys()
+    state = schedule.turn_state(after)
+    later = NOW + timedelta(seconds=INTERVAL)
+    assert schedule.due_at(state, version=VERSION, interval=INTERVAL, now=NOW) == later
+    assert not schedule.full(state, version=VERSION, full_interval=FULL, now=later)
+    # The sentinel: a turn whose listing goes on keeps the request for the next turn.
+    kept = _ended(accepting, listing="partial")
     assert {k: kept[k] for k in accepting} == accepting
-    assert schedule.due(schedule.turn_state(kept), version=VERSION, interval=INTERVAL, now=NOW)
-    # The sentinels: a check that ran answers it, and a cut one answers a plain request.
-    assert not accepting.keys() & _ended(accepting).keys()
-    plain = {"requested_at": asked, "full": True}
-    assert not plain.keys() & _ended(plain, absence_cut=True).keys()
 
 
 def _held_record() -> dict[str, Any]:

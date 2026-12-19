@@ -1731,9 +1731,9 @@ async def test_questions_about_where_documents_live_end_at_the_turns_deadline() 
     before the last commit, when a question the deadline cut fails the turn, when a turn
     cut there reports an absence, retires a copy or ends its listing `partial`, so the
     source would be due again at once to ask the same questions, when its last commit
-    does not say the absence check was cut, so the server would clear a held retirement
-    and use up an acceptance, or when a question that timed out before the deadline does
-    not fail the turn."""
+    does not say the absence check was cut, so the server would clear a held
+    retirement, or when a question that timed out before the deadline does not fail the
+    turn."""
     upstream = _Reporting({f"p{n:02}": f"text {n}" for n in range(20)})
     server, clock = _Server(), _Clock()
     upstream.clock, upstream.locate_s = clock, 100.0

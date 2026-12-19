@@ -1229,8 +1229,13 @@ loom knowledge source sync-now --namespace team-docs --name handbook --accept-ab
 `accept_absent` on `knowledge.source.sync_now` asks for a full turn and replaces a
 request that waits. The one turn that starts with it retires every copy its listing no
 longer names, whatever share of the source they are; the turn after it is held to the
-share again. A turn that ends with `absence_cut` retires nothing, and its request waits
-for the next turn, which starts at once. Anyone else who sends it, a namespace administrator included, is answered
+share again. A turn that starts with it and ends with `absence_cut` retires nothing and
+answers it all the same, as any turn whose listing completes: `sync.requested_at` is
+empty again, `sync.absent_held` and `sync.copies` keep their counts, the `HELD` line
+below is still printed, and the next turn waits the source's interval. Send it again
+for a turn that has the time to finish the check
+([a page that moved](../guides/document-worker-as-a-service.md#a-page-that-moved)).
+Anyone else who sends it, a namespace administrator included, is answered
 `SOURCE_MANAGED_BY_REGISTRANT` (403). `loom knowledge source list` prints its JSON
 answer, and one line per held source on standard error:
 

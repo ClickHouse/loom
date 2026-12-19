@@ -507,7 +507,7 @@ class _Turn:
                 # The listing named every document, so the turn ends `complete` and the
                 # source waits its interval: a turn due again at once would ask the same
                 # questions and run out of time again. The server keeps a retirement it
-                # holds, and a request that accepts one, for a turn whose check ran.
+                # holds and answers the turn's request, an acceptance included.
                 self._absence_cut = True
                 return "complete"
             absent = [(held, "absent") for held in sorted(unnamed)]

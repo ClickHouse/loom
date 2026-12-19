@@ -1,5 +1,9 @@
 """A scripted origin for the tests of the sitemap reader. It is the reader's transport,
-its resolver and its sleep, so no test sends a request or waits on a clock."""
+its resolver and its sleep, so no test sends a request over the network or waits out a
+`delay_ms`. A path in `hangs` holds its request until the reader's deadline on the
+running loop's clock: the deadline tests, which set `turn_ends_in_s = 31`, each wait
+that one second in real time, and the pages read before the one that hangs must be
+done within it."""
 
 from __future__ import annotations
 

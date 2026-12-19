@@ -323,13 +323,11 @@ def ended(
     full_interval: int,
     claimed_at: datetime,
     now: datetime,
-    absence_cut: bool = False,
 ) -> dict[str, Any]:
     """The sync state a turn's last commit leaves, from the state `detail` it read; the
     turn was claimed at `claimed_at` on row version `version`. A full listing that
     completes sweeps the record of the puts a required suite holds, and revoked access
-    clears it (`source_worker_held`). `absence_cut` says the turn's time ended inside
-    the absence check of a listing that completed."""
+    clears it (`source_worker_held`)."""
     state = turn_state(detail)
     own = own_request(state, claimed_at)
     was_full = claimed_full(
@@ -382,10 +380,7 @@ def ended(
         after = holds.cleared(after)
     # A turn that ended answers the request it started with, unless its listing goes on:
     # after an error the back-off, or the person the status names, decides the next turn.
-    # An acceptance is for a turn whose absence check ran: one the turn's time cut leaves
-    # the request waiting, so the next turn starts at once with it.
-    answered = complete and not (absence_cut and state.request_accept_absent)
-    if own and (answered or error):
+    if own and (complete or error):
         after.pop("requested_at", None)
         after.pop("full", None)
         # An acceptance is the request's: it goes with it, for one turn only.

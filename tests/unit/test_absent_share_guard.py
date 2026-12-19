@@ -362,12 +362,14 @@ def test_a_listing_that_names_nothing_keeps_the_held_count(
     assert world.detail()["absent_held"] == 0
 
 
-def test_a_cut_absence_check_keeps_the_held_count_and_the_acceptance(
+def test_a_cut_absence_check_keeps_the_held_count_and_answers_the_acceptance(
     world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a full turn whose complete listing ended with `absence_cut` clears the
-    held count, or answers the request that accepts it, so the acceptance is used up
-    with nothing retired and the next turn that has the time holds the copies again."""
+    held count, or keeps the request that accepts it. A kept request starts the next turn
+    at once and full, so a source whose absence check never fits in one turn would run
+    full turns back to back, with no back-off and nothing retired: two cut turns in a row
+    each answer their acceptance and leave the source due an interval later."""
     src = _source(world, library, 40)
     claim = ops._claim().claim
     _report(claim, _ids(30), declared=30)
@@ -378,21 +380,63 @@ def test_a_cut_absence_check_keeps_the_held_count_and_the_acceptance(
     ops._done(turn.claim, counts={"listed": 10}, absence_cut=True)
     sync = _shown(monkeypatch)
     assert (world.detail()["absent_held"], sync.absent_held, sync.copies) == (30, 30, 40)
+    for _ in range(2):
+        world.tick(1)
+        _sync_now(_registrant(), accept_absent=True)
+        turn = ops._claim()
+        assert (turn.status, turn.source.full) == ("claimed", True)
+        answer = ops._done(turn.claim, counts={"listed": 10}, absence_cut=True)
+        assert (answer.retired, answer.next_due_s) == (0, ops.INTERVAL)
+        after = world.detail()
+        assert not after.keys() & {"requested_at", "full", "accept_absent"}
+        sync = _shown(monkeypatch)
+        assert (after["absent_held"], sync.absent_held, sync.copies) == (30, 30, 40)
+        world.tick(1)
+        assert ops._claim().status == "none"
+    assert len(library.copies(src.source_id)) == 40
+    # The sentinel: an acceptance sent again, whose turn's check runs, retires the copies.
     _sync_now(_registrant(), accept_absent=True)
-    asked = world.detail()["requested_at"]
-    world.tick(1)
-    ops._done(ops._claim().claim, counts={"listed": 10}, absence_cut=True)
-    kept = world.detail()
-    assert (kept["requested_at"], kept["accept_absent"], kept["absent_held"]) == (asked, asked, 30)
-    # The next turn starts at once with the acceptance, and its check runs.
-    world.tick(1)
     turn = ops._claim()
-    assert (turn.status, turn.source.full) == ("claimed", True)
     (applied,) = _report(turn.claim, _ids(30), declared=30)
     assert (applied.retired, applied.absent_held) == (30, 0)
     ops._done(turn.claim, 2, counts={"listed": 10, "absent": 30})
     assert "accept_absent" not in world.detail()
     assert len(library.copies(src.source_id)) == 10
+
+
+def test_absence_cut_is_refused_where_no_absence_check_was_cut(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when `absence_cut` is taken on a commit that is not `done` with `listing:
+    complete` and no `error`, or from a turn that reported a copy `absent` in that commit
+    or an earlier one: such a commit would keep a held count it has no reason to keep."""
+    src = _source(world, library, 40)
+    _sync_now(_registrant(), accept_absent=True)
+    claim = ops._claim().claim
+    writes = world.state_writes
+    absent = [{"document_id": "doc-0000", "kind": "absent"}]
+    unended = "absence_cut: only with `done`, `listing: complete` and no `error`"
+    reported = "absence_cut: not from a turn that reported a copy `absent`"
+    for bad, message in (
+        ({"done": False, "listing": "complete"}, unended),
+        ({"done": True, "listing": "partial"}, unended),
+        ({"done": True, "listing": "complete", "error": "timeout"}, unended),
+        ({"done": True, "listing": "complete", "observations": absent}, reported),
+    ):
+        with pytest.raises(LoomServerError) as refused:
+            ops._commit(claim, 1, counts={"listed": 10, "absent": 1}, absence_cut=True, **bad)
+        error = refused.value
+        assert (error.status_code, error.to_detail()["message"]) == (422, message), bad
+    assert world.state_writes == writes and len(library.copies(src.source_id)) == 40
+    # An earlier commit of the turn reported a copy absent.
+    (applied,) = _report(claim, _ids(1), declared=1)
+    assert applied.retired == 1
+    with pytest.raises(LoomServerError) as refused:
+        ops._done(claim, 2, counts={"listed": 10, "absent": 1}, absence_cut=True)
+    assert refused.value.to_detail()["message"] == reported
+    # The sentinel: the same last commit without the flag ends the turn.
+    assert ops._done(claim, 2, counts={"listed": 10, "absent": 1}).status == "ok"
+    assert "requested_at" not in world.detail()
 
 
 def test_the_setting_at_one_turns_the_guard_off(

@@ -251,7 +251,10 @@ full listing completed.
    ```
 
    The worker's next turn is full and retires every copy its listing no longer names.
-   The acceptance holds for that one turn.
+   The acceptance holds for that one turn, also when the turn's time ends before its
+   worker found which copies the listing no longer names
+   ([a page that moved](#a-page-that-moved)): the turn then retires nothing, and the
+   count and the `HELD` line stay.
 
 `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` sets the share for the deployment, between 0
 and 1; at 1 no retirement is held
@@ -455,11 +458,13 @@ about. Each request waits `delay_ms`, and a turn reads for
 defaults of 600 seconds and 200 ms, less those the turn made before. A turn whose time
 ends first retires no unnamed copy and still ends `complete`, so the source waits its
 interval before the next full listing asks again. It keeps a
-[held retirement](#a-held-retirement), and an `--accept-absent` it started with waits
-for the next turn, which starts at once. So a source at its limit whose sitemap names
-more pages without a copy than one turn can ask about keeps the copies of pages the
-sitemap no longer names, until its `max_documents` is raised or its prefixes list
-fewer pages.
+[held retirement](#a-held-retirement) held, and it answers an `--accept-absent` it
+started with as any turn does: `sync.requested_at` is empty again, and
+`sync.absent_held` and the `HELD` line stay. So a source at its limit whose sitemap
+names more pages without a copy than one turn can ask about keeps the copies of pages
+the sitemap no longer names, also after an `--accept-absent`, until its
+`max_documents` is raised or its prefixes list fewer pages. Send the acceptance again
+after that change.
 
 As for a [Markdown source](#markdown-sources), a copy stored at the listed path before
 the option was set stays until the page's `<lastmod>` changes.

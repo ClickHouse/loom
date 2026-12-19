@@ -239,10 +239,10 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     )
     absence_cut: bool = Field(
         False,
-        description="With `done` and `listing: complete`: the turn's time ended inside the "
-        "listing's absence check, before any `absent` observation, so a retirement the "
-        "share guard holds stays held and a request that accepts one waits for the next "
-        "turn.",
+        description="With `done`, `listing: complete` and no `error`, from a turn that "
+        "reported no copy `absent`: the turn's time ended inside the listing's absence "
+        "check, so a retirement the share guard holds stays held. The turn still answers "
+        "its request, an acceptance included. Any other commit that sets it is refused.",
     )
     reader_options: Annotated[dict[_ReaderKey, _ReaderOptionValue], _ReaderKeys] | None = Field(
         default=None,
