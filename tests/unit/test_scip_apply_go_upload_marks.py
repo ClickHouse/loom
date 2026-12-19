@@ -328,9 +328,9 @@ async def test_a_go_batch_marks_the_unlisted_files_of_a_module_whose_go_mod_chan
     sources: `b`'s batch marks the files of `a` it does not list, but those of the nested
     module `a/sub`, whose own `go.mod` stayed, unless the workspace changed. A revision
     mark of `a/x.go`, which a later move could end by the row's bytes alone, gives way to
-    the batch's; any other mark in force stands. No entry mirrors the namespace here, so
-    the manifests are read by their rows' age alone; the integration tests read the
-    mirror's window."""
+    the batch's; any other mark in force stands. The watermark holds the batch's commit,
+    so the window between is empty and the manifests are read by their rows' age alone;
+    the integration tests read the mirror's window."""
     repo = _Uploads([_module_b()], rows={"a/x.go", "a/sub/z.go", "b/y.go"}, written=["b/y.go"])
     repo.manifests = [manifest]
     repo.modules = ["a/go.mod", "a/sub/go.mod", "b/go.mod"]

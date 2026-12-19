@@ -2993,7 +2993,10 @@ changed manifests are those whose row the fast tier wrote after the time the wat
 holds to, and those the window from the watermark's commit to the batch's changes, read
 in the entry's mirror where it holds both commits. A nested module whose own `go.mod`
 stayed is not marked, and a `revision:` mark such a file holds gives way to the batch's
-mark.
+mark. A change neither read finds stays unmarked: one in a window no mirror here read (no
+entry mirrors the namespace, the mirror lacked a commit, or its read failed) whose row the
+fast tier wrote before the previous move, and a deleted `go.mod` or `go.work` outside a
+window the mirror read.
 
 That read misses a file whose module the branch removed while the file stayed as it
 was. Before it builds a module, the producer uploads a batch that deletes each Go file
@@ -3030,7 +3033,7 @@ A Go batch:
 So a row the batch's reads miss reads newer than the watermark, while the hosts' clocks
 agree within a second. ClickHouse still scans every file row of the namespace for the
 read in the fence, as no index prunes by `created_at` or suffix, and once more for the
-manifests whose rows it wrote; a batch that finds a changed manifest also reads every path
+`go.mod` and `go.work` rows the fast tier wrote; a batch that finds a changed manifest also reads every path
 of the namespace holding compiler rows and the namespace's `go.mod` files.
 
 The fence admits one holder at a time, so the fast tier's own file-row inserts of a

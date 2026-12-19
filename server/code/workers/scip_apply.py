@@ -878,11 +878,11 @@ async def _mark_unlisted(
     force stands. The reads see what the batches before this one wrote, or they would mark
     the files those applied. A file an earlier batch applied that the fast tier wrote
     again since is marked too, as is each file the batch does not list of a module whose
-    `go.mod` changed (`_mark_unbuilt_modules`). A file whose module the
-    branch removed while its bytes stayed is not in the read: the producer deletes each Go
-    file no module holds in a batch of its own, before its modules' batches. With
-    `held_to`, the stamp the batch read before its apply, the rows are read from the
-    earlier of it and the watermark's stamp (`mark_uncovered`). The paths are read
+    `go.mod` changed, or below a `go.work` that did (`_mark_unbuilt_modules`). A file
+    whose module the branch removed while its bytes stayed is not in the read: the producer
+    deletes each Go file no module holds in a batch of its own, before its modules'
+    batches. With `held_to`, the stamp the batch read before its apply, the rows are read
+    from the earlier of it and the watermark's stamp (`mark_uncovered`). The paths are read
     `MARKS_PAGE` at a time."""
     from server.code.app.index.scip_delta import uncovered_of
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
@@ -949,7 +949,10 @@ async def _mark_unbuilt_modules(
     from the watermark's commit to the batch's, by the entry's mirror
     (`window_files_named`): a row the fast tier wrote before the previous move is older
     than the stamp, and one an earlier batch's move did not read, as its mirror lacked its
-    commit and the fast tier had not written it, is in no later window. A file's
+    commit and the fast tier had not written it, is in no later window. A change both
+    reads miss stays unmarked: one in a window no mirror here read whose row is older than
+    the previous move's stamp, and a deleted manifest outside a window read, as the rows'
+    age reads live rows only. A file's
     module is the nearest `go.mod` above it (`scip_go_delta._nearest`), so a nested module
     whose own `go.mod` stayed is not marked. A mark in force stands, but a `REVISION_MARK`,
     which a later move ends once the file's row ties to its commit (`end_tied_marks`), takes
