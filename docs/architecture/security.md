@@ -3132,8 +3132,8 @@ no longer has the file and a lookup of that file reports it gone, trashed or out
 every folder of the source (for a tracker project's documents: a list read whole, every
 project on every page, and a lookup reporting the document not found, trashed, archived
 or in none of the source's projects), when the document sits at an address that is no
-longer its file's, or when a namespace admin asked (`knowledge.source.remove` with
-`delete_documents`); never on a fetch error or a recording its meeting store stopped
+longer its file's, or for good when a person removes the source with its documents
+(`knowledge.source.remove` with `delete_documents`, refused over MCP); never on a fetch error or a recording its meeting store stopped
 listing, and never touches a live document another
 writer or source holds ([document sources](../features/knowledge.md#syncing-a-source)).
 Any holder of a writer grant on the namespace may still `knowledge.delete` a synced

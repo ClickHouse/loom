@@ -6317,6 +6317,16 @@ fn knowledge_source_remove() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.remove:copies"
     );
+    assert_eq!(
+        encoded["documents_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.remove:documents_withheld"
+    );
+    assert_eq!(
+        encoded["change_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.remove:change_id"
+    );
 }
 #[test]
 fn knowledge_source_sync_now() {

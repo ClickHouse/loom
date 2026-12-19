@@ -10733,7 +10733,30 @@ in ClickHouse as before.
      rollback is the full stop's restore; N-1 does not read the kind's rows. The
      mixed-version gate does not check this rule.
 
-522. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+522. **A removal for good waits for the whole fleet** (migration 289, `reason` and
+     `requester` on `knowledge_source_rules` and `knowledge_source_changes`; the change
+     cause and the removal cause `source_removed`): N-1 rewrites a rule row without the
+     two columns, reads a change of cause `source_removed` as unreadable, retires a
+     removed source's documents restorably and does not remove a deferral of that cause
+     at a hold's release. N-1 also enforces no exclusion list or rule of a mirrored
+     source: its mirrored turns open no gate and write any listed file. So a
+     `knowledge.source.set_rules` that writes a `document` rule, a
+     `knowledge.source.remove` with `delete_documents`, and a `knowledge.source.exclude`
+     of a mirrored source, answer 503 `OVERLOADED` (reason `rollout_incomplete`) until
+     every live replica runs migration 289 (`machines.fleet_at`), and write nothing; a
+     dry run is answered. Any other restorable `knowledge.source.exclude` with `reason`
+     or `requester` is served on both; N-1 names them in `ignored_args`. Once the fleet
+     is N, a removal's change row is written before its retired source row, so no N
+     process reads the request as restorable. A rollback leaves the columns, which N-1
+     never reads; a removal N recorded and had not finished is then retired restorably
+     by N-1, and its held copies wait until N runs again. N-1 then stops enforcing a
+     mirrored source's `document` rules and exclusion list, so its next full listing
+     fetches a mirror copy removed for good or excluded again.
+     `tests/unit/test_source_remove_privacy.py`, `tests/unit/test_source_set_rules.py`
+     and `tests/unit/test_source_exclusions.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+523. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
      N sets a slice cursor before the first row and clears it after `git_head` moves.
      N-1 may omit that cursor for a one-round commit and clear it before publishing the
      head. The reader repeats the file and definition reads to detect changes during the call.

@@ -19519,7 +19519,7 @@
         "rules": {
          "prog": "loom sources rules",
          "usage": null,
-         "description": "One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items\nbefore Loom fetches them, from the moment it is saved, and deletes for good the stored\nitems it matches: one hour after you confirm, or at once for a --document rule. A rule\nthat deletes is previewed first: at a terminal without --preview-sha256 the command\npreviews, prints the counts and asks for the source's name; elsewhere --dry-run prints the\ncounts and the exact command that applies them, with the full hash. Stop a deletion within\nits hour with `rules cancel --cancel-pending` and the id it printed. Needs a namespace\nadmin. Exit 0 when the change was applied, made pending, cancelled or previewed; 1 when the\nserver refused it, does not support it yet, or did not answer; 2 for flags that do not go\ntogether.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
+         "description": "One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items\nbefore Loom fetches them, from the moment it is saved, and deletes for good the stored\nitems it matches: one hour after you confirm, or at once for a --document rule, which\nrecords why (--reason, default privacy) and who asked (--requester, default you). A rule\nthat deletes is previewed first: at a terminal without --preview-sha256 the command\npreviews, prints the counts and asks for the source's name; elsewhere --dry-run prints the\ncounts and the exact command that applies them, with the full hash. Stop a deletion within\nits hour with `rules cancel --cancel-pending` and the id it printed. Needs a namespace\nadmin. Exit 0 when the change was applied, made pending, cancelled or previewed; 1 when the\nserver refused it, does not support it yet, or did not answer; 2 for flags that do not go\ntogether.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -19714,7 +19714,7 @@
             "add": {
              "prog": "loom sources rules add",
              "usage": null,
-             "description": "One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items\nbefore Loom fetches them, from the moment it is saved, and deletes for good the stored\nitems it matches: one hour after you confirm, or at once for a --document rule. A rule\nthat deletes is previewed first: at a terminal without --preview-sha256 the command\npreviews, prints the counts and asks for the source's name; elsewhere --dry-run prints the\ncounts and the exact command that applies them, with the full hash. Stop a deletion within\nits hour with `rules cancel --cancel-pending` and the id it printed. Needs a namespace\nadmin. Exit 0 when the change was applied, made pending, cancelled or previewed; 1 when the\nserver refused it, does not support it yet, or did not answer; 2 for flags that do not go\ntogether.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
+             "description": "One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items\nbefore Loom fetches them, from the moment it is saved, and deletes for good the stored\nitems it matches: one hour after you confirm, or at once for a --document rule, which\nrecords why (--reason, default privacy) and who asked (--requester, default you). A rule\nthat deletes is previewed first: at a terminal without --preview-sha256 the command\npreviews, prints the counts and asks for the source's name; elsewhere --dry-run prints the\ncounts and the exact command that applies them, with the full hash. Stop a deletion within\nits hour with `rules cancel --cancel-pending` and the id it printed. Needs a namespace\nadmin. Exit 0 when the change was applied, made pending, cancelled or previewed; 1 when the\nserver refused it, does not support it yet, or did not answer; 2 for flags that do not go\ntogether.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -19748,6 +19748,8 @@
                 "on",
                 "tz",
                 "note",
+                "reason",
+                "requester",
                 "dry_run",
                 "confirm",
                 "preview_sha256"
@@ -20040,6 +20042,41 @@
                "required": false,
                "help": "why the rule exists, for namespace admins",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--reason"
+               ],
+               "dest": "reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "privacy",
+                "legal",
+                "quality",
+                "other"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "with --document: why it goes, recorded with the removal (default privacy)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--requester"
+               ],
+               "dest": "requester",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "with --document: who asked, an email address or a Loom principal (user:<id>); default you",
+               "metavar": "EMAIL_OR_PRINCIPAL"
               },
               {
                "option_strings": [
@@ -46961,7 +46998,9 @@
                 "profile",
                 "name",
                 "confirm",
-                "delete_documents"
+                "delete_documents",
+                "reason",
+                "requester"
                ]
               }
              ],
@@ -47101,8 +47140,43 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Also retire the documents a namespace source wrote; they stay by default",
+               "help": "Remove the source's documents for good, every copy, which cannot be restored; a namespace source's documents stay by default",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--reason"
+               ],
+               "dest": "reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "privacy",
+                "legal",
+                "quality",
+                "other"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Why the documents go (default privacy, with --delete-documents only)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--requester"
+               ],
+               "dest": "requester",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Who asked: an email address or a Loom principal (user:<id>); default you",
+               "metavar": "EMAIL_OR_PRINCIPAL"
               }
              ]
             },
@@ -47135,7 +47209,9 @@
                 "profile",
                 "name",
                 "id",
-                "remove"
+                "remove",
+                "reason",
+                "requester"
                ]
               }
              ],
@@ -47277,6 +47353,41 @@
                "required": false,
                "help": "Let the named documents back into the source",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--reason"
+               ],
+               "dest": "reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "privacy",
+                "legal",
+                "quality",
+                "other"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Why the documents go (default other)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--requester"
+               ],
+               "dest": "requester",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Who asked: an email address or a Loom principal (user:<id>); default you",
+               "metavar": "EMAIL_OR_PRINCIPAL"
               }
              ]
             },

@@ -133,11 +133,11 @@ describe("sending a change", () => {
   it("sending toasts once and says whether the server took it", async () => {
     vi.mocked(api.excludeFromSource).mockResolvedValue({ name: "notes", excluded: 1, retired: [DOC.source_uri] });
     expect(await sendExclusion(ID, "notes", DOC, "exclude")).toBe(true);
-    expect(api.excludeFromSource).toHaveBeenLastCalledWith(ID, "notes", { add: ["drive/a.md"] });
+    expect(api.excludeFromSource).toHaveBeenLastCalledWith(ID, "notes", { add: ["drive/a.md"] }, null);
     expect(toast.mock.calls).toEqual([["Excluded Runbook. It left search.", "ok"]]);
 
     expect(await sendExclusion(ID, "notes", DOC, "let-in")).toBe(true);
-    expect(api.excludeFromSource).toHaveBeenLastCalledWith(ID, "notes", { remove: ["drive/a.md"] });
+    expect(api.excludeFromSource).toHaveBeenLastCalledWith(ID, "notes", { remove: ["drive/a.md"] }, null);
     expect(toast.mock.calls[1]).toEqual(["Runbook is let back in. A full sync of notes was requested.", "ok"]);
     expect(toast).toHaveBeenCalledTimes(2);
     expect(toastErrorLine).not.toHaveBeenCalled();
@@ -149,6 +149,26 @@ describe("sending a change", () => {
       ["The exclusion list is full. Let a document back in first. Nothing was excluded.", full],
     ]);
     expect(toast).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails when an exclusion a server a release behind took without its reason and requester
+  // (it names them in `ignored_args`) is toasted as though they were recorded.
+  it("says when the server that answered recorded no reason or requester", async () => {
+    const asked = { reason: "legal" as const, requester: "ada@example.com" };
+    vi.mocked(api.excludeFromSource).mockResolvedValue({
+      name: "notes",
+      excluded: 1,
+      retired: [DOC.source_uri],
+      ignored_args: ["reason", "requester"],
+    });
+    expect(await sendExclusion(ID, "notes", DOC, "exclude", asked)).toBe(true);
+    expect(api.excludeFromSource).toHaveBeenLastCalledWith(ID, "notes", { add: ["drive/a.md"] }, asked);
+    expect(toast.mock.calls).toEqual([
+      [
+        "Excluded Runbook. It left search. The server that answered is a release behind and did not record the reason or requester.",
+        "ok",
+      ],
+    ]);
   });
 
   // Fails when a legal hold's refusal of an exclusion reads as a generic failure, loses the
