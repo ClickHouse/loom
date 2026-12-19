@@ -161,20 +161,49 @@ async def _insert(row: dict[str, Any], started_s: int) -> None:
         recordings.in_flight -= 1
 
 
+class SpellingsNeeded(Exception):
+    """An open user erasure needs the askers' spellings, which a caller inside a Postgres
+    transaction was not given. The directory is a ClickHouse read, which must not run
+    under the transaction's locks: the caller rolls back, resolves the spellings with
+    `asker_spellings` and passes them as `spelled` to the check it runs again."""
+
+
+async def asker_spellings(org: str, askers: set[str]) -> set[str]:
+    """Every spelling the directory ties to one of `askers`, lower-cased, as a user
+    erasure's scope is compared. The askers are lower-cased first, since the directory
+    matches any case, so `Bob` and `bob` share at most one uncached read. Raises when the
+    directory cannot be read."""
+    from server.auth.aliases import spellings
+
+    out: set[str] = set()
+    for asker in {a.lower() for a in askers}:
+        out |= {sp.lower() for sp in await spellings(org, asker)}
+    return out
+
+
 async def erasure_since(
-    org: str, namespace: str, since_s: int, askers: set[str] | None, *, conn: Any = None
+    org: str,
+    namespace: str,
+    since_s: int,
+    askers: set[str] | None,
+    *,
+    conn: Any = None,
+    spelled: set[str] | None = None,
 ) -> bool:
     """Whether an erasure that may have deleted what was read was unfinished at `since_s`
     or has finished since. The namespace's erasure, or a list naming it, always counts. A
     user erasure counts when it names one of the askers' spellings, or always when
-    `askers` is None: one directory read per asker, lower-cased, however many erasures
-    are open. An unreadable ledger or directory counts as one. Under the Postgres
-    authority a caller inside a transaction passes its connection (`conn`) for the
-    ledger read."""
-    from server.auth.aliases import spellings
+    `askers` is None: the spellings are read once, on the first user erasure met, however
+    many are open, unless the caller passes them resolved (`spelled`). An unreadable
+    ledger or directory counts as one.
+
+    Under the Postgres authority a caller inside a transaction passes its connection
+    (`conn`) for the ledger read. With `conn` and no `spelled`, it raises SpellingsNeeded
+    when an open user erasure needs the askers' spellings and no other erasure counts."""
     from server.erasure.app import ledger_reads
     from server.erasure.domain.scopes import may_cover
 
+    needed = False
     try:
         # An abandoned saga stays unfinished for good: counting it would stop every build
         # and recording in the org, while a resumed one is in progress again.
@@ -187,7 +216,7 @@ async def erasure_since(
             skip_abandoned=True,
             conn=conn,
         )
-        asker_spellings: set[str] | None = None
+        names = spelled
         for r in rows:
             value = str(r["scope_value"])
             if r["scope_type"] != "user_id":
@@ -196,16 +225,19 @@ async def erasure_since(
                 continue
             if askers is None:
                 return True
-            if asker_spellings is None:
-                # Read once, on the first user erasure; the directory matches any case.
-                asker_spellings = set()
-                for asker in {a.lower() for a in askers}:
-                    asker_spellings |= {sp.lower() for sp in await spellings(org, asker)}
-            if value.lower() in asker_spellings:
+            if names is None:
+                if conn is not None and askers:
+                    # The ledger is unordered: a later row may count with no spellings.
+                    needed = True
+                    continue
+                names = await asker_spellings(org, askers)
+            if value.lower() in names:
                 return True
     except Exception as e:  # noqa: BLE001 — unknown ledger: counted as an erasure, fail closed
         log.warning("knowledge gaps: erasure ledger unreadable for %s: %s", org, e)
         return True
+    if needed:
+        raise SpellingsNeeded
     return False
 
 
