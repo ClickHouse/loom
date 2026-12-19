@@ -170,8 +170,10 @@ def test_a_reference_names_one_host_owner_name_on_the_server_and_in_the_sdk(
 ) -> None:
     """Fails when the server or the SDK reduces a reference to another host/owner/name
     than its row: a reduction with an `@`, a `?` or a `#` in any part names none, the
-    host part of three parts or more is read after its last `@`, and an empty host names
-    none. The id is 10 hex of sha256 over that text, and '' where there is none."""
+    host part is read after its last `@`, an empty host names none, the remote-helper
+    prefixes a reference starts with are no part of the reduction, and a host written in
+    brackets is one part with the `:` it holds. The id is 10 hex of sha256 over that
+    text, and '' where there is none."""
     assert _server_reduction(ref) == named == _checkout.canonical_remote(ref)
     tag = "repo:" + hashlib.sha256(named.encode()).hexdigest()[:10] if named else ""
     assert reference_tag(ref) == tag
@@ -285,11 +287,14 @@ def test_the_host_owner_and_name_of_a_url_are_those_of_the_url_without_its_user_
     assert _checkout.owner_name("https://ci:made-up@git.example/api.git") == "git.example/api"
 
 
-@pytest.mark.parametrize("ref", ["ci:made-up@git.example/api", "git@git.example:api.git"])
+@pytest.mark.parametrize(
+    "ref",
+    ["ci:made-up@git.example/api", "git@git.example:api.git", "ci@corp@git.example:api.git"],
+)
 def test_the_owner_name_of_a_reference_holds_no_login(ref: str) -> None:
     """Fails when the owner/name of a reference whose path has one part is not its host
-    and its name, the last two parts of its reduction: the login before the host is no
-    part of it."""
+    and its name, the last two parts of its reduction: the login before the host, one
+    that holds an `@` too, is no part of it."""
     assert _checkout.owner_name(ref) == "git.example/api"
 
 
@@ -370,9 +375,9 @@ WITH_USER_INFO = [
 ]
 HELPER = WITH_USER_INFO[-1][0]
 # The tag the server derives from each origin, as git prints it and as it is read: the
-# repository's own, but behind a remote-helper prefix, where the prefix leads the
+# repository's own in every form, since a remote-helper prefix is no part of the
 # reduction.
-TAGS = [*["repo:f838eeb29e"] * 5, "repo:26875bb6bf", "repo:613de2c227"]
+TAGS = ["repo:f838eeb29e"] * 7
 FORMS = [
     "user-and-password",
     "user",

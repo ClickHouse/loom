@@ -731,9 +731,13 @@ a `host:port/path` written with none, and of a value with no scheme whose text b
 the `@` holds a `:`. In `login@host:path` the digits after the `:`
 are a part of the path, so `git@host:1234/name.git` names `host/1234/name`, as its URL
 does; a remote written `host:1234/name` with no login is read with a port, so write it
-with its login or as a URL. In a reduction of three parts or more the host part is
-read after its last `@`, since a host holds none: `first.last@corp.example@host:owner/name`
-names `host/owner/name`. A reference with an identity whose reduction has three parts
+with its login or as a URL. The host part is read after its last `@`, since a host
+holds none: `first.last@corp.example@host:owner/name` names `host/owner/name`. A
+remote-helper prefix (`<helper>::`) is no part of the reduction, so
+`helper::https://host/owner/name.git` names `host/owner/name`. A host written in
+brackets is one part with the `:` it holds, so
+`https://[2001:db8::1]:8443/owner/name.git` and `git@[2001:db8::1]:owner/name.git` name
+`[2001:db8::1]/owner/name`. A reference with an identity whose reduction has three parts
 or more names its `host/owner/name`, the first three parts, and the id derived from that
 text; one whose reduction has two parts names that `owner/name` and no id, and a single
 part names neither. One with none

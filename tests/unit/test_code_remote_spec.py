@@ -8,7 +8,9 @@ import pytest
 
 from server.code.domain.index.remote import (
     host_owner_name,
+    identity_parts,
     parse_remote,
+    reference_tag,
     remote_parts,
     repo_key,
     repo_tag,
@@ -208,6 +210,28 @@ def test_an_entry_of_a_login_at_host_remote_has_the_tag_of_its_url() -> None:
 
 
 @pytest.mark.parametrize(
+    "remote",
+    [
+        "ci@corp@git.example:acme/api.git",
+        "ci@corp@git.example:1234/api.git",
+        "ci@corp@[2001:db8::1]:acme/api.git",
+        "helper::ci@corp@git.example:acme/api.git",
+        "https:///made-up@git.example/acme/api",
+    ],
+)
+def test_an_entry_whose_host_part_follows_an_at_sign_has_the_tag_of_its_reference(
+    remote: str,
+) -> None:
+    """Fails when the host part of an entry's remote is not read after its last `@`, a
+    login that holds an `@` included, or when the entry's host/owner/name or its tag is
+    another than the one a reference to the same remote names."""
+    assert "@" not in remote_parts(remote)[0]
+    named = host_owner_name(remote)
+    assert named and named == "/".join(identity_parts(remote)[:3])
+    assert repo_tag(remote) == reference_tag(remote) != ""
+
+
+@pytest.mark.parametrize(
     ("ref", "shown"),
     [
         ("acme/billing", "acme/billing"),
@@ -222,7 +246,7 @@ def test_an_entry_of_a_login_at_host_remote_has_the_tag_of_its_url() -> None:
             "git.example/acme/api",
         ),
         ("https://ci:made/up@git.example/acme/api.git", "git.example/acme/api"),
-        ("helper::https://ci:made-up@git.example/acme/api", "helper/:https/git.example"),
+        ("helper::https://ci:made-up@git.example/acme/api", "git.example/acme/api"),
         ("\ufeffhttps://ci:made-up@git.example/acme/api.git", "git.example/acme/api"),
         # a reduction with an `@` in any part names nothing: the text before it can be a
         # part of a user info the reader does not cut
@@ -230,7 +254,7 @@ def test_an_entry_of_a_login_at_host_remote_has_the_tag_of_its_url() -> None:
         ("ci:made/up@git.example/acme/api", ""),
         ("ci:tok/en/more@git.example/acme/api", ""),
         ("https://proxy.example/https://ci:made-up@git.example/acme/api.git", ""),
-        # the host part of three parts is read after its last `@`
+        # the host part is read after its last `@`
         ("first.last@corp.example@git.example:acme/api.git", "git.example/acme/api"),
         # a value with a query or a fragment names nothing, with a scheme or without one
         ("https://git.example/acme/api.git?name=value", ""),
@@ -243,7 +267,8 @@ def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> Non
     owner/name, when its user info holds an `@` or a raw `/`, behind a remote-helper
     prefix, and after a character that renders as nothing; one whose reduction holds an
     `@`, in a part it shows or past them, is not named, nor is one that holds a `?` or
-    a `#`. An `@` in the host part of three parts is read as the end of a login."""
+    a `#`. An `@` in the host part is read as the end of a login, and a remote-helper
+    prefix is no part of the name."""
     assert written_ref(ref) == shown
 
 

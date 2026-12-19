@@ -28,9 +28,14 @@ LOCAL_FILE_MAX_BYTES = 1024 * 1024
 # A commit as a person or the server names one; any other text is never passed to git,
 # which would read one starting with '-' as an option.
 COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
-# A URL's scheme, after any remote-helper prefixes (`<helper>::`). `user@host:path` has
-# no scheme and holds an SSH login name alone.
-SCHEME = re.compile(r"(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+# The remote-helper prefixes (`<helper>::`) a value starts with: any number, none too.
+HELPER_PREFIX = r"(?:[a-z0-9+.-]+::)*"
+# The prefixes alone: the pattern matches at the start of every value, the empty text
+# where the value starts with none.
+HELPERS = re.compile(HELPER_PREFIX, re.IGNORECASE)
+# A URL's scheme, after any remote-helper prefixes. `user@host:path` has no scheme and
+# holds an SSH login name alone.
+SCHEME = re.compile(HELPER_PREFIX + r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 # The user info of the authority that follows: all of it up to its last `@`.
 USER = re.compile(r"[^/?#]*@")
 # A host and a `:` followed by anything but a port (a run of digits, an empty one too,
@@ -38,6 +43,9 @@ USER = re.compile(r"[^/?#]*@")
 # or `#`, which ends at the next `@`. A `[` that opens the authority starts a host in
 # brackets, read whole with the `:` it holds; anywhere else it is a character of the run.
 NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@")
+# A host in brackets, after what a login that holds an `@` leaves before it: read whole,
+# with the `:` it holds.
+BRACKETED = re.compile(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]")
 # What the checkout's copy of a section means, as tests/fixtures/checkout_compare/cases.json
 # pins it for this module and the file hook.
 Verdict = Literal["equal", "different", "predates", "changes", "still_names"]
@@ -197,29 +205,34 @@ def commits_ahead(root: str | None, commit: str, ref: str) -> int | None:
 
 def _identity_parts(reference: str) -> list[str]:
     """The parts of a remote URL or a repository reference that has a repository
-    identity: read by `without_user_info`, lowercased, with the scheme, the login of
-    `login@host:path`, a port and `.git` dropped, and split at `/`. A port stands after
-    the host of a URL with a scheme, of a `host:port/path` written with none, and of a
-    value with no scheme whose text before the `@` holds a `:`; in `login@host:path`
-    the digits after the `:` are a part of the path, as git reads them. In a reduction
-    of three parts or more the host part is read after its last `@`: a host holds no
-    `@`, so what stands before it is a login. [] for a reference with no identity: one
-    with an empty host, or with an `@`, a `?` or a `#` in any part, the first three or
-    one past them. The reader cuts a user info only where it knows its end, so the text
-    before an `@` that is left can be a part of one, and a query or a fragment is no
-    part of a repository's name. The server holds the same rule (`identity_parts` in
+    identity: read by `without_user_info`, lowercased, with the remote-helper prefixes
+    it starts with, the scheme, the login of `login@host:path`, a port and `.git`
+    dropped, and split at `/`. The prefixes name the program git hands the address to,
+    and the address names the repository. A port stands after the host of a URL with a
+    scheme, of a `host:port/path` written with none, and of a value with no scheme
+    whose text before the `@` holds a `:`; in `login@host:path` the digits after the
+    `:` are a part of the path, as git reads them. A host written in brackets is one
+    part, with the `:` it holds. The host part is read after its last `@`: a host holds
+    no `@`, so what stands before it is a login. [] for a reference with no identity:
+    one with an empty host, or with an `@`, a `?` or a `#` in any part, the first three
+    or one past them. The reader cuts a user info only where it knows its end, so the
+    text before an `@` that is left can be a part of one, and a query or a fragment is
+    no part of a repository's name. The server holds the same rule (`identity_parts` in
     server/code/domain/index/remote.py)."""
-    u, schemes = re.subn(r"^[a-z+]+://", "", without_user_info(reference), flags=re.I)
+    read = HELPERS.sub("", without_user_info(reference), count=1)
+    u, schemes = re.subn(r"^[a-z+]+://", "", read, flags=re.I)
     login = re.match(r"[^@/]+@", u)
     if login:
         u = u[login.end() :]
     # `login@host:path` has no port number. A `:` before the `@` is a user info written
     # without its scheme, where a port can follow the host.
     portless = not schemes and login is not None and ":" not in login.group()
-    u = re.sub(r":/" if portless else r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
-    u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
+    host = BRACKETED.match(u)
+    at = host.end() if host else 0
+    rest = re.sub(r":/" if portless else r":(\d+)?/", "/", u[at:], count=1).replace(":", "/", 1)
+    u = re.sub(r"\.git$", "", (u[:at] + rest).rstrip("/"), flags=re.I).rstrip("/").lower()
     parts = [p for p in u.split("/") if p]
-    if len(parts) >= 3:
+    if parts:
         parts[0] = parts[0].rpartition("@")[2]
     if not parts or not parts[0] or any(c in part for part in parts for c in "@?#"):
         return []

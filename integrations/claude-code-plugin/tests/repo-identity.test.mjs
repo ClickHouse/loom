@@ -290,7 +290,7 @@ test("identityParts gives every part of a reference with an identity, and none o
   assert.deepEqual(identityParts("acme/api"), ["acme", "api"]);
   assert.deepEqual(identityParts("api"), ["api"]);
   assert.equal(repoIdentity("acme/api"), null);
-  // The host of three parts or more is read after its last `@`; an empty one names none.
+  // The host is read after its last `@`; an empty one names none.
   assert.deepEqual(identityParts("first.last@corp.example@git.example:acme/api.git"), ["git.example", "acme", "api"]);
   assert.deepEqual(identityParts("ci@@/acme/api"), []);
   for (const none of ["", null, undefined, "/", "acme/api@v2"]) assert.deepEqual(identityParts(none), [], String(none));
@@ -312,15 +312,19 @@ test("repoSlug is the last two parts of a reference's reduction, for every row o
     // A reference with no identity has no parts, so it names no owner and name.
     assert.equal(repoSlug(reference), parts.length >= 2 ? parts.slice(-2).join("/") : "", JSON.stringify(reference));
   }
-  // A path of one part is named by its host, with a login, a port or neither before it.
+  // A path of one part is named by its host, with a login, one that holds an `@`
+  // too, a port or neither before it.
   for (const reference of [
     "ci:made-up@git.example/api",
     "ci:made-up@git.example:api.git",
     "git@git.example:api.git",
+    "ci@corp@git.example:api.git",
     "https://git.example:8443/api.git",
   ]) {
     assert.equal(repoSlug(reference), "git.example/api", reference);
   }
+  // A host in brackets is one part, with the `:` it holds.
+  assert.equal(repoSlug("https://[2001:db8::1]/api.git"), "[2001:db8::1]/api");
 });
 
 // References with no repository identity: an `@` in a part of the reduction
@@ -474,6 +478,7 @@ test("no field of a candidate holds a login or a part of a secret, for an origin
     "made-up@git.example",
     "acme@corp/api",
     "git@git.example:api.git",
+    "ci@corp@git.example:api.git",
     "https://git.example:8443/api.git",
   ];
   let candidates = 0;

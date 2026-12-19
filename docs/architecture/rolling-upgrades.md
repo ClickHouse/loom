@@ -8366,9 +8366,9 @@ in ClickHouse as before.
      A reference with no repository identity names no repository id and no name. In
      these sentences N-1 is the build before them. A reference has an identity when
      its reduction to `host/owner/name` names a host and holds no `@`, `?` or `#` in
-     any part, the first three or one past them; in a reduction of three parts or more
-     the host part is read after its last `@`, so for `login@host:path` with an `@` in
-     its login N derives the id of the `host/owner/name` after it. From a reference
+     any part, the first three or one past them; the host part is read after its last
+     `@`, so for `login@host:path` with an `@` in its login N derives the id of the
+     `host/owner/name` after it. From a reference
      with none N derives no `host/owner/name`, no id and no name, wherever it reads
      one: the `repo` of `run.begin` and `run.progress`, of `memory.instructions_sync`
      and `memory.instructions_plan` (refused with a 422) and of `decision.pr_block`, a
@@ -10874,6 +10874,69 @@ in ClickHouse as before.
      `tests/unit/test_doctor_client_registration.py` check N's side, and
      `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
+
+524. **A host in brackets, a login that holds an `@` and a remote-helper prefix reduce
+     to the host, owner and name git reads** (no migration, no stored form): N reads
+     three forms of a remote or a reference as git reads them. A host written in
+     brackets is one part of the reduction, with the `:` it holds:
+     `https://[2001:db8::1]:8443/owner/name.git` and `git@[2001:db8::1]:owner/name.git`
+     name `[2001:db8::1]/owner/name`. The first part is read after its last `@`,
+     whatever the number of parts, for a registry entry's remote as for a reference:
+     `ci@corp@host:owner/name.git` names `host/owner/name`, and `ci@corp@host:name.git`
+     the name `host/name` and no id. The remote-helper prefixes (`<helper>::`) a value
+     starts with are no part of the reduction: `helper::https://host/owner/name.git`
+     names `host/owner/name`. N-1, the build before this rule, derives another
+     `host/owner/name` and another id for such a remote, or none where N derives one,
+     or one where N derives none; every other value reduces alike on both builds. The
+     Python SDK and the coding-agent plugins reduce by N's rule from the release and the
+     plugin version that carry it. The two builds derive two ids for a host in brackets
+     with a path of two parts or more; for a prefix before an address that reduces to
+     three parts or more (a URL with a path of two parts or more, a `host/owner/name`, a
+     local path of three folders or more, a `login@host:<digits>/<a>/<b>`); and, for a
+     registry entry alone, for `login@host:path` with an `@` in its login and for a URL
+     with an empty authority before an `@`, where a reference to the remote and its
+     checkouts name N's id on both builds. N alone derives an id for
+     `<helper>::login@host:<digits>/<name>`. N-1 alone derives one for a remote that
+     names a host and one part after it, which on N has no id, as any remote of a host
+     and one part: a URL with a host in brackets and a path of one part, and a prefix
+     before an address that reduces to two parts (`<helper>::owner/name`, a URL with a
+     path of one part, a local path of two folders). `login@host:<name>` with an `@` in
+     its login has no id on either build, and N names it `host/<name>`. The code
+     registry stores an entry's remote, never its id, tag or key, which are derived at
+     each read. An entry's documents follow the id (rule 379): where the builds derive
+     two ids, each build's pass writes them under its own and retires the copies under
+     the other; where N alone derives one, a pass of N writes them and a pass of N-1
+     retires them; where N-1 alone derives one, the reverse; until every replica runs N.
+     An entry's other rows keyed by the id N-1 derives behave as rule 388 says for an
+     entry whose id changes. A memory that a hook, `loom ingest-sessions` or
+     `loom import-native-memory` tagged keeps its tags: one captured by a client without
+     the rule carries the id N-1 derives and stays in that id's scope, or, where N-1
+     derives none, its `project:` tag and no `repo:` tag; a capture by a client with the
+     rule carries N's id, or its `project:` tag alone where N derives none. An
+     instruction ref keeps the id its sync stored it under, and the next sync by a
+     client with the rule writes its refs under N's id; `memory.instructions_sync`
+     refuses a remote N derives no id for, as it refuses any remote of a host and one
+     part. A legal hold on `repository:<remote>` stores the id its build derives and
+     keeps holding the rows under it: where the ids differ, an operator places it again
+     on N by the remote or by `repo:<id>`; where N alone derives one, N-1 refuses the
+     remote and N places the hold; where N-1 alone derives one, N refuses the remote. A
+     run begun with such a remote, or with the `host/owner/name` a client sends for it,
+     as its `repo`, for a repository the registry does not name for the caller, keeps
+     the `repo_id` and the name its begin stored. For a document whose `loom-repo:` is
+     such a remote, a record whose parse on N-1 named no repository is read as behind by
+     N's reconcile pass, which parses the document again; a record that holds an id N-1
+     derives keeps it until the document is parsed again. While both builds serve, each
+     answers by its own reduction and reads every row the other wrote: a `repo:<id>` or
+     an `X-Loom-Repo` that N derives reaches the entry on N and is answered by a replica
+     of N-1 as a repository that server does not index, and an entry whose `repo` is
+     itself such a remote is keyed by each build's own reduction. No fleet gate, and no
+     stored row is rewritten. After a rollback N-1 derives its own values again: its
+     next pass retires the documents written under N's id or brings them back under its
+     own, and a memory keeps the tag a plugin with the rule stamped.
+     `tests/unit/test_checkout.py`, `tests/unit/test_code_remote_spec.py`,
+     `tests/unit/test_code_repos_key.py` and `tests/unit/test_repo_ref.py` check N's
+     side, and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the
+     plugins; the mixed-version gate does not check this rule.
 
 ## What checks them
 

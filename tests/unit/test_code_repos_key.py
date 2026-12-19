@@ -32,11 +32,13 @@ SHARED = [value for row in _TABLE["rows"] for value in row] + [
     ref for ref, _ in _TABLE["identities"]
 ]
 
-# A repository whose URL has a port or a login and a path of one part.
+# A repository whose URL has a port or a login, one that holds an `@` too, and a path of
+# one part.
 ONE_PART = [
     "https://git.example:8443/api.git",
     "ssh://git@git.example:2222/api.git",
     "git@git.example:api.git",
+    "ci@corp@git.example:api.git",
 ]
 # URLs whose key is the plain split of each and holds the port: the reduction reads no
 # scheme that holds a character other than a letter and a `+`, and no port that no `/`
@@ -79,7 +81,7 @@ FORMS = [
     "acme/api@v2",
     "ci:made-up@git.example/api",
     "ci@git.example/acme/api",
-    # A second `:` in the last two parts: a host in brackets, or a `:` in a part.
+    # A host in brackets, and a second `:` in the last two parts.
     "https://[2001:db8::1]/api.git",
     "https://[2001:db8::1]:8443/api.git",
     "acme:team/api:v2",
@@ -97,6 +99,7 @@ SUFFIX = "`.git` is dropped in any letter case"
 INVISIBLE = "a character that renders as nothing is dropped"
 HOST_ALONE = "a host alone has no key"
 COLON = "only the first `:` left after the port separates two parts"
+BRACKETS = "a host in brackets is one part with the `:` it holds"
 # Each value whose key is not the plain split of it (`_split`): the key, and why.
 DIFFERING: dict[str, tuple[str, str]] = {
     "https://git.example:8443/api.git": ("git.example/api", PORT),
@@ -105,6 +108,7 @@ DIFFERING: dict[str, tuple[str, str]] = {
     "git.example:8443/api": ("git.example/api", PORT),
     "https://git.example:8443/api/": ("git.example/api", PORT),
     "git@git.example:api.git": ("git.example/api", LOGIN),
+    "ci@corp@git.example:api.git": ("git.example/api", LOGIN),
     "ssh://git@git.example/api.git": ("git.example/api", LOGIN),
     "https://made-up@git.example/api.git": ("git.example/api", LOGIN),
     "ci:made-up@git.example/api": ("git.example/api", LOGIN),
@@ -123,17 +127,15 @@ DIFFERING: dict[str, tuple[str, str]] = {
     "https://a:b@c:d@e:f/g@h": ("", HOST_ALONE),
     # What stands before the `@` is read as a login, and a host is all that is left.
     "helper::address@thing": ("", HOST_ALONE),
-    "https://[2001:db8::1]/api.git": ("db8::1]/api", COLON),
-    "https://[2001:db8::1]:8443/api.git": ("db8::1]/api", COLON),
+    "https://[2001:db8::1]/api.git": ("[2001:db8::1]/api", BRACKETS),
+    "https://[2001:db8::1]:8443/api.git": ("[2001:db8::1]/api", BRACKETS),
     "acme:team/api:v2": ("team/api:v2", COLON),
     "https://git.example/acme:team/api:v2": ("team/api:v2", COLON),
     "git@git.example:acme/api:v2": ("acme/api:v2", COLON),
     # In `login@host:path` digits after a `:` are a part of the path, never a port.
-    "git@[2001:db8::1]:1234/api.git": ("db8::1]:1234/api", COLON),
     "git@git.example:acme/api:80/x": ("api:80/x", COLON),
-    # After a remote-helper prefix the `:` of the scheme is read where a port stands,
-    # so the port stays in the key.
-    "helper::https://git.example:8443/api": ("git.example:8443/api", COLON),
+    # A remote-helper prefix is no part of the reduction: the port of the URL is dropped.
+    "helper::https://git.example:8443/api": ("git.example/api", PORT),
 }
 
 
@@ -214,9 +216,9 @@ def test_the_key_is_the_plain_split_of_every_value_but_the_ones_listed() -> None
     """Fails when the key of a swept value that is not listed is not the plain split of
     it (a bare owner/name and a value whose parts hold an `@`, a `?` or a `#` included),
     when a listed value has another key than its row, or when a listed value's key is
-    the plain split after all. The listed values are of six classes: a port, a login
+    the plain split after all. The listed values are of seven classes: a port, a login
     before a host, another spelling of `.git`, a character that renders as nothing, a
-    host alone, and a second `:` in the last two parts."""
+    host alone, a second `:` in the last two parts, and a host in brackets."""
     assert set(DIFFERING) <= set(SWEPT)
     for value in SWEPT:
         key = repo_slug(value)

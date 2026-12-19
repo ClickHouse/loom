@@ -379,23 +379,39 @@ RepoReference = Annotated[str, READ_REFERENCE]
 OptionalRepoReference = Annotated[str | None, READ_REFERENCE]
 
 
+# A host in brackets, after what a login that holds an `@` leaves before it: read whole,
+# with the `:` it holds.
+_BRACKETED = re.compile(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]")
+
+
 def remote_parts(remote: str) -> list[str]:
     """The path parts of a remote or a `host/owner/name` reference as `without_user_info`
-    reads it, lower-cased, with the scheme, the login of `login@host:path`, a port and
-    `.git` dropped. A port stands after the host of a URL with a scheme, of a
-    `host:port/path` written with none, and of a value with no scheme whose text before
-    the `@` holds a `:`; in `login@host:path` the digits after the `:` are a part of the
-    path, as git reads them."""
-    u, schemes = re.subn(r"^[a-z+]+://", "", without_user_info(remote or ""), flags=re.I)
+    reads it, lower-cased, with the remote-helper prefixes it starts with, the scheme,
+    the login of `login@host:path`, a port and `.git` dropped. The prefixes name the
+    program git hands the address to, and the address names the repository. A port
+    stands after the host of a URL with a scheme, of a `host:port/path` written with
+    none, and of a value with no scheme whose text before the `@` holds a `:`; in
+    `login@host:path` the digits after the `:` are a part of the path, as git reads
+    them. A host written in brackets is one part, with the `:` it holds. The first part
+    is read after its last `@`: a host holds no `@`, so what stands before it is a
+    login. Where nothing follows that `@` the first part is the empty text, so no
+    later part stands in the host's place."""
+    read = _HELPERS.sub("", without_user_info(remote or ""), count=1)
+    u, schemes = re.subn(r"^[a-z+]+://", "", read, flags=re.I)
     login = re.match(r"[^@/]+@", u)
     if login:
         u = u[login.end() :]
     # `login@host:path` has no port number. A `:` before the `@` is a user info written
     # without its scheme, where a port can follow the host.
     portless = not schemes and login is not None and ":" not in login.group()
-    u = re.sub(r":/" if portless else r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
-    u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
-    return [p for p in u.split("/") if p]
+    host = _BRACKETED.match(u)
+    at = host.end() if host else 0
+    rest = re.sub(r":/" if portless else r":(\d+)?/", "/", u[at:], count=1).replace(":", "/", 1)
+    u = re.sub(r"\.git$", "", (u[:at] + rest).rstrip("/"), flags=re.I).rstrip("/").lower()
+    parts = [p for p in u.split("/") if p]
+    if parts:
+        parts[0] = parts[0].rpartition("@")[2]
+    return parts
 
 
 def host_owner_name(remote: str) -> str:
@@ -417,18 +433,15 @@ def repo_tag(remote: str) -> str:
 
 def identity_parts(ref: str) -> list[str]:
     """The parts (`remote_parts`) of a reference that has a repository identity: what a
-    request, a document, a command or a checkout names, never a registry entry. In a
-    reduction of three parts or more the host part is read after its last `@`: a host
-    holds no `@`, so what stands before it is a login. [] for a reference with no
-    identity: one with an empty host, or with an `@`, a `?` or a `#` in any part, the
-    first three or one past them. The reader cuts a user info only where it knows its
-    end, so the text before an `@` that is left can be a part of one, and a query or a
-    fragment is no part of a repository's name. The Python SDK (`_identity_parts` in
-    loom/_checkout.py) holds the same rule. The reference is reduced once and its parts
-    are scanned once."""
+    request, a document, a command or a checkout names, never a registry entry. The
+    host part is read after its last `@` (`remote_parts`), so it holds none. [] for a
+    reference with no identity: one with an empty host, or with an `@`, a `?` or a `#`
+    in any part, the first three or one past them. The reader cuts a user info only
+    where it knows its end, so the text before an `@` that is left can be a part of
+    one, and a query or a fragment is no part of a repository's name. The Python SDK
+    (`_identity_parts` in loom/_checkout.py) holds the same rule. The reference is
+    reduced once and its parts are scanned once."""
     parts = remote_parts(ref)
-    if len(parts) >= 3:
-        parts[0] = parts[0].rpartition("@")[2]
     if not parts or not parts[0] or any(c in part for part in parts for c in "@?#"):
         return []
     return parts

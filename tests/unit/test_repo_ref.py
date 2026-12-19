@@ -56,7 +56,6 @@ def test_a_url_with_user_info_names_the_id_and_owner_name_of_the_url_without_it(
         "https://git.example/acme/api.git https://ci:made-up@git.example/acme/api.git",
         "https://git.example/acme/api@v2",
         "acme/api@v2",
-        "first.last@corp.example@git.example:api",
     ],
     ids=[
         "empty-authority",
@@ -67,7 +66,6 @@ def test_a_url_with_user_info_names_the_id_and_owner_name_of_the_url_without_it(
         "two-urls",
         "at-in-the-name",
         "owner-name-with-at",
-        "at-in-the-first-of-two-parts",
     ],
 )
 def test_a_reference_with_an_at_sign_in_a_reduced_part_names_no_id_and_no_name(ref: str) -> None:
@@ -102,8 +100,24 @@ def test_a_reference_with_a_query_or_a_fragment_names_no_id_and_no_name(ref: str
 def test_an_at_sign_before_the_host_keeps_the_id_and_the_name(ref: str) -> None:
     """Fails when an `@` that stands before the host costs the reference its id or its
     name: the one the reduction drops with its login (`login-no-scheme`), or the one in
-    the host part of three parts, read after its last `@` (`at-in-login`)."""
+    the host part, read after its last `@` (`at-in-login`)."""
     assert parse(ref) == RepoRef("f838eeb29e", "acme/api")
+
+
+def test_a_login_with_an_at_sign_before_a_path_of_one_part_names_the_host_and_the_name() -> None:
+    """Fails when the host part of a reduction of two parts is not read after its last
+    `@`: `login@host:name` with an `@` in its login names no id and the host and the
+    name, as the same remote with a plain login does."""
+    named = parse("first.last@corp.example@git.example:api")
+    assert named == parse("git@git.example:api") == RepoRef("", "git.example/api")
+
+
+def test_a_host_in_brackets_is_one_part_of_the_reference_a_run_names() -> None:
+    """Fails when a host written in brackets is not one part of the reduction, with the
+    `:` it holds: the `host/owner/name` a client sends for such a repository names its
+    own id and the owner and name after the host, as the repository's URL does."""
+    assert parse("[2001:db8::1]/acme/api") == RepoRef("fb62a7ab5f", "acme/api")
+    assert parse("https://[2001:db8::1]:8443/acme/api.git") == parse("[2001:db8::1]/acme/api")
 
 
 def test_digits_after_the_colon_of_login_at_host_are_the_owner_a_run_stores() -> None:

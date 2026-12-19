@@ -1200,8 +1200,9 @@ The project name is the **git toplevel basename** of the working directory
 
 The repository's **stable identity is its remote**: every
 capture, run and session memory also carries `repo:<id>`, where `id` is the
-first ten hex digits of `sha256` over a remote's normalised URL (scheme, user,
-`.git`, the port of a URL, trailing slash and case dropped, so
+first ten hex digits of `sha256` over a remote's normalised URL (remote-helper prefix,
+scheme, user, `.git`, the port of a URL, trailing slash and case dropped, and a host in
+brackets read as one part, so
 `git@github.com:Acme/App.git` and `https://github.com/acme/app` agree). The remote is the one the checkout's
 index matched, else `upstream`, else `origin`, else the first remote. Two clones
 of different repositories both called `app` do not share memory, and a renamed
