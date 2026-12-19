@@ -289,9 +289,10 @@ async def seeding_each(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
 
 
 # The details a build's own publication writes on the `git_head` row (`head_is_publication`
-# says in which phase each counts): the finish's `seeded`/`bootstrap` (`bootstrap.finish_first_index`), and the empty detail a head
-# written before details were recorded carries. A head under an open phase with any
-# other detail was moved by a writer that reconciled nothing — it is no publication.
+# says in which phase each counts): the finish's `seeded`/`bootstrap`
+# (`bootstrap.finish_first_index`), and the empty detail a head written before details were
+# recorded carries. A head under an open phase with any other detail was moved by a writer
+# that reconciled nothing — it is no publication.
 _BUILD_HEAD_DETAILS = frozenset({"seeded", "bootstrap", ""})
 
 
