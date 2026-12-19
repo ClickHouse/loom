@@ -297,6 +297,8 @@ async def test_the_sweep_keeps_the_key_the_head_budget_did_not_judge(
     seed_state.reset()
     cs._sweep_cursor = (0, None)
     cs._sweep_registry = cs._DEAD
+    cs._sweep_retry.clear()
+    cs._sweep_defer.clear()
 
     assert await sweep_dead(term=election_fence.UNFENCED) == 0
     assert seed_control.doc(ORG, "code-33"), "the unjudged key was not deleted"
@@ -331,6 +333,8 @@ async def test_a_spent_head_budget_defers_the_sweep_at_the_unjudged_key(
     seed_state.reset()
     cs._sweep_cursor = (0, None)
     cs._sweep_registry = cs._DEAD
+    cs._sweep_retry.clear()
+    cs._sweep_defer.clear()
 
     assert await sweep_dead(term=election_fence.UNFENCED) == 0, "the budget pass"
 

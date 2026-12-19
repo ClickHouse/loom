@@ -339,13 +339,6 @@ GENERIC_SQL_EXCLUSIONS = {
     # The privacy purges over their fixed lists of tables (`PURGED_TABLES`,
     # `DECISION_PURGE_TABLES`), and the removal records' own table by key.
     "server/knowledge/store/document_purge.py": {("_purge_slice", "DELETE FROM", "{table}"): 2},
-    # A purged decision's review records, and a namespace erasure's review rows.
-    "server/memory/store/decision_reviews.py": {
-        ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
-        ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
-    },
-    # A namespace erasure's source exclusion rules, on `TABLE`, loom.knowledge_source_rules.
-    "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
     },
