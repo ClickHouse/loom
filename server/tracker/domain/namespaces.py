@@ -23,7 +23,6 @@ reads with and the database its statements name.
 from __future__ import annotations
 
 import logging
-import uuid
 from dataclasses import dataclass, field
 
 from server.settings import settings
@@ -58,10 +57,6 @@ class TrackerNamespace:
         """The database the namespace's statements name — the source's."""
         ep = _sources.endpoint(self.source)
         return ep.database if ep is not None else ""  # No default database
-
-    @property
-    def is_private(self) -> int:
-        return 1 if self.restricted else 0
 
 
 def repo_namespaces() -> dict[str, str]:
@@ -122,22 +117,7 @@ def ref_of(repo: str, number: int) -> str:
     return f"{repo}#{int(number)}"
 
 
-def doc_id(kind: str, source_id: str) -> str:
-    """The upstream document UUID for a `kind` and `source_id`, computed
-    locally — a graph read needs no lookup of its own end."""
-    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{kind}:{source_id}"))
-
-
-def item_kinds(private: bool) -> tuple[str, str]:
-    """The issue and PR kinds of a namespace's repositories."""
-    if private:
-        return ("github_issue_private", "github_pr_private")
-    return ("github_issue", "github_pr")
-
-
 __all__ = [
-    "doc_id",
-    "item_kinds",
     "CREDENTIAL",
     "TrackerNamespace",
     "configured_namespaces",

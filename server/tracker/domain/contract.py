@@ -34,7 +34,13 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.tracker.domain.columns import COLUMNS_READ
+from server.tracker.domain.columns import COLUMNS_READ, INSTANCES
+from server.tracker.domain.current import (
+    CURRENT,
+    counted_text,
+    retired_from_state,
+    rule_counted,
+)
 
 # --- the contract ------------------------------------------------------------
 
@@ -142,6 +148,8 @@ OPTIONAL: dict[str, dict[str, str]] = {
         "source": "String",
         "created_at": "DateTime",
     },
+    # a moved item's earlier `source_id`s: edges written under them stay its edges
+    "item_aliases": {"source_id": "String", "earlier_source_id": "String", "moved_at": "DateTime"},
 }
 
 # optional column groups on required tables, named for the op that needs them
@@ -152,6 +160,11 @@ FEATURES: dict[str, dict[str, dict[str, str]]] = {
     },
     "bisect": {"github_prs": {"diff": "String", "affected_file_paths": "Array(String)"}},
     "merge_time": {"github_prs": {"merged_at": "DateTime"}},
+    # the upstream's own item id, which a move or a visibility change keeps
+    "stable_ids": {
+        "github_issues": {"upstream_id": "String"},
+        "github_prs": {"upstream_id": "String"},
+    },
 }
 
 
@@ -268,6 +281,17 @@ ALIASES: dict[str, dict[str, tuple[Alias, ...]]] = {
         ),
         "has_test": (_HAS_TEST_FROM_JSON, Alias("CAST(NULL AS Nullable(UInt8))")),
     },
+    # No default: without either column no instance's current row can be told retired
+    INSTANCES: {
+        "is_retired": (
+            Alias(
+                retired_from_state("state"),
+                {"state": "String"},
+                "deleted, terminated and retired instances are retired; a stopped one "
+                "still runs its version",
+            ),
+        ),
+    },
 }
 
 _WRAPPERS = ("LowCardinality(", "Nullable(")
@@ -381,6 +405,22 @@ class ContractReport:
         if have is None:  # a report built without its schema (a test, a remembered verdict)
             return table in REQUIRED or table in self.optional_present
         return column in have or column in self.aliased.get(table, {})
+
+    def tier_applies(self, table: str) -> bool:
+        """Whether the source holds real data for the tier column of `table`'s current
+        rule (`current.CURRENT`); without it every environment counts."""
+        rule = CURRENT.get(table)
+        return (
+            rule is not None and rule.tier is not None and self.has_column(table, rule.tier.column)
+        )
+
+    def current(self) -> dict[str, str]:
+        """How the reads count each snapshot table the source provides, in words."""
+        return {
+            t: counted_text(rule_counted(t, tier_applies=self.tier_applies(t)))
+            for t in CURRENT
+            if self.provides(t)
+        }
 
     def capabilities(self) -> dict[str, bool]:
         """What this tracker's data lets loom answer."""
@@ -511,6 +551,7 @@ class ContractReport:
             "aliased": {t: dict(c) for t, c in self.aliased.items()},
             "defaulted": {t: dict(c) for t, c in self.defaulted.items()},
             "projected_columns": {t: len(c) for t, c in self.columns.items()},
+            "current": self.current(),
             "summary": self.summary(),
         }
 
@@ -774,17 +815,22 @@ IDENTITY_COLUMNS: frozenset[str] = frozenset(
 )
 
 
-# An item's id is uuid5(NAMESPACE_DNS, "<kind>:<source_id>")
-# (namespaces.doc_id) — loom derives it locally and joins `edges` on it, so a
-# view must produce exactly that value. ClickHouse has no uuid5(); this is the
-# RFC 4122 v5 construction in SQL (SHA-1 of namespace bytes + name, version and
-# variant bits set), checked equal to Python's uuid.uuid5 on ClickHouse 26.5.
+# A view writes an item's id as uuid5(NAMESPACE_DNS, "<kind>:<source_id>"), the form
+# an edge row names its ends by; the forms a reader accepts are `item_ids.py`'s.
+# ClickHouse has no uuid5(); this is the RFC 4122 v5 construction in SQL (SHA-1 of
+# namespace bytes + name, version and variant bits set), checked equal to Python's
+# uuid.uuid5 on ClickHouse 26.5.
 _NAMESPACE_DNS_HEX = "6ba7b8109dad11d180b400c04fd430c8"
 
 
-def uuid5_sql(name_expr: str) -> str:
-    """The ClickHouse expression of uuid5(NAMESPACE_DNS, <name_expr>)."""
-    h = f"SHA1(concat(unhex('{_NAMESPACE_DNS_HEX}'), {name_expr}))"
+def uuid5_sql(name_expr: str, *, namespace_hex: str = _NAMESPACE_DNS_HEX) -> str:
+    """The ClickHouse expression of uuid5(<namespace>, <name_expr>), the namespace given
+    as 32 hex digits (NAMESPACE_DNS by default)."""
+    return uuid5_digest_sql(f"SHA1(concat(unhex('{namespace_hex}'), {name_expr}))")
+
+
+def uuid5_digest_sql(h: str) -> str:
+    """The version-5 UUID of the SHA-1 digest expression `h` (namespace bytes + name)."""
     return (
         f"toUUID(UUIDNumToString(toFixedString(concat(substring({h}, 1, 6), "
         f"char(bitOr(bitAnd(reinterpretAsUInt8(substring({h}, 7, 1)), 15), 80)), "
@@ -794,7 +840,7 @@ def uuid5_sql(name_expr: str) -> str:
     )
 
 
-# the kinds an item table's rows are, public and private (namespaces.item_kinds)
+# the kinds an item table's rows are, public and private (`item_ids.legacy_ids`)
 _ITEM_KIND = {"github_issues": "github_issue", "github_prs": "github_pr"}
 
 

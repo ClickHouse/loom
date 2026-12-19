@@ -53,10 +53,10 @@ async def test_a_live_scope_draws_as_the_caller_else_as_the_one_anonymous_caller
 async def test_a_live_call_waits_out_a_short_refusal_and_never_one_past_its_deadline(
     upstream_budgets: FakeBudgets, budget_waits: list[float]
 ) -> None:
-    _pause(upstream_budgets, KEY, source_draw.LIVE_WAIT_S - 1)
+    _pause(upstream_budgets, KEY, upstream_draw.LIVE_WAIT_S - 1)
     with source_draw.live_scope(SRC):
         await upstream_draw.draw()
-    _pause(upstream_budgets, KEY, source_draw.LIVE_WAIT_S + 1)
+    _pause(upstream_budgets, KEY, upstream_draw.LIVE_WAIT_S + 1)
     with source_draw.live_scope(SRC), pytest.raises(BudgetDenied):
         await upstream_draw.draw()
     _pause(upstream_budgets, KEY, 2)
@@ -65,7 +65,7 @@ async def test_a_live_call_waits_out_a_short_refusal_and_never_one_past_its_dead
         pytest.raises(BudgetDenied),
     ):
         await upstream_draw.draw()
-    assert budget_waits == [pytest.approx(source_draw.LIVE_WAIT_S - 1)]
+    assert budget_waits == [pytest.approx(upstream_draw.LIVE_WAIT_S - 1)]
 
 
 async def test_an_add_s_probes_draw_on_the_budget_of_the_source_it_adds(

@@ -3536,6 +3536,13 @@ class LiveSettings(BaseModel):
     # Comma-separated hostnames or IP literals, no port, that a live source may reach on a
     # loopback or private address (never a link-local or instance-metadata address).
     live_private_hosts: str = ""
+    # Seconds a live result may be served from a process's cache at most; an operation's
+    # cache time, the registration's permission lag and a request's max_age_s only
+    # shorten it. 0 caches nothing.
+    live_cache_ttl_max_s: Annotated[float, LIVE] = Field(default=300.0, ge=0)
+    # Live results one process keeps cached at most; the least recently used leaves
+    # first.
+    live_cache_max_entries: Annotated[int, LIVE] = Field(default=10_000, ge=1)
 
     def live_private_host_set(self) -> frozenset[str]:
         return ascii_host_set(self.live_private_hosts)
@@ -7883,8 +7890,10 @@ class TrackerSettings(BaseModel):
     tracker_snapshot_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
     # Seconds the tracker source contract check may take when a listing reports it.
     tracker_contract_check_budget_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
-    # Rows of each feature table a contract check samples to tell real data from empty or
-    # all-zero values; the first rows read, in no order, within half the check's budget.
+    # Rows of a table a source check samples, the first read in no order: each feature
+    # table, to tell real data from empty or all-zero values within half the contract
+    # check's budget, and `edges`, where tracker.source.check counts the edges whose end
+    # matches no item row.
     tracker_feature_sample_rows: Annotated[int, LIVE] = Field(default=1000, ge=100, le=100_000)
     # Seconds a namespace's stored duplicate-check fit is cached.
     tracker_dupcheck_fit_ttl_s: Annotated[float, LIVE] = Field(default=300.0, gt=0)

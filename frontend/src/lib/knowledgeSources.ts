@@ -505,6 +505,51 @@ export interface KnowledgeSourceDocument {
   time_precision?: string;
 }
 
+/** How a source's documents were retired and removed over a window of days, as
+ *  knowledge.source.inspect answers it to an admin of the namespace. */
+export interface SourceRetirements {
+  days: number;
+  /** Per mechanism and cause: the documents removed, purged or waiting on a legal hold, and
+   *  when the newest was recorded. The mechanism is "" for records that name none. */
+  counts: { mechanism: string; cause: string; count: number; last_at: string }[];
+  /** The newest retirement a listing decided in the window. */
+  last_listing?: {
+    at: string;
+    pass_id: string;
+    listing_count: number;
+    listing_digest: string;
+    /** "" for a source that runs under no reader profile. */
+    profile_digest: string;
+    retired: number;
+  } | null;
+}
+
+/** The words for each way a retirement is decided; an unknown one reads as itself. */
+export const MECHANISM_WORDS: Record<string, string> = {
+  listing: "Absent from a complete listing",
+  lookup: "Its own lookup answered gone",
+  feed: "Reported gone by the worker",
+  scope_change: "Left what the source reads",
+  retention: "Retention passed",
+  rule: "Matched an exclusion rule",
+  privacy_exclusion: "On the exclusion list",
+  opt_out: "Opted out",
+  source_removed: "The source was removed",
+  revocation: "Access revoked or expired",
+  erasure: "Erased",
+  "": "Not recorded",
+};
+
+/** How a retirement was decided, in words. */
+export function mechanismWords(mechanism: string): string {
+  return MECHANISM_WORDS[mechanism] ?? mechanism;
+}
+
+/** The first characters of a digest, as the Retirements panel shows it; "none" for none. */
+export function digestPrefix(digest: string): string {
+  return digest ? digest.slice(0, 8) : "none";
+}
+
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
@@ -542,6 +587,10 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  with none, for a mirrored source and for a reader not shown its details; absent from an
    *  older server. */
   time_precision_counts?: Record<string, number>;
+  /** How its documents were retired and removed over the days it names, answered to an
+   *  admin of the namespace (for a mirrored source, a platform admin alone); absent for
+   *  anyone else and from an older server. */
+  retirements?: SourceRetirements | null;
 }
 
 export interface KnowledgeSourceList {

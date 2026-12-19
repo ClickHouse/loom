@@ -284,7 +284,7 @@ _STORE_CHECK = (
     "against; absent for everyone else and for another kind."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
-_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check")
+_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check", "retirements")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -1735,6 +1735,46 @@ class KnowledgeSourceExclusion(BaseModel):
     title: str = ""
 
 
+class RetirementCount(BaseModel):
+    # How the documents' removal was decided: listing (absent from a complete listing),
+    # lookup (the item's own answer), feed (a worker's or feed's report), scope_change,
+    # retention, rule, privacy_exclusion, opt_out, source_removed, revocation or erasure;
+    # '' for records written before removals named one.
+    mechanism: str
+    # Why the documents went, as their removal records name it.
+    cause: str
+    # The documents removed, purged or waiting on a legal hold with this mechanism and cause.
+    count: int
+    # When the newest of them was recorded, ISO UTC.
+    last_at: str
+
+
+class ListingDecision(BaseModel):
+    # When the listing decided, ISO UTC.
+    at: str
+    # The sync pass that read the listing.
+    pass_id: str
+    # How many items the listing held.
+    listing_count: int
+    # The sha256 over the listing's distinct item ids, sorted, each followed by a newline.
+    listing_digest: str
+    # The reader profile digest the source ran under; '' for a source with none.
+    profile_digest: str
+    # The documents it retired.
+    retired: int
+
+
+class SourceRetirements(BaseModel):
+    """How a source's documents were retired and removed over a window of days."""
+
+    # The days counted, back from now.
+    days: int
+    # The retirements and removals by mechanism and cause.
+    counts: list[RetirementCount] = Field(default_factory=list)
+    # The newest retirement a listing decided in the window; None when there was none.
+    last_listing: ListingDecision | None = None
+
+
 class SourceDecisions(BaseModel):
     """Decisions mined from a source's live documents, by what a removal would do."""
 
@@ -1849,6 +1889,10 @@ class KnowledgeSourceInspectOutput(BaseModel):
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
     deferred_deletions: dict[str, int] | None = None
+    # The source's retirements and removals over the last 30 days, by mechanism and cause,
+    # and its newest listing decision, for its namespace's admins; absent for other
+    # callers, and for a mirrored source unless the caller is a platform admin.
+    retirements: SourceRetirements | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.
     retention_days: int = Field(

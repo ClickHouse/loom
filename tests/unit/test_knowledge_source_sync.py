@@ -44,6 +44,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, convert, section_split
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
+from server.knowledge.domain.removals import listing_digest
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
     CUT_DOCUMENTS,
@@ -891,6 +892,7 @@ def test_a_full_listing_retires_what_the_folder_no_longer_has(world: _World) -> 
     result = asyncio.run(source_sync.run_sync(full=True))
     assert result.removed == 1
     assert list(world.docs) == ["https://docs.example.com/document/d/doc2/edit"]
+    # The row names the listing that decided it: one item, and its digest.
     assert world.audits == [
         {
             "event": "knowledge.delete",
@@ -900,6 +902,9 @@ def test_a_full_listing_retires_what_the_folder_no_longer_has(world: _World) -> 
             "subject": {
                 "source_uri": "https://docs.example.com/document/d/doc1/edit",
                 "source_name": "decks",
+                "mechanism": "listing",
+                "listing_count": 1,
+                "listing_digest": listing_digest(["doc2"]),
             },
         }
     ]
@@ -1067,7 +1072,8 @@ def _removed_for_good(
     async def change_of(src: KnowledgeSource) -> Any:
         return SimpleNamespace(change_id="pc_3", reason="legal")
 
-    async def for_good(src: KnowledgeSource, change: Any, *, run: Any) -> Any:
+    async def for_good(src: KnowledgeSource, change: Any, *, decided: Any, run: Any) -> Any:
+        assert decided.mechanism == "source_removed"
         calls.append((src.name, change.change_id, run.left))
         gone = list(world.docs)[kept:]
         for uri in gone:
