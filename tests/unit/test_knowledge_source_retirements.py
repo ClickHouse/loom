@@ -1663,7 +1663,8 @@ def test_an_entry_of_a_removal_for_good_removes_its_copies_for_privacy(
     work.removals[item.source_id] = _removal_change(item)
     calls: list[tuple[str, str, bool]] = []
 
-    async def for_good(src: Any, change: Any, *, assigned: bool, run: Any) -> Any:
+    async def for_good(src: Any, change: Any, *, decided: Decided, assigned: bool, run: Any) -> Any:
+        assert decided.mechanism == "source_removed"
         calls.append((src.mirror, change.change_id, assigned))
         work.docs[(item.org, item.home, "source-id:" + item.source_id)].clear()
         return cleanup.ForGood(done=True, removed=1)
@@ -1741,6 +1742,7 @@ def test_a_removal_for_good_pages_the_copies_and_leaves_the_held_ones_to_the_rel
         mirror="acl-" + "a" * 24,
     )
     change = _removal_change(_item(), reason="legal")
+    decided = Decided("source_removed")
     copies = [f"https://x/{n:04}#{src.source_id}" for n in range(1500)]
     removed: list[list[str]] = []
     counted: list[dict[str, Any]] = []
@@ -1760,6 +1762,7 @@ def test_a_removal_for_good_pages_the_copies_and_leaves_the_held_ones_to_the_rel
 
     async def privacy_remove(org: str, namespace: str, uris: list[str], **kw: Any) -> Any:
         assert (kw["cause"], kw["change_id"], namespace) == ("source_removed", "pc_9", src.mirror)
+        assert kw["decided"] == decided
         removed.append(list(uris))
         held = [u for u in uris if kw["held"].covers([], u)]
         return SimpleNamespace(removed=[u for u in uris if u not in held], deferred=held)
@@ -1776,7 +1779,7 @@ def test_a_removal_for_good_pages_the_copies_and_leaves_the_held_ones_to_the_rel
         cleanup.metrics, "record_governance_removals", lambda **kw: counted.append(kw)
     )
     # A request: pages of the removal call's bound until the copies end.
-    out = asyncio.run(cleanup.remove_for_good(src, change))
+    out = asyncio.run(cleanup.remove_for_good(src, change, decided=decided))
     assert (out.done, out.removed, out.held) == (True, 1498, 2)
     assert [len(p) for p in removed] == [999, 500] and copies[0] not in removed[0]
     assert pages[0] == (src.mirror, "source-id:" + src.source_id, "")
@@ -1792,12 +1795,14 @@ def test_a_removal_for_good_pages_the_copies_and_leaves_the_held_ones_to_the_rel
     # lowers its bound, and the leg stops once the bound is reached.
     removed.clear()
     run = pass_of(700)
-    out = asyncio.run(cleanup.remove_for_good(src, change, run=run))
+    out = asyncio.run(cleanup.remove_for_good(src, change, decided=decided, run=run))
     assert (out.done, out.removed, run.left) == (False, 700, 0)
     assert [len(p) for p in removed] == [699, 2]  # 700 read: one deferred before, one held
     # A pass whose time is spent reads no page.
     pages.clear()
-    out = asyncio.run(cleanup.remove_for_good(src, change, run=pass_of(5000, seconds=0)))
+    out = asyncio.run(
+        cleanup.remove_for_good(src, change, decided=decided, run=pass_of(5000, seconds=0))
+    )
     assert not out.done and pages == []
 
 
@@ -1847,7 +1852,8 @@ def test_a_removal_for_good_records_the_copies_an_earlier_removal_left_restorabl
     monkeypatch.setattr(cleanup.document_removals, "removed_records_of", records)
     monkeypatch.setattr(cleanup.document_removals, "privacy_remove", privacy_remove)
     monkeypatch.setattr(cleanup.metrics, "record_governance_removals", lambda **kw: None)
-    out = asyncio.run(cleanup.remove_for_good(src, change, assigned=True))
+    decided = Decided("source_removed")
+    out = asyncio.run(cleanup.remove_for_good(src, change, decided=decided, assigned=True))
     assert (out.done, out.removed, out.held) == (True, 1, 0)
     assert removed == [[old]]  # the purged one is covered, the held one waits on its hold
     [kw] = asked
@@ -1891,7 +1897,8 @@ def test_a_removal_for_good_records_no_copy_an_earlier_source_of_its_name_delete
     monkeypatch.setattr(cleanup.gov_store, "stored_addresses", nothing)
     monkeypatch.setattr(cleanup.store, "deleted_copies", deleted)
     monkeypatch.setattr(cleanup.document_removals, "removed_records_of", no_records)
-    assert asyncio.run(cleanup.remove_for_good(src, _removal_change(_item()))).done
+    decided = Decided("source_removed")
+    assert asyncio.run(cleanup.remove_for_good(src, _removal_change(_item()), decided=decided)).done
     [kw] = asked
     assert (kw["tag"], kw["prefix"]) == ("source:decks", "")
     if registered < cleanup.RESTORE_WINDOW:

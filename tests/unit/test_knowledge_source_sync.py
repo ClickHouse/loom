@@ -1072,7 +1072,8 @@ def _removed_for_good(
     async def change_of(src: KnowledgeSource) -> Any:
         return SimpleNamespace(change_id="pc_3", reason="legal")
 
-    async def for_good(src: KnowledgeSource, change: Any, *, run: Any) -> Any:
+    async def for_good(src: KnowledgeSource, change: Any, *, decided: Any, run: Any) -> Any:
+        assert decided.mechanism == "source_removed"
         calls.append((src.name, change.change_id, run.left))
         gone = list(world.docs)[kept:]
         for uri in gone:

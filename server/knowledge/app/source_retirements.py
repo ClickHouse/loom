@@ -864,9 +864,7 @@ async def retire_removed(src: KnowledgeSource) -> int:
     await _in_request(
         item,
         "retiring",
-        lambda: retire_copies(
-            item, lambda: time.monotonic() >= deadline, decided_of(item, src)
-        ),
+        lambda: retire_copies(item, lambda: time.monotonic() >= deadline, decided_of(item, src)),
     )
     return await copies_left(item)
 
