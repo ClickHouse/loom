@@ -75,10 +75,10 @@ REVISION_MARK = "revision:"
 # batch of that window ends it for each file it does not name
 # (`scip_delta.window_unbuilt`, `end_window_marks`).
 WINDOW_MARK = "window:"
-# `<prefix><tier>:<path>` holds the commit of the last build, other than a late batch, that
-# deleted the file with no compiler row to retire: a late batch of an earlier commit reads
-# it as that build's (`scip_delta._written_past`). The whole-namespace reads leave these
-# rows out too.
+# `<prefix><tier>:<path>` holds the commit of the last build that deleted the file with no
+# compiler row to retire, a late batch's only where no later build's stands: a late batch
+# of an earlier commit reads it as that build's (`scip_delta._written_past`). The
+# whole-namespace reads leave these rows out too.
 SCIP_DROPPED_PREFIX = "scip_dropped:"
 # not a setting: a read's buffer of the paths to mark; any page marks the same files
 MARKS_PAGE = 50_000

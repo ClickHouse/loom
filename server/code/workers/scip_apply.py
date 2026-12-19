@@ -257,7 +257,12 @@ async def _record_moved_on(repo: CodeRepo, batch: PendingScipBatch) -> bool:
     try:
         with own_write_reads():
             now = await repo.get_scip_batch(org, ns, str(batch["batch_id"]))
-    except Exception:  # noqa: BLE001 — unread, the record may have moved on: pending
+    except Exception as e:  # noqa: BLE001 — unread, the record may have moved on: pending
+        logger.warning(
+            "code_scip_apply: batch %s waits: its record was not read again: %s",
+            batch["batch_id"],
+            caller_text(e),
+        )
         return True
     if now is None:
         return False

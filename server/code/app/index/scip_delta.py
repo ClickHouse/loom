@@ -513,6 +513,26 @@ async def _dropped_at(
     return {keys[k]: c for k, c in found.items() if c}
 
 
+async def _dropped_past(
+    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, paths: set[str], later: str
+) -> set[str]:
+    """Of `paths`, those a build of a commit after `commit` and up to `later` deleted with
+    no compiler row to retire (`_dropped_at`), by the entry's mirror; one whose record is
+    of an older build is not among them. `OrderUnread` where a read of the mirror fails."""
+    from server.code.app.index import gitrepo
+
+    if not (at := await _dropped_at(repo, org, ns, tier, paths)):
+        return set()
+    try:
+        if not (git_dir := await _mirror_here(org, ns, commit)):
+            return set(at)  # unordered, the later build's record stays
+        beyond = await gitrepo.not_contained(git_dir, set(at.values()), commit)
+        beyond -= await gitrepo.not_contained(git_dir, beyond, later)
+    except _unread_mirror() as e:
+        raise OrderUnread(f"no read of the drops past {commit[:12]}: {caller_text(e)}") from e
+    return {p for p, c in at.items() if c in beyond}
+
+
 async def _apply_rounds(
     repo: CodeRepo,
     org: str,
@@ -562,7 +582,7 @@ async def _apply_rounds(
             if late and rowless:
                 # a later build's row stands: written at this older commit it would read as
                 # the newest, and a late delta of a commit between would write the file
-                rowless -= (await _dropped_at(repo, org, ns, tier, rowless)).keys()
+                rowless -= await _dropped_past(repo, org, ns, tier, delta.commit, rowless, late)
             dropped |= rowless
             if late and (
                 newer := await _written_past(repo, org, ns, tier, delta.commit, batch, late)
@@ -961,11 +981,13 @@ def _under(path: str, directories: set[str]) -> bool:
 async def mark_window_unbuilt(
     repo: CodeRepo, org: str, ns: str, tier: str, unbuilt: Unbuilt
 ) -> None:
-    """Mark stale each file `window_unbuilt` found with no mark in force, `MARKS_PAGE` at a
-    time: a file whose bytes the window changed, if it holds compiler rows, at the batch's
-    commit, and a file a build input reached with its window. A delta of the tier that
-    applies or deletes the file ends the mark, as the late batch of the window does, and
-    the batch of that window ends a window's mark of a file it does not name
+    """Mark stale each file `window_unbuilt` found, `MARKS_PAGE` at a time: a file whose
+    bytes the window changed, if it holds compiler rows, at the batch's commit, and a file a
+    build input reached with its window. A file with a mark in force keeps it, but for one
+    holding another window's `WINDOW_MARK`, which this batch marks at its commit: the batch
+    of that window would end it, though this window is still unbuilt. A delta of the tier
+    that applies or deletes the file ends the mark, as the late batch of the window does,
+    and the batch of that window ends a window's mark of a file it does not name
     (`end_window_marks`)."""
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     marks = dict(unbuilt.reached)  # each read as rowed already
@@ -978,10 +1000,17 @@ async def mark_window_unbuilt(
     for start in range(0, len(todo), MARKS_PAGE):
         page = todo[start : start + MARKS_PAGE]
         with own_write_reads():
-            to_mark = set(page) - await repo.scip_stale_marks(org, ns, tier, paths=page)
-        if to_mark:
+            held = await repo.get_states(org, ns, [prefix + p for p in page])
+        rows = {}
+        for p in page:
+            standing = held.get(prefix + p, "")
+            if not standing:
+                rows[prefix + p] = marks[p]
+            elif standing.startswith(WINDOW_MARK) and standing != marks[p]:
+                rows[prefix + p] = unbuilt.commit
+        if rows:
             check_held()
-            await repo.set_states(org, ns, {prefix + p: marks[p] for p in sorted(to_mark)})
+            await repo.set_states(org, ns, rows)
 
 
 async def end_window_marks(repo: CodeRepo, org: str, ns: str, tier: str, delta: _Delta) -> None:
@@ -989,8 +1018,12 @@ async def end_window_marks(repo: CodeRepo, org: str, ns: str, tier: str, delta: 
     `delta`, from its base to its commit, of a file it does not name: a batch past that
     window marked the files a build input the window changed could reach
     (`window_unbuilt`), and this delta, built over the window, holds each file whose rows
-    the window moved. A delta with no base ends none."""
-    if not isinstance(delta, ScipDelta) or not (base := delta.base.strip().lower()):
+    the window moved. A delta with no base ends none, nor does a Go one: the producer
+    uploads a batch per module, which holds only its module's files, and a module whose
+    `go.mod` or `go.sum` changed lists every file it builds, which ends their marks."""
+    if tier == "go" or not isinstance(delta, ScipDelta):
+        return
+    if not (base := delta.base.strip().lower()):
         return
     window = f"{WINDOW_MARK}{base}..{delta.commit.strip().lower()}"
     with own_write_reads():
@@ -1230,12 +1263,12 @@ async def _mark_stale(
 ) -> None:
     """One `set_states` call over `tier`'s marks only (`SCIP_STALE_PREFIX`), and the rows of
     the files the delta deleted with no compiler row (`dropped`, `SCIP_DROPPED_PREFIX`), at
-    `commit`: each skipped
-    file marked at `commit`, as is each file this delta applied whose fast-tier row, written
-    no later than the watermark's stamp (`watermark_stamp`, read once), holds bytes the
-    build did not compile, or that nothing here can tie to `commit` where the mirror cannot
-    be read (`uncovered_of`), and each file it deleted whose row holds bytes the build did
-    not compile, its rows kept (`restored`, `_restored`); the mark of each other file in
+    `commit`: each skipped file marked at `commit`, as is each file this delta applied
+    whose fast-tier row, written no later than the watermark's stamp (`watermark_stamp`,
+    read once), holds bytes the build did not compile, or that nothing here can tie to
+    `commit` where the mirror cannot be read (`uncovered_of`), and each file it deleted
+    whose row holds bytes the build did not compile, its rows kept (`restored`,
+    `_restored`); the mark of each other file in
     `refreshed` emptied (this delta applied or deleted it, or the entry no longer keeps it),
     as is the mark of a file the commit holds no file at once its compiler rows are gone too
     (one the previous build deleted, which no apply of this build names again), but by a

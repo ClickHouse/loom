@@ -2700,6 +2700,66 @@ async def test_a_batch_past_a_window_that_changed_a_package_json_marks_its_impor
 
 
 @pytest.mark.asyncio
+async def test_a_window_mark_gives_way_to_a_later_unbuilt_window_s_mark(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` changes only `web/tsconfig.json`, `b` changes `pkg/b.ts`, `c` changes the bytes
+    of `lib/c.ts` and `d` changes `pkg/d.ts`. The batch of `b`, built from `a`, marks
+    `lib/c.ts` with the window `base..a`; the batch of `d`, built from `c`, finds `lib/c.ts`
+    changed in the window `b..c` no batch applied and marks it at `d`. The late batch of
+    `a`, which does not name the file, leaves that mark: `lib/c.ts` still holds `base`'s
+    rows."""
+    other, third, later, config = "pkg/b.ts", "lib/c.ts", "pkg/d.ts", "web/tsconfig.json"
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            (
+                "base",
+                {
+                    TS: "f()\n",
+                    other: "// base\n",
+                    third: "// c\n",
+                    later: "// base\n",
+                    config: "{}\n",
+                },
+            ),
+            ("a", {config: '{"compilerOptions": {"strict": true}}\n'}),
+            ("b", {other: "// b\n"}),
+            ("c", {third: "// c at c\n"}),
+            ("d", {later: "// d\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-window-gives"), "code-ts-window-gives"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [TS, other, third, later]
+
+    def blobs(name: str, files: list[str]) -> dict[str, str]:
+        return {p: _git(root, "rev-parse", f"{c[name]}:{p}") for p in files}
+
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["base"], blobs("base", paths))
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    _fast_tier_writes(ch_client, org, ns, [other], _ago(160), c["b"], blobs("b", [other]))
+    past = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(other, "b")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, past, 150)
+    assert third in await repo.scip_stale_marks(
+        org, ns, "typescript", value=f"window:{c['base']}..{c['a']}"
+    )
+    # the fast tier reaches `c` and `d` after the move to `b`
+    _fast_tier_writes(ch_client, org, ns, [third], _ago(140), c["c"], blobs("c", [third]))
+    _fast_tier_writes(ch_client, org, ns, [later], _ago(135), c["d"], blobs("d", [later]))
+    beyond = ScipDelta(commit=c["d"], base=c["c"], files=[_symbol_file(later, "d")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, beyond, 120)
+    assert third in await repo.scip_stale_marks(org, ns, "typescript", value=c["d"])
+    built = ScipDelta(commit=c["a"], base=c["base"], files=[_symbol_file(TS, "app.a")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, built, 60)
+    assert third in await repo.scip_stale_marks(org, ns, "typescript", value=c["d"])
+    assert third in await repo.scip_stale_paths(org, ns, paths)
+
+
+@pytest.mark.asyncio
 async def test_a_batch_past_a_window_that_added_a_file_beside_one_of_its_name_marks_that_one(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2821,14 +2881,16 @@ async def test_a_late_batch_leaves_a_file_an_in_order_batch_dropped_with_no_rows
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("older", [False, True], ids=["none", "older"])
 async def test_a_late_batch_leaves_a_file_an_earlier_late_batch_dropped_with_no_rows(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, older: bool
 ) -> None:
     """`web/extra.ts` keeps its bytes: `base` leaves it out, `a`'s config takes it in, `b`'s
     leaves it out again, and `c` changes another project. The batch of `c`, built from `b`,
     applies first; then `b`'s, late, deletes the file with no rows to retire, and records
-    the deletion, as no later build did; then `a`'s, late too, leaves the file, with no
-    rows, marked at `a`."""
+    the deletion, as no later build did, over the record of an older build where `base`'s
+    rebuild deleted the file too; then `a`'s, late too, leaves the file, with no rows,
+    marked at `a`."""
     extra, other, config = "web/extra.ts", "pkg/c.ts", "web/tsconfig.json"
     root = tmp_path / "mirror"
     out, into = '{"files": ["app.ts"]}\n', '{"files": ["app.ts", "extra.ts"]}\n'
@@ -2848,7 +2910,9 @@ async def test_a_late_batch_leaves_a_file_an_earlier_late_batch_dropped_with_no_
     blobs = {p: _git(root, "rev-parse", f"{c['c']}:{p}") for p in paths}
     _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["c"], blobs)
     seeded = ScipDelta(
-        commit=c["base"], files=[_symbol_file(TS, "app.f"), _symbol_file(other, "c")]
+        commit=c["base"],
+        files=[_symbol_file(TS, "app.f"), _symbol_file(other, "c")],
+        deleted_files=[extra] if older else [],
     )
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
     first = ScipDelta(commit=c["c"], base=c["b"], files=[_symbol_file(other, "c.c")])

@@ -10994,12 +10994,17 @@ in ClickHouse as before.
      the tier's build reads beside its sources (`build_input`), it marks each file of its
      tier it does not list that the change can reach with `window:` and the window, and the
      batch of exactly that window ends each such mark of a file it does not name (a window
-     two batches built leaves its marks to a delta of each file or a full run); where N-1
-     marks none and ends none. Each N delta records each file it deletes with no compiler
-     row (`scip_dropped:`), a late one only where no build recorded the file yet, which an N
-     late batch reads as that build's and leaves, where N-1 records none and writes the
-     file; N-1's whole-namespace state reads, which leave out only `scip_stale:` rows,
-     return those rows too, so `code.index_status` on an N-1 pod lists them in its state. N
+     two batches built, and a Go window, whose batches are one per module, leave their marks
+     to a delta of each file or a full run), and a later unbuilt window's mark of the file
+     replaces it; where N-1 marks none and ends none. Each N delta records each file it
+     deletes with no compiler row (`scip_dropped:`), a late one only where no later build
+     recorded the file, which an N late batch reads as that build's and leaves, where N-1
+     records none and writes the file. A TypeScript rebuild lists every tracked file its
+     projects leave out, so it writes one such row for each, on each rebuild; they replace
+     each other by key and are not deleted. N-1's whole-namespace state reads, which leave
+     out only `scip_stale:` rows, return them too: `code.index_status`'s state on an N-1
+     pod, and the reads of every configured namespace's state (`all_state_many`) behind its
+     repository scope, its watches and its memory links. N
      refuses a batch's parts that are a delta of another commit than its record names,
      where N-1 applies them as that record's, and leaves a batch whose order it cannot read
      pending, where N-1 applies it as not late. An N apply under the ClickHouse authority
