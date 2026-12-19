@@ -6,8 +6,11 @@ blank a user's name on the decisions they made."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -56,6 +59,37 @@ async def _decide(
     by = kw.pop("by", f"human:{ALICE}")
     at = kw.pop("at", None) or _now() - ago
     await seed_decision(org, NS, SRC, job_id, kind, by=by, created_at=at, **kw)
+
+
+@contextlib.asynccontextmanager
+async def _versions_kept(org: str) -> AsyncIterator[None]:
+    """Merges of the jobs table paused, so every version a write left is still a row when
+    the erasure reads them (a merge keeps only a key's newest). They resume once a delete
+    of this org is pending: a paused table never applies the mutation, which by then
+    covers every version the erasure read."""
+    from server.knowledge.store import archive_imports
+
+    ch = _ch()
+    await ch.execute(f"SYSTEM STOP MERGES {archive_imports.TABLE}")
+
+    async def resume_on_the_delete() -> None:
+        while True:
+            pending = await ch.query_all(
+                "SELECT 1 FROM system.mutations WHERE database || '.' || table = {t:String}"
+                " AND NOT is_done AND position(command, {org:String}) > 0 LIMIT 1",
+                {"t": archive_imports.TABLE, "org": f"'{org}'"},
+            )
+            if pending:
+                break
+            await asyncio.sleep(0.05)
+        await ch.execute(f"SYSTEM START MERGES {archive_imports.TABLE}")
+
+    resumer = asyncio.create_task(resume_on_the_delete())
+    try:
+        yield
+    finally:
+        resumer.cancel()
+        await ch.execute(f"SYSTEM START MERGES {archive_imports.TABLE}")
 
 
 async def test_a_job_and_its_decisions_read_back_whole_and_scoped() -> None:
@@ -338,32 +372,35 @@ async def test_a_namespace_erasure_deletes_its_jobs_and_a_user_erasure_blanks_th
     ch = _ch()
     await ch.connect()
     org = unique_org("archive-erasure")
-    confirmed = await _job(org, "previewed", expires_at=_now() - timedelta(hours=1))
-    await _decide(org, confirmed, "confirm", ago=timedelta(minutes=3))
-    # A second version of the same decision: the older one is not merged away yet.
-    await _decide(org, confirmed, "confirm", ago=timedelta(minutes=3))
-    # Her undo dry run that Bob's later one replaced still names her until a merge.
-    await _decide(org, confirmed, "undo_preview", ago=timedelta(minutes=2))
-    await _decide(org, confirmed, "undo_preview", by=BOB)
-    undo_at = _now() - timedelta(minutes=10)
-    undone = await _job(org, "undone", checkpoint=f'{{"undo_of": "{undo_at.isoformat()}"}}')
-    await _decide(org, undone, "undo", at=undo_at)
-    await _decide(org, undone, "preview", by=BOB)
-    # Her decisions while the step runs: a cancel just before its rewrite is blanked with
-    # the rest; a cancel just after it is the live version of its key and stays whole.
-    before, after = await _job(org, "running"), await _job(org, "running")
-    rewrite = steps.rewrite_live_rows
+    async with _versions_kept(org):
+        confirmed = await _job(org, "previewed", expires_at=_now() - timedelta(hours=1))
+        await _decide(org, confirmed, "confirm", ago=timedelta(minutes=3))
+        # A second version of the same decision: the older one is not merged away yet.
+        await _decide(org, confirmed, "confirm", ago=timedelta(minutes=3))
+        # Her undo dry run that Bob's later one replaced still names her until a merge.
+        await _decide(org, confirmed, "undo_preview", ago=timedelta(minutes=2))
+        await _decide(org, confirmed, "undo_preview", by=BOB)
+        undo_at = _now() - timedelta(minutes=10)
+        undone = await _job(org, "undone", checkpoint=f'{{"undo_of": "{undo_at.isoformat()}"}}')
+        await _decide(org, undone, "undo", at=undo_at)
+        await _decide(org, undone, "preview", by=BOB)
+        # Her decisions while the step runs: a cancel just before its rewrite is blanked with
+        # the rest; a cancel just after it is the live version of its key and stays whole.
+        before, after = await _job(org, "running"), await _job(org, "running")
+        rewrite = steps.rewrite_live_rows
 
-    async def racing(*args: Any) -> int:
-        await _decide(org, before, "cancel")
-        n = await rewrite(*args)
-        await _decide(org, after, "cancel")
-        return n
+        async def racing(*args: Any) -> int:
+            await _decide(org, before, "cancel")
+            n = await rewrite(*args)
+            await _decide(org, after, "cancel")
+            return n
 
-    monkeypatch.setattr(steps, "rewrite_live_rows", racing)
+        monkeypatch.setattr(steps, "rewrite_live_rows", racing)
 
-    erased = await steps.blank_by_user(org, [ALICE])
-    assert erased >= 4
+        erased = await steps.blank_by_user(org, [ALICE])
+    # Her three live rows rewritten, then the five older versions naming her deleted: both
+    # confirms, the dry run Bob replaced, and the first versions of her undo and her cancel.
+    assert erased == 8
     now = datetime.now(UTC)
     first = await archive_imports.job(org, NS, SRC, confirmed)
     assert first is not None and first.decisions["confirm"].decided_by == ""
