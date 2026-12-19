@@ -20,7 +20,7 @@ from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
-from server.memory.domain import memory_stage, pr_block_select
+from server.memory.domain import memory_stage, pr_block_select, record_kinds
 from server.memory.domain.code_change import LOCATED, relocation, worst
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.store import code_links as links_store
@@ -333,19 +333,21 @@ class ScopeDecision:
 class ScopeDecisions:
     """The decisions a drafted document of a scope lists and counts."""
 
-    # One a key, newest row first: decided, and its active record's writer holds a live,
-    # team-scoped, not sensitive row at the key.
+    # One a key, newest row first: decided, neither refuted nor set aside, and its active
+    # record's writer holds a live, team-scoped, not sensitive row at the key.
     listed: tuple[ScopeDecision, ...]
-    # Keys holding an undecided, team-scoped, not sensitive decision row; never cut.
+    # Keys holding an undecided, team-scoped, not sensitive decision row neither refuted
+    # nor set aside; never cut.
     undecided: int
     # The decided read reached its limit, so older decided decisions were not read.
     truncated: bool
 
 
 async def decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) -> ScopeDecisions:
-    """The decisions of the trunk code namespace `trunk` that name a file of `scope`, as a
-    public document may show them: the decided ones with their active record's text, and
-    a count of the undecided ones. The two are separate reads, so neither cuts the other."""
+    """The decisions of the trunk code namespace `trunk` that name a file of `scope` and
+    that the team still pursues, as a public document may show them: the decided ones with
+    their active record's text, and a count of the undecided ones. The two are separate
+    reads, so neither cuts the other."""
     from server.memory.app.decisions import parse_record_json
     from server.memory.app.for_file import current_file_rows
 
@@ -357,7 +359,8 @@ async def decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) 
     rows = cast(list[dict[str, Any]], decided)
     read = len(rows)
     # Under the Postgres authority, a head ClickHouse has not received yet may have become
-    # private, sensitive or undecided: the statement's rules again, on the head.
+    # private, sensitive, undecided, refuted or set aside: the statement's rules again, on
+    # the head.
     rows, _gone = await current_file_rows(org, rows)
     by_key: dict[str, list[pr_block_select.KeyRowFacts]] = {}
     for r in rows:
@@ -371,7 +374,11 @@ async def decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) 
             tuple(r["files"]),
             live=True,  # the statement read only live rows; current_file_rows kept it live
         )
-        if pr_block_select.private_reason(facts) is None and memory_stage.row_stage(r) == "decided":
+        if (
+            pr_block_select.private_reason(facts) is None
+            and memory_stage.row_stage(r) == "decided"
+            and not record_kinds.state_value(str(r["memory_type"]), r["tags"])
+        ):
             by_key.setdefault(facts.memory_key, []).append(facts)
     found = await records.active_decision_records(org, trunk, list(by_key)) if by_key else []
     # Two active records at a key: the newest, as decision.get serves it.
