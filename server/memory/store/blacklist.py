@@ -12,11 +12,14 @@ statements it runs (the active patterns, the version watermark) are here.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import governance_journal
 from server.core.repo_base import _CHClient, _default_client
+
+TABLE = "loom.blacklist"
 
 
 async def insert_row(
@@ -26,11 +29,13 @@ async def insert_row(
 ) -> None:
     """Insert one blacklist pattern. async_insert=0 so the next list
     sees the new row."""
-    ch = ch or _default_client()
-    await ch.insert(
-        "loom.blacklist",
+    client = ch or _default_client()
+    await governance_journal.governed_write(
+        TABLE,
         [row],
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
+        lambda: client.insert(
+            TABLE, [row], settings={"async_insert": 0, "wait_for_async_insert": 1}
+        ),
     )
 
 
@@ -104,22 +109,29 @@ async def find_active_pattern(
 
 
 async def tombstone_pattern(
-    pattern_id: str,
+    found: Mapping[str, Any],
     when: datetime,
     *,
     ch: _CHClient | None = None,
 ) -> None:
-    """Soft-delete via ALTER UPDATE. mutations_sync=2 so the next
-    list call doesn't see the row."""
-    ch = ch or _default_client()
-    await ch.execute(
-        """
-        ALTER TABLE loom.blacklist
-        UPDATE tombstoned_at = {ts:DateTime}
-        WHERE pattern_id = {pid:UUID}
-        SETTINGS mutations_sync=2
-        """,
-        params={"pid": pattern_id, "ts": when},
+    """Soft-delete the pattern `find_active_pattern` found via ALTER UPDATE. mutations_sync=2
+    so the next list call doesn't see the row. The found row is the stored one the journal
+    compares: it is live, so its lift widens whenever it was read."""
+    client = ch or _default_client()
+    await governance_journal.governed_write(
+        TABLE,
+        [found],
+        lambda: client.execute(
+            """
+            ALTER TABLE loom.blacklist
+            UPDATE tombstoned_at = {ts:DateTime}
+            WHERE pattern_id = {pid:UUID}
+            SETTINGS mutations_sync=2
+            """,
+            params={"pid": str(found["pattern_id"]), "ts": when},
+        ),
+        sets={"tombstoned_at": when},
+        stored=[found],
     )
 
 

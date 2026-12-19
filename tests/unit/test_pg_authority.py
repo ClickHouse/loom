@@ -4248,11 +4248,11 @@ async def test_a_pooled_connection_counts_its_statements_in_the_callers_bag(
     await pg._pool_connect()
     (log,) = loggers
     request_work._current.set(None)
-    log(SimpleNamespace(elapsed=0.5))
+    log(SimpleNamespace(elapsed=0.5, query="SELECT 1"))
     bag = request_work.begin()
     try:
-        log(SimpleNamespace(elapsed=0.002))
-        log(SimpleNamespace(elapsed=0.001))
+        log(SimpleNamespace(elapsed=0.002, query="SELECT 1"))
+        log(SimpleNamespace(elapsed=0.001, query="SELECT 1"))
         assert bag.pg_statements == 2 and bag.pg_elapsed_ms == pytest.approx(3.0)
     finally:
         request_work._current.set(None)

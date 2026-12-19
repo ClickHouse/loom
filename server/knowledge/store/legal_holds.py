@@ -188,8 +188,10 @@ async def last_number(org: str, namespace: str, *, ch: _CHClient | None = None) 
 
 
 async def write(hold_row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
-    """One whole version row."""
-    await _ch(ch).insert(TABLE, [hold_row])
+    """One whole version row, journalled (`governance_journal.governed_write`)."""
+    await governance_journal.governed_write(
+        TABLE, [hold_row], lambda: _ch(ch).insert(TABLE, [hold_row])
+    )
 
 
 async def marked_candidates(

@@ -44,7 +44,15 @@ from typing import Any, Literal, NamedTuple
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import ch_params, leases, pg, pg_cursors, pg_grants, pg_registry
+from server.core import (
+    ch_params,
+    governance_journal,
+    leases,
+    pg,
+    pg_cursors,
+    pg_grants,
+    pg_registry,
+)
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
@@ -187,6 +195,19 @@ async def reseal_crawl_approval(
     *,
     ch: _CHClient,
 ) -> None:
+    """The approval sealed again under the current key: the same approval, so no field
+    changes its effect."""
+    await governance_journal.governed_write(
+        TABLE,
+        (),
+        lambda: _reseal_crawl_approval(org, namespace, source_id, before, after, ch=ch),
+        fields=("approval_enc",),
+    )
+
+
+async def _reseal_crawl_approval(
+    org: str, namespace: str, source_id: str, before: str, after: str, *, ch: _CHClient
+) -> None:
     if pg.enabled():
         await pg_sources.reseal_crawl_approval(org, namespace, source_id, before, after)
         return
@@ -257,7 +278,13 @@ async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
 
 async def invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
     """A restore never reactivates historical delegated source authority: every raw
-    crawl version of the org loses its approval and generation."""
+    crawl version of the org loses its approval and generation. Unjournalled: an offline
+    restore's narrowing of the rows it restored, whose retirements it journalled."""
+    with governance_journal.ungoverned("an offline restore withdraws restored approvals"):
+        await _invalidate_crawl_approvals(org, ch=ch)
+
+
+async def _invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
     if pg.enabled():
         await pg_sources.invalidate_crawl_approvals(org)
         return
@@ -810,7 +837,9 @@ async def insert_retired(src: KnowledgeSource, queued: Retirement) -> None:
     row = _row(src, _raw_columns(src))
     async with pg.transaction() as conn:
         await pg_source_retirements.put(queued, conn=conn)
-        await pg_sources.upsert(row, conn=conn)
+        await governance_journal.governed_write(
+            TABLE, [row], lambda: pg_sources.upsert(row, conn=conn), pg_conn=conn
+        )
 
 
 async def insert_worker_registration(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
@@ -1122,10 +1151,14 @@ async def release_turn(lease_name: str, holder: str, *, ch: _CHClient | None = N
 
 async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | None) -> None:
     row = _row(src, raw)
-    if pg.enabled():
-        await pg_sources.upsert(row)
-        return
-    await (ch or _default_client()).insert(TABLE, [row])
+
+    async def write() -> None:
+        if pg.enabled():
+            await pg_sources.upsert(row)
+            return
+        await (ch or _default_client()).insert(TABLE, [row])
+
+    await governance_journal.governed_write(TABLE, [row], write)
 
 
 def _row(src: KnowledgeSource, raw: dict[str, str]) -> dict[str, Any]:

@@ -317,6 +317,23 @@ def _no_governance_outbox() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_governance_reads() -> Iterator[None]:
+    """A governance table's write reads the stored rows of the keys it writes
+    (`governance_journal._held`) when the deployment has a journal store. The unit fakes
+    answer no such read, so here each key reads as the rows its caller passed, else as new;
+    a test of the comparison puts the read back (`tests/unit/test_governed_write.py`)."""
+    from server.core import governance_journal
+
+    async def _passed(_table: str, _keyed: Any, _conn: Any, stored: Any) -> Any:
+        return stored if stored is not None and not callable(stored) else []
+
+    before = governance_journal._held
+    governance_journal._held = _passed  # type: ignore[assignment]
+    yield
+    governance_journal._held = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterator[None]:
     """Until a table's retention backfill finishes, its TTL names each namespace
     (`server/storage/retention_overrides.py`). The unit fakes hold no backfill markers

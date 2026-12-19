@@ -34,7 +34,15 @@ from typing import TYPE_CHECKING, Any
 from server.auth import login, pg_scim, pg_sso_links, revocation, service_accounts
 from server.auth.scim_people import refuses_subject as refuses_subject
 from server.auth.scim_people import requires_provisioning as requires_provisioning
-from server.core import ch_params, leases, mode_steps, pg, scim_tokens, shielded
+from server.core import (
+    ch_params,
+    governance_journal,
+    leases,
+    mode_steps,
+    pg,
+    scim_tokens,
+    shielded,
+)
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import LIVE_GRANT
@@ -750,13 +758,23 @@ async def _write(row: dict[str, Any]) -> None:
         addresses=[normalized(e["value"]) for e in entries],
         work_addresses=[normalized(e["value"]) for e in entries if normalized(e["type"]) == "work"],
     )
-    if pg.enabled():
-        row["created_at"], row["updated_at"] = await pg_scim.upsert(row)
-        return
-    ch = get_client()
-    version = await next_version(ch, TABLE, {"id": row["id"]})
-    row.update(updated_at=datetime.now(UTC), version=version)
-    await ch.insert(TABLE, [{c: row[c] for c in COLUMNS}])
+
+    async def write() -> None:
+        if pg.enabled():
+            row["created_at"], row["updated_at"] = await pg_scim.upsert(row)
+            return
+        ch = get_client()
+        version = await next_version(ch, TABLE, {"id": row["id"]})
+        row.update(updated_at=datetime.now(UTC), version=version)
+        await ch.insert(TABLE, [{c: row[c] for c in COLUMNS}])
+
+    await governance_journal.governed_write(
+        TABLE,
+        [{c: row[c] for c in COLUMNS if c in row}],
+        write,
+        # Postgres keys a user by its org too.
+        stored=lambda: governance_journal.one_row(_row(row["id"])),
+    )
 
 
 def _keyed(subject: str) -> str:

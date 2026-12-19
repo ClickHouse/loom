@@ -38,6 +38,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.core import governance_journal
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import get_client, sequential_reads, shared_context
 from server.core.datetimes import naive_utc_now_seconds
@@ -692,12 +693,17 @@ async def _write_hits(pattern_id: str, n: int) -> None:
         return
     try:
         ch = get_client()
-        await ch.execute(
-            "ALTER TABLE loom.blacklist "
-            "UPDATE hit_count = hit_count + {n:UInt64}, last_hit_at = {at:DateTime} "
-            "WHERE pattern_id = {pid:UUID} SETTINGS mutations_sync=0",
-            # bound: a replicated table refuses now() in a mutation
-            params={"pid": pattern_id, "n": int(n), "at": naive_utc_now_seconds()},
+        await governance_journal.governed_write(
+            "loom.blacklist",
+            (),
+            lambda: ch.execute(
+                "ALTER TABLE loom.blacklist "
+                "UPDATE hit_count = hit_count + {n:UInt64}, last_hit_at = {at:DateTime} "
+                "WHERE pattern_id = {pid:UUID} SETTINGS mutations_sync=0",
+                # bound: a replicated table refuses now() in a mutation
+                params={"pid": pattern_id, "n": int(n), "at": naive_utc_now_seconds()},
+            ),
+            fields=("hit_count", "last_hit_at"),
         )
     except Exception:  # noqa: BLE001 — hit counting must not block the refusal
         pass

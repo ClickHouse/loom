@@ -473,6 +473,43 @@ def _purge_minted_orgs() -> Iterator[None]:
 
 
 @pytest.fixture(scope="session", autouse=True)
+def governance_bypass_none() -> Iterator[None]:
+    """No write the server made in the run reached a governance table outside
+    `governance_journal.governed_write`, nor wrote a field its inventory does not classify:
+    `ops.health`'s `governance_journal_bypass` check, which only a platform admin reads."""
+    yield
+    if not _server_used:
+        return
+    from server.auth.jwt import mint_token
+
+    org = "it-governance-check"
+    token = mint_token(
+        subject="test-suite", org=org, namespaces=["*"], roles=["platform_admin"], ttl_seconds=60
+    )
+    with httpx.Client(base_url=_server_used[0], timeout=60.0) as c:
+        response = c.post(
+            "/v1/ops.health", json={"org": org}, headers={"Authorization": f"Bearer {token}"}
+        )
+    check = next(
+        (
+            c
+            for c in (response.json().get("checks") or [] if response.status_code == 200 else [])
+            if c["name"] == "governance_journal_bypass"
+        ),
+        None,
+    )
+    # A server that refuses the suite's platform admin token, or answers without the check,
+    # has not shown its bypasses: that fails the run as a bypass would.
+    assert check is not None, (
+        f"the server's governance bypasses were not read: ops.health {response.status_code}"
+    )
+    assert check["status"] == "ok", "governance writes outside the journal:\n" + "\n".join(
+        f"{s['kind']} {s['table']} {s['field']} from {s['site']} ({s['count']}x)"
+        for s in check["data"]["sites"]
+    )
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _moved_tables_left_alone() -> Iterator[None]:
     """Under the Postgres authority, no server statement of the run named a ClickHouse table
     the release moved to Postgres once its copy was done (`_moved_tables`)."""
