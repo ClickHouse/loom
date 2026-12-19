@@ -258,7 +258,7 @@ def test_the_first_part_of_the_reduction_of_every_swept_value_holds_no_at_sign()
     reduced = [(value, remote_parts(value)) for value in SWEPT]
     assert sum(1 for _, parts in reduced if parts) > 150
     for value, parts in reduced:
-        assert "@" not in "".join(parts[:1]), ascii(value)
+        assert not parts or "@" not in parts[0], ascii(value)
 
 
 def test_a_value_with_no_identity_is_keyed_by_the_name_the_registry_holds() -> None:

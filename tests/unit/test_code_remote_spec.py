@@ -231,7 +231,7 @@ def test_an_entry_whose_host_part_follows_an_at_sign_has_the_tag_of_its_referenc
     assert repo_tag(remote) == reference_tag(remote) != ""
 
 
-@pytest.mark.parametrize("remote", ["/ci@corp/acme/api.git", "file:///ci@corp/acme/api.git"])
+@pytest.mark.parametrize("remote", ["/team@corp/acme/api.git", "file:///team@corp/acme/api.git"])
 def test_an_entry_whose_remote_is_a_path_is_read_after_the_at_sign_of_its_first_folder(
     remote: str,
 ) -> None:
