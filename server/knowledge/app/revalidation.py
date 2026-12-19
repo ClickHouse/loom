@@ -82,9 +82,10 @@ class Moved:
 class RevalidateResult:
     """How far a revalidator got through the copies it was handed, from the first:
     `checked + skipped + len(gone) + len(moved)` of them. `changed` counts the checked
-    copies it wrote again, `gone` and `moved` name copies by item id, and `stopped` says
-    why it ended before the last copy: the turn's bounds (`deadline`) or the upstream's
-    rate (`rate_limited`), with the upstream's wait when it named one."""
+    copies it wrote again, and `stopped` says why it ended before the last copy: the
+    turn's bounds (`deadline`) or the upstream's rate (`rate_limited`). `gone` and `moved`
+    name copies by item id, not by count, so that applying a confirmed removal or move
+    can find each copy; this pass only counts them and keeps every copy as stored."""
 
     checked: int = 0
     changed: int = 0
@@ -92,7 +93,6 @@ class RevalidateResult:
     gone: list[str] = field(default_factory=list)
     moved: list[Moved] = field(default_factory=list)
     stopped: Literal["", "deadline", "rate_limited"] = ""
-    retry_after_s: float | None = None
 
 
 @dataclass
@@ -188,7 +188,7 @@ async def run_phase(
             source_draw.sync_scope(src, deadline=source_sync._pass_end(run)),
             query_tag(f"{current_query_tag()} {QUERY_TAG}".lstrip()),
         ):
-            picked, scanned_to, ended = await _pick(src, rv, r, now=now, age=age, limit=limit)
+            picked, scanned_to, ended = await _pick(src, rv, r, run, now=now, age=age, limit=limit)
             if picked:
                 result = await rv.revalidate(src, picked, RevalidationRun(turn, run))
     except source_sync.SourceGone:
@@ -241,19 +241,23 @@ async def _pick(
     src: KnowledgeSource,
     rv: Revalidator,
     r: Rotation,
+    run: Pass,
     *,
     now: datetime,
     age: timedelta,
     limit: int,
 ) -> tuple[list[RevalidationCopy], str, bool]:
     """The due copies `rv` selects past the rotation's cursor, in address order, at most
-    `limit` from at most `SCAN_PAGES` pages; the last address the read is done with; and
-    whether it reached the source's last address."""
+    `limit` from at most `SCAN_PAGES` pages, each read while the turn's bounds are not
+    reached; the last address the read is done with; and whether it reached the source's
+    last address."""
     namespace, tag = home(src)
     slack_s = settings.knowledge_source_sync_max_pass_seconds
     picked: list[RevalidationCopy] = []
     scanned_to = r.after
     for _ in range(SCAN_PAGES):
+        if run.cut_by():
+            return picked, scanned_to, False  # the next pass reads on from here
         rows, last = await store.revalidation_page(src.org, namespace, tag, scanned_to, PAGE)
         if not last:
             return picked, scanned_to, True
@@ -302,6 +306,7 @@ def _record(
         "pass": outcome,
         "checked": result.checked,
         "changed": result.changed,
+        "skipped": result.skipped,
         "gone": len(result.gone),
         "moved": len(result.moved),
     }

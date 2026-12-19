@@ -1,6 +1,7 @@
 """The revalidation pass as the last phase of a whole sync turn, over the page store kind's
 unit world with a revalidator registered for that kind: it runs after a turn that ended ok,
-in a draw scope of its own on the turn's budget, writes a changed record through the
+in a draw scope of its own on the turn's budget, under the turn's query tag with
+`knowledge.revalidation` appended, writes a changed record through the
 sync's own write path as a new version, retires nothing and records its rotation in the
 sync state; a budget store outage during the pass ends the pass, not the turn; a turn that
 failed runs none."""
@@ -8,6 +9,7 @@ failed runs none."""
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,7 +18,7 @@ import httpx
 import pytest
 
 from server.clients import upstream_draw
-from server.core import upstream_budget
+from server.core import ch, upstream_budget
 from server.knowledge.app import revalidation, source_draw, source_sync
 from server.knowledge.app.revalidation import (
     RevalidateResult,
@@ -35,14 +37,16 @@ TAG = "source:wiki"
 
 class _PageChanges:
     """The page store's revalidator: rewrites the first copy it is handed with a changed
-    child record, and notes the scope each call ran in. With `outage`, the budget store
-    stops answering before its first call, which ends it rate limited."""
+    child record, and notes the scope and the query tag each call ran under. With
+    `outage`, the budget store stops answering before its first call, which ends it rate
+    limited."""
 
     kind = "notion"
 
     def __init__(self) -> None:
         self.handed: list[list[str]] = []
         self.scopes: list[upstream_draw.DrawScope | None] = []
+        self.tags: list[str] = []
         self.outage: FakeBudgets | None = None
 
     def selects(self, copy: RevalidationCopy) -> bool:
@@ -53,6 +57,7 @@ class _PageChanges:
     ) -> RevalidateResult:
         self.handed.append([c.source_uri for c in copies])
         self.scopes.append(upstream_draw.current())
+        self.tags.append(ch.current_query_tag())
         if self.outage is not None:
             self.outage.down = True
             try:
@@ -109,13 +114,25 @@ def test_a_turn_ends_with_the_pass_in_its_draw_scope_and_retires_nothing(
     # The turn's budget: its class, credential and upstream.
     assert scope is not None and scope.cls == "sync"
     assert (scope.credential_id, scope.upstream) == source_draw.key_parts(world.sources[0])
+    # The turn's tag, its op and turn id, with the pass's word after them.
+    [tag] = pages.tags
+    assert re.match(
+        r"^worker\.knowledge_source_sync\.turn st_[0-9a-f]{32} knowledge\.revalidation$", tag
+    )
     # The changed record is a new version of the first copy; every copy stays.
     assert world.upserts == 4 and sorted(world.docs) == copies
     assert "A reply edited." in world.docs[copies[0]]["input"].content
     detail = _detail(world)
     assert detail["status"] == "ok"
     entry = detail[revalidation.STATE_KEY]
-    assert entry["last"] == {"pass": "complete", "checked": 3, "changed": 1, "gone": 0, "moved": 0}
+    assert entry["last"] == {
+        "pass": "complete",
+        "checked": 3,
+        "changed": 1,
+        "skipped": 0,
+        "gone": 0,
+        "moved": 0,
+    }
     assert entry["previous_rotation_ended_at"] == NOW.isoformat(timespec="seconds")
 
 

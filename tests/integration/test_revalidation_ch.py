@@ -216,5 +216,12 @@ async def test_a_sync_turn_ends_with_the_pass_and_retires_nothing(
     assert version > 1 and "carry-over" in content
     detail = json.loads(states[NAME]["detail"])
     entry = detail[revalidation.STATE_KEY]
-    assert entry["last"] == {"pass": "complete", "checked": 3, "changed": 1, "gone": 0, "moved": 0}
+    assert entry["last"] == {
+        "pass": "complete",
+        "checked": 3,
+        "changed": 1,
+        "skipped": 0,
+        "gone": 0,
+        "moved": 0,
+    }
     assert entry["previous_marks"][-1][0] == _uri(2)

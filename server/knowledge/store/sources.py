@@ -1879,7 +1879,8 @@ _TAGGED_COPIES = (
     "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
     "AND actor = {actor:String} AND superseded_at IS NULL"
 )
-# The addresses of one page of `_revisions`, and of one batch of `revisions_at`.
+# The addresses of one page of `_revisions` or `revalidation_page`, and of one batch of
+# `revisions_at`.
 _PAGE_RANGE = "source_uri > {after:String} AND source_uri <= {last:String}"
 _LISTED = "source_uri IN (SELECT source_uri FROM listed)"
 # A read in key order stops near its LIMIT only in blocks of one granule of

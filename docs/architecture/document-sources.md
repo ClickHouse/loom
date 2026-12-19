@@ -279,8 +279,8 @@ runs none.
 - **What it hands over.** The pass reads the source's copies in address order from where
   the last pass stopped, 500 addresses a read and at most 40 reads a pass, so a source
   full of young or unselected copies costs one turn 20,000 copies scanned at most. It
-  hands the revalidator up to `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` copies (1,000; 0
-  turns the pass off) that are due and that the revalidator selects.
+  hands the revalidator up to `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` copies (1,000,
+  at most 20,000; 0 turns the pass off) that are due and that the revalidator selects.
 - **When a copy is due.** Its last write, when its live version was written, and its last
   check are both at least `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` (7) old. The pass walks
   the source in rotations, each a walk of every address over as many passes as it takes,
@@ -297,10 +297,11 @@ runs none.
   address waits while it is young and is re-read in the next rotation, so with enough
   budget each copy is re-read within twice the age of its last check or write.
 - **Budget and time.** The revalidator draws each upstream call from a scope of the
-  pass's own on the turn's budget, and checks the turn's bounds before each copy. A
-  budget store that stops answering during the pass ends the pass `rate_limited` and
-  leaves the turn's status as it was; one that stopped answering during the turn ends
-  the turn `upstream_budget_unavailable`, and no pass runs. The pass gets only the time
+  pass's own on the turn's budget. The pass checks the turn's bounds before each page it
+  reads, and the revalidator before each copy. A budget store that stops answering
+  during the pass ends the pass `rate_limited` and leaves the turn's status as it was;
+  one that stopped answering during the turn ends the turn
+  `upstream_budget_unavailable`, and no pass runs. The pass gets only the time
   the turn left, so a source with a backlog revalidates once its turns have caught up.
 - **What the revalidator answers.** It works through the copies in the order given and
   says how far it got, from the first: `checked`, of which `changed` it wrote again,
@@ -328,8 +329,9 @@ runs none.
   `info` line per pass gives the counts and no address, and `loom.knowledge.revalidation`
   counts the outcomes by kind ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
   Each statement of the pass, the revalidator's writes included, carries the turn's
-  `log_comment` with ` knowledge.revalidation` appended, so
-  `log_comment LIKE '% knowledge.revalidation'` finds them in `system.query_log`
+  `log_comment` with ` knowledge.revalidation` appended as its third word, so
+  `splitByChar(' ', log_comment)[3] = 'knowledge.revalidation'` finds them in
+  `system.query_log`, a statement digest or call site appended after it included
   ([query attribution](clickhouse.md#query-attribution)).
 
 A kind registers at import, with `revalidation.register(...)` and an object that has

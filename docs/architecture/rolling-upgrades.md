@@ -10511,7 +10511,7 @@ in ClickHouse as before.
      `tests/unit/test_source_revocation.py` checks the gate, and the mixed-version gate
      does not check this rule.
 
-511. **A source's document bound above 200,000** (`281_source_max_documents_gate.sql`,
+512. **A source's document bound above 200,000** (`281_source_max_documents_gate.sql`,
      no statement). In N `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` has no upper bound and
      defaults to 500,000, and N decodes an assigned source of any `max_documents`, while
      its `knowledge.source.worker_assign` still stores at most 200,000
@@ -10599,7 +10599,7 @@ in ClickHouse as before.
      fetch, without those lines. `tests/unit/test_discussion_turns_store.py` and
      `tests/unit/test_knowledge_source_sync_slack.py` check N's side; the mixed-version
      gate does not check this rule.
-512. **A sync turn ends with its kind's revalidation pass** (no migration): N ends each
+516. **A sync turn ends with its kind's revalidation pass** (no migration): N ends each
      turn of a kind with a registered revalidator with a pass that hands it the source's
      oldest-checked copies, and keeps the pass's rotation in the source's sync state
      under `revalidate`, with `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` and

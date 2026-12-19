@@ -36,10 +36,10 @@ from server.knowledge.app.revalidation import (
     RevalidationRun,
 )
 from server.knowledge.domain.document_gate import HeldDocument
-from server.knowledge.domain.revalidation import Rotation, iso
+from server.knowledge.domain.revalidation import PAGE, SCAN_PAGES, Rotation, iso
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.observability import metrics
-from server.settings import settings
+from server.settings import Settings, settings
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS, KIND = "acme", "handbook", "test-kind"
@@ -343,6 +343,7 @@ async def test_a_changed_child_record_is_written_through_the_kinds_write_path(
         "pass": "complete",
         "checked": 3,
         "changed": 1,
+        "skipped": 0,
         "gone": 0,
         "moved": 0,
     }
@@ -360,7 +361,8 @@ async def test_a_refused_write_counts_as_skipped_and_the_cursor_passes_it(
     _, state = await _phase()
     entry = _entry(state)
     assert entry["after"] == _uri(2)
-    assert (entry["last"]["checked"], entry["last"]["gone"]) == (2, 0)
+    last = entry["last"]
+    assert (last["checked"], last["skipped"], last["gone"]) == (2, 1, 0)
     assert world.counter.added == {"checked": 2, "skipped": 1}
     assert world.retired == []
     _, state = await _phase(state)
@@ -401,7 +403,14 @@ async def test_a_gone_or_moved_copy_is_kept_on_a_complete_pass(world: _World) ->
     _registered(world, outcomes={"item-1": "gone", "item-2": moved})
     turn, state = await _phase()
     entry = _entry(state)
-    assert entry["last"] == {"pass": "complete", "checked": 2, "changed": 0, "gone": 1, "moved": 1}
+    assert entry["last"] == {
+        "pass": "complete",
+        "checked": 2,
+        "changed": 0,
+        "skipped": 0,
+        "gone": 1,
+        "moved": 1,
+    }
     assert world.counter.added == {"checked": 2, "gone": 1, "moved": 1}
     assert world.retired == [] and turn.removed == 0
     assert {_uri(1), _uri(2)} <= world.pages.copies[(ORG, NS, TAG)].keys()
@@ -581,6 +590,11 @@ async def test_a_source_removed_during_the_pass_stops_the_turn(world: _World) ->
         await _phase()
 
 
+def test_the_setting_allows_no_more_copies_than_a_pass_scans() -> None:
+    field = Settings.model_fields["knowledge_revalidate_items_per_pass"]
+    assert [m.le for m in field.metadata if hasattr(m, "le")] == [PAGE * SCAN_PAGES]
+
+
 async def test_a_second_revalidator_for_a_kind_is_refused(world: _World) -> None:
     _registered(world)
     with pytest.raises(ValueError, match=KIND):
@@ -617,6 +631,35 @@ async def test_a_page_of_retired_addresses_moves_the_cursor_and_ends_nothing(
     entry = _entry(state)
     # Only a page with no last address ends the rotation.
     assert entry["after"] == "" and entry["previous_rotation_ended_at"] == iso(world.clock[0])
+
+
+async def test_a_pass_reads_no_page_once_the_turns_bounds_are_reached(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn's document bound is reached after the first page read, of two copies
+    written within the age: the pass reads no other page and hands nothing, and the next
+    turn reads on past that page."""
+    monkeypatch.setattr(revalidation, "PAGE", 2)
+    for i in range(6):
+        world.pages.add(i, written=NOW - timedelta(days=1 if i < 2 else 30))
+    rv = _registered(world)
+    run = _pass()
+    read = world.pages.page
+
+    async def read_then_cut(*a: Any, **kw: Any) -> tuple[list[dict[str, Any]], str]:
+        out = await read(*a, **kw)
+        run.left = 0
+        return out
+
+    monkeypatch.setattr(revalidation.store, "revalidation_page", read_then_cut)
+    _, state = await _phase(run=run)
+    entry = _entry(state)
+    assert len(world.pages.reads) == 1 and rv.handed == []
+    assert entry["after"] == _uri(1) and entry["previous_rotation_ended_at"] == ""
+    monkeypatch.setattr(revalidation.store, "revalidation_page", read)
+    world.at(NOW + timedelta(minutes=15))
+    await _phase(state)
+    assert _handed(rv) == [_uri(i) for i in range(2, 6)]
 
 
 async def test_a_state_without_revalidate_starts_a_rotation(world: _World) -> None:
