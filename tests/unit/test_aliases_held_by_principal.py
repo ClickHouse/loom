@@ -201,7 +201,8 @@ def pg_head(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     `_ACCOUNTS`, answering each statement as Postgres does (lower() on a "C" column folds
     ASCII letters alone, and a text with another character is read back); the statements
     sent, in order."""
-    from server.core import pg
+    from server.auth import pg_sso_links
+    from server.core import mode_steps, pg
 
     sent: list[str] = []
     ascii_lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
@@ -223,6 +224,7 @@ def pg_head(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_sso_links.STEP})
     return sent
 
 
@@ -280,6 +282,24 @@ async def test_postgres_reads_the_accounts_and_their_links_from_the_heads(
     assert await aliases.held_by_loom_principal(ORG, email, ch=_Counting(*SETUP)) is held
     assert len(pg_head) == 2
     assert all("loom.namespaces" not in sql and "loom.sso_links" not in sql for sql in sent)
+
+
+async def test_postgres_refuses_before_the_links_copy_has_passed(
+    pg_head: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command run beside a booting server would find no link, and count a person whose
+    email only a link verifies as no Loom principal."""
+    from server.auth import pg_sso_links
+    from server.core import mode_steps
+
+    async def open_steps(steps: Any) -> list[str]:
+        return list(steps)
+
+    monkeypatch.setattr(mode_steps, "_passed", set())
+    monkeypatch.setattr(mode_steps, "open_steps", open_steps)
+    with pytest.raises(mode_steps.StepOpen, match=pg_sso_links.STEP):
+        await aliases.held_by_loom_principal(ORG, "late@example.com")
+    assert len(pg_head) == 1  # the grants head alone
 
 
 async def test_postgres_an_unreadable_head_raises(

@@ -10557,13 +10557,13 @@ in ClickHouse as before.
      account's email unverified until it is linked again. The ClickHouse rows stay, frozen:
      no link read or write reaches them but the copy and org deletion; a statement over
      every table with an `org` column (the org name probe, the held-bytes count) still sees
-     them. A Postgres restored to a point before the copy ended has no record of it, and
-     the next boot copies the frozen rows again before it serves, so the links come back
-     as they were at the copy. A link holds no memory content: a user erasure leaves
-     it, and org deletion deletes it in both stores. N-1 reads and writes the ClickHouse
-     table; N is part of the full stop after 1.4, so no N-1 process serves beside it. Under
-     the ClickHouse authority N reads and writes the table as N-1. A rollback is the full
-     stop's restore of both stores. `tests/unit/test_sso_links_pg.py` and
+     them. A Postgres restored to a point before the copy ended has no record of it, and the
+     next boot copies the frozen rows again before it serves, so the links come back as they
+     were at the copy. A link holds no memory content: a user erasure leaves it, and org
+     deletion deletes it in both stores. N-1 reads and writes the ClickHouse table; N is
+     part of the full stop after 1.4, so no N-1 process serves beside it. Under the
+     ClickHouse authority N reads and writes the table as N-1. A rollback is the full stop's
+     restore of both stores. `tests/unit/test_sso_links_pg.py` and
      `tests/integration/test_sso_links_pg.py` check N's side; the mixed-version gate does
      not check this rule.
 513. **Relation fields of the namespace ontology wait for the whole fleet** (migration

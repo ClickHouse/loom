@@ -5,11 +5,12 @@ out one Postgres cannot store, while every read refuses until it has passed; an 
 sign-in connection reaches only its org's accounts and links, and the deployment's IdP reads
 past what a connection wrote and past every row of an org whose connection serves; a link
 and an unlink rewrite the row in Postgres alone and move the org's grant generation, and a
-link verifies the account's email for the alias and grant reads; and the reads use the
-table's indexes (`server/auth/pg_sso_links.py`). The answers ClickHouse-only gives on the
-same rows: tests/integration/test_sso_links.py. Every server statement here runs under the
-Postgres authority: the run's moved-table check counts any on a copied ClickHouse table but
-the copy step's own."""
+link verifies the account's email for the alias and grant reads; the people map folds a
+verified contact email with a capital past ASCII into its account's handle; and the reads
+use the table's indexes (`server/auth/pg_sso_links.py`). The answers ClickHouse-only gives
+on the same rows: tests/integration/test_sso_links.py. Every server statement here runs
+under the Postgres authority: the run's moved-table check counts any on a copied ClickHouse
+table but the copy step's own."""
 
 from __future__ import annotations
 
@@ -161,6 +162,8 @@ async def test_the_copy_moves_every_link_but_one_postgres_cannot_store(
     await ch.insert("loom.sso_links", rows, settings={"async_insert": 0})
     with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
         await sso_links.linked(bob)
+    with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
+        await aliases.held_by_loom_principal(org, bob)  # a speaker census in a command
     assert await _boot(ch) >= 2
     stored = await admin.fetch(
         "SELECT * FROM loom.sso_links WHERE org = $1 ORDER BY namespace", org
@@ -313,6 +316,27 @@ async def test_a_link_and_an_unlink_write_postgres_alone_and_verify_the_email(
         assert "eve" not in (await grant_cache._read(org, eve)).held
         assert not await aliases.held_by_loom_principal(org, eve)
     assert not [q for q in _logged(tag) if "sso_links" in q]
+
+
+async def test_the_people_map_folds_a_capital_past_ascii_into_the_accounts_handle(
+    admin: Any, ch: Any
+) -> None:
+    """A grant under a verified contact email folds into its account's handle, a capital
+    past ASCII matched as ClickHouse's lowerUTF8 matches it."""
+    from server.identity.store import grants
+
+    await _boot(ch)
+    u = uuid.uuid4().hex[:8]
+    org = unique_org("sso-people")
+    email = f"Ünal-{u}@x.io"
+    await _account(ch, org, f"unal-{u}", email)
+    await admin.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role) "
+        "VALUES ($1, 'team', $2, 'reader')",
+        org,
+        email.upper(),
+    )
+    assert await grants._persons(org, ["team"]) == ([email.upper()], [f"unal-{u}"])
 
 
 async def _statements(call: Callable[[], Awaitable[Any]]) -> list[tuple[str, tuple[Any, ...]]]:

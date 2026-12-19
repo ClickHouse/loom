@@ -254,9 +254,9 @@ async def held(orgs: list[str]) -> set[tuple[str, str, str]]:
 
 
 async def insert_new(rows: Sequence[dict[str, Any]]) -> None:
-    """Insert the links `loom instance import` lands (bundle rows: `linked_at` ISO text),
-    each one Postgres can store (`storable`) and only where its key holds no row, and move
-    their orgs' grant generations."""
+    """Insert the links `loom instance import` lands (bundle rows: `linked_at` ISO text)
+    only where its key holds no row, and move their orgs' grant generations. The caller
+    keeps only the rows `storable` passes: one Postgres cannot store aborts the insert."""
     await mode_steps.ready(STEP)
     if not rows:
         return
@@ -267,9 +267,6 @@ async def insert_new(rows: Sequence[dict[str, Any]]) -> None:
         )
         for org in sorted({str(r["org"]) for r in rows}):
             w.changing(org)
-
-
-# -- the one-time step of the upgrade's boot (`boot.MODE_STEPS`) ---------------------------
 
 
 def storable(row: dict[str, Any]) -> bool:
@@ -290,6 +287,9 @@ def _columns(rows: Sequence[dict[str, Any]], at: Callable[[Any], datetime]) -> l
         else:
             out.append([str(r.get(c) or "") for r in rows])
     return out
+
+
+# -- the one-time step of the upgrade's boot (`boot.MODE_STEPS`) ---------------------------
 
 
 async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:

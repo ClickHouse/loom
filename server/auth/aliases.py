@@ -304,7 +304,7 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     other replicas' writes; under the Postgres authority the grants and the accounts with
     their links are read from their heads first (`pg_grants.subject_held`,
     `_account_held`), and the statement reads the ledger alone. Raises when any of it
-    cannot be read."""
+    cannot be read, or before the links' copy has passed."""
     from server.core import pg, pg_grants
     from server.core.ch import class_timeout_s, get_client, own_write_reads, statement_timeout
     from server.core.event_source import ALL_EVENTS
@@ -337,9 +337,13 @@ async def _account_held(org: str, lowered: str) -> bool:
     """`held_by_loom_principal`'s account branch on the registry's and the links' heads: an
     account of `org` whose handle, or whose verified contact email, is `lowered` in any
     case, folded as `str.lower()` folds it. The "C" fold matches ASCII letters alone, so a
-    text that holds another character is read back and folded here."""
-    from server.core import pg, pg_grants
+    text that holds another character is read back and folded here. Refuses until the links'
+    copy has passed: a command run beside a booting server would find no link."""
+    from server.auth import pg_sso_links
+    from server.core import mode_steps, pg, pg_grants
     from server.core.pg_registry import folded
+
+    await mode_steps.ready(pg_sso_links.STEP)
 
     def matches(column: str) -> str:
         return f"({folded(column)} = $2 OR octet_length({column}) > length({column}))"

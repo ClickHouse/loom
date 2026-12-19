@@ -2539,18 +2539,19 @@ table and paths.
 
 The step that copies `sso_links` (`copy_step` in `server/auth/sso_links.py`) pages from
 `FINAL` by `(email, org, namespace)` and copies every link, unlinked ones too, since
-`loom instance import` leaves a link the target held in any state as the target's. It
-leaves out no erasure's scope, since no erasure step reaches a link, which holds no memory
-content. It empties nothing: no build reads the ClickHouse rows under the Postgres
-authority, and they stay as the step found them. The statements of
-`server/auth/pg_sso_links.py` refuse until the step has passed (`ready` in
-`server/core/mode_steps.py`); the reads that join the table in statements of their own run
-in a server, which serves only once every step has passed, or in a command that refuses at
-its entry until the step has passed (`require_copied` in `server/auth/sso_links.py`). From
-then on a link and an unlink rewrite the row in place in the
-transaction that moves the org's grant generation, and each read that decides with an
-account and its links (a sign-in's, the grant map's, SCIM's) reads the registry's head
-beside it in one statement; ClickHouse-only keeps its table and paths.
+`loom instance import` leaves a link the target held in any state as the target's. It leaves
+out no erasure's scope, since no erasure step reaches a link, which holds no memory content.
+It empties nothing: no build reads the ClickHouse rows under the Postgres authority, and
+they stay as the step found them. The statements of `server/auth/pg_sso_links.py` refuse
+until the step has passed (`ready` in `server/core/mode_steps.py`), and so does the
+erasure's principal check (`_account_held` in `server/auth/aliases.py`), which a read-only
+command reaches; the other reads that join the table in statements of their own run in a
+server, which serves only once every step has passed, or in a command that refuses at its
+entry until the step has passed (`require_copied` in `server/auth/sso_links.py`). From then
+on a link and an unlink rewrite the row in place in the transaction that moves the org's
+grant generation, and each read that decides with an account and its links (a sign-in's, the
+grant map's, SCIM's) reads the registry's head beside it in one statement; ClickHouse-only
+keeps its table and paths.
 
 ### Restores
 

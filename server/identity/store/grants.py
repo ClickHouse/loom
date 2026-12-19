@@ -403,13 +403,19 @@ async def people_page(
     return [GrantPerson.from_row(r) for r in rows]
 
 
+def _spelled(column: str) -> str:
+    """Whether `column` may be one of the spellings `$2` once lowered: the SQL fold matches
+    ASCII letters alone (`folded`), so a text that holds another character is read back."""
+    return f"({folded(column)} = ANY($2::text[]) OR octet_length({column}) > length({column}))"
+
+
 # `_PEOPLE_PAGE`'s map of spellings to persons, on the registry's and the links' heads: the
-# active verified accounts of `$1` with an email whose handle or email, ASCII letters
-# folded, is one of the spellings `$2`.
+# active verified accounts of `$1` with an email whose handle or email may be one of the
+# spellings `$2`.
 _PG_PERSON_ROWS = f"""
 SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n
 WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
-  AND ({folded("n.owner_email")} = ANY($2::text[]) OR {folded("n.contact_email")} = ANY($2::text[]))
+  AND ({_spelled("n.owner_email")} OR {_spelled("n.contact_email")})
 """
 
 
@@ -426,8 +432,8 @@ async def _persons(org: str, namespaces: list[str]) -> tuple[list[str], list[str
     spellings = {s.lower() for s in subjects if has_aliases(s)}
     person_of: dict[str, str] = {}
     if spellings:
-        # Lowered here, as ClickHouse's lowerUTF8 lowers them: Postgres's lower() follows
-        # the database's locale, which under C folds ASCII letters alone.
+        # The person keys are lowered as ClickHouse's lowerUTF8 lowers them, so each row is
+        # lowered here: the SQL fold matches ASCII letters alone (`_spelled`).
         for r in await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(spellings)):
             handle = str(r["owner_email"]).lower()
             for spelling in {handle, str(r["contact_email"]).lower()} & spellings:

@@ -8,11 +8,12 @@ and no second live user takes it; a userName, email or subject longer than an in
 holds is copied, written and found; SCIM's create, patch, deactivation, reactivation and
 delete write Postgres alone; the person check of a SCIM-enforced cell admits a person
 provisioned after the copy and refuses one deactivated after it; `_held_by_another_inactive`
-answers from the registry's, the links' and the users' heads; the export carries a person
-deactivated after the upgrade; the cell token's deactivation still reaches every org; and
-the reads use their indexes (`server/auth/pg_scim.py`). Every server statement here runs under the Postgres
-authority: the run's moved-table check counts any on a copied ClickHouse table but the copy
-step's own."""
+answers from the registry's, the links' and the users' heads, escaping the registry's emails
+in SQL as `pg.escape_text` does; the export carries a person deactivated after the upgrade;
+the cell token's deactivation still reaches every org; and the reads use their indexes
+(`server/auth/pg_scim.py`). Every server statement here runs under the Postgres authority:
+the run's moved-table check counts any on a copied ClickHouse table but the copy step's
+own."""
 
 from __future__ import annotations
 
@@ -184,6 +185,14 @@ async def _boot(ch: Any, step: str) -> int:
         return await mode_steps.run_once(step, boot.MODE_STEPS[step](ch, Unfinished()))
 
 
+async def _boot_scim(ch: Any) -> int:
+    """SCIM's copy, then the links': a deactivation revokes the subjects an SSO sign-in
+    reaches, which reads the links. The SCIM users copied."""
+    copied = await _boot(ch, scim.STEP)
+    await _boot(ch, sso_links.STEP)
+    return copied
+
+
 async def _create(email: str, **kw: Any) -> dict[str, Any]:
     entry = [{"value": email, "type": "work", "primary": True}]
     return await scim.create(email, email, active=kw.pop("active", True), emails=entry)
@@ -265,9 +274,7 @@ async def test_a_text_longer_than_an_index_entry_is_copied_written_and_found(
     seeded.extend(r["id"] for r in rows)
     await ch.insert("loom.scim_users", rows, settings={"async_insert": 0})
 
-    assert await _boot(ch, scim.STEP) >= len(rows)
-    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
-    await _boot(ch, sso_links.STEP)
+    assert await _boot_scim(ch) >= len(rows)
     assert (await scim.find(name.upper()) or {}).get("email") == email
     assert await scim.page(1, 10, email=email) == (1, [await scim.get(rows[0]["id"])])
     assert await scim.page(1, 10, email=twin, work=True) == (1, [await scim.get(rows[1]["id"])])
@@ -295,9 +302,7 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
     email = f"dana-{u}@example.com"
     uid = scim.user_id(email)
     tag = f"test.scim_pg.{u}"
-    await _boot(ch, scim.STEP)
-    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
-    await _boot(ch, sso_links.STEP)
+    await _boot_scim(ch)
 
     async def stored() -> dict[str, Any]:
         row = await admin.fetchrow("SELECT * FROM loom.scim_users WHERE id = $1", uid)
@@ -339,9 +344,7 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
 async def test_a_username_with_a_capital_past_ascii_is_found_and_held_in_any_case(
     admin: Any, ch: Any
 ) -> None:
-    await _boot(ch, scim.STEP)
-    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
-    await _boot(ch, sso_links.STEP)
+    await _boot_scim(ch)
     u = uuid.uuid4().hex[:8]
     email = f"elodie-{u}@example.com"
     entry = [{"value": email, "type": "work", "primary": True}]
@@ -363,9 +366,7 @@ async def test_a_scim_enforced_cell_admits_a_person_provisioned_after_the_copy(
     monkeypatch.setattr(settings, "scim_token", "lsc_first_" + "a" * 64)
     monkeypatch.setattr(cell, "mode", lambda: "enforced")
     monkeypatch.setattr(cell, "deployment_id", lambda: "it-deployment")
-    await _boot(ch, scim.STEP)
-    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
-    await _boot(ch, sso_links.STEP)
+    await _boot_scim(ch)
     u = uuid.uuid4().hex[:8]
     erin = f"erin-{u}@example.com"
     frank = f"frank-{u}@example.com"
@@ -415,12 +416,18 @@ async def test_another_inactive_user_holds_the_subject_its_email_reaches(
     assert not await scim._held_by_another_inactive(other, f"nobody-{u}")
 
 
+async def test_the_sql_escape_of_a_registry_email_is_pg_escape_text(admin: Any) -> None:
+    """`inactive_reaching` escapes the registry's emails in SQL to match the users' escaped
+    ones: on text Postgres stores as it is, `escaped_sql` gives `pg.escape_text`."""
+    for text in ("a@x.io", "a\x01b@x.io", "\x01\x01a@x.io", "é\x01@x.io"):
+        escaped = await admin.fetchval(f"SELECT {pg_scim.escaped_sql('$1::text')}", text)
+        assert escaped == pg.escape_text(text), repr(text)
+
+
 async def test_the_export_carries_a_person_deactivated_after_the_upgrade(
     admin: Any, ch: Any
 ) -> None:
-    await _boot(ch, scim.STEP)
-    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
-    await _boot(ch, sso_links.STEP)
+    await _boot_scim(ch)
     u = uuid.uuid4().hex[:8]
     email = f"hana-{u}@example.com"
     made = await _create(email)
@@ -435,9 +442,7 @@ async def test_the_cell_tokens_deactivation_reaches_every_org(admin: Any, ch: An
     # The deactivation revokes the tokens the person's subjects made, a read of the
     # service accounts, which refuses until their copy is done too.
     await _boot(ch, service_accounts.STEP)
-    await _boot(ch, scim.STEP)
-    # A deactivation revokes the subjects an SSO sign-in reaches, a read of the links.
-    await _boot(ch, sso_links.STEP)
+    await _boot_scim(ch)
     u = uuid.uuid4().hex[:8]
     email = f"ivan-{u}@example.com"
     orgs = [unique_org("scim-a"), unique_org("scim-b")]
