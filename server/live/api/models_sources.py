@@ -68,13 +68,17 @@ class LiveLimits(ClosedModel):
         default=500, ge=1, description="Most series one call may answer; default 500."
     )
     max_in_flight: int = Field(
-        default=4, ge=1, description="Calls to the source one server runs at once; default 4."
+        default=4,
+        ge=1,
+        description="Legs of the source one server process runs at once, never divided among "
+        "processes; default 4.",
     )
     permission_lag_s: float = Field(
         default=60.0,
         ge=0,
         description="How long a cached answer may outlive a change of who may read it, in "
-        "seconds; default 60.",
+        "seconds (0 caches nothing, and each identical read calls the source itself); "
+        "default 60.",
     )
 
 

@@ -87,9 +87,9 @@ describe("a slack source's form", () => {
     expect(sourceFormProblems(slackForm({ channels: "#design" }))).toContain(
       "Not a public channel link or id: #design",
     );
-    for (const days of ["", "-1", "366", "2.5"])
-      expect(sourceFormProblems(slackForm({ backfillDays: days }))).toContain("Read back 0 to 365 days.");
-    expect(sourceFormProblems(slackForm({ backfillDays: "0" }))).toEqual([]);
+    for (const days of ["", "-1", "3651", "2.5"])
+      expect(sourceFormProblems(slackForm({ backfillDays: days }))).toContain("Read back 0 to 3,650 days.");
+    for (const days of ["0", "366", "3650"]) expect(sourceFormProblems(slackForm({ backfillDays: days }))).toEqual([]);
     expect(sourceFormProblems(slackForm({ credential: "xoxp-123" }))).toContain(
       "Paste a bot token: it starts with xoxb-.",
     );

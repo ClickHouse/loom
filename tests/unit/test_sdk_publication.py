@@ -19,6 +19,7 @@ import pytest
 from loom import Agent, PartResult, PublicationError, PublicationSet, SyncAgent
 from loom.errors import AuthInsufficient, BackendUnavailable, IdempotentConflict
 from loom.knowledge import SearchHit, _hit
+from loom.ops import OPS
 from loom.publication import (
     PARTS_MAX,
     READ_CONCURRENCY,
@@ -282,6 +283,12 @@ async def test_misuse_is_refused_before_anything_is_sent() -> None:
             await pub.write("knowledge.search", {"query": "q"}, part="read")
         with pytest.raises(ValueError, match="idempotent write op"):
             await pub.write("assistant.ask", {"question": "q"}, part="ask")
+        # Idempotent and not read-only, but the server keeps no answer of a keyed call, so
+        # a resend of the part would run again instead of replaying.
+        for no_replay in ("org.create", "knowledge.source.worker_resources"):
+            assert OPS[no_replay].idempotent and not OPS[no_replay].read_only
+            with pytest.raises(ValueError, match="the server replays"):
+                await pub.write(no_replay, {"name": "n"}, part=no_replay)
         with pytest.raises(ValueError, match="1 to 512"):
             await pub.add("guide/a", "alpha", part="")
         with pytest.raises(ValueError, match="1 to 512"):

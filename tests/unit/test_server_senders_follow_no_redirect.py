@@ -1,9 +1,9 @@
 """A sender of the server, the extractor or the source worker sends its credential and
 its body to the address it was given. One place asks a client to follow a redirect: the
 factory of the shared clients in `server/clients/_http.py`, which follow one within the
-scheme, host and port of the request. One module reads an address a redirect names:
+scheme, host and port of the request. Two modules read an address a redirect names:
 `server/clients/recording.py`, a transcript link on the store's hosts, without the
-token. These scans read every module of the three packages, the client commands of
+token, and the source worker's sitemap reader, one redirect within its own origin. These scans read every module of the three packages, the client commands of
 `server/cli` with them; the commands' use of the standard library's openers is the one
 scan `test_cli_no_redirect.py` holds."""
 
@@ -105,9 +105,12 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
     own send narrows to the request's scheme, host and port) and the tracker's read
     (`False`, or the client's default); when a module beside the factory holds the
     keyword's name as a text or assigns an attribute of that name; or when a module
-    follows a redirect by hand that is not one of three. The factory reads the request
-    a redirect names. `_vendor.py` raises `Redirected` with the address a redirect
-    names, and `recording.py` is the one module that reads that address."""
+    follows a redirect by hand that is not one of three, by the names those use. The
+    factory reads the request a redirect names. `_vendor.py` raises `Redirected` with the
+    address a redirect names, and `recording.py` reads that address. The sitemap reader
+    also follows one by hand, by the status and `Location` this scan does not read, and
+    its profile option shares the keyword's name: it sends through a transport, which
+    follows none, and `test_sitemap_reader.py` holds it to one hop within its origin."""
     asked: dict[str, set[str]] = {}
     unread, hops, moved = set(), set(), set()
     for name, text, tree in _modules():
@@ -124,7 +127,10 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
         "server/clients/_http.py": {"True", "False"},
         "server/clients/linear.py": {"False if strict else httpx.USE_CLIENT_DEFAULT"},
     }
-    assert unread == {"server/clients/_http.py"}
+    assert unread == {
+        "server/clients/_http.py",
+        "source_worker/loom_source_worker/readers/sitemap.py",
+    }
     assert hops == {"server/clients/_http.py"}
     assert moved == {"server/clients/_vendor.py", "server/clients/recording.py"}
 
@@ -133,9 +139,9 @@ def test_no_other_http_client_library_is_imported() -> None:
     """Fails when a module takes a name from a client library whose senders these
     scans do not read, or one of the four modules that do takes another name or uses
     its name once more. The cloud credential refresh opens the one session its
-    credential library sends with, and the query-history reader names one error class
-    of its driver. The two command modules name error and message classes of the
-    standard library's client and open no connection with it."""
+    credential library sends with, and the classifier of another ClickHouse's failures
+    names one error class of its driver. The two command modules name error and message
+    classes of the standard library's client and open no connection with it."""
     found = {name: names for name, _, tree in _modules() if (names := _taken(tree))}
     assert found == {
         "server/cli/_client.py": [
@@ -151,9 +157,6 @@ def test_no_other_http_client_library_is_imported() -> None:
             "http.client.InvalidURL",
             "http.client.InvalidURL.__name__",
         ],
-        "server/knowledge/app/query_history_sources.py": [
-            "aiohttp",
-            "aiohttp.ClientConnectionError",
-        ],
+        "server/core/remote_ch.py": ["aiohttp", "aiohttp.ClientConnectionError"],
         "server/llm/vertex_auth.py": ["requests.Session", "requests.Session()"],
     }

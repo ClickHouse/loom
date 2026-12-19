@@ -109,11 +109,9 @@ def test_with_retention_a_stored_thread_started_before_the_cut_off_is_read_alone
     world.slack.messages[DESIGN] = [m for m in world.slack.messages[DESIGN] if m["ts"] != gone]
     del world.slack.threads[(DESIGN, gone)]
     _turn(world, src, monkeypatch)
-    alone = [
-        r.url.params["oldest"]
-        for r in _requests_of(world, "conversations.history")
-        if r.url.params.get("limit") == "1"
-    ]
+    # A parent read alone names its ts as both bounds; the probe for older history does not.
+    asked = [r.url.params for r in _requests_of(world, "conversations.history")]
+    alone = [p["oldest"] for p in asked if p.get("limit") == "1" and p.get("latest") == p["oldest"]]
     assert sorted(alone) == sorted([grown, gone, opted])
     assert _thread_uri(DESIGN, grown) in docs.written()
     assert sorted(docs.removals) == [

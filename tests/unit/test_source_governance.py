@@ -621,6 +621,27 @@ def test_an_applied_rule_change_sweeps_the_rules_matches(w: GovWorld) -> None:
     assert detail["swept_rules"] == [rule_id] and detail["rule_removed"] == {rule_id: 2}
 
 
+@pytest.mark.parametrize(
+    ("kind", "value", "stored", "counted"),
+    [
+        ("document", {"address": "https://drive/0"}, "legal", "legal"),
+        # Stored before reasons were recorded: privacy, the default a document rule takes.
+        ("document", {"address": "https://drive/0"}, "", "privacy"),
+        ("title_contains", {"text": "salary"}, "", ""),  # no person's reason
+    ],
+)
+def test_a_rule_s_sweep_is_counted_with_the_rule_s_reason(
+    w: GovWorld, kind: str, value: dict[str, str], stored: str, counted: str
+) -> None:
+    """Fails when the pass counts a `document` rule's removal, one a person asked for,
+    without its reason: the pass sweeps such a rule after a confirm that wrote it failed."""
+    src = _drive_docs(w, "Salary review", "Roadmap")
+    rule_id = w.rule(src, kind, value, reason=stored)
+    _pass(w)
+    assert w.live(src) == ["https://drive/1"] and w.detail(src)["swept_rules"] == [rule_id]
+    assert [(r["cause"], r["reason"], r["removed"]) for r in w.recorded] == [("rule", counted, 1)]
+
+
 def test_an_applied_rule_change_settles_on_the_pass_after_its_rule_is_swept(
     w: GovWorld,
 ) -> None:

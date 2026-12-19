@@ -20,7 +20,7 @@ import pytest
 
 from server.auth import agents, claim_codes, machines
 from server.auth.context import current_auth
-from server.core.errors import LoomServerError
+from server.core.errors import LoomServerError, classified, handler_failure_detail
 from server.core.naming import is_mirror_name
 from server.identity.api.models_grants import GrantsCreateOutput, GrantsShareAgentInput
 from server.identity.app import agent_shares
@@ -769,6 +769,31 @@ def test_assignment_waits_for_the_fleet(registry: _Registry) -> None:
     registry.fleet_ready = False
     assert _refusal(generation=2) == (503, "OVERLOADED")
     assert len(registry.written) == 1
+
+
+def test_a_preview_the_rollout_holds_back_is_answered_retryable(registry: _Registry) -> None:
+    """Fails when the preview is declared not idempotent: the error detail then built from
+    the rollout gate's 503 is `retryable: false`, as for a call that may have written,
+    though the preview writes nothing and the refusal asks for a retry. It builds the
+    detail as both transports do (`handler_failure_detail`, then `classified`) and sends
+    nothing through either."""
+    registry.fleet_ready = False
+    op = OPERATIONS_BY_NAME["knowledge.source.worker_assign_preview"]
+
+    async def preview() -> Any:
+        body = KnowledgeSourceWorkerAssignPreviewInput(**_body().model_dump())
+        with _as(HOST):
+            return await assigned.handle_knowledge_source_worker_assign_preview(body)
+
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(preview())
+    status = refused.value.status_code
+    body = classified(
+        handler_failure_detail(refused.value.to_detail(), status, op.idempotent), status
+    )
+    assert (status, body["code"], body["retry_after_s"]) == (503, "OVERLOADED", 30)
+    assert body["retryable"] is True
+    assert registry.written == [] and registry.leases == []
 
 
 def test_an_assignment_holds_no_more_documents_than_its_own_bound(

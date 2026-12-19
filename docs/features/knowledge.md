@@ -281,9 +281,10 @@ operation.
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
   Not served over MCP: its input carries a credential.
 - `knowledge.source.update` ([reference](../reference/operations/knowledge.md#knowledgesourceupdate)):
-  in the dashboard, a source's Edit items; `loom knowledge source update`;
-  `loom call knowledge.source.update`. Over MCP an update that sends `members_notified` or
-  a new `optout_reaction` is refused: only a person gives them.
+  in the dashboard, a source's Edit items, which also changes a Slack source's backfill
+  window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an
+  update that sends `members_notified` or a new `optout_reaction` is refused: only a
+  person gives them.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a document's Exclude from its source… → Delete for good now on the
   Documents page, or a source's Privacy and retention… → Exclusion rules;
@@ -2928,9 +2929,14 @@ Adding one needs the namespace's `admin` and a shared credential: the `xoxb-` bo
 bare or as `{"bot_token": "xoxb-…"}`. Its items are channels, given as links
 (`https://<workspace>.slack.com/archives/C…`) or as `{type: channel, id: C…}`, 1 to 50.
 A message link is refused: link the channel. Each channel is read from the time it was
-added (`read_from`, which the server stamps), and `backfill_days` (0 to 365, 30 by
-default, fixed once the source is added) also reads the threads started that many days
-before; a thread started earlier is never read, even when people reply to it later.
+added (`read_from`, which the server stamps), and `backfill_days` (0 to 3,650, 30 by
+default, changed with `knowledge.source.update`) also reads the threads started that many
+days before; a thread started earlier is never read, even when people reply to it later.
+A wider window needs the members told again, and one above 365 days waits for every
+Loom process to know the bound (503 `OVERLOADED` until then). List and inspect answer
+each channel's read floor, the oldest day Slack returned in its last full read, and the
+copies Loom keeps that Slack no longer returns
+([how far back each channel reads](../guides/slack-channels.md#how-far-back-each-channel-reads)).
 
 The token is checked on every probe and every turn. It must hold `channels:history` and
 `channels:read`, and may hold `users:read`, `users:read.email` and `reactions:read`; any
@@ -2945,15 +2951,15 @@ every channel that is not `ok` with `SOURCE_UNREACHABLE`, naming each in
 `detail.channels` with the app's `bot_name`, so the caller knows whom to invite.
 
 Before a channel is read its members are told. `add` without `dry_run`, and an update
-that names channels to add, need `members_notified: true`: the caller's statement that
-they posted the notice Loom wrote in each channel. Without it the call checks the
-channels, answers `BAD_CONFIG` with `reason` `members_not_notified` and the notice in
-`detail.notice`, and writes nothing. A dry run, `add`, `update` and `list` answer the
-notice as `notice`. It names the namespace's title and the window, and says whether a
-language model reads the messages. The audit row records the statement and the notice's
-SHA-256, never its text. When the namespace's title cannot be read the notice is empty,
-and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP serves no
-`knowledge.source.add`, since its input can carry a credential, and refuses
+that names channels to add or widens `backfill_days`, need `members_notified: true`: the
+caller's statement that they posted the notice Loom wrote in each channel. Without it the
+call checks the channels, answers `BAD_CONFIG` with `reason` `members_not_notified` and
+the notice in `detail.notice`, and writes nothing. A dry run, `add`, `update` and `list`
+answer the notice as `notice`. It names the namespace's title and the window, and says
+whether a language model reads the messages. The audit row records the statement and the
+notice's SHA-256, never its text. When the namespace's title cannot be read the notice is
+empty, and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP serves
+no `knowledge.source.add`, since its input can carry a credential, and refuses
 `members_notified: true` on `update` with `OP_NOT_ON_MCP`, so an agent never confirms for
 a person.
 

@@ -5872,6 +5872,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:backfill_days"
     );
     assert_eq!(
+        encoded["read_floor_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:read_floor_days"
+    );
+    assert_eq!(
         encoded["notice"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:notice"
@@ -6169,6 +6174,16 @@ fn knowledge_source_update() {
         encoded["channels"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.update:channels"
+    );
+    assert_eq!(
+        encoded["backfill_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:backfill_days"
+    );
+    assert_eq!(
+        encoded["read_floor_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:read_floor_days"
     );
     assert_eq!(
         encoded["notice"],
@@ -18579,6 +18594,16 @@ fn tracker_contract() {
         encoded["readiness"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "tracker.contract:readiness"
+    );
+    assert_eq!(
+        encoded["current"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "tracker.contract:current"
+    );
+    assert_eq!(
+        encoded["version_rule"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "tracker.contract:version_rule"
     );
 }
 #[test]

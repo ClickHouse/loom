@@ -86,7 +86,7 @@ from server.knowledge.domain.source_controls import (
     thread_after_of,
     unsettled_of,
 )
-from server.knowledge.domain.source_rules import Rule, RuleSet, RulesUnreadable
+from server.knowledge.domain.source_rules import Rule, RuleSet, RulesUnreadable, asked_reason
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
@@ -1176,7 +1176,7 @@ async def _sweep(
             return False
         batch, items = items[: min(REMOVAL_BATCH, run.left)], items[min(REMOVAL_BATCH, run.left) :]
         run.left -= len(batch)
-        await _remove_matched(src, rule.rule_id, batch, held, result, leg, pass_id)
+        await _remove_matched(src, rule, batch, held, result, leg, pass_id)
         handed = batch[-1].uri
     if found.next_after:
         leg.cursor_set[rule.rule_id] = found.next_after
@@ -1195,7 +1195,7 @@ async def _rules_moved(src: KnowledgeSource, version: int) -> bool:
 
 async def _remove_matched(
     src: KnowledgeSource,
-    rule_id: str,
+    rule: Rule,
     batch: Sequence[StoredItem],
     held: HeldSet,
     result: GovernResult,
@@ -1214,20 +1214,24 @@ async def _remove_matched(
         and tag in h.tags
         and h.revision == i.revision
     ]
-    await _remove(src, rule_id, due, held, result, leg, pass_id)
+    await _remove(src, rule, due, held, result, leg, pass_id)
 
 
 async def _remove(
     src: KnowledgeSource,
-    rule_id: str,
+    rule: Rule,
     uris: Sequence[str],
     held: HeldSet,
     result: GovernResult,
     leg: RuleLeg,
     pass_id: str,
 ) -> None:
+    """The rule's copies at `uris` removed for good, counted with the reason a person asked
+    them for (`asked_reason`): a `document` rule's, privacy for one stored without it, ''
+    for another kind."""
     if not uris:
         return
+    rule_id = rule.rule_id
     out = await document_removals.privacy_remove(
         src.org,
         src.namespace,
@@ -1244,7 +1248,11 @@ async def _remove(
     result.deferred += len(out.deferred)
     leg.removed[rule_id] = leg.removed.get(rule_id, 0) + len(out.removed)
     metrics.record_governance_removals(
-        kind=src.kind, cause="rule", removed=len(out.removed), deferred=len(out.deferred)
+        kind=src.kind,
+        cause="rule",
+        reason=asked_reason(rule.kind, rule.reason),
+        removed=len(out.removed),
+        deferred=len(out.deferred),
     )
 
 
@@ -1271,8 +1279,9 @@ async def _stale_copies(
         head = heads.get(address)
         if head is not None and not head.deleted and tag in head.tags:
             by_rule.setdefault(rule_id, []).append(address)
+    by_id = {r.rule_id: r for r in rules.rules}
     for rule_id, uris in sorted(by_rule.items()):
-        await _remove(src, rule_id, uris, held, result, leg, pass_id)
+        await _remove(src, by_id[rule_id], uris, held, result, leg, pass_id)
     async with source_ops.sources_lease(src.org, src.namespace):
         state = await source_ops._read_state(src)
         now_stale = domain.json_object(state.get("detail", "")).get("rule_stale")

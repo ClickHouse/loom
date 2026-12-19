@@ -207,6 +207,34 @@ async def test_tracker_component_reads_risk_and_open_issues(repo) -> None:
     assert out.open_issues[0]["number"] == 7 and out.open_issues[0]["is_crash_ci"] is True
 
 
+class _Stalled(_Repo):
+    """No snapshot in the window: each read answers what it counted alone."""
+
+    async def release_items(self, org, ns, version):
+        return [{"item_kind": "health", "item_ref": "health", "counted": RELEASE_COUNTED}]
+
+    async def component_risk_latest(self, org, ns, comps, *, unknown_lacks=False):
+        return {c: {"counted": RISK_COUNTED} for c in comps}
+
+    async def open_issues_by_component(self, org, ns, component, *, limit=10):
+        return []
+
+
+RISK_COUNTED = {"latest_per": "component", "window_days": 7}
+RELEASE_COUNTED = {"latest_per": "release_version", "window_days": 365}
+
+
+@pytest.mark.asyncio
+async def test_without_a_current_snapshot_the_ops_say_what_was_counted(monkeypatch) -> None:
+    monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: _Stalled())
+    rel = await h.handle_tracker_release(TrackerReleaseInput(org=ORG, namespace=NS, version="26.3"))
+    assert rel.blockers == [] and rel.health == {"counted": RELEASE_COUNTED}
+    comp = await h.handle_tracker_component(
+        TrackerComponentInput(org=ORG, namespace=NS, component="Keeper")
+    )
+    assert comp.risk == {"counted": RISK_COUNTED} and not comp.known
+
+
 @pytest.mark.asyncio
 async def test_tracker_flaky_is_silent_without_signal(repo) -> None:
     out = await h.handle_tracker_flaky(

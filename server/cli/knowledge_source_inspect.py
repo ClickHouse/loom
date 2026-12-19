@@ -51,7 +51,11 @@ INSPECT_BLOCKS = (
 # section with no cell prints each row whole.
 INSPECT_SECTIONS = (
     ("items", "", ()),
-    ("channels", "", ("id", "name", "status", "read_from")),
+    (
+        "channels",
+        "",
+        ("id", "name", "status", "read_from", "read_floor", "oldest_seen", "beyond_api_window"),
+    ),
     ("resources", "worker", ()),
     ("documents", "", ("source_uri", "title", "ingested_at", "time_precision", "item_time")),
     ("exclusions", "", ("source_uri", "title")),

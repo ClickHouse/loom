@@ -245,6 +245,10 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "version_limit_max": "String",
         "has_version_limit": "UInt",
         "audience": "String",
+        # 1 for an instance that no longer runs (`current.CURRENT` leaves it out)
+        "is_retired": "UInt",
+        # the deployment tier, such as `production`; '' counts as any
+        "environment": "String",
     },
     "rel_instance_mentions": {
         "from_id": "UUID",
@@ -296,6 +300,8 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
 # The instance snapshot table (which release each instance runs), named once above:
 # the one table whose first column is `instance_id`.
 (INSTANCES,) = (t for t, cols in COLUMNS_READ.items() if next(iter(cols)) == "instance_id")
+# its version column: the release an instance runs
+INSTANCE_VERSION = "clickhouse_version"
 
 LOGICAL_TABLES: frozenset[str] = frozenset(COLUMNS_READ)
 
