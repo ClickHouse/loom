@@ -115,6 +115,9 @@ _NO_DEFAULT = (
     "list --all-namespaces is checked against your admin role on a namespace, and this "
     "token names no default namespace: pass --namespace"
 )
+# What the command ends with for the repository option `{option}` whose value names no
+# repository: the forms a hold takes for one, and none of the value.
+_NOT_NAMED = "{option} names no repository: pass repo:<id>, an id or " + _checkout.HOSTED
 
 
 def cause_words(cause: str, kind: str = "") -> str:
@@ -133,7 +136,8 @@ def cause_by(cause: str, kind: str = "") -> str:
 class _Given(argparse.Action):
     """Store the value as `append` or `store` would, and record the flag and the value
     its `type` returned in the order typed: a dry run prints the command that applies
-    it from this record."""
+    it from this record. `run` replaces a repository option's value in both
+    (`_name_repositories`)."""
 
     def __call__(
         self,
@@ -320,8 +324,8 @@ def _next_page(args: argparse.Namespace, cursor: object) -> str:
 def _typed(args: argparse.Namespace, *, leave_out: Sequence[str]) -> list[str]:
     """The words of the command in the order typed, without the flags of `leave_out`
     and the session options, which the printer adds. Each value is the one `_Given`
-    recorded, which is what the command sends: a repository option is recorded and
-    printed as read (`_checkout.without_user_info`)."""
+    recorded, a repository option's as `_name_repositories` left it, which is what the
+    command sends."""
     words = ["loom", "holds", args.holds_cmd]
     if getattr(args, "hold_id", None):
         words.append(args.hold_id)
@@ -644,6 +648,46 @@ def list_command(args: argparse.Namespace) -> str:
 # ---------------------------------------------------------------- requests
 
 
+def _repository(value: str) -> str | None:
+    """What a repository option sends and prints for `value`, its value as read
+    (`_checkout.without_user_info`): what names the repository in it
+    (`_checkout.repo_reference`), the host and path of a remote or a host/owner/name,
+    and a `repo:<id>`, an id or another name as given. The server derives a hold's
+    repository id from the value it is sent alone, so that reduction goes only where
+    reducing it again changes nothing. Where it changes (a host in brackets, a `:` left
+    in a part) the server can read the reduction as another repository, and the value
+    goes as read. None for a value that names no repository (`_checkout.unnamed`), and
+    for one that would go as read and holds an `@`, since what stands before it can be
+    a login."""
+    if _checkout.unnamed(value):
+        return None
+    named = _checkout.repo_reference(value)
+    if _checkout.repo_reference(named) == named:
+        return named
+    return None if "@" in value else value
+
+
+def _name_repositories(args: argparse.Namespace) -> str:
+    """Replace the value of each repository option (a flag that ends in `-repository`)
+    by what it sends and prints (`_repository`), where `_Given` stored it and where it
+    recorded it: every request and every printed line reads one of the two. The flag of
+    the first value that names no repository, with nothing replaced; '' when each
+    names one."""
+    given: list[tuple[str, str | None]] = []
+    named: dict[str, list[str]] = {}
+    for flag, value in getattr(args, "given", None) or []:
+        if value is not None and flag.endswith("-repository"):
+            value = _repository(value)
+            if value is None:
+                return str(flag)
+            named.setdefault(flag, []).append(value)
+        given.append((flag, value))
+    args.given = given
+    for flag, values in named.items():
+        setattr(args, flag.lstrip("-").replace("-", "_"), values)
+    return ""
+
+
 def _targets(
     sources: Sequence[str], repositories: Sequence[str], documents: Sequence[str]
 ) -> list[dict[str, str]]:
@@ -835,7 +879,12 @@ def _needs_confirm(args: argparse.Namespace, base_url: str | None, e: LoomError)
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom holds`; a refusal prints `loom holds: <code>: <message>` and exits 1."""
+    """Run `loom holds`; a refusal prints `loom holds: <code>: <message>` and exits 1. A
+    repository option whose value names no repository exits 2 before any request, with
+    a line that holds none of the value."""
+    if unnamed := _name_repositories(args):
+        print(f"loom holds: {_NOT_NAMED.format(option=unnamed)}", file=sys.stderr)
+        return 2
     if args.holds_cmd in ("update", "release") and bool(args.confirm) != bool(args.preview_sha256):
         print(f"loom holds: {_PAIRED}", file=sys.stderr)
         return 2
