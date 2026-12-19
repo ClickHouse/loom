@@ -128,17 +128,20 @@ def failed_paths(
     paths: list[str],
     kept: set[bytes] | frozenset[bytes] = frozenset(),
     checkout: Path | None = None,
+    within: set[str] | None = None,
 ) -> list[str]:
     """The paths whose rows a pass with a failed member must keep: every candidate
     and every spelling a tracked symlinked directory gives a source file, that
     still exists in the checkout and that no part replaced (`kept`, the raw
     paths `merge_indexes` returns). A path gone from the checkout is not listed,
-    so the pass retires it."""
+    so the pass retires it. `within` bounds the list to the failed members' own files:
+    a delta did not run the other members, so their absence is no failure."""
     names = dict.fromkeys([*paths, *(_linked_spellings(checkout) if checkout else [])])
     return [
         name
         for name in names
         if name.encode("utf-8", "surrogateescape") not in kept
+        and (within is None or name in within)
         and (checkout is None or os.path.lexists(checkout / name))
     ]
 
@@ -317,6 +320,12 @@ def main(argv: list[str] | None = None) -> int:
         "--paths", type=Path, help="candidate paths, NUL-separated (`git ls-files -z`)"
     )
     parser.add_argument("--failed-paths", type=Path, help="where the paths to keep go")
+    parser.add_argument(
+        "--failed-project",
+        action="append",
+        default=[],
+        help="a delta's member whose indexer failed: only its files are paths to keep",
+    )
     parser.add_argument("indexes", nargs="+", type=Path)
     args = parser.parse_args(argv)
     projects = args.project or None
@@ -342,7 +351,14 @@ def main(argv: list[str] | None = None) -> int:
         # nothing and the file would lose its skip record.
         text = args.paths.read_bytes().decode("utf-8", "surrogateescape") if args.paths else ""
         candidates = [part for part in text.split("\0") if part]
-        failed = failed_paths(candidates, kept, args.checkout)
+        within = (
+            _ts_projects.files_of_members(
+                tree, args.checkout, known or args.failed_project, args.failed_project
+            )
+            if args.failed_project and tree is not None
+            else None
+        )
+        failed = failed_paths(candidates, kept, args.checkout, within)
         # NUL-separated too: the converter reads it as the same raw bytes.
         args.failed_paths.write_bytes(
             b"".join(f"{path}\0".encode("utf-8", "surrogateescape") for path in failed)

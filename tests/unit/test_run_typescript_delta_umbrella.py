@@ -400,6 +400,34 @@ def test_a_failing_member_in_a_delta_lists_every_file_it_owns(tmp_path: Path) ->
     assert "--changed-files" in _convert_args(log)
 
 
+def test_a_delta_lists_only_the_failed_members_files_as_failed(tmp_path: Path) -> None:
+    """`other` is in no part because the window did not select it, not because its indexer
+    failed. Listed as failed, it would make the converter skip every document of `app` that
+    refers to it, and those rows would stay stale behind a watermark that moved on."""
+    repo = _repo(tmp_path)
+    root = json.loads((repo / "tsconfig.json").read_text())
+    root["references"] = [*root.get("references", []), {"path": "packages/other"}]
+    (repo / "tsconfig.json").write_text(json.dumps(root))
+    (repo / "packages/other/src").mkdir(parents=True)
+    (repo / "packages/other/tsconfig.json").write_text(json.dumps({"include": ["src"]}))
+    (repo / "packages/other/src/o.ts").write_text("export const o = 1;\n")
+    (repo / "packages/lib/src/c.ts").write_text("export const c = 1;\n")
+    commit = ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm")
+    _git(repo, "add", "-A")
+    _git(repo, *commit, "add other")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    (repo / "packages/lib/src/b.ts").write_text("export const b = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, *commit, "app and lib")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(tmp_path, repo, base, head, {"FAIL_TARGET": "packages/lib"})
+    assert proc.returncode == 0, proc.stderr
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    assert {"packages/lib/src/b.ts", "packages/lib/src/c.ts"} <= set(_failed(log))
+    assert "packages/other/src/o.ts" not in _failed(log)
+
+
 @pytest.mark.parametrize("rc", [134, 137])
 def test_a_member_killed_by_a_signal_fails_the_pass(tmp_path: Path, rc: int) -> None:
     """A V8 heap abort (134) or a SIGKILL (137) says nothing about the member's

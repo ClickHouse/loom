@@ -375,6 +375,14 @@ JSONEOF
     git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
     merge_args+=(--paths "$WORK/candidates.txt" --failed-paths "$WORK/failed.txt")
     CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")
+    if [[ "$BASE" != "--full" ]]; then
+      # A delta left the other members out: only a failed member's files lack a definition.
+      for i in "${!pair_run[@]}"; do
+        case " ${failed_runs[*]} " in
+          *" ${pair_run[i]} "*) merge_args+=(--failed-project "${pair_member[i]}") ;;
+        esac
+      done
+    fi
   fi
   # Always merge so a member's run that followed project references also
   # drops documents it does not own.

@@ -1552,6 +1552,22 @@ def _window_has_symlink(checkout: Path, base_rev: str, head_rev: str) -> bool:
     return False
 
 
+def files_of_members(
+    tree: _Tree, checkout: Path | None, projects: list[str], members: list[str]
+) -> set[str] | None:
+    """The files whose change selects one of `members`, as `select_projects_for_delta`
+    does; None when the oracle did not read the tree."""
+    owners = ownership_of(tree, checkout, projects)
+    if owners is None:
+        return None
+    theirs = {
+        owner
+        for owner in set(owners.values())
+        if not set(members).isdisjoint(_select_owner_members(tree, owner, projects, checkout))
+    }
+    return {path for path, owner in owners.items() if owner in theirs}
+
+
 def directory_links(checkout: Path) -> list[str]:
     """The tracked symlinks of the checkout that lead to a directory."""
     listed = subprocess.run(
