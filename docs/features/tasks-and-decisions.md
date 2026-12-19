@@ -1891,8 +1891,9 @@ session the call that asked for it is recorded under: its decision row carries t
 call of that op sent with the same three.
 A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
 user and session of the read's own input (`*` for a search that names no agent): it is bound to those of the judged
-call's input, and for a call judged in its handler to the ones the call is recorded under. A call that reads a
-per-reader mirror of a connected source is marked in the trace and files no exposure row
+call's input, and for a call judged in its handler to the ones the call is recorded under. For user and session it is
+bound to the label without the white space around it, `-` when nothing is left, which is the label the exposure rows
+carry. A call that reads a per-reader mirror of a connected source is marked in the trace and files no exposure row
 ([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while the namespace's trace
 holds a marked call in its window, among its `operation` where it names any, under either label of the judged call: the
 one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a read
@@ -1901,8 +1902,9 @@ included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected histo
 those `errors` under the agent, user and session the call is recorded under; under `shadow` the call is served and its
 `allow` row carries the same `errors`. `policy.check` binds its leaves over the event trace to the `agent`, `user_id`
 and `session_id` it is sent, an empty one as it is, and to `-` for one it is not sent; it binds a `breadth_within` leaf
-to the same three, with `-` for an empty one, and such a leaf reads the marked calls recorded under the label it is
-sent and, for an empty one, under `-` too.
+to the same three, with `-` for an empty one and, for user and session, without the white space around the label (`-`
+when nothing is left), and such a leaf reads the marked calls recorded under the label it is sent and under the label
+it is bound to.
 
 No namespace's rules judge a call to an op whose namespace the role gate does not check and whose handler admits the
 caller on no single namespace: `admin.users`, `extraction_policy.set` and `extraction_policy.clear`, `code.repos`,
@@ -1964,8 +1966,10 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   reads only the sweeps that named that namespace.
 - A `breadth_within` leaf keyed by agent, user or session reads the marked calls recorded under the two labels of the
   judged call, so a marked call recorded under a third does not make it unknown: an HTTP call that sent no agent is
-  recorded under `-`, and a call that sends the agent `*` reads `*` for both labels. A leaf keyed by `actor` reads the
-  marked calls of the token's subject, whatever labels they carry.
+  recorded under `-`, and a call that sends the agent `*` reads `*` for both labels. For a leaf keyed by user or
+  session the two labels are the one the call's exposure rows carry, which has no white space around it (`-` when
+  nothing is left), and the one the call is recorded under. A leaf keyed by `actor` reads the marked calls of the
+  token's subject, whatever labels they carry.
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.
