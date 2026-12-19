@@ -11825,7 +11825,7 @@ export interface LiveLimits {
   max_points_per_series?: number;
   /** Most series one call may answer; default 500. */
   max_series?: number;
-  /** Legs of the source one server process runs at once, never divided among processes; default 4. */
+  /** Legs of the source one server process runs at once, never divided among processes, and objects one checklist run reads at once; default 4. */
   max_in_flight?: number;
   /** How long a cached answer may outlive a change of who may read it, in seconds (0 caches nothing, and each identical read calls the source itself); default 60. */
   permission_lag_s?: number;
