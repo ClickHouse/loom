@@ -2185,7 +2185,8 @@ async def test_a_copy_locks_then_checks_mutations_before_it_touches_the_scope(
     """Fails when a copy deletes or reads before it holds the lock an erasure's removal from
     the copy takes, reads before the mutation check under that lock, holds the pool's idle
     timeout or none instead of one covering a ClickHouse read with its retries twice over,
-    or reads the revisions before the heads."""
+    reads the revisions before the heads, deletes other than the scope's rows of the tables
+    it replaces and its own mover rows, or deletes the scope's rows off `authority.move`."""
     from contextlib import asynccontextmanager
 
     events: list[Any] = []

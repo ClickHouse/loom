@@ -441,8 +441,9 @@ async def test_an_orgs_removal_deletes_all_its_rows_and_refusals_a_batch_at_a_ti
     between; when it works outside the org's lock, where a copy in flight could commit the
     org's rows after it; when a transaction deletes more than a batch, which the pass's
     deadline would cut short every pass on a namespace of millions of revisions; when a
-    batch does not go on past the last key the one before it removed; or when it holds its
-    long Postgres place between transactions."""
+    batch does not go on past the last key the one before it removed; when it holds its long
+    Postgres place between transactions; or when a batch runs off the org deletion's journal
+    path, `org.delete`."""
     monkeypatch.setattr(settings, "org_delete_batch_rows", 100)
     # The refusals one row short of a batch: that batch is their last.
     rows = {"memory_current": 250, "memory_revisions": 100, "memory_refusals": 99}
