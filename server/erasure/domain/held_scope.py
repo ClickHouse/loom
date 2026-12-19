@@ -8,8 +8,10 @@ hashes: a document by `cityHash64(namespace, source_uri)`, a chunk version by it
 parameters), `outside` skips every held namespace (the first run of a step whose held
 lists do not fit), and `include` keeps to the documents it names (a page of a held
 namespace's erasable documents after the `outside` run, or the release runner's
-documents once their holds are released). docs/architecture/legal-holds.md,
-"Erasures and legal holds", has the design.
+documents once their holds are released). One statement goes by neither list under
+`exclude` and `outside`: a user's upload records under the Postgres authority, which go
+by `held_blobs`, in a held namespace too. docs/architecture/legal-holds.md, "Erasures
+and legal holds", has the design.
 """
 
 from __future__ import annotations
@@ -49,7 +51,8 @@ def _ors(terms: Sequence[str]) -> str:
 @dataclass(frozen=True, slots=True)
 class DocFilter:
     """What a document table's statements skip (`exclude`), keep to (`include`) or leave
-    out by namespace (`outside`)."""
+    out by namespace (`outside`), but for a user's upload records under the Postgres
+    authority, which under `exclude` and `outside` alike go by `held_blobs`."""
 
     mode: Mode
     doc_keys: tuple[tuple[int, ...], ...] = ()  # chunks of cityHash64(namespace, source_uri)
@@ -64,7 +67,13 @@ class DocFilter:
     namespaces: tuple[str, ...] = ()  # exclude and outside: the held namespaces
     # (namespace, sha) of the originals the held heads name, whole: Postgres alone, where a
     # user's upload records of them stay. Every `exclude` and `outside` filter sets it: one
-    # built without it keeps no upload record.
+    # built without it keeps no upload record. For a user it is every original the held
+    # heads of the org's held namespaces name, of any writer and whatever the user
+    # uploaded. It is not cut to fit as the lists above are: the statement binds it whole
+    # with every page of its delete, and the census once per count. Postgres hashes it
+    # while it fits the planner's hash memory (`work_mem` times `hash_mem_multiplier`) and
+    # past that compares each record with the list; a list past what one message carries
+    # is refused, which fails the step with nothing more deleted, and the census with it.
     held_blobs: tuple[tuple[str, str], ...] = ()
     # `blobs` as one set: a bucket listing asks `keeps_object` once per key.
     _blob_set: frozenset[tuple[str, str]] = field(init=False, repr=False, compare=False)

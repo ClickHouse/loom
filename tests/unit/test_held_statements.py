@@ -2,8 +2,9 @@
 (`server/erasure/store/steps_held.py`), against a recording client: a release page of
 10,000 documents binds no list longer than one form field, bytes another head still names
 stay, a user runner's chunk versions are the user's own, a filter past its parameters is
-FilterOverflow, and a user's address set reaches the documents and drafts that name them
-through columns other than `user_id`."""
+FilterOverflow, a user's address set reaches the documents and drafts that name them
+through columns other than `user_id`, a user's held originals are those of every writer's
+held head, and the census gives them to the Postgres count."""
 
 from __future__ import annotations
 
@@ -287,6 +288,7 @@ def test_an_unpublished_head_in_a_held_repositorys_document_set_is_held(
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, args))
         head = {"namespace": NS, "tags": [f"repo:{rid}"], "blob_path": "", "artifact_sha256": ""}
+        head["mine"] = True
         return [{**head, "source_uri": uri}, {**head, "source_uri": "docs://links-it"}]
 
     async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
@@ -295,22 +297,59 @@ def test_an_unpublished_head_in_a_held_repositorys_document_set_is_held(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(steps_held, "held_sets", held_sets)
-    assert asyncio.run(steps_held._unpublished(ORG, [NS], [], owners={})) == [(NS, uri, "", "", "")]
+    found = asyncio.run(steps_held._unpublished(ORG, [NS], [], owners={}))
+    assert found == ([(NS, uri, "", "", "")], [])
     [(sql, args)] = sent
     assert "starts_with(h.source_uri, p)" in sql and args[2:5] == ([], [], [f"repo-doc:{rid}:"])
 
 
-@pytest.mark.legal_holds
-def test_a_users_census_reads_the_originals_the_held_heads_name(
+def test_a_users_unpublished_held_heads_are_read_with_every_other_writers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A user scope's census is given the originals and artifacts the held heads name,
-    those of a head not published yet among them: the list a document step's held scope
-    holds. A namespace scope's count does not use them, and does not read them."""
+    """For a user the read answers each held head not published yet, of any writer: which
+    of them are the user's is a column of the answer, computed by the statement, and no
+    condition on its rows. The user's heads are the scope's; the rest are apart."""
+    from server.core import pg
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    own, theirs = "doc://own.md", "doc://theirs.md"
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        head = {"namespace": NS, "tags": [], "artifact_sha256": ""}
+        return [
+            {**head, "source_uri": own, "blob_path": "a" * 64, "mine": True},
+            {**head, "source_uri": theirs, "blob_path": "b" * 64, "mine": False},
+        ]
+
+    async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
+        return {NS: HeldSet({}, {own: (1,), theirs: (1,)})}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(steps_held, "held_sets", held_sets)
+    found = asyncio.run(steps_held._unpublished(ORG, [NS], ["Ana"], owners={}))
+    assert found == ([(NS, own, "", "a" * 64, "")], [(NS, theirs, "", "b" * 64, "")])
+    [(sql, args)] = sent
+    select, where = sql.split(" FROM loom.knowledge_heads h WHERE ")
+    assert select.endswith(" AS mine") and "$6" in select and "$6" not in where
+    assert args[5] == ["ana"]
+
+
+@pytest.mark.legal_holds
+def test_held_addresses_names_every_held_heads_originals_for_a_user_and_none_for_a_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """For a user scope `held_addresses` answers the originals and artifacts the held
+    heads name, those of a head not published yet among them, whoever wrote it: the list
+    a document step's held scope holds. Another writer's unpublished head is none of the
+    user's held documents. A namespace scope's count does not use the originals, and
+    does not read them."""
     from server.core import pg
 
-    held, fresh = "doc://held.md", "doc://fresh.md"
-    published, original, artifact = "c" * 64, "a" * 64, "b" * 64
+    held, fresh, theirs = "doc://held.md", "doc://fresh.md", "doc://theirs.md"
+    published, original, artifact, shared = "c" * 64, "a" * 64, "b" * 64, "d" * 64
     originals = steps_held._originals_sql(held=True)
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -324,12 +363,19 @@ def test_a_users_census_reads_the_originals_the_held_heads_name(
             return [{"k": 2}]
         return []
 
-    async def unpublished(*_: Any, **__: Any) -> list[tuple[str, str, str, str, str]]:
-        return [(NS, fresh, "", original, artifact)]
+    async def unpublished(
+        org: str, held_ns: Any, spellings: Any, **_: Any
+    ) -> steps_held.Unpublished:
+        # As the read answers: for a user their own heads apart from the other writers',
+        # and with no user every head as the scope's.
+        mine, others = [(NS, fresh, "", original, artifact)], [(NS, theirs, "", shared, "")]
+        if spellings:
+            return steps_held.Unpublished(mine, others)
+        return steps_held.Unpublished([*mine, *others], [])
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(steps_held, "_unpublished", unpublished)
-    named = [(NS, original), (NS, artifact), (NS, published)]
+    named = [(NS, original), (NS, artifact), (NS, published), (NS, shared)]
 
     ch = _Recording(answer)
     of_user = asyncio.run(
@@ -341,8 +387,47 @@ def test_a_users_census_reads_the_originals_the_held_heads_name(
         steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
     )
     assert scope.blobs == tuple(named)
+    assert [(ns, uri) for ns, uri, _ in scope.docs] == [(NS, held), (NS, fresh)]
 
     ch = _Recording(answer)
     of_namespace = asyncio.run(steps_held.held_addresses(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
-    assert of_namespace == ([NS], [(NS, fresh), (NS, held)], [])
+    assert of_namespace == ([NS], [(NS, fresh), (NS, held), (NS, theirs)], [])
     assert originals not in [sql for sql, _ in ch.statements]
+
+
+def test_a_users_census_hands_the_held_originals_to_the_postgres_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a user scope's census, the one that decides and the
+    one kept as evidence, gives the Postgres count what `held_addresses` answered: the
+    held namespaces, the held documents and the originals the held heads name."""
+    from server.core import authority_copy, pg
+    from server.erasure.store import census
+
+    document, original = (NS, "doc://held.md"), (NS, "a" * 64)
+    asked: list[tuple[Any, ...]] = []
+    counted: list[dict[str, Any]] = []
+
+    async def held_addresses(*args: Any, **_: Any) -> tuple[list[Any], list[Any], list[Any]]:
+        asked.append(args)
+        return [NS], [document], [original]
+
+    async def pg_residue(*_: Any, **given: Any) -> dict[str, int]:
+        counted.append(given)
+        return {}
+
+    async def nothing(*_: Any, **__: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(steps_held, "held_addresses", held_addresses)
+    monkeypatch.setattr(census, "pg_residue", pg_residue)
+    monkeypatch.setattr(census, "table_residue", nothing)
+    monkeypatch.setattr(authority_copy, "residue", nothing)
+
+    asyncio.run(census.residue_census(ORG, "user_id", "ana", spellings=["ana"]))
+    _, errors = asyncio.run(census.evidence_census(ORG, "user_id", "ana", spellings=["ana"]))
+    assert errors == {} and asked == [(ORG, "user_id", "ana")] * 2
+    assert [given.get("held_originals") for given in counted] == [[original]] * 2
+    assert [given.get("held_documents") for given in counted] == [[document]] * 2
+    assert [given.get("held_namespaces") for given in counted] == [[NS]] * 2

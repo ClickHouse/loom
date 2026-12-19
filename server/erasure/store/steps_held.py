@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import sequential_reads
@@ -296,7 +296,7 @@ async def scope_has_held_documents(
     )
     if rows:
         return True
-    return bool(await _unpublished(org, held_ns, spellings, owners=owners, ch=ch))
+    return bool((await _unpublished(org, held_ns, spellings, owners=owners, ch=ch)).mine)
 
 
 def _in_user_scope(user: bool) -> str:
@@ -315,6 +315,19 @@ def _originals_sql(*, held: bool, mine: str = "") -> str:
     )
 
 
+# A head: (namespace, source_uri, source name, blob_path, artifact_sha256).
+_Head = tuple[str, str, str, str, str]
+
+
+class Unpublished(NamedTuple):
+    """The held heads committed in Postgres and not yet published (`_unpublished`)."""
+
+    # The scope's: every head, or for a user those they wrote or that name them.
+    mine: list[_Head]
+    # For a user, the other writers': none of the user's documents, and held all the same.
+    others: list[_Head]
+
+
 async def _unpublished(
     org: str,
     held_ns: Sequence[str],
@@ -322,13 +335,14 @@ async def _unpublished(
     *,
     owners: Mapping[str, str],
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, str, str, str]]:
+) -> Unpublished:
     """Under the Postgres authority, the heads committed in Postgres whose loom.documents
-    row is not published yet and that a hold covers: (namespace, source_uri, source
-    name, blob_path, artifact_sha256). HELD_DOCUMENTS_SQL reads loom.documents, so a new
-    document of a held source is invisible to it until its delivery lands."""
+    row is not published yet and that a hold covers. HELD_DOCUMENTS_SQL reads
+    loom.documents, so a new document of a held source is invisible to it until its
+    delivery lands. One read answers every writer's, and says which are those of
+    `spellings` (`held_unpublished_heads`): the two lists are its rows split by that."""
     if not pg.enabled() or not held_ns:
-        return []
+        return Unpublished([], [])
     from server.erasure.store import steps_pg
 
     sets = await held_sets(org, held_ns, owners=owners, ch=ch)
@@ -336,19 +350,19 @@ async def _unpublished(
     uris = sorted({u for s in sets.values() for u in s.docs})
     prefixes = sorted({p for s in sets.values() for p in s.repo_prefixes()})
     if not (tags or uris or prefixes):
-        return []
+        return Unpublished([], [])
     try:
         rows = await steps_pg.held_unpublished_heads(
             org, list(held_ns), tags, uris, prefixes, spellings=[s.lower() for s in spellings]
         )
     except Exception as e:  # an unread head may be held
         raise HoldsUnreadable(type(e).__name__) from e
-    out: list[tuple[str, str, str, str, str]] = []
+    out = Unpublished([], [])
     for r in rows:
         ns, uri, head_tags = str(r["namespace"]), str(r["source_uri"]), list(r["tags"] or [])
         held = sets.get(ns)
         if held is not None and held.covers(source_names_of(head_tags), uri):
-            out.append(
+            (out.mine if r["mine"] else out.others).append(
                 (
                     ns,
                     uri,
@@ -395,13 +409,16 @@ def held_exclusion(table: str, scope_type: str, held_ns: Sequence[str] | None) -
 
 
 def _named_originals(
-    rows: Sequence[Mapping[str, Any]], unpublished: Sequence[tuple[str, str, str, str, str]]
+    rows: Sequence[Mapping[str, Any]], unpublished: Unpublished
 ) -> set[tuple[str, str]]:
     """The (namespace, sha) of the originals and artifacts the held heads name: the `rows`
-    of `_originals_sql(held=True)`, and those of the `_unpublished` heads. A document
-    step's held scope and a user's census both take the list from here."""
+    of `_originals_sql(held=True)`, and those of every `_unpublished` head. Both halves
+    hold every writer's heads, for a user scope too: a hold keeps an original whoever
+    uploaded the same bytes. A document step's held scope and a user's census both take
+    the list from here."""
     named = {(str(r["namespace"]), str(r["sha"])) for r in rows}
-    return named | {(ns, sha) for ns, _, _, b, a in unpublished for sha in (b, a) if sha}
+    heads = (*unpublished.mine, *unpublished.others)
+    return named | {(ns, sha) for ns, _, _, b, a in heads for sha in (b, a) if sha}
 
 
 async def held_addresses(
@@ -414,9 +431,9 @@ async def held_addresses(
 ) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
     """The held namespaces of the scope and every document their holds cover, those a
     Postgres head holds before its row is published too: what a census leaves out. For a
-    user scope, also the originals those heads name (`HeldScope.blobs`), whose upload
-    records the user's step keeps; a namespace's count does not use them, and they are
-    not read."""
+    user scope, also the originals the held heads of any writer name (`HeldScope.blobs`),
+    whose upload records the user's step keeps; a namespace's count does not use them,
+    and they are not read."""
     held_ns, owners = await scope_holders(org, scope_type, scope, ch=ch)
     if not held_ns:
         return [], [], []
@@ -425,7 +442,7 @@ async def held_addresses(
     pairs = {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
     user = _user(scope_type)
     unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
-    pairs |= {(ns, uri) for ns, uri, *_ in unpublished}
+    pairs |= {(ns, uri) for ns, uri, *_ in unpublished.mine}
     originals: set[tuple[str, str]] = set()
     if user:
         named = await _read(_originals_sql(held=True), params, ch=ch)
@@ -485,9 +502,9 @@ async def held_scope(
     version_ids = [int(r["version_id"]) for r in versions]
     unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
     kept = _named_originals(blobs, unpublished)
-    if unpublished:
+    if unpublished.mine:
         known = {(ns, uri) for ns, uri, _ in found}
-        fresh = [u for u in unpublished if (u[0], u[1]) not in known]
+        fresh = [u for u in unpublished.mine if (u[0], u[1]) not in known]
         found += [(ns, uri, name) for ns, uri, name, _, _ in fresh]
         pairs = [(ns, uri) for ns, uri, *_ in fresh]
         if pairs:

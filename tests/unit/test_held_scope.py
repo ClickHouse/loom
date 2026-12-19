@@ -1,11 +1,14 @@
 """The filter an erasure's document statements carry for legal holds, as values: each
 mode's fragment and parameters per table kind, which documents and originals each mode
-keeps, and the fallback to `outside` when the held lists do not fit HELD_PARAMS bound
-parameters."""
+keeps, the fallback to `outside` when the held lists do not fit HELD_PARAMS bound
+parameters, and that every filter built under server/ to leave held documents out names
+the held originals."""
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from typing import Any
 
 from server.core import ch_params
@@ -15,6 +18,8 @@ from server.erasure.domain.held_scope import (
     HeldScope,
     include,
 )
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _one_each(values: Sequence[Any]) -> Iterable[Sequence[Any]]:
@@ -138,3 +143,31 @@ def test_exclude_and_outside_carry_the_held_heads_originals() -> None:
     assert held.outside().held_blobs == held.blobs
     page = include(ch_params.chunks, [("legal", "doc://a")], [11], [21], [("legal", "sha-free")])
     assert page is not None and page.held_blobs == ()
+
+
+def _mode_of(call: ast.Call) -> ast.expr | None:
+    """The `mode` a `DocFilter(...)` call passes, by keyword or as its first argument."""
+    by_keyword = [k.value for k in call.keywords if k.arg == "mode"]
+    return by_keyword[0] if by_keyword else call.args[0] if call.args else None
+
+
+def test_every_filter_built_to_leave_held_documents_out_passes_the_held_originals() -> None:
+    """Every `DocFilter(...)` call under server/ whose mode is not the literal `include`
+    passes `held_blobs`: the field's default names no original, and a filter that leaves
+    held documents out with it keeps no upload record of a held original."""
+    unset: list[str] = []
+    modes: set[str] = set()
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+            if name != "DocFilter":
+                continue
+            mode = _mode_of(node)
+            literal = mode.value if isinstance(mode, ast.Constant) else None
+            modes.add(str(literal))
+            if literal != "include" and not any(k.arg == "held_blobs" for k in node.keywords):
+                unset.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert {"exclude", "outside", "include"} <= modes  # the scan reads the builders
+    assert unset == []

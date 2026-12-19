@@ -1082,16 +1082,31 @@ def test_a_users_upload_records_go_beside_a_hold_but_those_of_the_held_originals
     assert steps_pg._pg_upload_filter(None, 3) == ("", [])
 
 
+@pytest.mark.parametrize(
+    ("scope", "mode", "held"),
+    [
+        (HELD, "exclude", [["held"], [SHA]]),
+        (HELD, "outside", [["held"], [SHA]]),
+        # A held namespace none of whose held heads names an original.
+        (HeldScope(namespaces=("held",)), "exclude", [[], []]),
+        (HeldScope(namespaces=("held",)), "outside", [[], []]),
+    ],
+    ids=["exclude", "outside", "exclude, no held original", "outside, no held original"],
+)
 def test_the_users_catalog_step_keeps_no_upload_record_by_namespace(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, scope: HeldScope, mode: str, held: list[list[str]]
 ) -> None:
     """Beside a hold the user's step sends one paged delete of their upload records, which
     leaves out the originals the held heads name and names no namespace: a record of an
-    original the erasure erased goes in a held namespace too."""
+    original the erasure erased goes in a held namespace too. The statement is the same
+    under `exclude` and under `outside`, and with no held original it binds two empty
+    lists, so every record of the user's goes."""
     session = _Session()
     _route(monkeypatch, session)
+    f = scope.exclusion(ch_params.chunks) if mode == "exclude" else scope.outside()
+    assert f is not None and f.mode == mode
 
-    with mutations.doc_filter_scope(HELD.exclusion(ch_params.chunks)):
+    with mutations.doc_filter_scope(f):
         assert asyncio.run(steps_pg.delete_pg_document_catalog_by_user("o", "u", [])) == 0
 
     [(sql, args)] = session.on("loom.document_uploaders", "DELETE FROM")
@@ -1100,7 +1115,7 @@ def test_the_users_catalog_step_keeps_no_upload_record_by_namespace(
         "DELETE FROM loom.document_uploaders WHERE ctid = ANY(ARRAY(SELECT ctid FROM "
         f"loom.document_uploaders WHERE org = $1 AND user_id = $2{NOT_HELD_ORIGINALS} LIMIT $5))"
     )
-    assert args == ("o", "u", ["held"], [SHA], settings.pg_erasure_page_rows)
+    assert args == ("o", "u", *held, settings.pg_erasure_page_rows)
 
 
 def test_a_user_census_counts_a_held_namespaces_upload_records_but_the_held_originals(

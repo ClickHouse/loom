@@ -21,7 +21,7 @@ import contextlib
 import hashlib
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,6 +33,10 @@ from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
+
+# Reads an org's upload records, (user id, namespace, sha256), from the store that keeps
+# them under the run's memory authority.
+_Records = Callable[[str], Awaitable[list[tuple[str, str, str]]]]
 
 COLUMNS = [
     "org",
@@ -542,38 +546,36 @@ async def test_a_held_repository_namespace_refuses_its_removal_and_stays_listed(
                 await pg.execute("DELETE FROM loom.code_repos WHERE org = $1", org)
 
 
-async def _upload_records(ch_client: Any, org: str) -> list[tuple[str, str, str]]:
-    """The org's upload records, (user id, namespace, sha256), from the store the memory
-    authority keeps them in."""
-    if pg.enabled():
-        async with stores():
-            found = await pg.fetch(
-                "SELECT user_id, namespace, sha256 FROM loom.document_uploaders "
-                "WHERE org = $1 ORDER BY user_id, namespace, sha256",
-                org,
-            )
-        return [(str(r["user_id"]), str(r["namespace"]), str(r["sha256"])) for r in found]
-    rows = ch_client.query(
-        "SELECT DISTINCT user_id, namespace, toString(sha256) AS sha FROM loom.blob_uploads "
-        "WHERE org = {o:String} ORDER BY user_id, namespace, sha",
-        parameters={"o": org},
-    ).result_rows
-    return [(str(u), str(n), str(sha)) for u, n, sha in rows]
+async def _pg_upload_records(org: str) -> list[tuple[str, str, str]]:
+    """The org's upload records under the Postgres authority, the rows of
+    `loom.document_uploaders`: (user id, namespace, sha256)."""
+    async with stores():
+        found = await pg.fetch(
+            "SELECT user_id, namespace, sha256 FROM loom.document_uploaders "
+            "WHERE org = $1 ORDER BY user_id, namespace, sha256",
+            org,
+        )
+    return [(str(r["user_id"]), str(r["namespace"]), str(r["sha256"])) for r in found]
 
 
-@pytest.mark.slow
-async def test_a_users_erasure_beside_a_hold_keeps_only_the_upload_record_of_the_held_original(
-    control_plane_url: str, ch_client: Any, mint_test_token: Any
-) -> None:
-    """A user uploads two documents to one namespace and a hold keeps one: the erasure
-    deletes the upload record of the other's original and keeps the held one's, and its
-    census passes; the release leg deletes the held one's, and the census passes again."""
-    org, tag = unique_org("eraseheldrec"), uuid.uuid4().hex[:6]
-    ns, user = f"ehc-{tag}", f"u-{tag}"
-    held, own = f"doc://upload-{tag}.md", f"doc://own-{tag}.md"
-    # An upload record is keyed by the hash of the bytes, so each document has its own.
-    originals = {uri: f"Original bytes of {uri}".encode() for uri in (held, own)}
-    writer = mint_test_token(
+def _ch_upload_records(ch_client: Any) -> _Records:
+    """Reads the org's upload records under the ClickHouse authority, the rows of
+    `loom.blob_uploads`: (user id, namespace, sha256)."""
+
+    async def read(org: str) -> list[tuple[str, str, str]]:
+        rows = ch_client.query(
+            "SELECT DISTINCT user_id, namespace, toString(sha256) AS sha FROM loom.blob_uploads "
+            "WHERE org = {o:String} ORDER BY user_id, namespace, sha",
+            parameters={"o": org},
+        ).result_rows
+        return [(str(u), str(n), str(sha)) for u, n, sha in rows]
+
+    return read
+
+
+def _uploader(url: str, mint: Any, org: str, ns: str, user: str) -> _Api:
+    """A person who writes `ns` as the end user `user`."""
+    token = mint(
         org=org,
         namespaces=[ns],
         roles=["writer"],
@@ -581,22 +583,109 @@ async def test_a_users_erasure_beside_a_hold_keeps_only_the_upload_record_of_the
         read_user_id=user,
         is_service_account=False,
     )
-    author = _Api(control_plane_url, writer, org, ns)
-    for uri, data in originals.items():
-        author.add(uri, original=data)
-    kept, erased = ((user, ns, hashlib.sha256(originals[uri]).hexdigest()) for uri in (held, own))
-    assert await _upload_records(ch_client, org) == sorted([kept, erased])
-    api = _admin(control_plane_url, mint_test_token, org, ns)
+    return _Api(url, token, org, ns)
+
+
+def _bytes_of(uri: str) -> bytes:
+    """An original of the document's own: an upload record is keyed by the hash of the
+    bytes, so two documents with the same bytes share one."""
+    return f"Original bytes of {uri}".encode()
+
+
+async def _keeps_only_the_held_originals_record(url: str, mint: Any, records: _Records) -> None:
+    """A user uploads two documents to one namespace and a hold keeps one: the erasure
+    deletes the upload record of the other's original and keeps the held one's, and its
+    census passes; the release leg deletes the held one's, and the census passes again."""
+    org, tag = unique_org("eraseheldrec"), uuid.uuid4().hex[:6]
+    ns, user = f"ehc-{tag}", f"u-{tag}"
+    held, own = f"doc://upload-{tag}.md", f"doc://own-{tag}.md"
+    author = _uploader(url, mint, org, ns, user)
+    for uri in (held, own):
+        author.add(uri, original=_bytes_of(uri))
+    kept, erased = ((user, ns, hashlib.sha256(_bytes_of(uri)).hexdigest()) for uri in (held, own))
+    assert await records(org) == sorted([kept, erased])
+    api = _admin(url, mint, org, ns)
     assert _place(api, held) == "H-1"
 
     out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
     assert out["status"] == "completed", out
     assert api.live(held) and not api.live(own)
-    assert await _upload_records(ch_client, org) == [kept]
+    assert await records(org) == [kept]
     assert _left(out["census"]) == {}
 
     _release(api, "H-1")
     assert await _leg(org, ns) == 1
     assert not api.live(held)
-    assert await _upload_records(ch_client, org) == []
+    assert await records(org) == []
     assert _left(await _census(org, "user_id", user)) == {}
+
+
+async def _keeps_no_record_beside_another_writers_hold(
+    url: str, mint: Any, records: _Records
+) -> None:
+    """A hold keeps another writer's document in the namespace of a user's two uploads,
+    and none of the user's: the erasure skips no document, deletes both of the user's
+    upload records and leaves the other writer's, and its census passes."""
+    org, tag = unique_org("eraseheldoth"), uuid.uuid4().hex[:6]
+    ns, user, other = f"eho-{tag}", f"u-{tag}", f"o-{tag}"
+    theirs = f"doc://theirs-{tag}.md"
+    own = [f"doc://own-{n}-{tag}.md" for n in (1, 2)]
+    _uploader(url, mint, org, ns, other).add(theirs, original=_bytes_of(theirs))
+    author = _uploader(url, mint, org, ns, user)
+    for uri in own:
+        author.add(uri, original=_bytes_of(uri))
+    of_other = (other, ns, hashlib.sha256(_bytes_of(theirs)).hexdigest())
+    of_user = [(user, ns, hashlib.sha256(_bytes_of(uri)).hexdigest()) for uri in own]
+    assert await records(org) == sorted([of_other, *of_user])
+    api = _admin(url, mint, org, ns)
+    assert _place(api, theirs) == "H-1"
+
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
+    assert out["status"] == "completed", out
+    status = api.ok("erasure.status", erasure_id=out["erasure_id"])
+    assert not status.get("held_skipped") and "waiting_on_holds" not in status
+    assert api.live(theirs) and not any(api.live(uri) for uri in own)
+    assert await records(org) == [of_other]
+    assert _left(out["census"]) == {}
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_users_erasure_beside_a_hold_keeps_only_the_held_originals_record(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
+    await _keeps_only_the_held_originals_record(
+        control_plane_url, mint_test_token, _pg_upload_records
+    )
+
+
+@pytest.mark.slow
+async def test_under_clickhouse_a_users_erasure_beside_a_hold_keeps_only_the_held_originals_record(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    if pg.enabled():
+        pytest.skip("the upload records are ClickHouse rows under that authority")
+    await _keeps_only_the_held_originals_record(
+        control_plane_url, mint_test_token, _ch_upload_records(ch_client)
+    )
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_hold_on_another_writers_document_keeps_no_record_of_the_user(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
+    await _keeps_no_record_beside_another_writers_hold(
+        control_plane_url, mint_test_token, _pg_upload_records
+    )
+
+
+@pytest.mark.slow
+async def test_under_clickhouse_a_hold_on_another_writers_document_keeps_no_record_of_the_user(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    if pg.enabled():
+        pytest.skip("the upload records are ClickHouse rows under that authority")
+    await _keeps_no_record_beside_another_writers_hold(
+        control_plane_url, mint_test_token, _ch_upload_records(ch_client)
+    )

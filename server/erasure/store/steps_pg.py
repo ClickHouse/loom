@@ -914,29 +914,33 @@ async def held_unpublished_heads(
 ) -> list[dict[str, Any]]:
     """Heads of `namespaces` that a delivery still owes ClickHouse, tagged with one of
     `tags`, at one of `uris` or at an address under one of `prefixes` (a repository's
-    document set): (namespace, source_uri, tags, blob_path, artifact_sha256). A held
+    document set): (namespace, source_uri, tags, blob_path, artifact_sha256, mine). A held
     document committed here whose loom.documents row is not published yet is among them.
-    With `spellings`, only the heads those users wrote or that name one of them in
-    `PERSON_COLUMNS`, as a user's documents step reaches them."""
+    `mine` is true of every head with no `spellings`; with them, of the heads those users
+    wrote or that name one of them in `PERSON_COLUMNS`, as a user's documents step
+    reaches them. The other writers' heads are answered too: a hold keeps the originals
+    they name whoever uploaded the same bytes."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]
     if not names:
         return []
     args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
-    mine = ""
+    mine = "true"
     if spellings:
-        mine = f" AND (lower(h.user_id) = ANY($6::text[]) OR {_pg_document_person('$6')})"
+        # A head that names nobody compares NULL, which is not the user's.
+        mine = f"COALESCE(lower(h.user_id) = ANY($6::text[]) OR {_pg_document_person('$6')}, false)"
         args.append([s for s in spellings if not pg.unstorable(s)])
     rows = await pg.fetch(
         "SELECT h.namespace, h.source_uri, "
         "ARRAY(SELECT jsonb_array_elements_text(COALESCE(h.row->'tags', '[]'::jsonb))) AS tags, "
         "COALESCE(h.row->>'blob_path', '') AS blob_path, "
-        "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256 "
+        "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256, "
+        f"{mine} AS mine "
         "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = ANY($2::text[]) "
         "AND ((h.row->'tags') ?| $3::text[] OR h.source_uri = ANY($4::text[]) "
-        "OR EXISTS (SELECT 1 FROM unnest($5::text[]) AS p WHERE starts_with(h.source_uri, p)))"
-        f"{mine} AND EXISTS (SELECT 1 FROM loom.knowledge_deliveries d WHERE d.org = h.org "
+        "OR EXISTS (SELECT 1 FROM unnest($5::text[]) AS p WHERE starts_with(h.source_uri, p))) "
+        "AND EXISTS (SELECT 1 FROM loom.knowledge_deliveries d WHERE d.org = h.org "
         "AND d.namespace = h.namespace AND d.source_uri = h.source_uri AND NOT d.settled)",
         *args,
     )

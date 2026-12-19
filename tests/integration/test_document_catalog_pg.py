@@ -7,9 +7,11 @@ each original's newest row and each upload record's newest time, in pages from a
 leaving what Postgres cannot store and every ClickHouse row in place; a user's erasure
 deletes the catalog row of each original it erases; the Postgres delete of the rows naming
 an object the user step deleted deletes only those; the erasure's Postgres step deletes
-the rows but those another user's write needs or a hold keeps; and beside a hold a user's
-step keeps the upload records of the originals the held documents name, and no other
-(server/knowledge/store/pg_blobs.py, server/knowledge/app/blobs_boot.py)."""
+the rows but those another user's write needs or a hold keeps; beside a hold a user's
+step keeps the upload records of the originals the held documents name, and no other; and
+the read of the held heads not yet published answers every writer's, the user's told apart
+(server/knowledge/store/pg_blobs.py, server/knowledge/app/blobs_boot.py,
+server/erasure/store/steps_pg.py)."""
 
 from __future__ import annotations
 
@@ -370,13 +372,15 @@ async def test_the_erasure_step_deletes_the_rows_but_another_user_s_write_or_a_h
     assert await pg_cursors.get_many(SWEEP_POSITIONS, [(org, NS, "", "")]) == []
 
 
+@pytest.mark.parametrize("mode", ["exclude", "outside"])
 async def test_a_users_step_beside_a_hold_deletes_the_record_of_an_unheld_original(
-    ch: Any,
+    ch: Any, mode: str
 ) -> None:
     """Of a user's two originals in a namespace, a held head names one: beside the hold the
     user's step deletes the upload record of the other and keeps the held one's, with both
     catalog rows; the user's census counts a record of the other original in the held
-    namespace, and none once the step ran."""
+    namespace, and none once the step ran. So it is under the filter that leaves the held
+    documents out and under the one that leaves the held namespaces out."""
     from server.core import ch_params
     from server.erasure.app.saga_steps import USER_STEPS
     from server.erasure.domain.held_scope import HeldScope
@@ -388,9 +392,11 @@ async def test_a_users_step_beside_a_hold_deletes_the_record_of_an_unheld_origin
     # What the step reads once the erasable documents' rows are deleted: the original the
     # held head names, and none an erasable head names.
     scope = HeldScope(namespaces=(NS,), blobs=((NS, held),))
+    beside = scope.exclusion(ch_params.chunks) if mode == "exclude" else scope.outside()
+    assert beside is not None and beside.mode == mode
 
     async def step() -> None:
-        with mutations.doc_filter_scope(scope.exclusion(ch_params.chunks)):
+        with mutations.doc_filter_scope(beside):
             await dict(USER_STEPS)["pg_document_catalog.delete"](org, "ana")
 
     async def counted() -> int:
@@ -411,6 +417,93 @@ async def test_a_users_step_beside_a_hold_deletes_the_record_of_an_unheld_origin
     await step()
     assert await _uploaders(org) == [("ana", NS, held, "")]
     assert await counted() == 0
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["no held original", "another user's"])
+async def test_a_users_step_beside_a_hold_on_none_of_their_originals_deletes_each_record(
+    ch: Any, named: bool
+) -> None:
+    """A namespace is held and no held head names an original the user uploaded: the
+    user's census counts each of their upload records there, and their step deletes them
+    all and no other user's. So it is when the held heads name no original at all, the
+    statement then binding two empty lists, and when they name one another user uploaded."""
+    from server.core import ch_params
+    from server.erasure.app.saga_steps import USER_STEPS
+    from server.erasure.domain.held_scope import HeldScope
+    from server.erasure.store import mutations
+
+    org = unique_org("catalog-pg")
+    for data in (b"one", b"two"):
+        await blobs.put(org, NS, data, uploader="ana", ch=ch)
+    theirs = await blobs.put(org, NS, b"theirs", uploader="bo", ch=ch)
+    originals = [(NS, theirs)] if named else []
+    scope = HeldScope(namespaces=(NS,), blobs=tuple(originals))
+
+    async def counted() -> int:
+        census = await steps_pg.pg_residue(
+            org, "user_id", "ana", held_namespaces=[NS], held_originals=originals
+        )
+        return census["pg:loom.document_uploaders"]
+
+    assert await counted() == 2
+    with mutations.doc_filter_scope(scope.exclusion(ch_params.chunks)):
+        await dict(USER_STEPS)["pg_document_catalog.delete"](org, "ana")
+    assert await _uploaders(org) == [("bo", NS, theirs, "")]
+    assert len(await _catalog(org)) == 3
+    assert await counted() == 0
+
+
+async def test_a_users_read_of_the_held_heads_not_yet_published_answers_every_writers(
+    dsn: str,
+) -> None:
+    """The read of the held heads a delivery still owes answers, for a user, each such head
+    of any writer with its original, and says which are the user's: those they wrote and
+    those that name them. With no user every head is the scope's. A head whose delivery
+    settled is published, and is not among them."""
+    org = unique_org("catalog-pg")
+    heads = {
+        "doc://written.md": ("ana", {}, False),
+        "doc://named.md": ("bo", {"protected_by": "human:Ana"}, False),
+        "doc://theirs.md": ("bo", {}, False),
+        "doc://settled.md": ("bo", {}, True),
+    }
+    for uri, (writer, people, settled) in heads.items():
+        row = {"tags": [], "blob_path": hashlib.sha256(uri.encode()).hexdigest(), **people}
+        await pg.execute(
+            "INSERT INTO loom.knowledge_heads (org, namespace, source_uri, version, revision, "
+            "deleted, user_id, row) VALUES ($1, $2, $3, 1, 1, false, $4, $5::jsonb)",
+            org,
+            NS,
+            uri,
+            writer,
+            row,
+        )
+        await pg.execute(
+            "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, "
+            "user_id, row, targets, lease_until, settled) "
+            "VALUES ($1, $2, $3, 1, $4, $5::jsonb, 1, now(), $6)",
+            org,
+            NS,
+            uri,
+            writer,
+            row,
+            settled,
+        )
+    owed = sorted(uri for uri, (_, _, settled) in heads.items() if not settled)
+
+    of_user = await steps_pg.held_unpublished_heads(
+        org, [NS], [], sorted(heads), [], spellings=["ana"]
+    )
+    assert {r["source_uri"]: r.get("mine") for r in of_user} == {
+        "doc://written.md": True,
+        "doc://named.md": True,
+        "doc://theirs.md": False,
+    }
+    assert {r["source_uri"]: r["blob_path"] for r in of_user} == {
+        uri: hashlib.sha256(uri.encode()).hexdigest() for uri in owed
+    }
+    of_scope = await steps_pg.held_unpublished_heads(org, [NS], [], sorted(heads), [])
+    assert {r["source_uri"]: r.get("mine") for r in of_scope} == dict.fromkeys(owed, True)
 
 
 async def test_the_postgres_delete_of_rows_naming_a_deleted_object_deletes_only_those(
