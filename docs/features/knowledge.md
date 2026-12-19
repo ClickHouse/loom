@@ -536,8 +536,9 @@ items, `include`, config, `mine_decisions` and `dry_run`; `update` the namespace
 the items added and removed, the new `include` and `mine_decisions`; `rotate` the
 namespace and name; `sync_now` its input (namespace, name and `full`); `remove` the
 namespace, name and `delete_documents`, and with it the reason, the requester (a principal
-lower-cased, an email address only as its SHA-256), the documents left and on hold, and the
-change that records the removal.
+lower-cased, an email address only as its person hash, salted by the org as an erasure's
+row holds a person), the documents left and on hold, and the change that records the
+removal.
 `check` is admin-only because its probe spends the source's rate limit.
 
 A probe checks a sample of the items: every item while there are at most 20, otherwise
@@ -1765,7 +1766,8 @@ which names it, and nothing is written.
   the list and requests a full turn, which stores it again.
 - **Audit.** The call writes one `knowledge.source.exclude` audit row with the source,
   the counts, the reason and the requester sent (a principal as stored, case-folded, an
-  email address only as its SHA-256), and each page of retired copies one
+  email address only as its person hash, salted by the org), and each page of retired
+  copies one
   `knowledge.delete` row with the reason `excluded`, except a mirrored source's, whose
   retirements write no such row since a mirror's counts are withheld. Neither holds an
   address, an upstream id or a title.

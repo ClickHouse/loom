@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, Literal, Protocol
+from typing import Any, Final, Literal, Protocol, get_args
 
 KINDS: Final = ("privacy", "restorable")
 STATES: Final = ("candidate", "deferred", "removed", "purged", "cancelled")
@@ -50,8 +50,8 @@ COPIES_PURGED: Final = "knowledge.source.copies_purged"
 SOURCE_REMOVED: Final = "source_removed"
 # Why a person removed documents: the closed set a removal for good, a rule and a
 # restorable exclusion record. A bounded set, so the removals metric can count by it.
-REASONS: Final = ("privacy", "legal", "quality", "other")
 Reason = Literal["privacy", "legal", "quality", "other"]
+REASONS: tuple[Reason, ...] = get_args(Reason)
 # The migration that adds a removal's reason and requester; tests/unit/test_removal_request.py
 # ties it to the file. A rule with a requester, a change of cause `source_removed` and a
 # removal record of that cause are written only once every live process runs it.

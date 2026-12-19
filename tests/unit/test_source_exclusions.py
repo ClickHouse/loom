@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import hashlib
 import json
 import threading
 from types import SimpleNamespace
@@ -19,6 +18,7 @@ import pytest
 
 from server.auth import machines
 from server.core.errors import LoomServerError
+from server.erasure.domain.person_hash import person_hash
 from server.knowledge.api.models_sources import (
     KnowledgeSourceExcludeInput,
     KnowledgeSourceInspectInput,
@@ -685,7 +685,7 @@ def test_the_audit_row_names_a_requester_s_email_only_by_its_hash() -> None:
         KnowledgeSourceExcludeInput(**body, reason="legal", requester="Ada@Example.com"), answer
     )
     assert by_mail["reason"] == "legal" and "requester" not in by_mail
-    assert by_mail["requester_sha256"] == hashlib.sha256(b"ada@example.com").hexdigest()
+    assert by_mail["requester_person_sha256"] == person_hash(ORG, "email", "ada@example.com")
     assert "example.com" not in json.dumps(by_mail)
     by_name = op.audit_subject(KnowledgeSourceExcludeInput(**body, requester="user:Ada"), answer)
     assert (by_name["reason"], by_name["requester"]) == ("other", "user:ada")

@@ -57,9 +57,36 @@ def _refused(code: str) -> ClientError:
     return ClientError({"Error": {"Code": code, "Message": "no"}}, "Get")
 
 
+BUCKET, REPLICA = "acme-originals", "acme-replica"
+_COVERED = {"Rules": [_rule(1, Filter={})]}
+
+
+def _replicated(markers: str = "Enabled", prefix: str = "") -> dict[str, Any]:
+    return {
+        "Rules": [
+            {
+                "Status": "Enabled",
+                "Filter": {"Prefix": prefix},
+                "Destination": {"Bucket": f"arn:aws:s3:::{REPLICA}"},
+                "DeleteMarkerReplication": {"Status": markers},
+            }
+        ]
+    }
+
+
 class _Bucket:
-    def __init__(self, versioning: Any, lifecycle: Any = None) -> None:
-        self.versioning, self.lifecycle = versioning, lifecycle
+    """The document bucket and the bucket it replicates into, as the store answers them:
+    an exception is raised, a replication of None is no replication configured."""
+
+    def __init__(
+        self,
+        versioning: Any,
+        lifecycle: Any = None,
+        replication: Any = None,
+        replica: Any = _COVERED,
+    ) -> None:
+        self.versioning, self.replication = versioning, replication
+        self.lifecycles = {BUCKET: lifecycle, REPLICA: replica}
 
     def get_bucket_versioning(self, Bucket: str) -> dict[str, str]:
         if isinstance(self.versioning, Exception):
@@ -67,16 +94,41 @@ class _Bucket:
         return {"Status": self.versioning} if self.versioning else {}
 
     def get_bucket_lifecycle_configuration(self, Bucket: str) -> Any:
-        if isinstance(self.lifecycle, Exception):
-            raise self.lifecycle
-        return self.lifecycle
+        found = self.lifecycles[Bucket]
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def get_bucket_replication(self, Bucket: str) -> Any:
+        if self.replication is None:
+            raise _refused("ReplicationConfigurationNotFoundError")
+        if isinstance(self.replication, Exception):
+            raise self.replication
+        return {"ReplicationConfiguration": self.replication}
+
+
+def _live_lines(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
+    """What a doctor run prints for the document bucket, every other check stubbed."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "document_s3_bucket", BUCKET)
+    monkeypatch.setattr(settings, "ch_host", "127.0.0.1")
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(doctor, "_doctor_ch_reachable", lambda *_a: (False, "down"))
+    monkeypatch.setattr(doctor, "_doctor_ch_read_checks", lambda _s: [])
+    monkeypatch.setattr(doctor, "_doctor_scim_token_check", lambda _s: ("scim_token", "PASS", ""))
+    monkeypatch.setattr(doctor, "_doctor_llm_provider_check", lambda: ("llm_provider", "PASS", ""))
+    return [line for line in doctor._run_live_checks() if line[0].startswith("document_bucket")]
 
 
 @pytest.mark.parametrize(
     ("bucket", "grade", "words"),
     [
         (_Bucket(""), "PASS", "not versioned"),
-        (_Bucket("Enabled", {"Rules": [_rule(1, Filter={})]}), "PASS", "after 1 day"),
+        (_Bucket("Enabled", _COVERED), "PASS", "after 1 day(s): an erased original's last "),
+        (_Bucket("Enabled", _COVERED), "PASS", "gone within 72 h"),
+        # A longer window is the deployment's restore window: it passes, saying how long.
+        (_Bucket("Enabled", {"Rules": [_rule(30, Filter={})]}), "PASS", "within 768 h"),
         (_Bucket("Suspended", _refused("NoSuchLifecycleConfiguration")), "FAIL", "NoncurrentDays"),
         (_Bucket("Enabled", {"Rules": [_rule(Filter={"Prefix": "x/"})]}), "FAIL", "no noncurrent"),
         (_Bucket(_refused("AccessDenied")), "WARN", "grant s3:GetBucketVersioning"),
@@ -85,21 +137,50 @@ class _Bucket:
             "WARN",
             "grant s3:GetLifecycleConfiguration",
         ),
+        (
+            _Bucket("Enabled", _COVERED, _refused("AccessDenied")),
+            "WARN",
+            "grant s3:GetReplicationConfiguration",
+        ),
         (_Bucket(_refused("NoSuchBucket")), "WARN", "unreadable (NoSuchBucket)"),
         (_Bucket("Enabled", EndpointConnectionError(endpoint_url="x")), "WARN", "(EndpointConn"),
+        (
+            _Bucket("Enabled", _COVERED, _replicated()),
+            "PASS",
+            "72 h; replica 1: delete markers replicated, 72 h",
+        ),
+        (
+            _Bucket("Enabled", _COVERED, _replicated("Disabled")),
+            "FAIL",
+            "replica 1 does not replicate delete markers",
+        ),
+        (
+            _Bucket("Enabled", _COVERED, _replicated(), _refused("AccessDenied")),
+            "WARN",
+            "replica 1: lifecycle not readable",
+        ),
+        (
+            _Bucket("Enabled", _COVERED, _replicated(), _refused("NoSuchLifecycleConfiguration")),
+            "FAIL",
+            "replica 1 has no noncurrent-version expiry",
+        ),
+        # A rule that copies another prefix only holds no document.
+        (_Bucket("Enabled", _COVERED, _replicated("Disabled", "other/")), "PASS", "within 72 h"),
     ],
 )
-def test_the_doctor_grades_the_bucket_and_never_names_it(
+def test_the_doctor_grades_the_bucket_on_one_line_and_never_names_it(
     monkeypatch: pytest.MonkeyPatch, bucket: _Bucket, grade: str, words: str
 ) -> None:
     monkeypatch.setattr(object_store, "_client", lambda: bucket)
     monkeypatch.setattr(object_store, "root_prefix", lambda: PREFIX)
-    settings = SimpleNamespace(document_s3_bucket="acme-originals")
+    settings = SimpleNamespace(document_s3_bucket=BUCKET)
     name, got, detail = doctor._doctor_bucket_lifecycle_check(settings)
     assert (name, got) == ("document_bucket_lifecycle", getattr(doctor, grade))
-    assert words in detail and "acme-originals" not in detail
+    assert words in detail and BUCKET not in detail and REPLICA not in detail
     # A permission is named only for a read the store denied.
     assert ("grant" in detail) == ("AccessDenied" in detail)
+    # The run prints this line once, and no other line reads the bucket.
+    assert _live_lines(monkeypatch) == [(name, got, detail)]
 
 
 def test_no_document_bucket_passes() -> None:

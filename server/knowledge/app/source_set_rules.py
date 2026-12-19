@@ -1025,7 +1025,7 @@ def set_rules_audit_subject(input: KnowledgeSourceSetRulesInput, response: Any) 
             "index": p["index"],
             "rule_id": p.get("rule_id", ""),
             "kind": p.get("kind", ""),
-            **_asked_by(input.add[p["index"]]),
+            **_asked_by(input.org, input.add[p["index"]]),
         }
         for p in previews
         if p.get("index") is not None
@@ -1051,12 +1051,12 @@ def set_rules_audit_subject(input: KnowledgeSourceSetRulesInput, response: Any) 
     }
 
 
-def _asked_by(rule: RuleInput) -> dict[str, str]:
+def _asked_by(org: str, rule: RuleInput) -> dict[str, str]:
     """A `document` rule's reason and the requester sent, as an audit row names them
     (`audit_requester`); {} for another kind."""
     if rule.kind != "document":
         return {}
-    return {"reason": rule.reason or "privacy", **audit_requester(rule.requester)}
+    return {"reason": rule.reason or "privacy", **audit_requester(org, rule.requester)}
 
 
 __all__ = [

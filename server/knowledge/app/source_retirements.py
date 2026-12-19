@@ -363,14 +363,15 @@ def _retirement(item: queue.Retirement) -> AbstractAsyncContextManager[list[str]
 
 async def _queued_change(item: queue.Retirement) -> Change | None:
     """The change of the removal for good that queued `item`; None for an entry that
-    keeps its copies restorable. A removal writes its change after its entry, so a change
-    older than the entry is an earlier request's that failed before it retired the source,
-    and an entry with no time was queued by a build before the change. Unread, it raises:
-    the entry waits, never retired restorably in place of a removal for good."""
+    keeps its copies restorable. A removal stamps its entry and its change with one time,
+    so a change at any other time is another request's, an earlier one that failed before
+    it retired the source, and an entry with no time was queued by a build before the
+    change. Unread, it raises: the entry waits, never retired restorably in place of a
+    removal for good."""
     if item.reason != queue.REMOVED or not item.queued_at:
         return None
     change = await removal_change_of(item.source())
-    if change is None or change.changed_at < as_aware_utc(datetime.fromisoformat(item.queued_at)):
+    if change is None or change.changed_at != as_aware_utc(datetime.fromisoformat(item.queued_at)):
         return None
     return change
 
@@ -800,6 +801,9 @@ async def remove_removed(src: KnowledgeSource, change: Change, *, assigned: bool
     inactive: remove its copies for good (`remove_for_good`) for at most REQUEST_SECONDS
     (`_in_request`), and answer how many live ones are left that no legal hold keeps.
     `src` is the source whose `home` holds the copies."""
+    # The entry names the source for the turn lease and the governance journal alone: a
+    # namespace source queues none, and `remove_for_good` reads where the copies live
+    # from `src` and `assigned`, never from the entry.
     item = (
         _assigned_entry(src)
         if assigned

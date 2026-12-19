@@ -57,7 +57,7 @@ def test_mirrored_remove_always_queues_without_counting(
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=MIRRORED_ACCESS)
     queued = []
 
-    async def enqueue(src: Any) -> queue.Retirement:
+    async def enqueue(src: Any, **_: Any) -> queue.Retirement:
         assert fake.rows[key].active  # durable request precedes inactivation
         queued.append(src.source_id)
         return _entry(src)
@@ -96,7 +96,7 @@ def test_namespace_retirement_queues_mirrors_before_inactivation(
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=MIRRORED_ACCESS)
     queued = []
 
-    async def enqueue(src: Any) -> queue.Retirement:
+    async def enqueue(src: Any, **_: Any) -> queue.Retirement:
         assert fake.rows[key].active
         queued.append(src.source_id)
         return _entry(src)
@@ -129,7 +129,7 @@ def _record_queue(fake: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """`_queue_removal` as a recorder that sees the row still active and queues it."""
     queued: list[str] = []
 
-    async def enqueue(src: Any) -> queue.Retirement:
+    async def enqueue(src: Any, **_: Any) -> queue.Retirement:
         assert fake.rows[(src.org, src.namespace, src.name)].active
         queued.append(src.source_id)
         return _entry(src)
@@ -1062,7 +1062,7 @@ def test_failed_enqueue_keeps_source_active(fake: Any, monkeypatch: pytest.Monke
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=MIRRORED_ACCESS)
     before = fake.rows[key]
 
-    async def failed(src: Any) -> queue.Retirement:
+    async def failed(src: Any, **_: Any) -> queue.Retirement:
         raise RuntimeError("queue unavailable")
 
     monkeypatch.setattr(sources, "_queue_removal", failed)
@@ -1627,6 +1627,8 @@ def test_a_source_at_its_cap_keeps_its_copies_past_the_age_bound(
 def _removal_change(
     item: queue.Retirement, *, reason: str = "privacy", now: datetime | None = None
 ) -> Change:
+    """The change a removal wrote, by default the one that queued `item`: at its time."""
+    stamped = datetime.fromisoformat(item.queued_at) if item.queued_at else datetime.now(UTC)
     return removal_change(
         item.source_id,
         "pc_9",
@@ -1634,7 +1636,7 @@ def _removal_change(
         reason=reason,
         requester="ada@example.com",
         confirmed_by="human:ana@example.com",
-        now=now or datetime.now(UTC),
+        now=now or stamped,
     )
 
 
@@ -1683,21 +1685,31 @@ def test_an_unread_removal_retires_nothing_and_keeps_the_entry(
     assert work.retired == [] and work.cleared == [] and work.failures
 
 
-@pytest.mark.parametrize("queued_at", ["stale", "none"])
+@pytest.mark.parametrize("queued_at", ["stale", "same_second", "none"])
 def test_a_change_the_entry_s_removal_did_not_write_keeps_its_copies_restorable(
     work: Any, monkeypatch: pytest.MonkeyPatch, queued_at: str
 ) -> None:
     # Fails when a change left by an earlier request for good that failed before it
     # retired the source turns a later removal that keeps the copies restorable into a
-    # removal for good, or an entry a build before the change queued (no time) reads one.
-    item = _queued(1) if queued_at == "stale" else _item()
+    # removal for good: one minutes older than the entry, or one of the same second as
+    # an entry stamped to the second (a namespace's retirement queues those). Or when an
+    # entry a build before the change queued (no time) reads one.
+    second = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    item = {
+        "stale": _queued(1),
+        "same_second": dataclasses.replace(_item(), queued_at=second.isoformat()),
+        "none": _item(),
+    }[queued_at]
     _put(work, item, "address#id")
     work.current[(item.org, item.namespace, item.name)] = dataclasses.replace(
         item.source(), active=False, pending_delete=True
     )
-    work.removals[item.source_id] = _removal_change(
-        item, now=datetime.now(UTC) - timedelta(minutes=5)
+    earlier = (
+        second + timedelta(milliseconds=300)
+        if queued_at == "same_second"
+        else datetime.now(UTC) - timedelta(minutes=5)
     )
+    work.removals[item.source_id] = _removal_change(item, now=earlier)
 
     async def for_good(*_: Any, **__: Any) -> Any:
         raise AssertionError("removed for good")

@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import hashlib
+from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.core.errors import BadConfigError, OverloadedError
+from server.erasure.domain.person_hash import person_hash
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
@@ -85,7 +86,8 @@ def test_a_mirrored_source_is_removed_for_good_from_the_mirror_with_its_count_wi
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Fails when a mirrored source's copies are counted in its namespace (none live there),
-    # or its count reaches the caller or the administrators' mail.
+    # its count reaches the caller or the administrators' mail, or its change is not
+    # stamped with its queue entry's time, which binds the two.
     from server.knowledge.app import mirrors
 
     asyncio.run(app.handle_knowledge_source_add(_add()))
@@ -93,6 +95,7 @@ def test_a_mirrored_source_is_removed_for_good_from_the_mirror_with_its_count_wi
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
     tag = domain.source_id_tag(fake.rows[key].source_id)
     counted: list[tuple[str, str]] = []
+    stamps: list[str] = []
 
     async def mirror(org: str, namespace: str) -> str:
         return "acl-" + "b" * 24
@@ -101,7 +104,8 @@ def test_a_mirrored_source_is_removed_for_good_from_the_mirror_with_its_count_wi
         counted.append((namespace, at))
         return 5
 
-    async def queued(src: Any) -> str:
+    async def queued(src: Any, *, queued_at: str) -> str:
+        stamps.append(queued_at)
         return "queued"
 
     monkeypatch.setattr(mirrors, "live_mirror", mirror)
@@ -110,6 +114,9 @@ def test_a_mirrored_source_is_removed_for_good_from_the_mirror_with_its_count_wi
     out = asyncio.run(app.handle_knowledge_source_remove(_remove(delete_documents=True)))
     assert counted == [("acl-" + "b" * 24, tag)]
     assert fake.changes[0]["documents"] == 5 and fake.rows[key].pending_delete
+    [stamp] = stamps
+    assert fake.changes[0]["changed_at"] == datetime.fromisoformat(stamp)
+    assert datetime.fromisoformat(stamp).microsecond % 1000 == 0  # as the row keeps it
     assert (out.documents_pending, out.documents_withheld) == (0, True)
     assert fake.mailed[0]["withheld"] is True
 
@@ -161,8 +168,8 @@ def test_the_audit_row_names_a_principal_and_only_the_hash_of_an_address() -> No
     by_mail = app.source_remove_audit_subject(
         _remove(delete_documents=True, requester="Ada@Example.com"), answer
     )
-    assert "requester" not in by_mail and by_mail["requester_sha256"] == (
-        hashlib.sha256(b"ada@example.com").hexdigest()
+    assert "requester" not in by_mail and by_mail["requester_person_sha256"] == (
+        person_hash(ORG, "email", "ada@example.com")
     )
     assert by_mail["reason"] == "privacy" and by_mail["change_id"] == "pc_7"
     assert by_mail["documents_pending"] == 3 and by_mail["documents_on_hold"] == 1
@@ -175,7 +182,7 @@ def test_the_audit_row_names_a_principal_and_only_the_hash_of_an_address() -> No
     # None sent: the caller asked, whom the row names as its actor, as on set_rules and
     # exclude.
     by_caller = app.source_remove_audit_subject(_remove(delete_documents=True), answer)
-    assert "requester" not in by_caller and "requester_sha256" not in by_caller
+    assert "requester" not in by_caller and "requester_person_sha256" not in by_caller
 
 
 @pytest.mark.parametrize(

@@ -162,7 +162,14 @@ its rule is written, the sync gate keeps the document from being fetched again, 
 sending the same rule again removes the copy, as it does for any rule the governance row
 does not mark swept. A mirrored source's rule keeps no note and its preview samples name
 no title: every admin reads the rules, and a mirrored copy's title is only for the
-readers its access admits.
+readers its access admits. Whether the mirror holds a copy at an address is not withheld
+from who may remove it: a `document` rule or an exclusion of an address with no live
+copy is refused (`unknown_document`, `not_a_copy`), and one with a copy is counted, so
+a namespace admin, and for an exclusion the owner of a connected source, learns whether
+an address they already have holds a mirrored copy, never its title or text. That is on
+purpose: a privacy removal says whether it found the document, since one that accepted
+an address holding no copy would leave a mistyped request's document in place while the
+person who sent it reads it as removed.
 
 From the moment a rule is saved the sync never fetches what it matches:
 
@@ -764,11 +771,12 @@ documents for good (a person's act: MCP refuses the field). It waits for the fle
 ([rolling upgrades](rolling-upgrades.md) rule 519), then, under the sources lease, counts
 the live copies where they live (the namespace, the mirror for a mirrored source, the
 source's key range for an assigned one) and writes a change of cause `source_removed`,
-state `applied`, with the count, the reason, the requester and who confirmed it, after
-the queue entry and before the retired source row. The order matters: the retirement
-queue takes the change only when it is not older than its entry, so a change left by an
-earlier request that failed before it retired the source never turns a later removal
-that keeps the copies restorable into one for good. After the lease it removes copies
+state `applied`, with the count, the reason, the requester and who confirmed it, before
+the retired source row, and stamps the change and the queue entry with one time, to the
+millisecond. The retirement queue takes the change only at its entry's own time, so a
+change left by an earlier request that failed before it retired the source never turns
+a later removal that keeps the copies restorable into one for good, even within the
+same second. After the lease it removes copies
 through `document_removals.privacy_remove` for up to the request's bound and answers
 what is left, then emails the source's admins (a mirrored source's count withheld). The
 sync worker's retirement of the removed source and the retirement queue's entry read the
@@ -783,7 +791,8 @@ the purge deletes every version. A copy a privacy record already covers is left 
 logged error and never falls back to a restorable retirement; without one (a removal
 that kept its documents), they retire restorably. A worker pass removes inside its
 time budget and its document bound, which each removed copy lowers. The audit row names
-the reason, the requester sent (a principal, or the SHA-256 of an email address; none
+the reason, the requester sent (a principal, or an email address as its org-salted person
+hash, `requester_person_sha256`, the form an erasure's audit row gives a person; none
 when the caller is the requester, whom the row names as its actor), what is left and the
 change id; the change row holds the requester in full.
 

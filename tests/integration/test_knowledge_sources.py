@@ -7,7 +7,6 @@ writes and the name rule, with documents written as the sync worker and as a cal
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import time
@@ -656,6 +655,8 @@ def test_a_name_whose_kept_sync_documents_are_live_is_refused(
 def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
     control_plane_url: str, ch_client: Any, repository: Any
 ) -> None:
+    from server.erasure.domain.person_hash import person_hash
+
     org, ns = repository.org, repository.ns
     name = repository.name()
     seed_source(ch_client, org, ns, name)
@@ -700,7 +701,7 @@ def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
 
     subject = wait_until(audited, description="the removal's audit row")
     assert (subject["reason"], subject["documents_pending"]) == ("legal", 0)
-    assert subject["requester_sha256"] == hashlib.sha256(b"dpo@example.com").hexdigest()
+    assert subject["requester_person_sha256"] == person_hash(org, "email", "dpo@example.com")
     assert "example.com" not in json.dumps(subject)
     # Only the source's own copies go; a caller's tagged document is not the source's.
     assert _live(ch_client, org, ns, [synced, own]) == [own]

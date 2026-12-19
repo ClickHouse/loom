@@ -95,12 +95,24 @@ does not replicate deletes by default, so erased and swept originals stay in the
 (or its replica) until a lifecycle rule (`NoncurrentVersionExpiration`, and expiry on the
 replica) removes them. That rule's window is how long an erased original can still be
 restored, as a ClickHouse backup's retention is for rows. `loom doctor` checks it on its
-`document_bucket_lifecycle` line: `FAIL` for a versioned bucket with no rule that expires
-noncurrent versions under `LOOM_DOCUMENT_S3_PREFIX` (add `NoncurrentVersionExpiration`,
-`NoncurrentDays` 1), `WARN` when the bucket refuses the read (`AccessDenied`), naming the
-permission to grant (`s3:GetBucketVersioning` or `s3:GetLifecycleConfiguration`), and
-`WARN` with the store's error for any other failed read. The line never prints the
-bucket's name.
+`document_bucket_lifecycle` line:
+
+- `PASS` with the longest an erased original's last version stays: `NoncurrentDays` plus
+  two days, as the store counts from the next midnight UTC and expires asynchronously
+  (72 h for `NoncurrentDays` 1). Any window passes, since it is the deployment's choice
+  of restore window; the line says how long it is.
+- `FAIL` for a versioned bucket with no rule that expires noncurrent versions under
+  `LOOM_DOCUMENT_S3_PREFIX` (add `NoncurrentVersionExpiration`, `NoncurrentDays` 1).
+- For each bucket an Enabled replication rule copies the prefix into, numbered, one more
+  part: `FAIL` when the rule does not replicate delete markers (the replica keeps erased
+  originals as current versions) or the replica has no such expiry rule, `WARN` when its
+  lifecycle cannot be read with Loom's credential.
+- `WARN` when the bucket refuses a read (`AccessDenied`), naming the permission to grant
+  (`s3:GetBucketVersioning`, `s3:GetLifecycleConfiguration` or
+  `s3:GetReplicationConfiguration`), and `WARN` with the store's error for any other
+  failed read.
+
+The line never prints a bucket's name.
 
 A dump carries no original's bytes for such rows, so it cannot move them: rows restored
 into another deployment still name the source bucket, its erasure refuses them as outside

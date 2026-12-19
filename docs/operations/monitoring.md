@@ -137,10 +137,11 @@ each `problem:out_of_date_checks_<cause>` is a `PASS` line whose detail starts
 as `set <setting>`. With ClickHouse reachable it prints the `session_search` checks of
 [`ops.health`](#opshealth): a `WARN` line for each gap in past-session search, with its
 fix, or one `PASS` line. A probe that cannot read the parts is a `WARN` line too. With
-`LOOM_DOCUMENT_S3_BUCKET` set, `document_bucket_lifecycle` reads the bucket's versioning
-and lifecycle rules: `FAIL` when a versioned bucket keeps erased originals as noncurrent
-versions with no expiry ([backup and recovery](backup-and-recovery.md)), `WARN` when the
-read fails, naming the permission to grant when the bucket refused it.
+`LOOM_DOCUMENT_S3_BUCKET` set, `document_bucket_lifecycle` reads the bucket's versioning,
+lifecycle and replication rules and each replica's lifecycle: `FAIL` when a versioned
+bucket or a replica keeps erased originals with no expiry ([backup and
+recovery](backup-and-recovery.md)), `WARN` when a read fails, naming the permission to
+grant when the bucket refused it.
 
 `--client` also checks this machine as a coding-agent client: the server URL and token
 the hooks would use (`--server-url`, `--token` override them), whether the token is

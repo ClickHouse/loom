@@ -47,7 +47,7 @@ from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
 from server.core import ch, governance_journal, leases, pg, request_work, rmt_carry
 from server.core.ch import sequential_reads
-from server.core.datetimes import as_aware_utc, utc_now
+from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
@@ -2570,19 +2570,21 @@ async def handle_knowledge_source_remove(
             # request once none is left.
             pending_delete = input.delete_documents
             queued = None
+            # One time, to the millisecond its change row keeps, stamps the queue entry
+            # and the change, which binds them: the worker reads a change at any other
+            # time as an earlier request's that never retired the source.
+            stamp = as_aware_utc(naive_utc_now_ms())
             if assigned or src.access == domain.MIRRORED_ACCESS:
                 # A mirrored source's copies, an owner's worker copies among them, always
                 # go, and so do an assigned source's: every reader of the namespace reads
                 # those until they are tombstoned.
-                queued = await _queue_removal(src)
+                queued = await _queue_removal(src, queued_at=stamp.isoformat())
                 pending_delete = queued is not None
             change, at = None, None
             if input.delete_documents:
-                # Before the retired row, and after the queue entry, which binds it: the
-                # worker reads the change to remove every copy for good, reads none as a
-                # restorable retirement, and one older than the entry as an earlier
-                # request's that never retired the source.
-                at, change = await _write_removal_change(src, worker, reason, requester)
+                # Before the retired row: the worker reads the change to remove every copy
+                # for good, and reads none as a restorable retirement.
+                at, change = await _write_removal_change(src, worker, reason, requester, stamp)
             copies = await _removed_copies(src, queued=pending_delete) if worker else ""
             retired = domain.retired(src, pending_delete)
             from server.knowledge.app.source_push import retire
@@ -2600,21 +2602,7 @@ async def handle_knowledge_source_remove(
     if change is not None:
         # Outside the sources lease: the change is written and the row inactive, so the
         # worker removes whatever this request's bound leaves.
-        from server.identity.app.admin_mail import tell_source_admins
-        from server.knowledge.app.source_retirements import remove_removed
-
-        note_budget_shape("for_good")  # the request removes copies before it answers
-        pending = await remove_removed(at, change, assigned=assigned) if at is not None else 0
-        await tell_source_admins(  # as the answer counts them
-            src.org,
-            src.namespace,
-            source=src.name,
-            documents=change.documents,
-            held=on_hold,
-            pending=pending,
-            withheld=withheld,
-            reason=change.reason,
-        )
+        pending = await _finish_for_good(src, at, change, assigned=assigned, held=on_hold)
     elif assigned:
         # Outside the sources lease: the entry is queued and the row inactive, so the
         # worker finishes whatever this request's bound leaves.
@@ -2630,6 +2618,35 @@ async def handle_knowledge_source_remove(
         documents_withheld=withheld and change is not None,
         change_id=change.change_id if change is not None else "",
     )
+
+
+async def _finish_for_good(
+    src: KnowledgeSource,
+    at: KnowledgeSource | None,
+    change: controls_domain.Change,
+    *,
+    assigned: bool,
+    held: int,
+) -> int:
+    """A removal for good's part after the sources lease: the copies where `at` holds them
+    removed for up to the request's bound, then the source's admins told as the answer
+    counts them, `held` of them kept by a legal hold. How many live copies are left."""
+    from server.identity.app.admin_mail import tell_source_admins
+    from server.knowledge.app.source_retirements import remove_removed
+
+    note_budget_shape("for_good")  # the request removes copies before it answers
+    pending = await remove_removed(at, change, assigned=assigned) if at is not None else 0
+    await tell_source_admins(
+        src.org,
+        src.namespace,
+        source=src.name,
+        documents=change.documents,
+        held=held,
+        pending=pending,
+        withheld=src.access == domain.MIRRORED_ACCESS,
+        reason=change.reason,
+    )
+    return pending
 
 
 async def _end_import_jobs(src: KnowledgeSource) -> None:
@@ -2674,10 +2691,11 @@ def _removal_asked_by(input: KnowledgeSourceRemoveInput) -> tuple[str, str]:
 
 
 async def _write_removal_change(
-    src: KnowledgeSource, worker: bool, reason: str, requester: str
+    src: KnowledgeSource, worker: bool, reason: str, requester: str, now: datetime
 ) -> tuple[KnowledgeSource | None, controls_domain.Change]:
-    """The applied change of a removal of `src` with its documents, written, and where
-    its copies are (`_copies_for_good`). The caller holds the sources lease."""
+    """The applied change of a removal of `src` with its documents, written at `now`, the
+    time its queue entry holds, and where its copies are (`_copies_for_good`). The caller
+    holds the sources lease."""
     at, found = await _copies_for_good(src, worker=worker)
     change = controls_domain.removal_change(
         src.source_id,
@@ -2686,7 +2704,7 @@ async def _write_removal_change(
         reason=reason,
         requester=requester,
         confirmed_by=writer_actor(),
-        now=utc_now(),
+        now=now,
     )
     version = await controls_store.change_next_version(
         src.org, src.namespace, src.name, change.change_id
@@ -3244,11 +3262,13 @@ async def retire_owner_inactive(src: KnowledgeSource) -> None:
     )
 
 
-async def _retirement_entry(src: KnowledgeSource, *, reason: str = REMOVED) -> Retirement | None:
+async def _retirement_entry(
+    src: KnowledgeSource, *, reason: str = REMOVED, queued_at: str = ""
+) -> Retirement | None:
     """The entry that queues the retirement of `src`'s copies, filed under its home: the
     namespace itself for an assigned source, its mirror for any other; None when the
     namespace has no mirror. Never creates one. `reason`: why the copies go
-    (`store.source_retirements`)."""
+    (`store.source_retirements`); `queued_at`: its time, now when not given."""
     from server.knowledge.app.mirrors import live_mirror
 
     home = src.namespace if domain.is_assigned(src) else await live_mirror(src.org, src.namespace)
@@ -3262,7 +3282,7 @@ async def _retirement_entry(src: KnowledgeSource, *, reason: str = REMOVED) -> R
         src.kind,
         home,
         reason=reason,
-        queued_at=_now_iso(),
+        queued_at=queued_at or _now_iso(),
     )
 
 
@@ -3278,16 +3298,16 @@ async def _queue_retirement(src: KnowledgeSource, *, reason: str = REMOVED) -> b
     return True
 
 
-async def _queue_removal(src: KnowledgeSource) -> Retirement | None:
-    """The entry a removal of `src` queues for its copies (`_retirement_entry`), None when
-    it queues none. The caller must then write the source's inactive row with
-    `_write_removed`, never `store.insert_source`: on ClickHouse the entry is written here,
-    before that row, but under the Postgres authority nothing is written here, and
-    `_write_removed` writes the entry and the row in one transaction, so the removal and
-    its entry commit together."""
+async def _queue_removal(src: KnowledgeSource, *, queued_at: str = "") -> Retirement | None:
+    """The entry a removal of `src` queues for its copies (`_retirement_entry`, at
+    `queued_at`), None when it queues none. The caller must then write the source's
+    inactive row with `_write_removed`, never `store.insert_source`: on ClickHouse the
+    entry is written here, before that row, but under the Postgres authority nothing is
+    written here, and `_write_removed` writes the entry and the row in one transaction, so
+    the removal and its entry commit together."""
     from server.knowledge.store.source_retirements import write
 
-    item = await _retirement_entry(src)
+    item = await _retirement_entry(src, queued_at=queued_at)
     if item is not None and not pg.enabled():
         await write(item, pending=True)
     return item
@@ -3486,7 +3506,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
 
 def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any) -> dict[str, Any]:
     """Which source was removed and, for a removal with its documents, why, the requester
-    sent (`audit_requester`: a principal, or the sha256 of an email address), what is left
+    sent (`audit_requester`: a principal, or an email address's person hash), what is left
     and the change that records it, which holds the requester in full. A mirrored source's
     count is withheld."""
     subject: dict[str, Any] = {
@@ -3500,7 +3520,7 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     withheld = bool(response.get("documents_withheld"))
     return subject | {
         "reason": input.reason or "privacy",
-        **audit_requester(input.requester),
+        **audit_requester(input.org, input.requester),
         "documents_pending": None if withheld else response.get("documents_pending", 0),
         "documents_on_hold": response.get("documents_on_hold", 0),
         "change_id": response.get("change_id", ""),

@@ -179,7 +179,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def _no_mirror(src: KnowledgeSource) -> bool:
         return False
 
-    async def _no_entry(src: KnowledgeSource) -> None:
+    async def _no_entry(src: KnowledgeSource, **_: Any) -> None:
         return None
 
     monkeypatch.setattr(app, "_queue_retirement", _no_mirror)

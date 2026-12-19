@@ -1462,8 +1462,10 @@ async def test_a_removal_for_good_emails_each_admin_with_an_account_email(
     world: World, admins: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Counted against the person who removed them, under the same limits as a join
-    request, and linked to the Documents page."""
+    request, and linked to the Documents page. The removal's own budget shape still
+    prices its request: `mail` is a join request's."""
     from server.identity.app import admin_mail
+    from server.observability.budget_shape import current_budget_shape, note_budget_shape
 
     told: list[dict[str, Any]] = []
 
@@ -1476,9 +1478,11 @@ async def test_a_removal_for_good_emails_each_admin_with_an_account_email(
 
     monkeypatch.setattr(admin_mail, "list_namespace_admins", listed)
     monkeypatch.setattr(mail, "send_privacy_removal", removal)
+    note_budget_shape("for_good")
     await admin_mail.tell_source_admins(
         "o", "team", source="decks", documents=2, held=1, reason="legal"
     )
+    assert current_budget_shape() == "for_good"
     assert sorted(m["to"] for m in told) == ["ann@example.com", "bea@example.com"]
     assert told[0]["url"] == "https://loom.example/library?namespace=team&sources=open"
     assert told[0]["counts"] == mail.RemovalCounts(2, held=1)

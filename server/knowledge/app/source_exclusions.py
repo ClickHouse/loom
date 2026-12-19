@@ -247,7 +247,7 @@ def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> 
         "namespace": input.namespace,
         "name": response["name"],
         "reason": input.reason or "other",
-        **audit_requester(input.requester),
+        **audit_requester(input.org, input.requester),
         "add": len(set(input.add)),
         "remove": len(set(input.remove)),
         "excluded": response["excluded"],

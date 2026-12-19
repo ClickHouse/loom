@@ -8,11 +8,14 @@ import functools
 import json
 import sys
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server import __version__
 from server.cli._ch import connect_declared, disconnect, reads
 from server.core.ch_names import database, qualify, quote
+
+if TYPE_CHECKING:
+    from server.core.object_store import ReplicaRule
 
 
 def _version() -> str:
@@ -285,10 +288,13 @@ def _doctor_keyring_check(settings: Any) -> tuple[str, str, str]:
 
 def _doctor_bucket_lifecycle_check(settings: Any) -> tuple[str, str, str]:
     """The `document_bucket_lifecycle` line: whether an erased or removed original's last
-    version leaves the document bucket. Loom deletes the current object; a versioned
-    bucket keeps it as a noncurrent version until a lifecycle rule expires it. A missing
-    rule fails and a refused read warns, since Loom cannot tell then. Never prints the
-    bucket's name."""
+    version leaves the document bucket and each bucket it replicates into. Loom deletes the
+    current object; a versioned bucket keeps it as a noncurrent version until a lifecycle
+    rule expires it, and a replica keeps its copy unless delete markers are replicated
+    and its own rule expires it. A missing rule fails and a refused read warns, since
+    Loom cannot tell then. The window a rule sets is the deployment's restore window for
+    erased originals, so any covering rule passes, naming how long it keeps them. Never
+    prints a bucket's name."""
     name = "document_bucket_lifecycle"
     bucket = settings.document_s3_bucket
     if not bucket:
@@ -318,7 +324,38 @@ def _doctor_bucket_lifecycle_check(settings: Any) -> tuple[str, str, str]:
             "originals stay as noncurrent versions; add NoncurrentVersionExpiration "
             "(NoncurrentDays 1)",
         )
-    return (name, PASS, f"noncurrent versions expire after {rules.days} day(s)")
+    lines = [
+        (
+            PASS,
+            f"noncurrent versions expire after {rules.days} day(s): an erased original's "
+            f"last version is gone within {object_store.bound_hours(rules.days)} h",
+        )
+    ]
+    lines += [_replica_line(n, r) for n, r in enumerate(rules.replicas, 1)]
+    worst = max((grade for grade, _ in lines), key=(PASS, WARN, FAIL).index)
+    return (name, worst, "; ".join(words for _, words in lines))
+
+
+def _replica_line(n: int, replica: ReplicaRule) -> tuple[str, str]:
+    """The grade and words of the `n`th bucket the document bucket replicates into,
+    numbered, never named."""
+    from server.core.object_store import bound_hours
+
+    if not replica.delete_markers:
+        return (
+            FAIL,
+            f"replica {n} does not replicate delete markers: it keeps erased originals as "
+            "current versions",
+        )
+    if not replica.readable:
+        return (
+            WARN,
+            f"replica {n}: lifecycle not readable with this credential; check its noncurrent "
+            "expiry",
+        )
+    if replica.days is None:
+        return (FAIL, f"replica {n} has no noncurrent-version expiry")
+    return (PASS, f"replica {n}: delete markers replicated, {bound_hours(replica.days)} h")
 
 
 # The attempt kinds keyed by the caller's address (`server.auth.attempts.client_address`).

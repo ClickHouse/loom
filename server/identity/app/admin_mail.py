@@ -11,6 +11,7 @@ import logging
 from server.core import ch
 from server.identity.app import invites, mail
 from server.identity.app.namespace_membership import list_namespace_admins
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +44,13 @@ async def tell_source_admins(
     except Exception as e:  # noqa: BLE001 — the removal is recorded; its email must not fail it
         log.warning("privacy removal mail: not sent: %s", type(e).__name__)
         return
-    admitted = await invites.admins_to_mail(org, maker, admins, what="privacy removal mail")
+    shape = current_budget_shape()
+    try:
+        admitted = await invites.admins_to_mail(org, maker, admins, what="privacy removal mail")
+    finally:
+        # The limits note a join request's `mail` shape; the removal's own shape prices
+        # this request, its admins' notice included.
+        note_budget_shape(shape)
     url = mail.sources_panel_url(namespace)
     counts = None if withheld else mail.RemovalCounts(documents, held, pending)
     # A failed send is logged in `_deliver`.
