@@ -37,7 +37,7 @@ the member's own name arrives as argv text, which Python decodes with
 `surrogateescape`, and a document's raw bytes decode to the same spelling
 under `surrogateescape`, so a member whose directory is not UTF-8 owns its
 documents and two directories that differ by one undecodable byte stay two
-owners. The paths it returns as kept are those raw bytes, and `owned_by` compares a
+owners. The paths it returns as kept are those raw bytes, and `failed_paths` compares a
 candidate by its raw bytes, so a path no part indexed stays failed even when another
 path decodes to the same replacement text. A document python-protobuf would refuse (a string field
 that is not UTF-8) reaches the converter, which decides what to do with it. A
@@ -51,6 +51,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -73,7 +74,6 @@ project_owns = _ts_projects.project_owns
 project_scope = _ts_projects.project_scope
 posix_path = _ts_projects.posix_path
 scope_specificity = _ts_projects.scope_specificity
-member_emits_outside = _ts_projects.member_emits_outside
 _converter = _load_harness_module("scip_to_delta")
 _read_index = _converter._read_index
 _top_level_records = _converter._top_level_records
@@ -110,84 +110,47 @@ def _preferred_owner(
     return tied[0] if tied else None
 
 
-def _member_id(project: str) -> str:
-    """A member as --known-project names it: the harness indexes a directory
-    without a tsconfig through a generated dir/tsconfig.scip.json."""
-    path = posix_path(project).rstrip("/")
-    if path == "tsconfig.scip.json" or path.endswith("/tsconfig.scip.json"):
-        return str(project_scope(path))
-    return path or "."
+def _linked_spellings(checkout: Path) -> list[str]:
+    """The source files a tracked symlink to a directory reaches: spellings a
+    compiler emits that the commit does not list."""
+    listed = subprocess.run(
+        ["git", "-C", str(checkout), "ls-files", "-s", "-z"],
+        capture_output=True,
+        check=False,
+    )
+    out: list[str] = []
+    for record in listed.stdout.split(b"\0"):
+        meta, _, name = record.partition(b"\t")
+        link = checkout / os.fsdecode(name)
+        if not meta.startswith(b"120000") or not link.is_dir():
+            continue
+        for root, dirs, files in os.walk(link):
+            dirs[:] = [d for d in dirs if d != "node_modules"]
+            out += [
+                os.path.relpath(os.path.join(root, f), checkout)
+                for f in files
+                if _ts_projects.is_typescript_path(f)
+            ]
+    return out
 
 
-def owned_by(
+def failed_paths(
     paths: list[str],
-    members: list[str],
-    known_projects: list[str],
     kept: set[bytes] | frozenset[bytes] = frozenset(),
     checkout: Path | None = None,
-    tree: Any = None,
 ) -> list[str]:
-    """The paths a member whose indexer failed would have given the merge:
-    a path whose owner is one of `members` and no part kept its document
-    (`kept`, the raw paths `merge_indexes` returns). With the oracle's tree,
-    ownership is the parsed fileNames' owner; without it, the directory scope
-    is the conservative fallback."""
-    failed = {_member_id(member) for member in members}
-    if checkout is not None and tree is not None and not tree.fallback:
-        owner_map = _ts_projects.ownership_of(tree, checkout, known_projects) or {}
-        failed_ids = {_ts_projects.project_identity(member, checkout) for member in members}
-        emitted: set[str] = set()
-        for member in members:
-            if _member_id(member) not in failed:
-                continue
-            for config in _ts_projects._closure_configs(tree, member, checkout):
-                entry = tree.entry(config)
-                if entry is not None and entry["parsed"]:
-                    emitted.update(entry["fileNames"])
-        # The Git candidate list holds tracked paths only; a symlinked
-        # directory emits a spelling the commit does not hold, and that
-        # document is the failed member's to keep as much as its real path.
-        for name in sorted(emitted):
-            if posix_path(name) not in {posix_path(path) for path in paths}:
-                paths = [*paths, name]
-        out = []
-        for path in paths:
-            if path.encode("utf-8", "surrogateescape") in kept:
-                continue
-            owner = owner_map.get(posix_path(path))
-            if owner is not None:
-                if owner in failed_ids:
-                    out.append(path)
-                continue
-            if any(
-                member_emits_outside(tree, checkout, member, path)
-                for member in members
-                if _member_id(member) in failed
-            ):
-                out.append(path)
-        return out
-    membership = None
-    if checkout is not None and tree is not None and not tree.fallback:
-        membership = _ts_projects._membership(tree, known_projects, checkout)
-    out = []
-    for path in paths:
-        if path.encode("utf-8", "surrogateescape") in kept:
-            continue
-        owners = _preferred_owners(known_projects, path, membership)
-        if any(_member_id(owner) in failed for owner in owners):
-            out.append(path)
-        elif (
-            not owners
-            and checkout is not None
-            and tree is not None
-            and any(
-                member_emits_outside(tree, checkout, member, path)
-                for member in members
-                if _member_id(member) in failed
-            )
-        ):
-            out.append(path)
-    return out
+    """The paths whose rows a pass with a failed member must keep: every candidate
+    and every spelling a tracked symlinked directory gives a source file, that
+    still exists in the checkout and that no part replaced (`kept`, the raw
+    paths `merge_indexes` returns). A path gone from the checkout is not listed,
+    so the pass retires it."""
+    names = dict.fromkeys([*paths, *(_linked_spellings(checkout) if checkout else [])])
+    return [
+        name
+        for name in names
+        if name.encode("utf-8", "surrogateescape") not in kept
+        and (checkout is None or os.path.lexists(checkout / name))
+    ]
 
 
 def _keeps(
@@ -355,22 +318,15 @@ def main(argv: list[str] | None = None) -> int:
         "outside-document tie-break uses it instead of --project",
     )
     parser.add_argument(
-        "--failed-project",
-        action="append",
-        default=[],
-        help="a member whose indexer failed; with --paths, the paths it owns are "
-        "written to --failed-paths",
-    )
-    parser.add_argument(
         "--checkout",
         type=Path,
-        help="checkout root, so a failed member's outside files are marked failed",
+        help="checkout root: a failed pass keeps only the paths that still exist in it",
     )
     parser.add_argument("--tree", type=Path, help="persisted oracle tree of the pass")
     parser.add_argument(
         "--paths", type=Path, help="candidate paths, NUL-separated (`git ls-files -z`)"
     )
-    parser.add_argument("--failed-paths", type=Path, help="where the failed members' paths go")
+    parser.add_argument("--failed-paths", type=Path, help="where the paths to keep go")
     parser.add_argument("indexes", nargs="+", type=Path)
     args = parser.parse_args(argv)
     projects = args.project or None
@@ -396,15 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         # nothing and the file would lose its skip record.
         text = args.paths.read_bytes().decode("utf-8", "surrogateescape") if args.paths else ""
         candidates = [part for part in text.split("\0") if part]
-        checked_tree = tree or _ts_projects._Tree(configs={}, fallback="no checkout")
-        failed = owned_by(
-            candidates,
-            args.failed_project,
-            known or args.failed_project,
-            kept,
-            args.checkout,
-            checked_tree,
-        )
+        failed = failed_paths(candidates, kept, args.checkout)
         # NUL-separated too: the converter reads it as the same raw bytes.
         args.failed_paths.write_bytes(
             b"".join(f"{path}\0".encode("utf-8", "surrogateescape") for path in failed)

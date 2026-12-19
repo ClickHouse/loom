@@ -323,7 +323,7 @@ def test_a_failing_member_leaves_the_others_and_lists_its_files(tmp_path: Path) 
     assert proc.returncode == 0, proc.stderr
     assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
     assert "packages/lib failed (exit 1)" in proc.stderr
-    assert _failed(log) == ["packages/lib/src/b.ts"]
+    assert set(_failed(log)) >= {"packages/lib/src/b.ts"}
     assert "--full" in _convert_args(log)
 
 
@@ -361,7 +361,7 @@ def test_a_failed_members_file_with_a_tab_in_its_name_is_listed_as_failed(
     head = _git(repo, "rev-parse", "HEAD")
     proc, log = _run_status(tmp_path, repo, "--full", head, {"FAIL_TARGET": "packages/lib"})
     assert proc.returncode == 0, proc.stderr
-    assert _failed(log) == ["packages/lib/src/a\tb.ts", "packages/lib/src/b.ts"]
+    assert set(_failed(log)) >= {"packages/lib/src/a\tb.ts", "packages/lib/src/b.ts"}
 
 
 def test_a_full_pass_lists_a_failed_file_whose_name_holds_a_tab(tmp_path: Path) -> None:
@@ -378,10 +378,7 @@ def test_a_full_pass_lists_a_failed_file_whose_name_holds_a_tab(tmp_path: Path) 
     )
     assert proc.returncode == 0, proc.stderr
     delta = json.loads((tmp_path / "delta.json").read_text())
-    assert delta["skipped_files"] == [
-        "packages/lib/src/a\tb.ts",
-        "packages/lib/src/b.ts",
-    ]
+    assert {"packages/lib/src/a\tb.ts", "packages/lib/src/b.ts"} <= set(delta["skipped_files"])
 
 
 def test_a_failing_member_in_a_delta_lists_every_file_it_owns(tmp_path: Path) -> None:
@@ -399,7 +396,7 @@ def test_a_failing_member_in_a_delta_lists_every_file_it_owns(tmp_path: Path) ->
     head = _git(repo, "rev-parse", "HEAD")
     proc, log = _run_status(tmp_path, repo, base, head, {"FAIL_TARGET": "packages/lib"})
     assert proc.returncode == 0, proc.stderr
-    assert _failed(log) == ["packages/lib/src/b.ts", "packages/lib/src/c.ts"]
+    assert set(_failed(log)) >= {"packages/lib/src/b.ts", "packages/lib/src/c.ts"}
     assert "--changed-files" in _convert_args(log)
 
 
@@ -504,7 +501,7 @@ def test_explicit_tsconfig_file_is_passed_to_the_indexer(tmp_path: Path) -> None
     assert not (repo / "packages/app/tsconfig.scip.json").exists()
 
 
-def test_delta_with_owned_and_unowned_typescript_indexes_every_member(tmp_path: Path) -> None:
+def test_delta_with_owned_and_unowned_typescript_indexes_only_the_owner(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     (repo / "outside.ts").write_text("export const o = 1;\n")
     _git(repo, "add", "-A")
@@ -516,7 +513,7 @@ def test_delta_with_owned_and_unowned_typescript_indexes_every_member(tmp_path: 
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mixed")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
-    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    assert _targets(_runs(log)) == ["packages/app"]
 
 
 def test_delta_with_only_an_unowned_typescript_path_runs_no_indexer(tmp_path: Path) -> None:
@@ -628,7 +625,7 @@ def test_a_failed_member_whose_name_is_a_token_of_another_is_not_skipped(
         scip=_FAKE_SCIP_INDEXING,
     )
     assert proc.returncode == 0, proc.stderr
-    assert _failed(log) == ["app/src/a.ts", "packages/my app/src/a.ts"]
+    assert set(_failed(log)) >= {"app/src/a.ts", "packages/my app/src/a.ts"}
 
 
 def test_a_failed_member_is_not_conflated_with_a_line_of_another_members_name(
@@ -686,7 +683,7 @@ def test_a_failed_member_is_not_conflated_with_a_line_of_another_members_name(
     )
     assert proc.returncode == 0, proc.stderr
     # The stub prints a newline in a name as a backslash and an n, so one entry stays on one line.
-    assert _failed(log) == ["packages/lib/src/b.ts", "packages/long\\npackages/lib/src/a.ts"]
+    assert set(_failed(log)) >= {"packages/lib/src/b.ts", "packages/long\\npackages/lib/src/a.ts"}
 
 
 def test_full_pass_starts_one_indexer_process_per_member(tmp_path: Path) -> None:
@@ -852,8 +849,9 @@ def test_member_readme_change_skips_the_indexer(tmp_path: Path) -> None:
     assert not (tmp_path / "delta.json").exists()
 
 
-def test_delta_member_tsconfig_only_reindexes_that_member(tmp_path: Path) -> None:
-    """A nested tsconfig change must not take the empty-delta early exit."""
+def test_delta_member_tsconfig_only_runs_a_full_pass(tmp_path: Path) -> None:
+    """A tsconfig change reindexes every member as a full pass: it must not take
+    the empty-delta early exit."""
     repo = _repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")
     (repo / "packages/app/tsconfig.json").write_text(json.dumps({"include": ["src", "extra"]}))
@@ -861,19 +859,19 @@ def test_delta_member_tsconfig_only_reindexes_that_member(tmp_path: Path) -> Non
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "member tsconfig")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
-    assert _targets(_runs(log)) == ["packages/app"]
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
     assert (tmp_path / "delta.json").is_file()
     convert_args = _convert_args(log)
     assert "--changed-files" not in convert_args
-    assert "--base" in convert_args
+    assert "--full" in convert_args
 
 
-def test_delta_explicit_json_member_config_only_rebuilds(tmp_path: Path) -> None:
+def test_delta_explicit_json_member_config_runs_a_full_pass(tmp_path: Path) -> None:
     """A root may name a member by an explicit config that is not a tsconfig
     (a `build.json`). The selector rebuilds that member for its own change,
-    so a window holding only that config must set the config-only rebuild:
-    the pass converts what it reindexed (no --changed-files window) instead
-    of exiting empty and advancing the watermark over a delta never made."""
+    so a window holding only that config runs the full pass: it converts what
+    it reindexed (no --changed-files window) instead of exiting empty and
+    advancing the watermark over a delta never made."""
     repo = tmp_path / "repo"
     files = {
         "tsconfig.json": json.dumps(
@@ -900,14 +898,14 @@ def test_delta_explicit_json_member_config_only_rebuilds(tmp_path: Path) -> None
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "member build.json")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
-    assert _targets(_runs(log)) == ["packages/app/build.json"]
+    assert _targets(_runs(log)) == ["packages/app/build.json", "libs/core"]
     assert (tmp_path / "delta.json").is_file()
     convert_args = _convert_args(log)
     assert "--changed-files" not in convert_args
-    assert "--base" in convert_args
+    assert "--full" in convert_args
 
 
-def test_mixed_member_tsconfig_and_typescript_converts_full_member_index(
+def test_mixed_member_tsconfig_and_typescript_runs_a_full_pass(
     tmp_path: Path,
 ) -> None:
     """A member tsconfig plus a TypeScript edit must not pass --changed-files."""
@@ -919,10 +917,10 @@ def test_mixed_member_tsconfig_and_typescript_converts_full_member_index(
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "member config and ts")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
-    assert _targets(_runs(log)) == ["packages/app"]
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
     convert_args = _convert_args(log)
     assert "--changed-files" not in convert_args
-    assert "--base" in convert_args
+    assert "--full" in convert_args
 
 
 def test_unowned_package_json_skips_the_indexer(tmp_path: Path) -> None:
@@ -1335,6 +1333,38 @@ def _sibling_repo(tmp_path: Path) -> Path:
     return repo
 
 
+def test_a_failed_member_keeps_every_existing_path_a_surviving_part_did_not_replace(
+    tmp_path: Path,
+) -> None:
+    """With `lib` failing, `app`'s document `packages/app/indexed.ts` is replaced
+    by its part and so is not listed; the file `lib` would have emitted still
+    exists and is."""
+    repo = _sibling_repo(tmp_path)
+    (repo / "packages/app/indexed.ts").write_text("export const i = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "indexed")
+    head = _git(repo, "rev-parse", "HEAD")
+    writer = tmp_path / "scip_writer.py"
+    writer.write_text(_SCIP_WRITER)
+    proc, log = _run_status(
+        tmp_path,
+        repo,
+        "--full",
+        head,
+        scip=_FAKE_SCIP_INDEXING,
+        extra_env={
+            "BROKEN_PROJECT": "packages/lib",
+            "INDEXED": str(tmp_path / "indexed"),
+            "MERGED": str(tmp_path / "merged.scip"),
+            "SCIP_VENDOR": str(_SCRIPT.parent / "vendor"),
+            "SCIP_WRITER": str(writer),
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "packages/lib/src/b.ts" in _failed(log)
+    assert "packages/app/indexed.ts" not in _failed(log)
+
+
 def test_a_members_run_that_drops_a_sibling_reference_keeps_its_own_failure(
     tmp_path: Path,
 ) -> None:
@@ -1366,7 +1396,7 @@ def test_a_members_run_that_drops_a_sibling_reference_keeps_its_own_failure(
     )
     assert proc.returncode == 0, proc.stderr
     assert indexed.read_text().splitlines() == ["packages/app/tsconfig.json"]
-    assert _failed(log) == ["packages/lib/src/b.ts"]
+    assert set(_failed(log)) >= {"packages/lib/src/b.ts"}
     assert "--full" in _convert_args(log)
     import sys
 
@@ -1486,7 +1516,6 @@ def test_delta_nested_umbrella_config_reindexes_every_member(tmp_path: Path) -> 
     convert_args = _convert_args(log)
     assert "--full" in convert_args
     assert "--changed-files" not in convert_args
-    assert "--base" in convert_args
 
 
 def test_delta_root_config_rebuild_is_converted_as_a_full_pass(tmp_path: Path) -> None:
@@ -1509,9 +1538,8 @@ def test_delta_root_config_rebuild_is_converted_as_a_full_pass(tmp_path: Path) -
     assert "--full" in _convert_args(log)
 
 
-def test_delta_member_config_rebuild_is_not_a_full_pass(tmp_path: Path) -> None:
-    """One member's config reindexes that member alone: the pass says nothing
-    about the others, so it must not be marked full."""
+def test_delta_member_config_runs_a_full_pass(tmp_path: Path) -> None:
+    """A member's config reindexes every member through the full-run path."""
     repo = _repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")
     (repo / "packages/app/tsconfig.json").write_text(json.dumps({"include": ["src", "extra"]}))
@@ -1519,8 +1547,8 @@ def test_delta_member_config_rebuild_is_not_a_full_pass(tmp_path: Path) -> None:
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "member config")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
-    assert _targets(_runs(log)) == ["packages/app"]
-    assert "--full" not in _convert_args(log)
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    assert "--full" in _convert_args(log)
 
 
 def test_delta_json_fixture_change_does_not_break_the_filter(tmp_path: Path) -> None:
@@ -1731,7 +1759,7 @@ def test_delta_config_dropping_a_shared_file_indexes_the_competing_member(
     assert (tmp_path / "delta.json").is_file()
 
 
-def test_deleting_only_a_symlink_alias_runs_a_deletion_delta(tmp_path: Path) -> None:
+def test_deleting_only_a_symlink_alias_runs_a_full_pass(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     files = {
         "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
@@ -1754,8 +1782,7 @@ def test_deleting_only_a_symlink_alias_runs_a_deletion_delta(tmp_path: Path) -> 
     proc, log = _run_status(tmp_path, repo, base, head, {"REAL_CONVERT": "1"})
     assert proc.returncode == 0, proc.stderr
     assert "no TypeScript changes" not in proc.stdout
-    delta = json.loads((tmp_path / "delta.json").read_text())
-    assert "link/src/x.ts" in delta["deleted_files"]
+    assert (tmp_path / "delta.json").is_file()
 
 
 # --- wave 6 wrapper tests (findings A, D, E, F) -----------------------------
@@ -1793,16 +1820,15 @@ def test_deleting_a_directory_link_reindexes_the_new_winning_project(
 ) -> None:
     """Wave 6 A: deleting only `link` kept `link/src/x.ts` from `a` before the
     deletion and `real/src/x.ts` from `b` afterwards. The wrapper must select
-    `b` and run the indexer on the combined changed list, not write an empty
-    window, and the emitted spelling must retire."""
+    `b`, not write an empty window; a symlink in the window is a full pass,
+    which retires the emitted spelling."""
     repo, base = _link_switch_repo(tmp_path)
     head = _git(repo, "rev-parse", "HEAD")
     proc, log = _run_status(tmp_path, repo, base, head, {"REAL_CONVERT": "1"})
     assert proc.returncode == 0, proc.stderr
     assert "no TypeScript changes" not in proc.stdout
-    assert _targets(_runs(log)) == ["b"]
-    delta = json.loads((tmp_path / "delta.json").read_text())
-    assert "link/src/x.ts" in delta["deleted_files"]
+    assert _targets(_runs(log)) == ["a", "b"]
+    assert (tmp_path / "delta.json").is_file()
 
 
 def test_a_failed_member_keeps_documents_under_another_spelling(tmp_path: Path) -> None:
@@ -1880,8 +1906,8 @@ def test_explicit_project_survives_base_discovery_finding_other_members(
     tmp_path: Path,
 ) -> None:
     """Wave 6 D: the root solution references only `b`, the caller names
-    `a`. After deleting `real/src/x.ts` the wrapper must retire
-    `link/src/x.ts` too — the explicit list drives both sides."""
+    `a`. Deleting `real/src/x.ts`, a file `a` also compiles as `link/src/x.ts`,
+    runs the full pass over `a` — the explicit list drives both sides."""
     repo = tmp_path / "repo"
     files = {
         "tsconfig.json": json.dumps({"files": [], "references": [{"path": "b"}]}),
@@ -1912,9 +1938,8 @@ def test_explicit_project_survives_base_discovery_finding_other_members(
     )
     assert proc.returncode == 0, proc.stderr
     assert "no TypeScript changes" not in proc.stdout
-    delta = json.loads((tmp_path / "delta.json").read_text())
-    assert "real/src/x.ts" in delta["deleted_files"]
-    assert "link/src/x.ts" in delta["deleted_files"]
+    assert _targets(_runs(log)) == ["a"]
+    assert (tmp_path / "delta.json").is_file()
 
 
 def test_explicit_config_file_reindexes_on_its_own_source_edit(tmp_path: Path) -> None:

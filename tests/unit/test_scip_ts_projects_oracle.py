@@ -208,26 +208,15 @@ def _selection(
     base_rev: str,
     changed: list[str],
     deleted: list[str] | None = None,
-    aliased: list[str] | None = None,
 ) -> tuple[list[str], list[str], list[str], Any, Any]:
     tree = _MOD.load_tree(root)
     base_tree = _MOD.build_base_tree(root, base_rev)
     members = _MOD.discover_umbrella_projects(root, tree=tree)
     expanded = _MOD.expanded_config_paths(root, tree=tree)
-    dropped: list[str] = []
     selected = _MOD.select_projects_for_delta(
-        members,
-        changed,
-        None,
-        expanded,
-        None,
-        tree,
-        root,
-        base_tree,
-        dropped,
-        aliased,
+        members, changed, None, expanded, None, tree, root, base_tree
     )
-    return members, selected, dropped, tree, base_tree
+    return members, selected, [], tree, base_tree
 
 
 def _oracle(checkout: Path, typescript: str | None, *configs: str) -> dict[str, Any]:
@@ -678,7 +667,7 @@ def test_sibling_configs_in_one_directory_keep_their_own_files(
     assert {"packages/app/src/a.ts", "packages/app/tests/t.test.ts"} <= set(merged["kept"])
 
 
-def test_removing_a_file_from_a_members_last_files_list_is_a_deleted_path(
+def test_removing_a_file_from_a_members_last_files_list_reindexes_every_member(
     tmp_path: Path, compiler: str
 ) -> None:
     _repo(
@@ -698,9 +687,8 @@ def test_removing_a_file_from_a_members_last_files_list_is_a_deleted_path(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
     head = _commit(tmp_path, "drop last owner")
-    _members, selected, dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
-    assert selected == ["a"]
-    assert dropped == ["shared.ts"]
+    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    assert selected == members
     full = _merged(tmp_path, members, members, tree)
     assert set(full["kept"]) == {"a/local.ts", "b/local.ts"}
     assert head
@@ -780,13 +768,10 @@ def test_a_failed_outside_emitter_marks_its_paths_failed(tmp_path: Path, compile
             "b/shared.ts": "export const s = 1;\n",
         },
     )
-    tree = _MOD.load_tree(tmp_path)
-    members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
-    assert _MERGE.owned_by(
-        ["a/local.ts", "b/shared.ts", "b/local.ts"], ["a"], members, set(), tmp_path, tree
-    ) == [
+    assert _MERGE.failed_paths(["a/local.ts", "b/shared.ts", "b/local.ts"], set(), tmp_path) == [
         "a/local.ts",
         "b/shared.ts",
+        "b/local.ts",
     ]
 
 
@@ -945,7 +930,7 @@ def test_sibling_configs_sharing_a_scope_keep_the_same_winner(
     _members, selected, _dropped, tree, _base = _selection(
         tmp_path, base, ["pkg/tsconfig.app.json"]
     )
-    assert selected == ["pkg/tsconfig.app.json"]
+    assert selected == members
     partial = _merged(tmp_path, selected, members, tree)
     head_full = _merged(tmp_path, members, members, tree)
     assert (
@@ -1011,13 +996,12 @@ def test_a_projects_first_files_list_shrinks_membership_to_dropped_files(
         json.dumps({"compilerOptions": {"composite": True}, "files": ["local.ts"]}),
     )
     head = _commit(tmp_path, "first files list")
-    _members, selected, dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
-    assert selected == ["a"]
-    assert dropped == ["a/shared.ts"]
+    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    assert selected == members
     head_full = _merged(tmp_path, members, members, tree)
     assert set(head_full["kept"]) == {"a/local.ts", "b/local.ts"}
     delta = _merged(tmp_path, selected, members, tree)
-    assert set(delta["kept"]) == {"a/local.ts"}
+    assert delta["kept"] == head_full["kept"]
     assert head
 
 
@@ -1042,9 +1026,8 @@ def test_removing_a_file_from_an_extended_base_config_is_dropped(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "a/tsconfig.base.json", json.dumps({"files": ["a.ts"]}))
     head = _commit(tmp_path, "drop from base")
-    _members, selected, dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.base.json"])
-    assert selected == ["a"]
-    assert dropped == ["a/dropped.ts"]
+    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.base.json"])
+    assert selected == ["a", "b"]
     head_full = _merged(tmp_path, ["a", "b"], ["a", "b"], tree)
     assert set(head_full["kept"]) == {"a/a.ts", "b/b.ts"}
     assert head
@@ -1081,9 +1064,9 @@ def test_an_extended_base_change_selects_every_extending_project(
     _members, selected, _dropped, tree, _base = _selection(
         tmp_path, base, ["packages/tsconfig.base.json"]
     )
-    assert selected == ["packages/a", "packages/b"]
+    assert selected == members
     delta = _merged(tmp_path, selected, members, tree)
-    assert set(delta["kept"]) == {"packages/a/src/a.ts", "packages/b/src/b.ts"}
+    assert {"packages/a/src/a.ts", "packages/b/src/b.ts"} <= set(delta["kept"])
     assert head
 
 
@@ -1296,9 +1279,10 @@ def test_a_manifest_change_does_not_change_the_shared_winner(tmp_path: Path, com
     _write(tmp_path, "b/package.json", json.dumps({"name": "b", "version": "1.0.1"}))
     head = _commit(tmp_path, "bump")
     _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["b/package.json"])
-    assert selected == ["a", "b"]
+    assert selected == ["b"]
     delta = _merged(tmp_path, selected, members, tree)
-    assert delta["kept"]["shared.ts"] == full["kept"]["shared.ts"] == "a"
+    assert full["kept"]["shared.ts"] == "a"
+    assert "shared.ts" not in delta["kept"]
     assert head
 
 
@@ -1332,13 +1316,13 @@ def test_a_mixed_window_does_not_flip_the_shared_winner(tmp_path: Path, compiler
     _members, selected, _dropped, tree, _base = _selection(
         tmp_path, base, ["c/tsconfig.json", "b/src/y.ts"]
     )
-    assert "b" in selected and "c" in selected and "a" not in selected
+    assert selected == members
     delta = _merged(tmp_path, selected, members, tree)
-    assert "shared/s.ts" not in delta["kept"]
+    assert delta["kept"]["shared/s.ts"] == full["kept"]["shared/s.ts"] == "a"
     assert head
 
 
-def test_filter_cli_writes_dropped_files_and_persisted_trees(tmp_path: Path, compiler: str) -> None:
+def test_filter_cli_persists_both_trees(tmp_path: Path, compiler: str) -> None:
     _repo(
         tmp_path,
         {
@@ -1367,7 +1351,6 @@ def test_filter_cli_writes_dropped_files_and_persisted_trees(tmp_path: Path, com
     changed.write_bytes(b"a/tsconfig.json\0")
     deleted = work / "deleted.txt"
     deleted.write_bytes(b"")
-    dropped = work / "dropped.txt"
     discovered = subprocess.run(
         [sys.executable, str(_SCRIPT), "discover", "--tree", str(tree_path), str(tmp_path)],
         capture_output=True,
@@ -1390,8 +1373,6 @@ def test_filter_cli_writes_dropped_files_and_persisted_trees(tmp_path: Path, com
             str(base_tree_path),
             "--tree",
             str(tree_path),
-            "--dropped-file-list",
-            str(dropped),
             "--checkout",
             str(tmp_path),
             "--",
@@ -1401,9 +1382,8 @@ def test_filter_cli_writes_dropped_files_and_persisted_trees(tmp_path: Path, com
         capture_output=True,
         check=True,
     )
-    assert [name for name in filtered.stdout.split(b"\0") if name] == [b"a"]
+    assert [name for name in filtered.stdout.split(b"\0") if name] == [b"a", b"b"]
     assert base_tree_path.is_file()
-    assert dropped.read_bytes() == b"a/shared.ts\0"
 
 
 def test_sibling_configs_with_a_shared_file_and_one_config_change(
@@ -1462,7 +1442,6 @@ def test_no_oracle_fallback_does_not_shrink_a_default_include_to_files(
     changed.write_bytes(b"a/tsconfig.json\0")
     deleted = work / "deleted.txt"
     deleted.write_bytes(b"")
-    dropped = work / "dropped.txt"
     monkeypatch.setenv("SCIP_TS_NODE", "/nonexistent-node")
     proc = subprocess.run(
         [
@@ -1477,8 +1456,6 @@ def test_no_oracle_fallback_does_not_shrink_a_default_include_to_files(
             base,
             "--checkout",
             str(tmp_path),
-            "--dropped-file-list",
-            str(dropped),
             "--",
             "a",
             "b",
@@ -1487,7 +1464,6 @@ def test_no_oracle_fallback_does_not_shrink_a_default_include_to_files(
         check=True,
     )
     assert [name for name in proc.stdout.split(b"\0") if name] == [b"a", b"b"]
-    assert dropped.read_bytes() == b""
 
 
 def test_a_referenced_project_in_its_own_directory_is_indexed_through_the_closure(
@@ -1541,7 +1517,6 @@ def test_a_referenced_config_extended_by_another_stays_a_project(
         },
     )
     tree = _MOD.load_tree(tmp_path)
-    assert "b" in _MOD._project_name_to_config(tree, tmp_path)
     members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
     merged = _merged(tmp_path, members, tree=tree)
     assert set(merged["kept"]) == {"a/src/a.ts", "b/src/b.ts"}
@@ -1579,7 +1554,9 @@ def test_a_dropped_file_still_emitted_by_a_referenced_config_is_not_deleted(
     assert set(merged["kept"]) == {"a/local.ts", "b/p.ts"}
 
 
-def test_a_source_dropped_with_a_member_reference_is_deleted(tmp_path: Path, compiler: str) -> None:
+def test_a_source_dropped_with_a_member_reference_is_not_emitted(
+    tmp_path: Path, compiler: str
+) -> None:
     _repo(
         tmp_path,
         {
@@ -1598,11 +1575,10 @@ def test_a_source_dropped_with_a_member_reference_is_deleted(tmp_path: Path, com
     _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["src"]}))
     _commit(tmp_path, "drop ref c")
     members = _MOD.discover_umbrella_projects(tmp_path)
-    _members, selected, dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
-    assert selected == ["a"]
-    assert dropped == ["c/src/c.ts"]
+    _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["a/tsconfig.json"])
+    assert selected == members
     delta = _merged(tmp_path, selected, members, tree)
-    assert set(delta["kept"]) == {"a/src/a.ts"}
+    assert "c/src/c.ts" not in delta["kept"]
 
 
 def test_an_exclude_change_keeps_the_remaining_emitter(tmp_path: Path, compiler: str) -> None:
@@ -1677,7 +1653,7 @@ def test_a_persisted_tree_rebuilds_when_a_config_changes_between_steps(
     assert "extra/e.ts" in rebuilt.entry("tsconfig.json")["fileNames"]
 
 
-def test_a_symlinked_directory_change_selects_and_aliases_the_document(
+def test_a_source_reached_through_a_symlinked_directory_reindexes_everything(
     tmp_path: Path, compiler: str
 ) -> None:
     _repo(
@@ -1695,19 +1671,14 @@ def test_a_symlinked_directory_change_selects_and_aliases_the_document(
     _write(tmp_path, "real/src/x.ts", "export const x = 2;\n")
     _commit(tmp_path, "touch real target")
     members = _MOD.discover_umbrella_projects(tmp_path)
-    aliases: list[str] = []
-    _members, selected, _dropped, tree, _base = _selection(
-        tmp_path, base, ["real/src/x.ts"], aliased=aliases
-    )
+    _members, selected, _dropped, tree, base_tree = _selection(tmp_path, base, ["real/src/x.ts"])
+    assert _MOD.reindex_everything(members, ["real/src/x.ts"], tree, base_tree, tmp_path)
     assert selected == ["a"]
-    assert aliases == ["link/src/x.ts"]
     full = _merged(tmp_path, members, tree=tree)
     assert full["kept"]["link/src/x.ts"] == "a"
     changed = tmp_path.parent / f"{tmp_path.name}-changed.txt"
     changed.write_bytes(b"real/src/x.ts\0")
-    deleted = tmp_path.parent / f"{tmp_path.name}-deleted.txt"
-    deleted.write_bytes(b"")
-    extra = tmp_path.parent / f"{tmp_path.name}-aliases.txt"
+    flag = tmp_path.parent / f"{tmp_path.name}-full"
     proc = subprocess.run(
         [
             sys.executable,
@@ -1715,14 +1686,12 @@ def test_a_symlinked_directory_change_selects_and_aliases_the_document(
             "filter",
             "--changed-file-list",
             str(changed),
-            "--deleted-file-list",
-            str(deleted),
             "--base-rev",
             base,
             "--tree",
             str(tmp_path.parent / f"{tmp_path.name}-symlink-tree.json"),
-            "--extra-changed-list",
-            str(extra),
+            "--full-flag",
+            str(flag),
             "--checkout",
             str(tmp_path),
             "--",
@@ -1732,7 +1701,7 @@ def test_a_symlinked_directory_change_selects_and_aliases_the_document(
         check=True,
     )
     assert [name for name in proc.stdout.split(b"\0") if name] == [b"a"]
-    assert [name.decode() for name in extra.read_bytes().split(b"\0") if name] == ["link/src/x.ts"]
+    assert flag.exists()
 
 
 def test_two_symlinked_spellings_of_one_file_keep_one_owner(tmp_path: Path, compiler: str) -> None:
@@ -1757,60 +1726,9 @@ def test_two_symlinked_spellings_of_one_file_keep_one_owner(tmp_path: Path, comp
     _write(tmp_path, "real/src/x.ts", "export const x = 2;\n")
     _commit(tmp_path, "touch real target")
     _members, selected, _dropped, tree, _base = _selection(tmp_path, base, ["real/src/x.ts"])
-    assert selected == ["a"]
+    assert selected == members
     delta = _merged(tmp_path, selected, members, tree)
     assert delta["kept"] == {"link/src/x.ts": "a"}
-
-
-def test_dropped_file_list_keeps_nul_separated_odd_names(tmp_path: Path, compiler: str) -> None:
-    odd = "odd\nname\t.ts"
-    _repo(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps(
-                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
-            ),
-            "a/tsconfig.json": json.dumps({"files": ["local.ts", odd]}),
-            "a/local.ts": "export const a = 1;\n",
-            f"a/{odd}": "export const o = 1;\n",
-            "b/tsconfig.json": json.dumps({"include": ["*.ts"]}),
-            "b/b.ts": "export const b = 1;\n",
-        },
-    )
-    base = _git(tmp_path, "rev-parse", "HEAD")
-    _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
-    _commit(tmp_path, "drop odd")
-    work = tmp_path.parent / f"{tmp_path.name}-odd"
-    work.mkdir()
-    changed = work / "changed.txt"
-    changed.write_bytes(b"a/tsconfig.json\0")
-    deleted = work / "deleted.txt"
-    deleted.write_bytes(b"")
-    dropped = work / "dropped.txt"
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(_SCRIPT),
-            "filter",
-            "--changed-file-list",
-            str(changed),
-            "--deleted-file-list",
-            str(deleted),
-            "--base-rev",
-            base,
-            "--checkout",
-            str(tmp_path),
-            "--dropped-file-list",
-            str(dropped),
-            "--",
-            "a",
-            "b",
-        ],
-        capture_output=True,
-        check=True,
-    )
-    assert [name for name in proc.stdout.split(b"\0") if name] == [b"a"]
-    assert [name.decode() for name in dropped.read_bytes().split(b"\0") if name] == [f"a/{odd}"]
 
 
 def test_a_nested_include_umbrella_keeps_its_own_residual_document(
@@ -1931,9 +1849,8 @@ def test_a_config_dir_base_files_entry_does_not_select_unrelated_members(
     base = _git(tmp_path, "rev-parse", "HEAD")
     _write(tmp_path, "a/tsconfig.json", json.dumps({"files": ["local.ts"]}))
     _commit(tmp_path, "drop shared from first files list")
-    _members, selected, dropped, _tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
-    assert set(selected) == {"a", "b"}
-    assert dropped == []
+    members, selected, _dropped, _tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
+    assert selected == members
 
 
 def test_a_transitively_referenced_project_is_indexed_through_the_closure(
@@ -2077,7 +1994,6 @@ def test_the_base_tree_reads_a_read_only_git_directory(tmp_path: Path, compiler:
     changed.write_bytes(b"a/tsconfig.json\0")
     deleted = work / "deleted.txt"
     deleted.write_bytes(b"")
-    dropped = work / "dropped.txt"
     saved: list[tuple[Path, int]] = []
     paths = [tmp_path / ".git", *(tmp_path / ".git").rglob("*")]
     for path in sorted(paths, key=lambda item: len(item.parts), reverse=True):
@@ -2100,8 +2016,6 @@ def test_the_base_tree_reads_a_read_only_git_directory(tmp_path: Path, compiler:
                 base,
                 "--checkout",
                 str(tmp_path),
-                "--dropped-file-list",
-                str(dropped),
                 "--",
                 "a",
                 "b",
@@ -2112,8 +2026,7 @@ def test_the_base_tree_reads_a_read_only_git_directory(tmp_path: Path, compiler:
     finally:
         for path, mode in reversed(saved):
             os.chmod(path, mode)
-    assert [name for name in proc.stdout.split(b"\0") if name] == [b"a"]
-    assert dropped.read_bytes() == b"a/shared.ts\0"
+    assert [name for name in proc.stdout.split(b"\0") if name] == [b"a", b"b"]
 
 
 def test_a_base_tree_that_cannot_be_built_keeps_the_full_selection(
@@ -2146,12 +2059,10 @@ def test_a_base_tree_that_cannot_be_built_keeps_the_full_selection(
     base_tree = _MOD.build_base_tree(tmp_path, "deadbeefdeadbeef")
     assert base_tree.fallback
     assert "could not be built" in capsys.readouterr().err
-    dropped: list[str] = []
     selected = _MOD.select_projects_for_delta(
-        members, ["a/tsconfig.json"], None, expanded, None, tree, tmp_path, base_tree, dropped
+        members, ["a/tsconfig.json"], None, expanded, None, tree, tmp_path, base_tree
     )
     assert selected == ["a", "b"]
-    assert dropped == []
     assert "BASE tree is unavailable" in capsys.readouterr().err
 
 
@@ -2247,12 +2158,10 @@ def test_a_source_change_with_no_base_tree_keeps_the_full_selection(
     _write(tmp_path, "a/src/a.ts", "export const a = 2;\n")
     capsys.readouterr()
     base_tree = _MOD._Tree(configs={}, fallback="the BASE tree could not be built")
-    dropped: list[str] = []
     selected = _MOD.select_projects_for_delta(
-        members, ["a/src/a.ts"], None, expanded, None, tree, tmp_path, base_tree, dropped
+        members, ["a/src/a.ts"], None, expanded, None, tree, tmp_path, base_tree
     )
     assert selected == ["a", "b"]
-    assert dropped == []
     assert "BASE tree is unavailable" in capsys.readouterr().err
 
 
@@ -2283,12 +2192,10 @@ def test_the_base_archive_keeps_a_suffix_and_symlink_present_only_at_base(
     tree = _MOD.load_tree(tmp_path)
     members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
     expanded = _MOD.expanded_config_paths(tmp_path, tree=tree)
-    dropped: list[str] = []
     selected = _MOD.select_projects_for_delta(
-        members, ["a/tsconfig.json"], None, expanded, None, tree, tmp_path, base_tree, dropped
+        members, ["a/tsconfig.json"], None, expanded, None, tree, tmp_path, base_tree
     )
     assert selected == ["a"]
-    assert {"a/only.mts", "link/src/x.ts"} <= set(dropped)
 
 
 def test_the_emitter_bin_symlink_resolves_its_nested_typescript(
@@ -2562,7 +2469,7 @@ def test_a_retained_non_typescript_file_is_not_in_the_dropped_list(
     assert dropped == []
 
 
-def test_an_edit_to_a_referenced_projects_extended_base_selects_its_member(
+def test_an_edit_to_a_referenced_projects_extended_base_reindexes_every_member(
     tmp_path: Path, compiler: str
 ) -> None:
     _repo(
@@ -2591,7 +2498,7 @@ def test_an_edit_to_a_referenced_projects_extended_base_selects_its_member(
     members, selected, _dropped, tree, _base_tree = _selection(
         tmp_path, base, ["aa/tsconfig.base.json"]
     )
-    assert selected == ["a"]
+    assert selected == members
     delta = _merged(tmp_path, selected, members, tree)
     assert delta["kept"]["aa/y.ts"] == "aa"
 
@@ -2618,11 +2525,10 @@ def test_a_config_that_changes_the_winning_emitter_selects_the_new_owner(
     _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["src"]}))
     _commit(tmp_path, "drop reference to aa")
     members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["a/tsconfig.json"])
-    assert set(selected) >= {"a", "b"}
+    assert selected == members
     full = _merged(tmp_path, members, tree=tree)
     delta = _merged(tmp_path, selected, members, tree)
     assert full["kept"]["shared.ts"] == delta["kept"]["shared.ts"] == "b"
-    assert "aa/src/aa.ts" in dropped
 
 
 def test_a_generated_member_selects_a_source_edit_in_its_directory(
@@ -2648,158 +2554,8 @@ def test_a_generated_member_selects_a_source_edit_in_its_directory(
     assert dropped == []
 
 
-def test_a_deleted_symlinked_file_adds_its_old_emitted_spelling_to_deletions(
-    tmp_path: Path, compiler: str
-) -> None:
-    _repo(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
-            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
-            "real/src/x.ts": "export const x = 1;\n",
-        },
-    )
-    os.symlink("real", tmp_path / "link")
-    base = _commit(tmp_path, "base symlink tree")
-    (tmp_path / "real" / "src" / "x.ts").unlink()
-    _commit(tmp_path, "delete real target")
-    work = tmp_path.parent / f"{tmp_path.name}-symlink-del"
-    work.mkdir()
-    changed = work / "changed.txt"
-    changed.write_bytes(b"")
-    deleted = work / "deleted.txt"
-    deleted.write_bytes(b"real/src/x.ts\0")
-    dropped = work / "dropped.txt"
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(_SCRIPT),
-            "filter",
-            "--changed-file-list",
-            str(changed),
-            "--deleted-file-list",
-            str(deleted),
-            "--base-rev",
-            base,
-            "--checkout",
-            str(tmp_path),
-            "--dropped-file-list",
-            str(dropped),
-            "--",
-            "a",
-        ],
-        capture_output=True,
-        check=True,
-    )
-    assert proc.returncode == 0
-    assert b"link/src/x.ts\0" in dropped.read_bytes()
-
-
-def test_deleting_through_the_link_spelling_lists_the_emitted_spelling(
-    tmp_path: Path, compiler: str
-) -> None:
-    _repo(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
-            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
-            "real/src/x.ts": "export const x = 1;\n",
-        },
-    )
-    os.symlink("real", tmp_path / "link")
-    base = _commit(tmp_path, "base symlink tree")
-    (tmp_path / "real" / "src" / "x.ts").unlink()
-    _commit(tmp_path, "delete real target")
-    work = tmp_path.parent / f"{tmp_path.name}-link-del"
-    work.mkdir()
-    changed = work / "changed.txt"
-    changed.write_bytes(b"")
-    deleted = work / "deleted.txt"
-    deleted.write_bytes(b"link/src/x.ts\0")
-    dropped = work / "dropped.txt"
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(_SCRIPT),
-            "filter",
-            "--changed-file-list",
-            str(changed),
-            "--deleted-file-list",
-            str(deleted),
-            "--base-rev",
-            base,
-            "--checkout",
-            str(tmp_path),
-            "--dropped-file-list",
-            str(dropped),
-            "--",
-            "a",
-        ],
-        capture_output=True,
-        check=True,
-    )
-    assert proc.returncode == 0
-    assert b"link/src/x.ts\0" in dropped.read_bytes()
-
-
-def test_deleting_a_symlink_alias_lists_the_emitted_spellings(
-    tmp_path: Path, compiler: str
-) -> None:
-    _repo(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
-            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
-            "real/src/x.ts": "export const x = 1;\n",
-        },
-    )
-    os.symlink("real", tmp_path / "link")
-    base = _commit(tmp_path, "base symlink tree")
-    (tmp_path / "link").unlink()
-    _commit(tmp_path, "delete symlink alias")
-    work = tmp_path.parent / f"{tmp_path.name}-alias-del"
-    work.mkdir()
-    changed = work / "changed.txt"
-    changed.write_bytes(b"")
-    deleted = work / "deleted.txt"
-    deleted.write_bytes(b"link\0")
-    dropped = work / "dropped.txt"
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(_SCRIPT),
-            "filter",
-            "--changed-file-list",
-            str(changed),
-            "--deleted-file-list",
-            str(deleted),
-            "--base-rev",
-            base,
-            "--checkout",
-            str(tmp_path),
-            "--dropped-file-list",
-            str(dropped),
-            "--",
-            "a",
-        ],
-        capture_output=True,
-        check=True,
-    )
-    assert proc.returncode == 0
-    assert b"link/src/x.ts\0" in dropped.read_bytes()
-
-
-# ---------------------------------------------------------------------------
-# delta == full differential harness: fixed fixture shapes, one change each.
-# Each shape's change selects every member of its fixture, so the delta's
-# merged index must keep exactly the full pass's documents and owner tags over
-# the same compiled tree, and its deletion list must equal the TypeScript
-# documents BASE emitted that the HEAD full pass no longer keeps.
-# ---------------------------------------------------------------------------
-
-
 def _diff_change_shared_manifest(root: Path) -> None:
-    _write(root, "b/package.json", json.dumps({"name": "b", "version": "1.0.1"}))
+    _write(root, "b/package.json", json.dumps({"name": "b", "type": "module"}))
 
 
 def _diff_change_extended_base(root: Path) -> None:
@@ -2941,16 +2697,6 @@ _DIFF_SHAPES: list[dict[str, Any]] = [
 ]
 
 
-def _diff_reachable(tree: Any, root: Path, members: list[str]) -> set[str]:
-    files: set[str] = set()
-    for member in members:
-        for config in _MOD._closure_configs(tree, member, root):
-            entry = tree.entry(config)
-            if entry is not None and entry["parsed"]:
-                files.update(entry["fileNames"])
-    return files
-
-
 def _diff_prepare_targets(root: Path, members: list[str]) -> tuple[dict[str, str], list[Path]]:
     targets: dict[str, str] = {}
     cleanup: list[Path] = []
@@ -3025,8 +2771,6 @@ def test_delta_and_full_pass_agree_on_the_same_compiled_tree(
     members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
     deleted = list(shape.get("deleted", []))
     changed = list(shape["changed"]) + deleted
-    aliased = list(shape.get("aliased", []))
-    dropped: list[str] = []
     selected = _MOD.select_projects_for_delta(
         members,
         changed,
@@ -3036,9 +2780,6 @@ def test_delta_and_full_pass_agree_on_the_same_compiled_tree(
         tree,
         tmp_path,
         base_tree,
-        dropped,
-        aliased,
-        deleted,
     )
     assert selected == members
     targets, cleanup = _diff_prepare_targets(tmp_path, members)
@@ -3049,19 +2790,10 @@ def test_delta_and_full_pass_agree_on_the_same_compiled_tree(
         for path in cleanup:
             path.unlink(missing_ok=True)
     assert delta["kept"] == full["kept"]
-    base_docs = _diff_reachable(base_tree, tmp_path, base_tree.members or members)
-    full_dropped = sorted(
-        path for path in base_docs - set(full["kept"]) if _MOD.is_typescript_path(path)
-    )
-    assert sorted(dropped) == full_dropped
     if shape["id"] == "symlinked_directory_file_deleted":
         assert full["kept"] == {}
     else:
         assert full["kept"]
-    if shape["id"] in {"symlinked_directory_file_deleted", "reference_removed_winner_flip"}:
-        assert dropped
-    else:
-        assert dropped == []
     if shape["id"] == "generated_no_tsconfig_member":
         assert "plug/a.js" in full["kept"]
 
@@ -3281,50 +3013,6 @@ def test_a_resolution_manifest_edit_selects_a_nested_member_that_uses_it(
     assert delta["kept"] == full["kept"]
 
 
-def test_unowned_ts_widening_keeps_the_collected_alias_deletions(
-    tmp_path: Path, compiler: str
-) -> None:
-    _repo(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps(
-                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
-            ),
-            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
-            "real/src/x.ts": "export const x = 1;\n",
-            "b/tsconfig.json": json.dumps({"include": ["src"]}),
-            "b/src/b.ts": "export const b = 1;\n",
-            "extra/ignored.ts": "export const i = 1;\n",
-        },
-    )
-    os.symlink("real", tmp_path / "link")
-    base = _commit(tmp_path, "base symlink and extra")
-    (tmp_path / "real" / "src" / "x.ts").unlink()
-    _write(tmp_path, "extra/ignored.ts", "export const i = 2;\n")
-    _commit(tmp_path, "delete target and edit unowned ts")
-    tree = _MOD.load_tree(tmp_path)
-    base_tree = _MOD.build_base_tree(tmp_path, base)
-    members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
-    expanded = _MOD.expanded_config_paths(tmp_path, tree=tree)
-    dropped: list[str] = []
-    aliased: list[str] = []
-    selected = _MOD.select_projects_for_delta(
-        members,
-        ["real/src/x.ts", "extra/ignored.ts"],
-        None,
-        expanded,
-        None,
-        tree,
-        tmp_path,
-        base_tree,
-        dropped,
-        aliased,
-        ["real/src/x.ts"],
-    )
-    assert set(selected) == set(members)
-    assert "link/src/x.ts" in dropped
-
-
 def test_an_explicit_project_without_a_root_config_gets_base_reachability(
     tmp_path: Path, compiler: str
 ) -> None:
@@ -3345,7 +3033,6 @@ def test_an_explicit_project_without_a_root_config_gets_base_reachability(
     changed.write_bytes(b"")
     deleted = work / "deleted.txt"
     deleted.write_bytes(b"real/src/x.ts\0")
-    dropped = work / "dropped.txt"
     proc = subprocess.run(
         [
             sys.executable,
@@ -3357,10 +3044,10 @@ def test_an_explicit_project_without_a_root_config_gets_base_reachability(
             str(deleted),
             "--base-rev",
             base,
+            "--full-flag",
+            str(work / "full"),
             "--checkout",
             str(tmp_path),
-            "--dropped-file-list",
-            str(dropped),
             "--",
             "a",
         ],
@@ -3368,7 +3055,7 @@ def test_an_explicit_project_without_a_root_config_gets_base_reachability(
         check=True,
     )
     assert [name for name in proc.stdout.split(b"\0") if name] == [b"a"]
-    assert b"link/src/x.ts\0" in dropped.read_bytes()
+    assert (work / "full").exists()
 
 
 def test_an_explicit_root_project_without_tsconfig_selects_its_source_edit(
@@ -3384,7 +3071,6 @@ def test_an_explicit_root_project_without_tsconfig_selects_its_source_edit(
     changed.write_bytes(b"a.js\0")
     deleted = work / "deleted.txt"
     deleted.write_bytes(b"")
-    dropped = work / "dropped.txt"
     proc = subprocess.run(
         [
             sys.executable,
@@ -3398,8 +3084,6 @@ def test_an_explicit_root_project_without_tsconfig_selects_its_source_edit(
             base,
             "--checkout",
             str(tmp_path),
-            "--dropped-file-list",
-            str(dropped),
             "--",
             ".",
         ],
@@ -3407,7 +3091,6 @@ def test_an_explicit_root_project_without_tsconfig_selects_its_source_edit(
         check=True,
     )
     assert [name for name in proc.stdout.split(b"\0") if name] == [b"."]
-    assert dropped.read_bytes() == b""
 
 
 # --- wave 6 tests (findings A-G) -------------------------------------------
@@ -3441,15 +3124,14 @@ def _run_filter(
     changed: bytes,
     deleted: bytes,
     projects: list[str],
-    aliases: bool = False,
-) -> tuple[list[str], list[str], list[str]]:
+) -> tuple[list[str], bool]:
+    """The CLI's selection and whether it asked for the full-run path."""
     work.mkdir(exist_ok=True)
     changed_file = work / "changed.txt"
     changed_file.write_bytes(changed)
     deleted_file = work / "deleted.txt"
     deleted_file.write_bytes(deleted)
-    dropped = work / "dropped.txt"
-    extra = work / "aliases.txt"
+    flag = work / "full"
     argv = [
         sys.executable,
         str(_SCRIPT),
@@ -3462,18 +3144,12 @@ def _run_filter(
         base,
         "--checkout",
         str(tmp_path),
-        "--dropped-file-list",
-        str(dropped),
+        "--full-flag",
+        str(flag),
     ]
-    if aliases:
-        argv += ["--extra-changed-list", str(extra)]
     proc = subprocess.run(argv + ["--", *projects], capture_output=True, check=True)
     names = [name.decode() for name in proc.stdout.split(b"\0") if name]
-    dropped_names = [name.decode() for name in dropped.read_bytes().split(b"\0") if name]
-    alias_names = (
-        [name.decode() for name in extra.read_bytes().split(b"\0") if name] if aliases else []
-    )
-    return names, dropped_names, alias_names
+    return names, flag.exists()
 
 
 def test_deleting_the_link_spelling_selects_the_new_winning_project(
@@ -3482,30 +3158,28 @@ def test_deleting_the_link_spelling_selects_the_new_winning_project(
     """Finding A (P1 4986790003): deleting only `link` moves the winner from
     `a` (which compiled `link/src/x.ts`) to `b` (which compiles
     `real/src/x.ts`). The old owner's emitted spelling retires and the new
-    owner is selected, so the wrapper's combined window reindexes `b`."""
+    owner is selected: a symlink in the window reindexes every member through
+    the full-run path, which retires the emitted spelling."""
     base = _link_owner_repo(tmp_path)
     (tmp_path / "link").unlink()
     _commit(tmp_path, "delete link")
     members = _MOD.discover_umbrella_projects(tmp_path)
     assert members == ["a", "b"]
     work = tmp_path.parent / f"{tmp_path.name}-link-owner"
-    selected, dropped, aliases = _run_filter(
-        tmp_path, work, base, b"", b"link\0", members, aliases=True
-    )
-    assert selected == ["b"]
-    assert "link/src/x.ts" in dropped
-    assert "real/src/x.ts" in aliases
+    selected, full_pass = _run_filter(tmp_path, work, base, b"", b"link\0", members)
+    assert selected == ["a", "b"]
+    assert full_pass
     tree = _MOD.load_tree(tmp_path)
     full = _merged(tmp_path, members, tree=tree)
     assert full["kept"]["real/src/x.ts"] == "b"
     delta = _merged(tmp_path, selected, members, tree)
-    assert delta["kept"] == {"real/src/x.ts": "b"}
+    assert delta["kept"] == full["kept"]
 
 
 def test_retargeting_the_link_selects_its_new_owner(tmp_path: Path, compiler: str) -> None:
     """Finding A's second spelling: retargeting `link` to a second tracked
     directory with different contents must select the member that now
-    compiles through the link and retire the old emitted spelling."""
+    compiles through the link; the full-run path retires the old emitted spelling."""
     base = _link_owner_repo(tmp_path)
     _write(tmp_path, "other/src/y.ts", "export const y = 1;\n")
     (tmp_path / "link").unlink()
@@ -3513,12 +3187,9 @@ def test_retargeting_the_link_selects_its_new_owner(tmp_path: Path, compiler: st
     _commit(tmp_path, "retarget link")
     members = _MOD.discover_umbrella_projects(tmp_path)
     work = tmp_path.parent / f"{tmp_path.name}-link-retarget"
-    selected, dropped, aliases = _run_filter(
-        tmp_path, work, base, b"link\0other/src/y.ts\0", b"", members, aliases=True
-    )
+    selected, full_pass = _run_filter(tmp_path, work, base, b"link\0other/src/y.ts\0", b"", members)
     assert "a" in selected
-    assert "link/src/x.ts" in dropped
-    assert "link/src/y.ts" in aliases
+    assert full_pass
 
 
 def test_a_failed_member_retires_no_document_through_another_spelling(
@@ -3545,11 +3216,10 @@ def test_a_failed_member_retires_no_document_through_another_spelling(
     _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "symlink")
     members = _MOD.discover_umbrella_projects(tmp_path)
     assert members == ["a", "b"]
-    tree = _MOD.load_tree(tmp_path)
     # The Git candidate list holds the real spelling only: a symlink is one
     # tracked name, and `link/src/x.ts` is not a path the commit holds.
     candidates = ["real/src/x.ts", "b/src/y.ts"]
-    failed = _MERGE.owned_by(candidates, ["a"], members, set(), tmp_path, tree)
+    failed = _MERGE.failed_paths(candidates, set(), tmp_path)
     assert "real/src/x.ts" in failed
     assert "link/src/x.ts" in failed
 
@@ -3653,7 +3323,6 @@ def test_an_explicit_list_on_both_sides_survives_base_discovery(
     changed.write_bytes(b"")
     deleted = work / "deleted.txt"
     deleted.write_bytes(b"real/src/x.ts\0")
-    dropped = work / "dropped.txt"
     proc = subprocess.run(
         [
             sys.executable,
@@ -3667,11 +3336,10 @@ def test_an_explicit_list_on_both_sides_survives_base_discovery(
             base,
             "--base-tree",
             str(work / "tree.base.json"),
+            "--full-flag",
+            str(work / "full"),
             "--checkout",
             str(tmp_path),
-            "--dropped-file-list",
-            str(dropped),
-            "--explicit-projects",
             "--",
             "a",
         ],
@@ -3679,7 +3347,7 @@ def test_an_explicit_list_on_both_sides_survives_base_discovery(
         check=True,
     )
     assert [name for name in proc.stdout.split(b"\0") if name] == [b"a"]
-    assert b"link/src/x.ts\0" in dropped.read_bytes()
+    assert (work / "full").exists()
 
 
 def test_an_explicit_config_file_selects_its_member_on_a_source_edit(
@@ -3763,7 +3431,6 @@ def test_the_generated_root_selects_its_source_edit_for_both_root_spellings(
         changed.write_bytes(b"a.js\0")
         deleted = work / "deleted.txt"
         deleted.write_bytes(b"")
-        dropped = work / "dropped.txt"
         proc = subprocess.run(
             [
                 sys.executable,
@@ -3777,8 +3444,6 @@ def test_the_generated_root_selects_its_source_edit_for_both_root_spellings(
                 base,
                 "--checkout",
                 str(tmp_path),
-                "--dropped-file-list",
-                str(dropped),
                 "--",
                 spelling,
             ],
@@ -3786,7 +3451,6 @@ def test_the_generated_root_selects_its_source_edit_for_both_root_spellings(
             check=True,
         )
         assert [name for name in proc.stdout.split(b"\0") if name] == [b"."], spelling
-        assert dropped.read_bytes() == b""
 
 
 def test_plan_lookup_survives_a_symlinked_checkout(tmp_path: Path, compiler: str) -> None:
@@ -3817,3 +3481,172 @@ def test_plan_lookup_survives_a_symlinked_checkout(tmp_path: Path, compiler: str
     configs = {_MOD._checkout_rel(link, run.config) for run in runs}
     assert all(not config.startswith("/") for config in configs)
     assert "packages/child/tsconfig.json" in configs
+
+
+# --- wave 7: two coarse rules ----------------------------------------------
+
+
+def test_retargeting_a_link_to_a_same_layout_tree_reindexes_everything(
+    tmp_path: Path, compiler: str
+) -> None:
+    """Thread 4987098153: `link` moves to `real2`, which has the same layout, so
+    every emitted spelling keeps its owner while the compiler reads other
+    contents. A symlink in the window is the trigger, not the owner map."""
+    base = _link_owner_repo(tmp_path)
+    _write(tmp_path, "real2/src/x.ts", "export const x = 2;\n")
+    (tmp_path / "link").unlink()
+    os.symlink("real2", tmp_path / "link")
+    _commit(tmp_path, "retarget link")
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    work = tmp_path.parent / f"{tmp_path.name}-same-layout"
+    selected, full_pass = _run_filter(tmp_path, work, base, b"link\0real2/src/x.ts\0", b"", members)
+    assert full_pass
+    assert selected == members
+
+
+def test_a_nested_package_boundary_reindexes_everything(tmp_path: Path, compiler: str) -> None:
+    """Thread 4987206747: a new `pkg/sub/package.json` hides the parent's
+    `imports` map from `pkg/sub/a.ts`, and no field of the new file is a
+    resolution field of the old one."""
+    base = _manifest_outside_fixture(tmp_path)
+    _write(tmp_path, "pkg/sub/package.json", json.dumps({"name": "inner"}))
+    _commit(tmp_path, "nested boundary")
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    work = tmp_path.parent / f"{tmp_path.name}-boundary"
+    selected, full_pass = _run_filter(tmp_path, work, base, b"pkg/sub/package.json\0", b"", members)
+    assert full_pass
+    assert selected == members
+
+
+def test_a_manifest_behind_a_link_spelling_reindexes_everything(
+    tmp_path: Path, compiler: str
+) -> None:
+    """Thread 4987206748: `a` compiles `link/src/x.ts`, and the window changes
+    only `real/package.json`, which maps `#shared` for it. The tracked path
+    differs from the compiled spelling; a resolution field moved, so the whole
+    set reindexes whatever the spelling."""
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps(
+                {
+                    "compilerOptions": {"module": "NodeNext", "moduleResolution": "NodeNext"},
+                    "include": ["../link/src"],
+                }
+            ),
+            "real/package.json": json.dumps(
+                {"name": "real", "type": "module", "imports": {"#shared": "./src/one.js"}}
+            ),
+            "real/src/x.ts": 'import { value } from "#shared";\nexport const x = value;\n',
+            "real/src/one.ts": "export const value = 1;\n",
+            "real/src/two.ts": "export const value = 2;\n",
+        },
+    )
+    os.symlink("real", tmp_path / "link")
+    base = _commit(tmp_path, "link")
+    _write(
+        tmp_path,
+        "real/package.json",
+        json.dumps({"name": "real", "type": "module", "imports": {"#shared": "./src/two.js"}}),
+    )
+    _commit(tmp_path, "retarget the import map")
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    work = tmp_path.parent / f"{tmp_path.name}-manifest-link"
+    selected, full_pass = _run_filter(tmp_path, work, base, b"real/package.json\0", b"", members)
+    assert full_pass
+    assert selected == members
+
+
+def test_a_manifest_change_without_resolution_fields_does_not_reindex_everything(
+    tmp_path: Path, compiler: str
+) -> None:
+    base = _manifest_outside_fixture(tmp_path)
+    _write(
+        tmp_path,
+        "pkg/package.json",
+        json.dumps(
+            {
+                "name": "pkg",
+                "type": "module",
+                "version": "2.0.0",
+                "imports": {"#shared": "./sub/one.js"},
+            }
+        ),
+    )
+    _commit(tmp_path, "bump the version")
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    work = tmp_path.parent / f"{tmp_path.name}-version"
+    _selected, full_pass = _run_filter(tmp_path, work, base, b"pkg/package.json\0", b"", members)
+    assert not full_pass
+
+
+def test_an_ordinary_source_edit_selects_only_its_owners(tmp_path: Path, compiler: str) -> None:
+    """The case that must stay cheap: one source file, no config, no link."""
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["src"]}),
+            "a/src/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["src"]}),
+            "b/src/b.ts": "export const b = 1;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "a/src/a.ts", "export const a = 2;\n")
+    _commit(tmp_path, "edit a")
+    members, selected, _dropped, tree, base_tree = _selection(tmp_path, base, ["a/src/a.ts"])
+    assert selected == ["a"]
+    assert not _MOD.reindex_everything(members, ["a/src/a.ts"], tree, base_tree, tmp_path)
+
+
+def test_a_failed_pass_keeps_a_live_alias_and_an_unowned_file_and_replaces_a_kept_one(
+    tmp_path: Path, compiler: str
+) -> None:
+    """Thread 4987206750: `a` has no config, `a/link` points at `../real`, and
+    its run failed. The compiled spelling `a/link/x.ts` and the file nobody
+    compiles both still exist and keep their rows; `b/y.ts`, which `b`'s part
+    replaced, does not."""
+    _repo(
+        tmp_path,
+        {
+            "a/own.ts": "export const own = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["y.ts"]}),
+            "b/y.ts": "export const y = 1;\n",
+            "real/x.ts": "export const x = 1;\n",
+            "orphan.ts": "export const o = 1;\n",
+        },
+    )
+    os.symlink("../real", tmp_path / "a" / "link")
+    _commit(tmp_path, "alias")
+    candidates = ["a/own.ts", "b/y.ts", "orphan.ts", "real/x.ts"]
+    failed = _MERGE.failed_paths(candidates, {b"b/y.ts"}, tmp_path)
+    assert "a/link/x.ts" in failed
+    assert "orphan.ts" in failed
+    assert "b/y.ts" not in failed
+    (tmp_path / "orphan.ts").unlink()
+    assert "orphan.ts" not in _MERGE.failed_paths(candidates, set(), tmp_path)
+
+
+def test_the_failed_list_costs_one_check_per_path(
+    tmp_path: Path, compiler: str, monkeypatch: Any
+) -> None:
+    """Thread 4987206752: the call count grows with the paths, not with their
+    square."""
+    seen: list[str] = []
+    real = os.path.lexists
+
+    def counting(path: Any) -> bool:
+        seen.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(_MERGE.os.path, "lexists", counting)
+    counts = []
+    for size in (100, 200, 400):
+        seen.clear()
+        _MERGE.failed_paths([f"src/f{i}.ts" for i in range(size)], set(), tmp_path)
+        counts.append(len(seen))
+    assert counts == [100, 200, 400]

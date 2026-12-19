@@ -337,14 +337,15 @@ def test_merge_prefers_a_one_character_member_over_a_root_tsconfig(tmp_path: Pat
     assert docs == {"src/main.ts": "from-root", "a/src/a.ts": "from-a"}
 
 
-def test_a_failed_member_owns_the_paths_the_merge_would_take_from_it() -> None:
-    """A nested member that indexed keeps its own paths; a generated target names
-    its directory's scope."""
-    known = ["src", "src/infra", "pkg", "tsconfig.repo.json"]
-    paths = ["src/main.ts", "src/infra/net.ts", "pkg/a.ts", "eslint.config.mjs", "x/y.ts"]
-    assert _MOD.owned_by(paths, ["src"], known) == ["src/main.ts"]
-    assert _MOD.owned_by(paths, ["pkg/tsconfig.scip.json"], known) == ["pkg/a.ts"]
-    assert _MOD.owned_by(paths, ["tsconfig.repo.json"], known) == ["eslint.config.mjs", "x/y.ts"]
+def test_failed_paths_keeps_what_exists_and_no_part_replaced(tmp_path: Path) -> None:
+    """With a failed member, every candidate that still exists and that no part
+    replaced keeps its rows; a path gone from the checkout is retired."""
+    (tmp_path / "a.ts").write_text("")
+    (tmp_path / "b.ts").write_text("")
+    paths = ["a.ts", "b.ts", "gone.ts"]
+    assert _MOD.failed_paths(paths, {b"b.ts"}, tmp_path) == ["a.ts"]
+    # no checkout to ask: every candidate no part replaced
+    assert _MOD.failed_paths(paths, {b"b.ts"}) == ["a.ts", "gone.ts"]
 
 
 def _failed_paths(tmp_path: Path, indexed: str, failed: str, docs: list[str]) -> list[str]:
@@ -357,7 +358,7 @@ def _failed_paths(tmp_path: Path, indexed: str, failed: str, docs: list[str]) ->
     out = tmp_path / "failed.txt"
     args = ["--output", str(tmp_path / "merged.scip"), "--project", indexed]
     args += ["--known-project", "tsconfig.app.json", "--known-project", "tsconfig.node.json"]
-    args += ["--failed-project", failed, "--paths", str(candidates), "--failed-paths", str(out)]
+    args += ["--paths", str(candidates), "--failed-paths", str(out)]
     assert _MOD.main([*args, str(part)]) == 0
     return [part for part in out.read_bytes().decode("utf-8").split("\0") if part]
 
@@ -390,7 +391,7 @@ def test_a_failed_path_with_a_tab_in_its_name_is_written_back_intact(
     out = tmp_path / "failed.txt"
     args = ["--output", str(tmp_path / "merged.scip"), "--project", "tsconfig.node.json"]
     args += ["--known-project", "tsconfig.app.json", "--known-project", "tsconfig.node.json"]
-    args += ["--failed-project", "tsconfig.app.json", "--paths", str(candidates)]
+    args += ["--paths", str(candidates)]
     args += ["--failed-paths", str(out)]
     assert _MOD.main([*args, str(part)]) == 0
     assert [p for p in out.read_bytes().decode("utf-8").split("\0") if p] == [
@@ -414,7 +415,7 @@ def test_a_path_a_sibling_indexed_is_not_failed_in_any_spelling(tmp_path: Path) 
     out = tmp_path / "failed.txt"
     args = ["--output", str(tmp_path / "merged.scip"), "--project", "tsconfig.node.json"]
     args += ["--known-project", "tsconfig.app.json", "--known-project", "tsconfig.node.json"]
-    args += ["--failed-project", "tsconfig.app.json", "--paths", str(candidates)]
+    args += ["--paths", str(candidates)]
     args += ["--failed-paths", str(out)]
     assert _MOD.main([*args, str(part)]) == 0
     assert [p for p in out.read_bytes().split(b"\0") if p] == [
