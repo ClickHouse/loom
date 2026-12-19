@@ -2667,6 +2667,7 @@
 92511fc23cad	SELECT count() AS n FROM loom.subject_last_seen WHERE org = {org:String} AND subject = {p:String}
 926e90a28859	DELETE FROM loom.memory_embeddings WHERE org = {org:String} AND namespace = {ns:String} AND agent = {a:String} AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:String} AND (((i
 92845ea55593	SELECT toMonday(toDate(observed_at, ?)) AS week, countIf(kind = ?) AS turns, uniqExactIf(session_id, kind = ?) AS sessions, countIf(kind = ? AND dismissed = ?) AS corrections FROM loom.memory_user_cor
+928b6152b5d1	SELECT agent, user_id, session_id, memory_key, content_sha256, embedding FROM loom.memory_embeddings FINAL PREWHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String}
 92ae3f5b86fe	SELECT DISTINCT namespace, fingerprint FROM loom.memory_suggestions WHERE org = {org:String} AND ((user_id = {uid:String} OR target_user_id = {uid:String}) OR (has({spellings:Array(String)}, lowerUTF8
 92c9d210a3ee	SELECT count() AS n FROM loom.dataset_rows WHERE (org = {org:String} AND user_id = {uid:String}) AND namespace NOT IN {f_ns:Array(String)}
 92d13564a638	SELECT source_uri, count() AS n FROM loom.document_parses WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND revision < transform(source_uri, {uris:Array(S
@@ -4506,7 +4507,6 @@ f6e15024d7ee	ALTER TABLE loom.entity_canonical_map DELETE WHERE (org = {org:Stri
 f6e57db3ddca	SELECT org, namespace, name, source_id, provider, generation, fingerprint, provider_id, status, secret_enc, agent, user_id, session_id, actor FROM loom.knowledge_source_push FINAL WHERE secret_enc !=
 f6e6e18e7394	ALTER TABLE loom.entity_edge_rows DELETE WHERE (org = {org:String} AND (namespace, memory_id) IN {ids:Array(Tuple(String, UUID))}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) S
 f6f88ea887b4	SELECT memory_id, version, agent, user_id, session_id, memory_key, created_at FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)} AND tom
-f70eb483657a	SELECT agent, user_id, session_id, memory_key, embedding FROM loom.memory_embeddings FINAL PREWHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND (agent, user
 f739de95ce36	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
 f7453051daff	SELECT org, name, sa_subject, created_by, created_at, lineage, revoked_at IS NULL AS live FROM loom.service_accounts FINAL WHERE (created_by IN {subs:Array(String)} OR hasAny(lineage, {subs:Array(Stri
 f749b37e03cc	SELECT org, qa_namespace AS namespace FROM loom.qa_test_daily WHERE org IN {orgs:Array(String)} AND qa_namespace IN {namespaces:Array(String)} GROUP BY org, namespace

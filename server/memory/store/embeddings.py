@@ -1204,19 +1204,56 @@ async def live_vectors(
     ch: _CHClient | None = None,
 ) -> dict[KeyInNamespace, list[float]]:
     """The live vector of `model` of each (agent, user_id, session_id, memory_key), read
-    with sequential consistency: what a semantic admission measures a gap's rows by. A key
-    keeps a live row per model; another model's is in another space. `sequential` off reads
-    without it, for a caller that tolerates a replica's lag."""
+    with sequential consistency. A key keeps a live row per model; another model's is in
+    another space. `sequential` off reads without it, for a caller that tolerates a
+    replica's lag."""
+    rows = await _live_vector_rows(org, namespace, idents, model, sequential=sequential, ch=ch)
+    return {key_in_namespace(r): list(r["embedding"]) for r in rows}
+
+
+async def published_vectors(
+    org: str,
+    namespace: str,
+    revisions: Sequence[Mapping[str, Any]],
+    *,
+    model: str,
+    ch: _CHClient | None = None,
+) -> list[list[float] | None]:
+    """The live vector of `model` of each revision's key (`live_vectors`) when it carries
+    the revision's real content hash: what a semantic admission measures a gap's published
+    rows by. None for a key with none, or whose vector holds another text, such as the one a
+    restore replaced: a restore commits no search document, and the embedding worker writes
+    its rows' vectors later. A placeholder hash proves no shared text (`_mirrored`)."""
+    idents = sorted({key_in_namespace(r) for r in revisions})
+    rows = await _live_vector_rows(org, namespace, idents, model, sequential=True, ch=ch)
+    held = {
+        (key_in_namespace(r), hash_text(r["content_sha256"])): list(r["embedding"]) for r in rows
+    }
+    out: list[list[float] | None] = []
+    for r in revisions:
+        sha = str(r.get("content_sha256") or "")
+        out.append(held.get((key_in_namespace(r), sha)) if is_content_hash(sha) else None)
+    return out
+
+
+async def _live_vector_rows(
+    org: str,
+    namespace: str,
+    idents: list[KeyInNamespace],
+    model: str,
+    *,
+    sequential: bool,
+    ch: _CHClient | None,
+) -> list[Any]:
     from server.memory.store.sql import _SEQUENTIAL
 
     if not idents:
-        return {}
-    ch = ch or _default_client()
+        return []
     # Sort-key columns, in PREWHERE as EMB_KEY_PREWHERE's are.
-    rows: list[Any] = await query_all_sliced(
-        ch,
+    return await query_all_sliced(
+        ch or _default_client(),
         f"""
-        SELECT agent, user_id, session_id, memory_key, embedding
+        SELECT agent, user_id, session_id, memory_key, content_sha256, embedding
         FROM loom.memory_embeddings FINAL
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND embedding_model = {{model:String}}
@@ -1227,7 +1264,6 @@ async def live_vectors(
         {"org": org, "ns": namespace, "ids": idents, "model": model},
         "ids",
     )
-    return {key_in_namespace(r): list(r["embedding"]) for r in rows}
 
 
 async def namespace_vector_rows(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:

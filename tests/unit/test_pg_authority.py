@@ -339,14 +339,14 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
     ) -> None:
         waited.append((through, owed, seqs, deadline))
 
-    async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
-        measured.append(sorted(key for *_, key in idents))
-        return {ident: vector for ident in idents}
+    async def _vectors(org: str, ns: str, revisions: Any, *, model: str) -> list[Any]:
+        measured.append(sorted(str(r["memory_key"]) for r in revisions))
+        return [vector for _ in revisions]
 
     monkeypatch.setattr(pg_memory, "revisions_since", _since)
     monkeypatch.setattr(pg_memory, "staged_vectors", _nothing_staged)
     monkeypatch.setattr(pg_admission, "wait_searchable", _searchable)
-    monkeypatch.setattr(embeddings, "live_vectors", _vectors)
+    monkeypatch.setattr(embeddings, "published_vectors", _vectors)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
     entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
     captured = {("o", "*"): 0, ("o", "n"): 10}
@@ -6695,15 +6695,15 @@ async def test_a_gap_is_measured_by_the_embedders_own_model(
         asked.append(f"stage:{model}")
         return [None] * len(revisions)
 
-    async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
+    async def _vectors(org: str, ns: str, revisions: Any, *, model: str) -> list[None]:
         asked.append(model)
-        return {}
+        return [None] * len(revisions)
 
     async def _searchable(*_: Any, **__: Any) -> None:
         return None
 
     monkeypatch.setattr(pg_memory, "staged_vectors", _staged)
-    monkeypatch.setattr(embeddings, "live_vectors", _vectors)
+    monkeypatch.setattr(embeddings, "published_vectors", _vectors)
     monkeypatch.setattr(pg_admission, "wait_searchable", _searchable)
     monkeypatch.setattr(
         "server.embedding.get_embedder", lambda: SimpleNamespace(model_name="model-now")
@@ -10389,10 +10389,10 @@ def _gap_publication(
     if vector is not None:
         held = vector
 
-        async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
-            return {ident: held() for ident in idents}
+        async def _vectors(org: str, ns: str, revisions: Any, *, model: str) -> list[Any]:
+            return [held() for _ in revisions]
 
-        monkeypatch.setattr(embeddings, "live_vectors", _vectors)
+        monkeypatch.setattr(embeddings, "published_vectors", _vectors)
     return helped
 
 
@@ -10516,11 +10516,11 @@ def _clickhouse_reads(
 
     asked: list[list[str]] = []
 
-    async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
-        asked.append(sorted(key for *_, key in idents))
-        return {} if vector is None else {ident: vector for ident in idents}
+    async def _vectors(org: str, ns: str, revisions: Any, *, model: str) -> list[Any]:
+        asked.append(sorted(str(r["memory_key"]) for r in revisions))
+        return [vector for _ in revisions]
 
-    monkeypatch.setattr(embeddings, "live_vectors", _vectors)
+    monkeypatch.setattr(embeddings, "published_vectors", _vectors)
     return asked
 
 
@@ -10652,6 +10652,27 @@ async def test_a_published_key_is_measured_at_once_past_an_owed_retirement_of_ol
     assert helped == [] and asked == [["near"]]
 
 
+async def test_a_key_is_looked_up_on_the_stage_at_its_newest_gap_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stage is read at each key's newest gap revision, whose search document is the one
+    ClickHouse ends with: an unpin of a revised row is looked up at the unpin, which serves
+    the revision's staged vectors."""
+    revised = _gap_peer("near", version=2, pinned=1, seq=11)
+    unpinned = _gap_peer("near", version=3, memory_id=revised["memory_id"], pinned=0, seq=12)
+    gap = [revised, unpinned]
+    helped = _gap_publication(monkeypatch, gap, {11, 12}, lands_on_help=None)
+    reads = _staging(monkeypatch, {"near": [1.0, 0.0]})
+    asked = _clickhouse_reads(monkeypatch, None)
+
+    measured = await pg_admission._measure(
+        "o", "n", 12, [unpinned], gap=gap, deadline=time.monotonic() + 2
+    )
+    assert measured == [[1.0, 0.0]]
+    assert reads == [[("near", 3)]]
+    assert helped == [] and asked == []
+
+
 @pytest.mark.parametrize(
     "serves_none",
     [
@@ -10661,39 +10682,133 @@ async def test_a_published_key_is_measured_at_once_past_an_owed_retirement_of_ol
     ],
     ids=["deleted", "redacted", "high"],
 )
-async def test_a_key_is_looked_up_on_the_stage_at_its_newest_gap_revision(
+async def test_a_gap_key_whose_newest_revision_cannot_be_a_peer_is_not_measured(
     monkeypatch: pytest.MonkeyPatch, serves_none: dict[str, object]
 ) -> None:
-    """The stage is read at each key's newest gap revision, whose search document is the one
-    ClickHouse ends with: an unpin of a revised row is looked up at the unpin, which serves
-    the revision's staged vectors, also when the earlier row is the one measured (a batch
-    measures every row that could be a peer). A key whose newest gap revision is a delete, a
-    redaction (which keeps the content hash) or a 'high' relabel serves no document: it is
-    not looked up, though an earlier revision's vectors are staged, and is measured on
-    ClickHouse once published."""
-    revised = _gap_peer("near", version=2, pinned=1, seq=11)
-    unpinned = _gap_peer("near", version=3, memory_id=revised["memory_id"], pinned=0, seq=12)
-    gap = [revised, unpinned]
-    helped = _gap_publication(monkeypatch, gap, {11, 12}, lands_on_help=None)
-    reads = _staging(monkeypatch, {"near": [1.0, 0.0], "gone": [1.0, 0.0]})
-    asked = _clickhouse_reads(monkeypatch, None)
+    """A key is judged by its newest gap revision: an embedded revision within an entry's
+    reach that a delete, a redaction or a 'high' relabel followed in the gap clears a batch,
+    in its commit and outside it, with nothing measured, and clears a `memory.set` too. A gap
+    row of one of the verdicts' peers still sends the write back, whatever its key's newest
+    revision."""
+    near = _gap_peer("near", seq=11)
+    pg_admission.remember(identity_key(near), 1, [1.0, 0.0])
+    hidden = _gap_peer("near", version=2, memory_id=near["memory_id"], seq=12, **serves_none)
+    gap = [near, hidden]
+    helped = _gap_publication(monkeypatch, gap, set(), lands_on_help=None)
+    reads = _staging(monkeypatch, {"near": [1.0, 0.0]})
+    asked = _clickhouse_reads(monkeypatch, [1.0, 0.0])
+    entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
 
-    for rows in ([unpinned], [revised, unpinned], [revised]):
-        measured = await pg_admission._measure(
-            "o", "n", 12, rows, gap=gap, deadline=time.monotonic() + 2
+    async def clear(peer_ids: set[str]) -> dict[tuple[str, str], int] | None:
+        return await pg_admission.gap_is_clear(
+            captured={("o", "n"): 10},
+            moved={("o", "n"): 12},
+            org="o",
+            namespace="n",
+            entries=[entry],
+            peer_ids=peer_ids,
+            user_id="-",
+            deadline=time.monotonic() + 0.5,
         )
-        assert measured == [[1.0, 0.0]] * len(rows)
-    assert reads == [[("near", 3)]] * 3
-    assert helped == [] and asked == []
 
-    kept = _gap_peer("gone", seq=13)
-    hidden = _gap_peer("gone", version=2, memory_id=kept["memory_id"], seq=14, **serves_none)
-    gap[:] = [kept, hidden]
-    measured = await pg_admission._measure(
-        "o", "n", 14, [kept], gap=gap, deadline=time.monotonic() + 2
+    def set_check(peer_ids: set[str]) -> Callable[[list[dict[str, Any]]], bool]:
+        return pg_admission.set_gap_check(
+            memory_type="semantic",
+            memory_key="mine",
+            embedding=[1.0, 0.0],
+            reach=0.3,
+            peer_ids=peer_ids,
+            user_id="-",
+            write_scope=EVERYWHERE_KEY,
+        )
+
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")(gap)
+    assert set_check(set())(gap)
+    assert await clear(set()) == {("o", "n"): 12}
+    assert reads == [] and asked == [] and helped == []
+
+    peer = {str(near["memory_id"])}
+    assert not pg_admission.batch_gap_check([entry], peer_ids=peer, user_id="-")(gap)
+    assert not set_check(peer)(gap)
+    assert await clear(peer) is None
+
+
+async def test_a_gap_key_whose_live_vector_holds_another_text_is_not_measured_on_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restore commits its rows with no search document, and the embedding worker writes
+    their vectors later: until then ClickHouse's live vector of a restored key is the one of
+    the text the restore replaced. A gap check does not measure the key on it, however far
+    it is: `memory.set` reads its peers anew and a batch starts over. Once the live vector
+    carries the restored text's content hash, the key is measured on it."""
+    from server.memory.store import embeddings
+
+    before, restored_sha = "a" * 64, "b" * 64
+    restored = _gap_peer("restored", content_sha256=restored_sha, seq=12)
+    _gap_publication(
+        monkeypatch,
+        [restored],
+        set(),
+        lands_on_help=None,
+        owes={12: pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW},
     )
-    assert measured == [None]
-    assert reads[-1] == [] and asked == [["gone"]]
+    _staging(monkeypatch, {})
+    # Out of every reach; the hash as ClickHouse reads a FixedString back.
+    live = {"content_sha256": before.encode(), "embedding": [0.0, 1.0]}
+    ident = {"agent": "a", "user_id": "u", "session_id": "s", "memory_key": "restored"}
+
+    class _ClickHouse:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{**ident, **live}]
+
+    monkeypatch.setattr(embeddings, "_default_client", _ClickHouse)
+    entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
+
+    async def clear() -> dict[tuple[str, str], int] | None:
+        return await pg_admission.gap_is_clear(
+            captured={("o", "n"): 10},
+            moved={("o", "n"): 12},
+            org="o",
+            namespace="n",
+            entries=[entry],
+            peer_ids=set(),
+            user_id="-",
+            deadline=time.monotonic() + 0.5,
+        )
+
+    assert await _absorb_gap(time.monotonic() + 0.5) is None
+    assert await clear() is None
+    live["content_sha256"] = restored_sha.encode()
+    assert await _absorb_gap(time.monotonic() + 0.5) == ({("o", "n"): 12}, [])
+    assert await clear() == {("o", "n"): 12}
+
+
+async def test_a_live_vector_serves_a_revision_only_by_its_real_content_hash() -> None:
+    """ClickHouse's live vector of a key serves a revision only when it carries that
+    revision's content hash, a real one: not a vector of another text, nor one of a row
+    written before hashes (two placeholders prove no shared text), nor a key with none."""
+    from server.memory.store import embeddings
+
+    a, b = "a" * 64, "b" * 64
+    ident = {"agent": "a", "user_id": "u", "session_id": "s"}
+    held = [
+        {**ident, "memory_key": "k", "content_sha256": a.encode(), "embedding": [1.0, 0.0]},
+        {**ident, "memory_key": "old", "content_sha256": b"0", "embedding": [0.0, 1.0]},
+    ]
+
+    class _ClickHouse:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert sorted(key for *_, key in params["ids"]) == ["k", "none", "old"]
+            return held
+
+    revisions = [
+        _row("k", content_sha256=a),
+        _row("k", content_sha256=b),
+        _row("old", content_sha256="0"),
+        _row("none", content_sha256=a),
+    ]
+    vectors = await embeddings.published_vectors("o", "n", revisions, model="m", ch=_ClickHouse())
+    assert vectors == [[1.0, 0.0], None, None, None]
 
 
 async def test_staged_vectors_serve_only_their_writers_vectors_of_the_embedders_model(

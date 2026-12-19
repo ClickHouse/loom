@@ -1,5 +1,5 @@
-"""`embeddings.live_vectors`, a semantic admission's gap measure, against the production
-`loom.memory_embeddings` on clickhouse-local."""
+"""`embeddings.live_vectors` and `published_vectors`, a semantic admission's gap measure,
+against the production `loom.memory_embeddings` on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -18,14 +18,22 @@ class _LocalCH:
         return run(self.setup, sql, params)
 
 
-def _row(key: str, model: str, value: float, *, version: int = 1, deleted: bool = False) -> str:
+def _row(
+    key: str,
+    model: str,
+    value: float,
+    *,
+    version: int = 1,
+    deleted: bool = False,
+    sha: str = "",
+) -> str:
     return (
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, content_excerpt, embedding_model, version, "
-        "embedding, memory_key_embedding, tombstoned_at) VALUES "
+        "embedding, memory_key_embedding, tombstoned_at, content_sha256) VALUES "
         f"('o', 'n', 'a', 'u1', '-', '{key}', 'fact', 'private', 'x', '{model}', {version}, "
         f"arrayWithConstant(3072, toBFloat16({value})), arrayWithConstant(3072, toBFloat16(0)), "
-        f"{'now()' if deleted else 'NULL'})"
+        f"{'now()' if deleted else 'NULL'}, '{sha}')"
     )
 
 
@@ -69,3 +77,33 @@ async def test_a_gap_row_is_measured_by_its_newest_version_and_a_deleted_one_by_
         ch=ch,  # type: ignore[arg-type]
     )
     assert {key: set(vector) for key, vector in got.items()} == {("a", "u1", "-", "k1"): {4.0}}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> None:
+    """A key's live vector measures a revision only when it carries the revision's content
+    hash, a real one: a revision of another text (a restore's, whose vector the embedding
+    worker writes later) and one with a placeholder hash read as missing."""
+    from server.memory.store import embeddings
+
+    a, b = "a" * 64, "b" * 64
+    ch = _LocalCH(_row("k1", "m1", 1, sha=a), _row("k2", "m1", 2, sha="0"))
+
+    def revision(key: str, sha: str) -> dict[str, str]:
+        return {
+            "agent": "a",
+            "user_id": "u1",
+            "session_id": "-",
+            "memory_key": key,
+            "content_sha256": sha,
+        }
+
+    got = await embeddings.published_vectors(
+        "o",
+        "n",
+        [revision("k1", a), revision("k1", b), revision("k2", "0"), revision("k3", a)],
+        model="m1",
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert [None if v is None else set(v) for v in got] == [{1.0}, None, None, None]

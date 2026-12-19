@@ -4661,17 +4661,17 @@ _OTHER_FACT = "Mountain bikes need their chains waxed every two hundred kilometr
 
 
 @contextlib.contextmanager
-def _slowed_search_sends(ch_client: Any) -> Iterator[None]:
-    """Every insert into loom.memory_embeddings held about 3 s by a materialized view of a
-    database of the test's own, as `bench/write_contention.py slow-send` holds it: a search
-    document stays unpublished, its stage row kept, while its send waits."""
+def _slowed_sends(ch_client: Any, table: str = "loom.memory_embeddings") -> Iterator[None]:
+    """Every insert into `table` held about 3 s by a materialized view of a database of the
+    test's own, as `bench/write_contention.py slow-send` holds the search documents' table:
+    a send to it stays unpublished, a search document's stage row kept, while it waits."""
     db = f"gap_probe_{uuid.uuid4().hex[:8]}"
     ch_client.command(f"CREATE DATABASE {db}")
     try:
         ch_client.command(f"CREATE TABLE {db}.sink (s UInt8) ENGINE = Null")
         ch_client.command(
             f"CREATE MATERIALIZED VIEW {db}.slow_send TO {db}.sink AS "
-            "SELECT sleep(3) AS s FROM loom.memory_embeddings"
+            f"SELECT sleep(3) AS s FROM {table}"
         )
         yield
     finally:
@@ -4728,7 +4728,7 @@ async def test_a_gap_row_another_process_left_unpublished_is_measured_on_its_sta
         "AND NOT settled AND targets & 2 <> 0"
     )
     try:
-        with _slowed_search_sends(ch_client):
+        with _slowed_sends(ch_client):
             captured = await pg_admission.capture(org, ns)
             writing = asyncio.create_task(call("memory.bulk_set", batch))
             try:
@@ -4787,6 +4787,91 @@ async def test_a_gap_row_another_process_left_unpublished_is_measured_on_its_sta
         near_d, far_d = pg_admission.distances([stored.get(i) for i in idents], near_vector)
         assert near_d == pytest.approx(staged_distance, abs=1e-6)
         assert far_d is not None and far_d > 0.2
+    finally:
+        await pg.close_pool()
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_restored_key_is_not_measured_on_the_vector_of_the_text_it_replaced(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """A restore commits its rows with no search document, and the embedding worker writes
+    their vectors later. While the server's send of a restored row waits in ClickHouse, the
+    key's live vector is the one of the text the restore replaced, far from the restored
+    text: a write whose gap holds the restore does not measure the key on it. A '-' write's
+    absorb reads its peers anew and a batch close to the restored text starts over. Fails
+    when the measure takes the live vector whatever its text: the absorb keeps its peers and
+    the batch clears."""
+    from server.core import pg
+    from server.memory.app import pg_admission
+    from server.memory.domain.fact_scope import EVERYWHERE_KEY
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await call("memory.set", _set(ns, "k", _NEAR_FACT, user_id="alice", classify=False))
+    assert first.status_code == 200, first.text
+    await _published(pg_conn, org)
+    snapshot = await call("namespace.snapshot", {"namespace": ns})
+    assert snapshot.status_code == 200, snapshot.text
+    replaced = await call("memory.set", _set(ns, "k", _FAR_FACT, user_id="alice", classify=False))
+    assert replaced.status_code == 200, replaced.text
+    await _published(pg_conn, org)
+    # Every document is published, so no stage row serves the restored text.
+    staged = "SELECT count(*) FROM loom.memory_vector_stage WHERE org = $1 AND namespace = $2"
+    assert await pg_conn.fetchval(staged, org, ns) == 0
+    near_vector = await _embedded(_NEAR_FACT, "mine")
+    generation = "SELECT generation FROM loom.scope_generations WHERE org = $1 AND scope = $2"
+    owed = (
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 "
+        "AND NOT settled AND targets & 1 <> 0 AND targets & 2 = 0"
+    )
+    restore = {"target_namespace": ns, "payload": snapshot.json()}
+    try:
+        with _slowed_sends(ch_client, "loom.memory"):
+            captured = await pg_admission.capture(org, ns)
+            restoring = asyncio.create_task(call("namespace.restore", restore))
+            try:
+
+                async def committed() -> bool:
+                    return await pg_conn.fetchval(generation, org, ns) > captured[(org, ns)]
+
+                await eventually(committed, interval=0.02, description="the restore committed")
+                moved = {(org, ns): await pg_conn.fetchval(generation, org, ns)}
+                deadline = time.monotonic() + 2.0
+                absorbed = await pg_admission.absorb(
+                    captured=captured,
+                    moved=moved,
+                    org=org,
+                    namespace=ns,
+                    memory_type="semantic",
+                    memory_key="mine",
+                    embedding=near_vector,
+                    max_distance=0.2,
+                    peers=[],
+                    user_id="-",
+                    write_scope=EVERYWHERE_KEY,
+                    deadline=deadline,
+                )
+                assert absorbed is None
+                entry = pg_admission.BatchEntry(
+                    "semantic", "mine", near_vector, 0.2, EVERYWHERE_KEY
+                )
+                cleared = await pg_admission.gap_is_clear(
+                    captured=captured,
+                    moved=moved,
+                    org=org,
+                    namespace=ns,
+                    entries=[entry],
+                    peer_ids=set(),
+                    user_id="-",
+                    deadline=deadline,
+                )
+                assert cleared is None
+                # The restored row was still unsent, with no search document owed.
+                assert await pg_conn.fetchval(owed, org, ns) == 1
+            finally:
+                restored = await restoring
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["restored"] is True
     finally:
         await pg.close_pool()
 
