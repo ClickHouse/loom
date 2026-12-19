@@ -166,16 +166,16 @@ async def test_a_section_reads_what_is_left_of_its_deadline(
     registry: Callable[..., None],
 ) -> None:
     """A section that bounds a wait of its own reads the deadline `run_sections` runs it
-    under (`time_left`), and nothing outside a section does: fails when a section reads
-    no deadline, another's, or the deadline leaks past the sections."""
+    under (`cut_deadline.left_s`), and nothing outside a section does: fails when a section
+    reads no deadline, another's, or the deadline leaks past the sections."""
 
     async def left() -> float:
-        return sections.time_left()
+        return cut_deadline.left_s()
 
     registry(_Stub("memory", left))
     results = await run_sections(_plan("memory"), _At(5.0))
     assert 4.0 < results[0].value <= 5.0
-    assert sections.time_left() == math.inf
+    assert cut_deadline.left_s() == math.inf
     results = await run_sections(_plan("memory"), NO_DEADLINE)
     assert results[0].value == NO_DEADLINE.left()
 

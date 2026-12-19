@@ -24,7 +24,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import urlsplit
 
-from server.core import request_tail, request_work, scan_slots
+from server.core import cut_deadline, request_tail, request_work, scan_slots
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError, VectorInputTooLargeError
@@ -72,7 +72,6 @@ from server.memory.app.loom_search.sections import (
     note_dropped,
     register_section,
     run_sections,
-    time_left,
 )
 from server.memory.app.loom_search.tracker_leg import tracker_leg
 from server.memory.app.profile_search import search_profile
@@ -573,7 +572,7 @@ class _KnowledgeSection:
             plan.org,
             prepared.namespaces if isinstance(prepared, repo_docs.RepoSearchRequest) else [],
             mirrors=read.searched_sources,
-            left=time_left,
+            left=cut_deadline.left_s,
         )
         if read.marked:
             return _searched(self.name, (first, sources))
