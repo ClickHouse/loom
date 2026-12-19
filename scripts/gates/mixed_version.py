@@ -49,6 +49,9 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
+- while N-1 serves, N refuses `knowledge_source_max_documents` above 200,000 with a 409
+  `fleet_not_ready` and stores nothing, and stores it once N-1 stops (skipped where N-1
+  carries the document bound's gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -618,6 +621,7 @@ class Scenario:
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
+        self.document_bound_waits_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.check_evidence_across()
@@ -1410,21 +1414,63 @@ class Scenario:
             print("  skip  outbound_hosts_mode=enforce: N-1 runs the outbound host check")
             return
         operator = mint(self.org, "*", role="platform_admin")
+        status, reason = self.setting_saved(operator, "outbound_hosts_mode", "enforce")
+        self.check(
+            (status, reason) == (409, "fleet_not_ready"),
+            f"N refuses outbound_hosts_mode=enforce while N-1 serves ({status} {reason})",
+        )
+        caps = self.call("N", "ops.capabilities", {})
+        self.check(caps.get("egress") == "off", "N reports egress off after the refused save")
+
+    def document_bound_waits_for_the_fleet(self) -> None:
+        """N refuses `knowledge_source_max_documents` above 200,000 at save (409
+        `fleet_not_ready`) while N-1, which holds its sources to its own bound, serves, and
+        stores nothing. Once N-1 stops, N stores it; the override is then cleared and N-1
+        starts again for the cases after this one. A base build that carries the gate
+        migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_source_max_documents_gate.sql")):
+            print("  skip  knowledge_source_max_documents: N-1 reads a bound above 200,000")
+            return
+        operator = mint(self.org, "*", role="platform_admin")
+        name, bound = "knowledge_source_max_documents", 1_000_000
+
+        def stored() -> bool:
+            listed = self.call("N", "admin/settings.list", {"prefix": name}, operator)
+            [row] = [s for s in listed["settings"] if s["name"] == name]
+            return (row["source"], row["value"]) == ("override", bound)
+
+        status, reason = self.setting_saved(operator, name, bound)
+        self.check(
+            (status, reason) == (409, "fleet_not_ready"),
+            f"N refuses {name}={bound} while N-1 serves ({status} {reason})",
+        )
+        self.check(not stored(), f"N stores no {name} after the refused save")
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, _ = self.setting_saved(operator, name, bound)
+            while status == 409 and time.monotonic() < deadline:
+                time.sleep(2)  # N reads the fleet on its next beat
+                status, _ = self.setting_saved(operator, name, bound)
+            self.check(status == 200 and stored(), f"N stores {name}={bound} once N-1 has stopped")
+        finally:
+            self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)
+            base.start()
+
+    def setting_saved(self, operator: str, name: str, value: Any) -> tuple[int, str]:
+        """The status N answers a save of `name`=`value` with, and its refusal's reason."""
         r = httpx.post(
             f"{self.new.url}/v1/admin/settings.set",
-            json={"name": "outbound_hosts_mode", "value": "enforce"},
+            json={"name": name, "value": value},
             headers={"Authorization": f"Bearer {operator}"},
             timeout=CALL_TIMEOUT_S,
         )
         reason = ""
         with contextlib.suppress(ValueError, AttributeError, KeyError):
             reason = r.json()["detail"].get("reason", "")
-        self.check(
-            (r.status_code, reason) == (409, "fleet_not_ready"),
-            f"N refuses outbound_hosts_mode=enforce while N-1 serves ({r.status_code} {reason})",
-        )
-        caps = self.call("N", "ops.capabilities", {})
-        self.check(caps.get("egress") == "off", "N reports egress off after the refused save")
+        return r.status_code, reason
 
     def workstream_briefs_across(self) -> None:
         """A workstream brief both builds save, each from its own branch. The revisions

@@ -884,8 +884,8 @@ def _turn_operation(worker: str) -> str:
 
 def _source_tag(src: KnowledgeSource, worker: str) -> str:
     """The `log_comment` of a source's statements outside its turn's ledger row
-    (`_turn_row`): the worker and the source, or the worker alone for a prompt turn's
-    marker, which names no source id."""
+    (`_turn_row`): the worker and the source, or the worker alone at a prompt turn's
+    start, whose marker names no source id."""
     return f"worker.{worker}:{src.source_id}" if src.source_id else f"worker.{worker}"
 
 
@@ -893,10 +893,9 @@ def _source_tag(src: KnowledgeSource, worker: str) -> str:
 async def _source_turn(src: KnowledgeSource, worker: str = WORKER) -> AsyncIterator[leases.Lease]:
     """The source's lease (LeaseBusy when another copy holds it), its tenant for
     the embedding calls, and the worker's actor for every write. The turn's queries
-    and spend are attributed to `worker`, and each query's `log_comment` names the
-    source as well (`_source_tag`) until the turn's ledger row (`_turn_row`) or a mining
-    leg tags it with its turn id, which that row joins to the source; private work (a
-    mirrored turn) sends none."""
+    and spend are attributed to `worker`, and its queries are tagged by `_source_tag`
+    until the turn's ledger row (`_turn_row`) or a mining leg tags them with its turn
+    id, which that row joins to the source; private work (a mirrored turn) sends none."""
     pass_context.set_namespace(src.namespace)
     set_worker_identity(worker, org=src.org, namespace=src.namespace)
     async with leases.cluster_lease(
@@ -926,10 +925,9 @@ def _turn_row(src: KnowledgeSource, worker: str) -> Iterator[_TurnOutcome]:
     its source and turn id, and with how it ended: the caller sets the outcome it yields
     from the turn's result, and a raise sets the exception's name. Entered once
     `_turn_start` read the registration, for a pass's turn and a prompt turn alike, so
-    no turn id tags the start's reads: they carry the worker and the source
-    (`_source_tag`), or the worker alone at a prompt turn's start, whose marker names no
-    source id. A mirror's turn writes none: its spend goes to the mirror's private
-    ledger (`private_sync.mirror_costs`)."""
+    the start's reads are tagged by `_source_tag`, not by the turn id. A mirror's turn
+    writes none: its spend goes to the mirror's private ledger
+    (`private_sync.mirror_costs`)."""
     from server.workers.cost_event import emit_worker_cost_event_for
 
     outcome = _TurnOutcome()

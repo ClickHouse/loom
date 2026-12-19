@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import leases
-from server.core.ch import current_query_tag
+from server.core.ch import query_settings
 from server.knowledge.api.models_sources import (
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
@@ -493,14 +493,17 @@ def test_a_prompt_turns_start_is_tagged_with_the_request_worker_alone(
     get_source = source_sync.store.get_source
 
     async def _get_source(*a: Any, **kw: Any) -> Any:
-        tags.append(current_query_tag())
+        tags.append(query_settings()["log_comment"])
         return await get_source(*a, **kw)
 
     monkeypatch.setattr(source_sync.store, "get_source", _get_source)
     setup.ask()
     _pass()
-    # The first read is the start's; the turn's own carry its turn id.
-    assert setup.turns.ran == ["decks"] and tags[0] == f"worker.{requests.WORKER}"
+    assert setup.turns.ran == ["decks"]
+    start, *during = tags
+    assert start == f"worker.{requests.WORKER}"
+    # The state write reads the registration again inside the turn's ledger row.
+    assert during and all(t.startswith(f"worker.{requests.WORKER}.turn st_") for t in during)
 
 
 def test_a_prompt_turn_writes_one_state_row_and_at_most_two_marker_rows(

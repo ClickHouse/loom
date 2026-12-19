@@ -1,6 +1,8 @@
-"""`outbound_hosts_mode=enforce` waits for the fleet: a save is refused (409,
-`fleet_not_ready`) while a live process runs a release without the outbound host check,
-with nothing stored or audited; report, off, a clear and an invalid value need no read."""
+"""A gated setting value waits for the fleet: `outbound_hosts_mode=enforce` and a
+`knowledge_source_max_documents` above 200,000 are refused at save (409,
+`fleet_not_ready`) while a live process runs a release before the setting's gate
+migration, with nothing stored or audited; an allowed value, a clear and an invalid value
+need no read."""
 
 from __future__ import annotations
 
@@ -11,6 +13,16 @@ import pytest
 from server.core import hosts, settings_overrides
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.insights.app import setting_gates, settings_changes
+from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
+from server.settings import MAX_DOCUMENTS_SETTING, OUTBOUND_HOSTS_MODE_SETTING
+
+# Each gated setting with a value it refuses before its migration.
+GATED = [
+    pytest.param(OUTBOUND_HOSTS_MODE_SETTING, "Enforce", hosts.EGRESS_MIGRATION, id="enforce"),
+    pytest.param(
+        MAX_DOCUMENTS_SETTING, DOCUMENTS_BEFORE_GATE + 1, MAX_DOCUMENTS_MIGRATION, id="bound"
+    ),
+]
 
 
 class _Fleet:
@@ -30,35 +42,39 @@ def _fleet(monkeypatch: pytest.MonkeyPatch, at: bool) -> _Fleet:
 
 
 @pytest.mark.asyncio
-async def test_enforce_is_refused_while_an_older_process_serves(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("name", "value", "migration"), GATED)
+async def test_a_gated_value_is_refused_while_an_older_process_serves(
+    name: str, value: Any, migration: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fleet = _fleet(monkeypatch, at=False)
     with pytest.raises(PreconditionFailedError) as refused:
-        await setting_gates.refuse_early("outbound_hosts_mode", "Enforce", clear=False, ch=object())
+        await setting_gates.refuse_early(name, value, clear=False, ch=object())
     assert refused.value.status_code == 409
     body = refused.value.to_detail()
-    assert body.get("reason") == "fleet_not_ready" and body.get("setting") == "outbound_hosts_mode"
+    assert body.get("reason") == "fleet_not_ready" and body.get("setting") == name
     assert "once the rollout ends" in str(refused.value)
-    assert fleet.reads == [hosts.EGRESS_MIGRATION]
+    assert fleet.reads == [migration]
 
 
 @pytest.mark.asyncio
-async def test_enforce_saves_once_every_process_runs_the_check(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("name", "value", "migration"), GATED)
+async def test_a_gated_value_saves_once_every_process_runs_its_release(
+    name: str, value: Any, migration: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fleet = _fleet(monkeypatch, at=True)
-    await setting_gates.refuse_early("outbound_hosts_mode", "enforce", clear=False, ch=object())
-    assert fleet.reads == [hosts.EGRESS_MIGRATION]
+    await setting_gates.refuse_early(name, value, clear=False, ch=object())
+    assert fleet.reads == [migration]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("name", "value", "clear"),
     [
-        ("outbound_hosts_mode", "report", False),
-        ("outbound_hosts_mode", "off", False),
-        ("outbound_hosts_mode", None, True),
+        (OUTBOUND_HOSTS_MODE_SETTING, "report", False),
+        (OUTBOUND_HOSTS_MODE_SETTING, "off", False),
+        (OUTBOUND_HOSTS_MODE_SETTING, None, True),
+        (MAX_DOCUMENTS_SETTING, DOCUMENTS_BEFORE_GATE, False),
+        (MAX_DOCUMENTS_SETTING, None, True),
         ("outbound_hosts_allowlist", "api.example.com", False),
         ("http_client_timeout_s", 30, False),
     ],
@@ -72,12 +88,15 @@ async def test_what_an_older_process_handles_alike_needs_no_read(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "value"), [(OUTBOUND_HOSTS_MODE_SETTING, "block"), (MAX_DOCUMENTS_SETTING, "many")]
+)
 async def test_an_invalid_value_is_refused_by_its_own_check_first(
-    monkeypatch: pytest.MonkeyPatch,
+    name: str, value: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fleet = _fleet(monkeypatch, at=False)
     with pytest.raises(ValidationError):
-        await setting_gates.refuse_early("outbound_hosts_mode", "block", clear=False, ch=object())
+        await setting_gates.refuse_early(name, value, clear=False, ch=object())
     assert fleet.reads == []
 
 
