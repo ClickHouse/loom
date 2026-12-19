@@ -402,7 +402,8 @@ than `namespace`:
   only a version of its own user's row, as `memory.delete` does. The cleanup either op then
   runs works by key, not by user, so it can change or delete other users' rows derived from
   the key (consolidated summaries, records, run ledgers, shared chunks), and the answer
-  counts the summaries.
+  counts the summaries. `memory.delete_version`, and `memory.delete` given
+  `expected_version`, put back a removed chunk only when a row inside the scope serves it.
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,

@@ -19,7 +19,7 @@ import pytest
 
 import server.memory.app.handlers as hm
 from server.core.hashing import sha256_value
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import (
     MemoryDeleteInput,
@@ -1425,6 +1425,43 @@ async def test_a_passage_another_row_of_the_key_serves_stays_live(
     # A key's chunk rows are shared by every user, agent and session holding it: another
     # row search serves keeps a shared passage live when this row's version is deleted; an
     # expired, superseded, ended or high one does not.
+    kept, shared = await _delete_beside_another_row(ch, other)
+    expected = kept if served else [c for c in kept if c not in shared]
+    assert await _live_chunk_contents(ch) == sorted(expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scope", "other", "served"),
+    [
+        (ReadFilters("own_user", "-", None), {"session_id": "s2"}, True),
+        (ReadFilters("own_user", "-", None), {"user_id": "u2"}, False),
+        (ReadFilters("own_session", "-", "-"), {"session_id": "s2"}, False),
+    ],
+    ids=["own user, other session", "own user, other user", "own session, other session"],
+)
+async def test_a_bounded_delete_counts_only_rows_its_token_may_read(
+    ch: KeptCH,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: ReadFilters,
+    other: dict[str, Any],
+    served: bool,
+) -> None:
+    # Under a token bounded to one user (or session), a row outside its scope does not keep
+    # a shared passage live: whether the passage comes back must not tell the caller that
+    # another user's row holds it.
+    monkeypatch.setattr(hm, "request_scope", lambda: scope)
+    kept, shared = await _delete_beside_another_row(ch, other)
+    expected = kept if served else [c for c in kept if c not in shared]
+    assert await _live_chunk_contents(ch) == sorted(expected)
+
+
+async def _delete_beside_another_row(
+    ch: KeptCH, other: dict[str, Any]
+) -> tuple[list[str], set[str]]:
+    """Deletes the version of a long head of the key beside another row of the key, its
+    identity and state changed by `other`, whose value shares the head's opening chunk:
+    the other row's chunk texts and the shared ones."""
     ch.create("SET enable_quantized_codec = 1", ddl("memory_chunks"))
     head = time.time_ns() - 10_000_000_000
     removed_value = _OPENING + "\n\n" + " ".join(f"old tail {i} of the note." for i in range(300))
@@ -1445,10 +1482,7 @@ async def test_a_passage_another_row_of_the_key_serves_stays_live(
         MemoryDeleteVersionInput(**_ID, memory_key=_KEY, version=head)
     )
     assert out.tombstoned is True
-    expected = [r["content"] for r in kept]
-    if not served:
-        expected = [c for c in expected if c not in shared]
-    assert await _live_chunk_contents(ch) == sorted(expected)
+    return [r["content"] for r in kept], shared
 
 
 @pytest.mark.asyncio

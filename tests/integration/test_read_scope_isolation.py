@@ -897,32 +897,13 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     # and none for the shared key.
     shas: list[str] = []
     exact: list[dict[str, Any]] = []
+    base = {"org": seed.org, "namespace": seed.ns, "agent": "a"}
     for key, session in zip(seed.keys_v, (*_SESSIONS, "-"), strict=True):
-        got = _write(
-            control_plane_url,
-            ns_tok,
-            "memory.get",
-            {
-                "org": seed.org,
-                "namespace": seed.ns,
-                "agent": "a",
-                "user_id": V,
-                "session_id": session,
-                "memory_key": key,
-            },
-        )
+        at = {**base, "session_id": session, "memory_key": key}
+        got = _write(control_plane_url, ns_tok, "memory.get", {**at, "user_id": V})
         assert got.get("content_sha256") and got.get("version"), got
         shas.append(got["content_sha256"])
-        exact.append(
-            {
-                "org": seed.org,
-                "namespace": seed.ns,
-                "agent": "a",
-                "session_id": session,
-                "memory_key": key,
-                "version": str(got["version"]),
-            }
-        )
+        exact.append({**at, "version": str(got["version"])})
 
     leaks: dict[str, str] = {}
     bad: dict[str, int] = {}

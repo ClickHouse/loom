@@ -1426,8 +1426,8 @@ async def _head_carries(existing: Any, top: int, row: Any) -> bool:
 
 async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> None:
     """Put back the chunks the removed row `existing` shares with a value search still
-    serves: the key's newest value after it, and every other row of the key in the
-    namespace, since a key's memory.set chunk rows are shared by every user, agent and
+    serves: the key's newest value after it, and every other row of the key the request
+    may read, since a key's memory.set chunk rows are shared by every user, agent and
     session holding it. A chunk row is named by its index and text, so a value keeping a
     passage at the same index shares the row, and its write may land after the delete's
     check but before the retire. On ClickHouse a write inserts its row before its chunks,
@@ -1471,18 +1471,21 @@ async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> No
 async def _served_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple[int, str]]:
     """The chunk identities search still serves under the key of `existing`: those of its
     own newest value after it (other than the delete's own `tombstone`), and those of every
-    other row of the key in the namespace that search serves. A row counts when it is
-    embedded too (a high row's chunks stay retired). Under Postgres the authority's heads
+    other row of the key that the request may read and search serves. A row counts when it
+    is embedded too (a high row's chunks stay retired). Under Postgres the authority's heads
     hold the own newest value as well (`served_key_rows`), so no history is read."""
     import server.memory.store as memory_repo
     from server.memory.app import set_chunks as _set_chunks
 
     served: set[tuple[int, str]] = set()
+    # Only rows the request may read: under a token bounded to one user, whether a chunk
+    # comes back must not tell the caller that another user's row holds its passage.
     for r in await memory_repo.served_key_rows(
         existing.org,
         existing.namespace,
         existing.memory_key,
         besides=(existing.agent, existing.user_id, existing.session_id),
+        scope=request_scope(),
     ):
         value = memory_repo.parse_memory_value(str(r["value"]))
         served |= _set_chunks.set_chunk_identities(
