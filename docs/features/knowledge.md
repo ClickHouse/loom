@@ -285,6 +285,14 @@ operation.
   window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an
   update that sends `members_notified` or a new `optout_reaction` is refused: only a
   person gives them.
+- A Slack source's follow item: `loom knowledge source add --item-json` or
+  `loom knowledge source update --item-json` with
+  `{"type": "follow", "include": [...], "exclude": [...]}`, which takes no attestation;
+  `loom knowledge source list` counts the channels waiting for their notice, and
+  `loom knowledge source inspect` names them and prints the
+  `loom knowledge source update --confirm-channel <id> --notice-sha256 <hex> --members-notified`
+  command that starts reading them once the notice is posted in each. The dashboard has
+  no follow control. Over MCP a confirmation is refused, as it sends `members_notified`.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a document's Exclude from its source… → Delete for good now on the
   Documents page, or a source's Privacy and retention… → Exclusion rules;

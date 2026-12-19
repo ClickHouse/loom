@@ -9569,7 +9569,7 @@ export interface KnowledgeSourceAddInput {
   repo?: string;
   /** Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value */
   kind_options?: KnowledgeSourceKindOptions | null;
-  /** slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recor */
+  /** slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source with a channel item u */
   members_notified?: boolean;
   /** slack only: how many days before each channel is added its threads are also read, 0-3,650; default 30; used for channels added later, and changed with knowledge */
   backfill_days?: number | null;
@@ -9619,6 +9619,10 @@ export interface KnowledgeSourceChannel {
   read_floor?: string;
   oldest_seen?: string;
   beyond_api_window?: number;
+  follow?: string;
+  followed_since?: string;
+  pending_since?: string;
+  confirmed_at?: string;
 }
 
 export interface KnowledgeSourceAccessRule {
@@ -9938,6 +9942,18 @@ export interface KnowledgeSourceExclusion {
   title?: string;
 }
 
+export interface KnowledgeSourceFollow {
+  include?: string[];
+  exclude?: string[];
+  resolved_at?: string;
+  read?: string;
+  pending?: number;
+  oldest_pending_since?: string;
+  skipped_count?: number;
+  skipped?: string[];
+  overlap?: string[];
+}
+
 export interface SourceRetirements {
   days: number;
   counts?: RetirementCount[];
@@ -10082,6 +10098,8 @@ export interface KnowledgeSourceInspectOutput {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
+  follow?: KnowledgeSourceFollow | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -10171,6 +10189,8 @@ export interface KnowledgeSourceEntry {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
+  follow?: KnowledgeSourceFollow | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -10612,12 +10632,16 @@ export interface KnowledgeSourceUpdateInput {
   repo?: string | null;
   /** Shared source of a native kind only: the options to set, each null or absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a key the */
   kind_options?: KnowledgeSourceKindOptions | null;
-  /** slack only: true says the caller posted the notice in each channel added or read again, or in every channel when backfill_days widens the window; required with  */
+  /** slack only: true says the caller posted the notice in each channel added, read again or confirmed, or in every channel when backfill_days widens the window; req */
   members_notified?: boolean | null;
   /** slack only: a new backfill window, 0-3,650 days, default unchanged; a wider one needs members_notified. */
   backfill_days?: number | null;
   /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
   read_again?: string[];
+  /** slack only: ids of the follow item's channels waiting for their notice (follow pending_notice) to start reading, after a person posted the source's notice in ea */
+  confirm_channels?: string[];
+  /** With confirm_channels: the SHA-256 hex of the notice the person posted; a different current notice refuses the call (notice_changed) with the new text. '' check */
+  expected_notice_sha256?: string;
   /** slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that */
   optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. Turning it on needs confi */
@@ -10644,6 +10668,7 @@ export interface KnowledgeSourceUpdateOutput {
   config?: Record<string, unknown>;
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
+  confirmed?: string[];
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
