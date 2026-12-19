@@ -297,8 +297,11 @@ async def test_a_changed_audience_is_read_again_and_an_unchanged_one_is_cached(
             {
                 "sources": json.loads(settings.tracker_sources_json)["sources"],
                 "namespaces": {
-                    **{ns: {"source": SOURCE, **spec} for ns, spec in NAMESPACES.items()},
-                    PRIV: {"source": SOURCE, **widened},
+                    **{
+                        ns: {"org": ORG, "source": SOURCE, **spec}
+                        for ns, spec in NAMESPACES.items()
+                    },
+                    PRIV: {"org": ORG, "source": SOURCE, **widened},
                 },
             }
         ),

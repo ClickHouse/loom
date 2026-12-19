@@ -621,6 +621,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.upsert",
             "knowledge.vector_search_set",
             "live.source.add",
+            "live.source.check",
             "live.source.remove",
             "live.source.rotate",
             "memory.assign_category",

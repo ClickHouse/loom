@@ -484,6 +484,18 @@ def test_skipped_namespaces_coverage_and_notes(
     assert (code, json.loads(out), err) == (0, answer, "")
 
 
+def test_the_summary_of_a_present_answer_is_printed_only_when_it_is_not_complete(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every answer carries coverage; a complete one for the present adds no line."""
+    whole = {"complete": True, "summary": "Searched documents.", "legs": []}
+    _, (_, out, _) = _search(wired, capsys, _answer(_hit(), coverage=whole), "q")
+    assert "Searched documents." not in out
+    partly = {**whole, "complete": False, "summary": "Partly searched: documents."}
+    _, (_, out, _) = _search(wired, capsys, _answer(_hit(), coverage=partly), "q")
+    assert out.endswith("\n\nPartly searched: documents.\n")
+
+
 def test_search_exit_codes(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     assert _search(wired, capsys, _answer(_hit()), "q")[1][0] == 0
     assert _search(wired, capsys, _answer(), "q")[1] == (1, "", "")

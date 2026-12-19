@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from server.auth import identity_index
+from server.auth import identity_index, namespace_rows
 from server.auth.grant_claims import account_change
 from server.core import grant_cache, org_quota, pg, pg_namespace_types, pg_registry
 from server.core.ch import get_client
@@ -228,27 +228,21 @@ async def _write_target_row(
 ) -> None:
     """The restore's namespace row: a soft-deleted target reactivated, a missing one created
     for `caller`."""
-    from server.auth.authz import identity_write
-
     ch = get_client()
     payload = input.payload
     if existing is not None and not bool(existing.get("active", False)):
         # A reactivated account's row of the router's email-to-org index, before it.
+        reactivated = {**existing, "active": True, "updated_at": now}
         async with identity_index.bounded():
             await identity_index.account_reactivated(existing, input.org)
-            if pg.enabled():
-                # The claim cap reads account ties from this row.
-                await pg_registry.change(
-                    input.org,
-                    input.target_namespace,
-                    lambda held: held and {**held, "active": True},
-                    grants=True,
-                )
-            else:
-                with identity_write(input.org):
-                    await ch.insert(
-                        "loom.namespaces", [{**existing, "active": True, "updated_at": now}]
-                    )
+            # The claim cap reads account ties from this row.
+            await namespace_rows.write(
+                input.org,
+                [reactivated],
+                edit=lambda held: held and {**held, "active": True},
+                grants=True,
+                ch=ch,
+            )
         if not pg.enabled():
             # The claim cap reads account ties from this table.
             await grant_cache.changed(input.org)
@@ -269,11 +263,7 @@ async def _write_target_row(
         "created_at": now,
         "updated_at": now,
     }
-    if pg.enabled():
-        await pg_registry.write([created])
-        return
-    with identity_write(input.org):
-        await ch.insert("loom.namespaces", [created])
+    await namespace_rows.write(input.org, [created], ch=ch)
 
 
 async def _restore_types(ch: Any, input: NamespaceRestoreInput, now: datetime) -> None:

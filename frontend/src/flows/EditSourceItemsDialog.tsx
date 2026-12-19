@@ -184,8 +184,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const selected = items.filter((_, index) => !slack && removed.includes(index));
   const selectedChannels = channels.filter((_, index) => slack && removed.includes(index));
   const removals = slack ? selectedChannels.length : selected.length;
-  const changed =
-    links.length > 0 || removals > 0 || miningChanged || tagsChanged || commentsChanged || daysChanged;
+  const changed = links.length > 0 || removals > 0 || miningChanged || tagsChanged || commentsChanged || daysChanged;
   // A slack source's added channels and a wider window need the check's notice and the
   // person's statement; a removal, a narrower window or a switch alone needs neither.
   const needsNotice = slack && (links.length > 0 || widens);

@@ -29,6 +29,7 @@ from server.core.errors import LOC_SEGMENT_CHARS, cut_text
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
+from server.core.pg_registry import equals_any, folded
 from server.core.ttl_cache import TtlCache
 from server.observability.metrics import record_auth_refusal
 from server.operations.base import Role, grant_rank, rank_role
@@ -534,7 +535,7 @@ SELECT o.owned, o.owned_live, g.granted, g.best_rank
 FROM (
     SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
     FROM loom.namespaces
-    WHERE org = $1 AND lower(owner_email COLLATE "C") = ANY($2::text[])
+    WHERE org = $1 AND {equals_any(folded("owner_email"), "$2::text[]")}
 ) AS o
 CROSS JOIN (
     SELECT count(*) FILTER (WHERE status = 'active') AS granted,

@@ -2131,7 +2131,12 @@ people. While one serves:
   sign-in whose verified email is at an admitted domain gets an account in the org, tagged
   `org-sso`, whatever the deployment's JIT settings;
 - the deployment's own provider reads past every account and link a connection made and
-  every row of the org (`sso_links.reach`), so neither captures nor blocks the other.
+  every row of the org (`sso_links.reach`), so neither captures nor blocks the other's
+  sign-in. `loom sso adopt` still skips an email that an SSO account or a link of the org
+  names, unless the connection made it: the deployment's provider reaches that account again
+  once the connection stops serving. For an email that only orgs with a serving connection
+  name, the plan's reason advises no password link, which would leave that provider reaching
+  two accounts for the email.
 
 A session started through a connection keeps its id and issuer and refreshes at that
 provider. Its role at a refresh is the lower of the role it held and the connection's role

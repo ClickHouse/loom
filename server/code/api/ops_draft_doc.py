@@ -20,9 +20,10 @@ OPERATIONS: list[Operation] = [
         output_model=CodeDraftDocOutput,
         handler=handle_code_draft_doc,
         # Not idempotent: a repeat, a retry with no key after a timeout included, finds
-        # each draft the first call wrote by its inputs' digest and answers it `unchanged`.
-        # A resend under the same idempotency key gets the first call's answer once that
-        # call has answered.
+        # each draft the first call wrote by its inputs' digest and answers it `unchanged`,
+        # so its answer no longer says which documents the first call drafted. A resend
+        # under the same idempotency key gets the first call's answer once that call has
+        # answered.
         idempotent=False,
         # The target namespace is the repository's trunk unless named, which only the
         # handler resolves: it checks VIEWER on the code namespace and WRITER on the

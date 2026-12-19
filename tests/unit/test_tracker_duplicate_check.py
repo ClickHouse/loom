@@ -53,11 +53,10 @@ def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
     hd.reset_fit_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG, raising=False)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json(f'{{"{REPO}": "{NS}"}}'),
+        tracker_sources_json(f'{{"{REPO}": "{NS}"}}', org=ORG),
         raising=False,
     )
     monkeypatch.setattr(
@@ -1701,7 +1700,9 @@ async def test_a_restricted_namespace_borrows_the_standard_fit(monkeypatch) -> N
         "tracker-y": _NS(ORG, "tracker-y", False),
         "tracker-other": _NS("other", "tracker-other", False),
     }
-    monkeypatch.setattr(qn, "configured_namespaces", lambda: dict(table))
+    monkeypatch.setattr(
+        qn, "org_namespaces", lambda org: {k: v for k, v in table.items() if v.org == org}
+    )
     monkeypatch.setattr(
         qn,
         "tracker_namespace",

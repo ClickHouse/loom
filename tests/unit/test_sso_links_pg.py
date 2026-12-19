@@ -23,7 +23,7 @@ import pytest
 from server import boot
 from server.auth import identity_index, org_connections, pg_sso_links, revocation, scim, sso_links
 from server.cli import cell_scim
-from server.core import cell_ch, grant_cache, mode_steps, pg
+from server.core import cell_ch, governance_journal, grant_cache, mode_steps, pg
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
 from server.settings import settings
@@ -167,6 +167,24 @@ async def test_a_sign_in_reads_the_heads_in_its_view(postgres: _Postgres) -> Non
     assert reached[0] == ["a@x.io"]  # no row holds text Postgres cannot store
 
 
+async def test_the_adopt_reason_reads_the_orgs_whose_connection_serves_too(
+    postgres: _Postgres,
+) -> None:
+    # Turning a connection off brings its org's rows back into the deployment IdP's view, so
+    # both of the read's branches count them; what a connection made stays out.
+    postgres.answers["FROM loom.sso_links AS l"] = [
+        {"email": "a@x.io", "org": "zeta"},
+        {"email": "b@x.io", "org": "zeta"},
+        {"email": "b@x.io", "org": "acme"},
+    ]
+    reached = await sso_links.reached_by_sso(["a@x.io", "b@x.io"])
+    ((sql, args),) = _sent(postgres, "FROM loom.sso_links AS l")
+    assert "NOT ($2::text = ANY(n.tags))" in sql and "l.issuer = ANY($4::text[])" in sql
+    assert args == (["a@x.io", "b@x.io"], "org-sso", [], ["", ISSUER, ISSUER + "/"])
+    # Only zeta's connection reaches a@ while it serves; the deployment's IdP reaches b@.
+    assert reached == {"a@x.io": False, "b@x.io": True}
+
+
 async def test_the_operators_reads_go_to_postgres(postgres: _Postgres) -> None:
     postgres.answers["FROM loom.sso_links WHERE email = $1"] = [{"org": "acme", "namespace": "a"}]
     assert await sso_links.linked(" A@x.io") == [("acme", "a")]
@@ -184,6 +202,22 @@ async def test_an_unlink_rewrites_the_rows_and_moves_the_generations(
     assert "ON CONFLICT (org, namespace, email) DO UPDATE" in sql
     assert args == (["acme", "beta"], ["alice", "bob"], "a@x.io", False, "op", "", "")
     assert postgres.changed == ["acme", "beta"]
+
+
+async def test_a_view_with_closed_orgs_leaves_out_their_links_and_accounts_alike(
+    postgres: _Postgres,
+) -> None:
+    # `reached` reads links apart from their accounts, so it must leave out the same orgs in
+    # both of its branches; the sign-in reads get the same filter from `where()`.
+    reach = await sso_links.reach("")
+    await pg_sso_links.reaching("a@x.io", reach)
+    await pg_sso_links.unlinked("a@x.io", reach)
+    await pg_sso_links.reached(["a@x.io"], reach)
+    sent = _sent(postgres, "FROM loom.namespaces AS n")
+    assert len(sent) == 3
+    for sql, args in sent:
+        assert "n.org <> ALL($3::text[])" in sql and "l.org <> ALL($3::text[])" in sql, sql
+        assert args[2] == ["beta", "zeta"]
 
 
 async def test_a_connections_view_reads_its_orgs_links_alone(postgres: _Postgres) -> None:
@@ -231,17 +265,37 @@ async def test_an_import_counts_and_lands_only_the_links_postgres_can_store(
     assert "not imported" in caplog.text
 
 
-async def test_a_release_unlinks_the_account_in_one_statement(postgres: _Postgres) -> None:
-    postgres.answers["UPDATE loom.sso_links"] = "UPDATE 2"
+async def test_a_release_unlinks_the_account_in_one_statement(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    linked = pg_sso_links._LINKED_TO
+    postgres.answers[linked] = [
+        {"email": e, "org": "acme", "namespace": "alice", "linked": True}
+        for e in ("a@x.io", "b@x.io")
+    ]
+    recorded: list[governance_journal.Change] = []
+
+    async def record(changes: Any, *, pg_conn: Any = None) -> list[str]:
+        recorded.extend(changes)
+        return []
+
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "postgres")
+    monkeypatch.setattr(governance_journal, "record", record)
     await sso_links.forget_account("acme", "alice", "op")
-    ((sql, args),) = _sent(postgres, "loom.sso_links")
+    # The links it drops are read under their locks first, and those rows are what its
+    # record compares: no second read.
+    (locked, (sql, args)) = _sent(postgres, "loom.sso_links")
+    assert locked == (pg_sso_links._LINKED_TO, ("acme", "alice"))
     assert sql == pg_sso_links._FORGET and args == ("acme", "alice", "op")
     assert postgres.changed == ["acme"]
-    # No link to drop: the org's generations stay.
+    (change,) = recorded
+    assert change.effect == "restrictive"
+    assert [row["key"]["email"] for row in change.body["rows"]] == ["a@x.io", "b@x.io"]
+    # No link to drop: no update, and the org's generations stay.
     postgres.sent.clear()
-    postgres.answers["UPDATE loom.sso_links"] = "UPDATE 0"
+    postgres.answers[linked] = []
     await sso_links.forget_account("acme", "bob", "op")
-    assert len(_sent(postgres, "UPDATE loom.sso_links")) == 1 and postgres.changed == ["acme"]
+    assert not _sent(postgres, "UPDATE loom.sso_links") and postgres.changed == ["acme"]
 
 
 async def test_a_link_postgres_cannot_store_is_refused_before_any_statement(

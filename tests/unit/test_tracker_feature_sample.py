@@ -201,7 +201,7 @@ async def test_a_registration_advertises_the_features_its_probe_sampled(
         database=h.DATABASE,
         user="ro",
         password="pw",
-        name="acme-source",
+        key="acme-source",
     )
     assert report.features["vector"] is False and report.features["bisect"] is True
     assert report.feature_samples == samples

@@ -3,9 +3,10 @@ its body to the address it was given. One place asks a client to follow a redire
 factory of the shared clients in `server/clients/_http.py`, which follow one within the
 scheme, host and port of the request. Two modules read an address a redirect names:
 `server/clients/recording.py`, a transcript link on the store's hosts, without the
-token, and the source worker's sitemap reader, one redirect within its own origin. These scans read every module of the three packages, the client commands of
-`server/cli` with them; the commands' use of the standard library's openers is the one
-scan `test_cli_no_redirect.py` holds."""
+token, and the source worker's sitemap reader, one redirect within its own origin. These
+scans read every module of the three packages, the client commands of `server/cli` with
+them; the commands' use of the standard library's openers is the one scan
+`test_cli_no_redirect.py` holds."""
 
 from __future__ import annotations
 

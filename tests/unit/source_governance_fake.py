@@ -68,6 +68,7 @@ class Doc:
     metadata: dict[str, Any] = field(default_factory=dict)
     revision: int = 1
     content_cut: bool = False  # the page statement read only the head of its content
+    chars: int | None = None  # the content's length, read only for a length rule
 
     def seen_at(self) -> datetime | None:
         return self.page_time or self.item_time
@@ -651,16 +652,19 @@ class GovWorld:
                 ),
                 key=lambda d: d.uri,
             )
-            return [stored(d) for d in found[: kw["page"]]]
+            return [stored(d, kw.get("with_chars", False)) for d in found[: kw["page"]]]
 
-        def stored(d: Doc) -> gov_store.StoredItem:
+        def stored(d: Doc, with_chars: bool = False) -> gov_store.StoredItem:
             md = {"source_item_type": d.item_type, **d.metadata}
-            return gov_store.StoredItem(d.uri, d.title, d.revision, md, "", d.content_cut)
+            chars = d.chars if with_chars else None
+            return gov_store.StoredItem(d.uri, d.title, d.revision, md, "", d.content_cut, chars)
 
-        async def stored_copies(org: str, ns: str, tag: str, uris: Any, **_: Any) -> dict[str, Any]:
+        async def stored_copies(
+            org: str, ns: str, tag: str, uris: Any, **kw: Any
+        ) -> dict[str, Any]:
             w._log("stored copies", tag)
             return {
-                u: stored(d)
+                u: stored(d, kw.get("with_chars", False))
                 for u in uris
                 if (d := w.docs.get(u)) is not None
                 and d.namespace == ns

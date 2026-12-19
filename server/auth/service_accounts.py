@@ -27,7 +27,7 @@ from typing import Any
 
 from server.auth import pg_service_accounts
 from server.auth.fail_closed import note_unreadable
-from server.core import mode_steps, pg
+from server.core import governance_journal, mode_steps, pg
 from server.core.datetimes import as_aware_utc
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
@@ -326,9 +326,18 @@ async def _add_lineage(org: str, name: str, by: str, above: list[str]) -> None:
         if pg.enabled():
             row = await pg_service_accounts.made_below_row(org, name, by, above)
             if row is not None:
-                with identity_write(org):
-                    lineage = sorted({*row["lineage"], *above})
-                    await pg_service_accounts.set_lineage(org, name, lineage)
+                lineage = sorted({*row["lineage"], *above})
+
+                async def set_lineage() -> None:
+                    with identity_write(org):
+                        await pg_service_accounts.set_lineage(org, name, lineage)
+
+                await governance_journal.governed_write(
+                    "loom.service_accounts",
+                    [{**row, "lineage": lineage}],
+                    set_lineage,
+                    stored=[row],
+                )
             return
         ch = get_client()
         with own_write_reads():
@@ -342,10 +351,15 @@ async def _add_lineage(org: str, name: str, by: str, above: list[str]) -> None:
         lineage = sorted({*row["lineage"], *above})
         # Every column carried, past the version read, as `revoked_row` does.
         version = max(time.time_ns(), int(row["version"]) + 1)
-        with identity_write(org):
-            await ch.insert(
-                "loom.service_accounts", [{**row, "lineage": lineage, "version": version}]
-            )
+        changed = {**row, "lineage": lineage, "version": version}
+
+        async def write() -> None:
+            with identity_write(org):
+                await ch.insert("loom.service_accounts", [changed])
+
+        await governance_journal.governed_write(
+            "loom.service_accounts", [changed], write, stored=[row]
+        )
 
 
 # Names a pass revokes at once: each is a lease round trip and an insert.
@@ -483,17 +497,28 @@ async def _revoke_all(
                 now_revoked = await revocation.cutoffs(sorted(_above(row)), permanent=True)
             if not _is_dead(row, now_revoked, dead):
                 return None
-            if pg.enabled():
-                with identity_write(org):
-                    await pg_service_accounts.revoke(
-                        org, name, revoked_at=naive_utc_now_seconds(), revoked_by=revoked_by
-                    )
-                return str(row["sa_subject"])
-            revoked_copy = revoked_row(
-                row, revoked_at=naive_utc_now_seconds(), revoked_by=revoked_by
+            now = naive_utc_now_seconds()
+            revoked_copy = (
+                {**row, "revoked_at": now, "revoked_by": revoked_by}
+                if pg.enabled()
+                else revoked_row(row, revoked_at=now, revoked_by=revoked_by)
             )
-            with identity_write(org):
-                await ch.insert("loom.service_accounts", [revoked_copy])
+
+            async def write() -> None:
+                with identity_write(org):
+                    if pg.enabled():
+                        await pg_service_accounts.revoke(
+                            org,
+                            name,
+                            revoked_at=revoked_copy["revoked_at"],
+                            revoked_by=revoked_by,
+                        )
+                        return
+                    await ch.insert("loom.service_accounts", [revoked_copy])
+
+            await governance_journal.governed_write(
+                "loom.service_accounts", [revoked_copy], write, stored=[row]
+            )
             return str(row["sa_subject"])
 
     try:

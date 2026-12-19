@@ -193,7 +193,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.term_freq:rebuild": "store.derived",
     "server.memory.store.webhooks:clear_outbox": "store.settled",
     "server.tasks.domain.outbox:delete_unsent": "tasks.reminder_posted",
-    "server.tasks.store.budget_notifications:remove_event": "erasure.fence",
+    "server.tasks.store.inbox_notices:remove_event": "erasure.fence",
     "server.tasks.store.pg_task_outbox:delete_sent": "store.settled",
     "server.tasks.store.pg_tasks:delete_ended": "pg.retention_sweep",
     "server.tasks.store.reminders:_remove_pg": "tasks.reminder_posted",

@@ -578,8 +578,12 @@ async def _pool_connect(*args: Any, **kwargs: Any) -> Any:
 def _note_statement(record: Any) -> None:
     """Count a pooled statement in the bag of the request that ran it. asyncpg calls this
     soon after the statement, in a copy of the caller's context; the release that follows
-    yields to the loop first, so the count is complete once the connection is back."""
+    yields to the loop first, so the count is complete once the connection is back. The
+    governance guard sees the statement in the same context (`observe_pg`)."""
     request_work.note_pg_statement(record.elapsed * 1000)
+    from server.core import governance_journal
+
+    governance_journal.observe_pg(record.query)
 
 
 async def _pool_for_loop() -> Any:

@@ -33,7 +33,6 @@ INC = "acme/core-incidents#2124"
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
@@ -41,6 +40,7 @@ def _cfg(monkeypatch):
             f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}',
             restricted=PRIV,
             audience={"containers": [PREPO, "acme/core-incidents", "acme/escalations"]},
+            org=ORG,
         ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
@@ -181,7 +181,9 @@ async def test_an_incident_not_found_beside_a_refused_lifecycle_is_not_provided(
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json({PREPO: PRIV}, restricted=PRIV, audience={"containers": [PREPO]}),
+        tracker_sources_json(
+            {PREPO: PRIV}, restricted=PRIV, audience={"containers": [PREPO]}, org=ORG
+        ),
     )
 
     async def _q(sql, params=None, *, credential="qa", **kw):

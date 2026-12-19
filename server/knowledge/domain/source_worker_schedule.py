@@ -61,9 +61,13 @@ def _number(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _time(value: str) -> datetime | None:
+def parsed_time(value: object) -> datetime | None:
+    """A time a sync state stores, as ISO 8601 text, in aware UTC; None for an empty or
+    unreadable value, or one that is no text."""
+    if not isinstance(value, str) or not value:
+        return None
     try:
-        return as_aware_utc(datetime.fromisoformat(value)) if value else None
+        return as_aware_utc(datetime.fromisoformat(value))
     except ValueError:
         return None
 
@@ -193,10 +197,10 @@ def due_at(state: TurnState, *, version: int, interval: int, now: datetime) -> d
     request is set."""
     if state.requested_at:
         return now
-    ended = _time(state.turn_ended_at)
+    ended = parsed_time(state.turn_ended_at)
     at_once = state.turn_partial or ended is None or version != state.turn_version
     at = now if at_once or ended is None else ended + timedelta(seconds=interval)
-    held = _time(state.not_before)
+    held = parsed_time(state.not_before)
     return at if held is None else max(at, held)
 
 
@@ -208,7 +212,7 @@ def full(state: TurnState, *, version: int, full_interval: int, now: datetime) -
     """Whether the turn lists everything: the request asks for it, no full listing has
     completed within the full interval, or the registration changed since the last
     turn."""
-    listed = _time(state.last_full_at)
+    listed = parsed_time(state.last_full_at)
     return (
         (bool(state.requested_at) and state.request_full)
         or listed is None
@@ -221,7 +225,7 @@ def verified_stamp(state: TurnState, *, created_at: datetime) -> datetime:
     """When the source's connection was last verified: when its worker last ended a turn
     without an error, or the source's creation when that never happened or its time does
     not parse. A paused source has the stamp any other has."""
-    return _time(state.verified_at) or created_at
+    return parsed_time(state.verified_at) or created_at
 
 
 def unverified_seconds(state: TurnState, *, created_at: datetime, now: datetime) -> float:
@@ -256,12 +260,12 @@ def source_freshness(
     if detail is None:
         return "unknown"
     if worker_copy_digest is not None:
-        status, stamp = OK, _time(copied_at(detail, worker_copy_digest))
+        status, stamp = OK, parsed_time(copied_at(detail, worker_copy_digest))
     else:
         state = turn_state(detail)
         if state.status in NEEDS_PERSON or state.status == FAILED:
             return "not_syncing"
-        status, stamp = state.status, _time(state.verified_at)
+        status, stamp = state.status, parsed_time(state.verified_at)
     if stamp is None:
         return "unknown"
     if (now - stamp).total_seconds() > SILENT_SECONDS:
@@ -272,7 +276,7 @@ def source_freshness(
 def expired_within(copies_expired_at: str, *, now: datetime) -> bool:
     """Whether a source's copies were retired for their age (`copies_expired_at`, as the
     state holds it) within the last EXPIRED_WEEK_SECONDS; False for an empty or unreadable time."""
-    at = _time(copies_expired_at)
+    at = parsed_time(copies_expired_at)
     return at is not None and (now - at).total_seconds() <= EXPIRED_WEEK_SECONDS
 
 
@@ -294,7 +298,7 @@ def backoff_seconds(interval: int, failures: int) -> int:
 def own_request(state: TurnState, claimed_at: datetime) -> bool:
     """Whether the waiting request is the one the turn claimed at `claimed_at` started
     with: it was set by then. A later one waits for the next turn."""
-    asked = _time(state.requested_at)
+    asked = parsed_time(state.requested_at)
     return asked is not None and asked <= claimed_at
 
 
@@ -366,7 +370,7 @@ def ended(
     if not error:
         # The gap is kept only between two stamps: a first verified turn writes no key,
         # and a stamp ahead of `now` keeps 0.
-        verified = _time(state.verified_at)
+        verified = parsed_time(state.verified_at)
         if verified is not None:
             gap = max(0, int((now.replace(microsecond=0) - verified).total_seconds()))
             # A turn that goes on with a partial listing is the same pass over the
@@ -508,6 +512,7 @@ __all__ = [
     "needs_person",
     "outcome",
     "own_request",
+    "parsed_time",
     "reader_options",
     "reader_stats",
     "shown",

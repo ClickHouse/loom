@@ -2570,6 +2570,7 @@ export interface SourceCardSummary {
   item_tags?: Record<string, string[]> | null;
   card_lint?: CardLintFinding[] | null;
   authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+  tags_pending?: boolean | null;
 }
 
 export interface CardLintFinding {
@@ -3972,6 +3973,111 @@ export interface OutOfDateGap {
   once?: boolean;
 }
 
+export interface Coverage {
+  complete: boolean;
+  legs?: LegCoverage[];
+  sources?: SourceCoverage[];
+  sources_current?: number | null;
+  sources_more?: number | null;
+  withheld?: Record<string, number>;
+  trimmed?: Record<string, number>;
+  gaps?: Gap[];
+  facet_counts_scope?: string | null;
+  delegation?: string | null;
+  connect_to_read?: SourceNote[];
+  source_withheld?: SourceNote[];
+  rechecked?: number | null;
+  recheck_unavailable?: string[];
+  source_notes_more?: number | null;
+  summary: string;
+  clock?: "record" | "world" | "both" | null;
+  known_as_of?: string | null;
+  record_defaulted?: boolean | null;
+  as_of?: string | null;
+  namespace?: string | null;
+  kinds?: KindCoverage[] | null;
+  todays?: string[] | null;
+  precision?: Precision | null;
+  retention_days?: number | null;
+  valid_basis?: ValidBasis | null;
+}
+
+export interface LegCoverage {
+  leg: string;
+  state: "searched" | "partial" | "cut_off" | "rate_limited" | "unavailable" | "skipped" | "refused" | "not_found";
+  reason?: string | null;
+  hits?: number | null;
+  ms?: number | null;
+  retry_after_s?: number | null;
+  namespaces?: string[] | null;
+  namespaces_more?: number | null;
+  held_back?: HeldBack | null;
+  vector?: VectorLeg[] | null;
+  rerank?: RerankLeg | null;
+  lexical?: string | null;
+  literal?: string | null;
+  tier?: string | null;
+}
+
+export interface HeldBack {
+  count: number;
+  reason: "home_fact_leads" | "tracker_verdict_leads" | "loom_output" | "below_precision_floor";
+}
+
+export interface VectorLeg {
+  namespace: string;
+  method: string;
+  skipped?: string | null;
+}
+
+export interface RerankLeg {
+  endpoint: string;
+  state: "applied" | "skipped";
+  reason?: string | null;
+}
+
+export interface SourceCoverage {
+  name: string;
+  kind: string;
+  mode?: string | null;
+  state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
+  last_synced_at?: string | null;
+  lag_bound_s?: number | null;
+}
+
+export interface Gap {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
+  count?: number | null;
+}
+
+export interface SourceNote {
+  name: string;
+  namespace: string;
+  link?: string | null;
+}
+
+export interface KindCoverage {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  level: "exact" | "identified" | "today_only" | "none";
+  retained_from?: string | null;
+  reason?: string | null;
+}
+
+export interface Precision {
+  record_clock?: "server_stamp_ns";
+  tolerance_s?: number;
+  settle_s: number;
+  documents_s?: number;
+  settled: boolean;
+}
+
+export interface ValidBasis {
+  stated?: number;
+  anchor?: number;
+  first_write?: number;
+}
+
 export interface ContextPackOutput {
   rendered: string;
   sections: Record<string, string>;
@@ -3996,6 +4102,7 @@ export interface ContextPackOutput {
   partial_reason?: string;
   scoped_ended?: ScopedEnded | null;
   out_of_date?: OutOfDateSlot | null;
+  coverage?: Coverage | null;
 }
 
 export interface ConversationAppendInput {
@@ -4252,100 +4359,6 @@ export interface ConversationHit {
   source?: "conversation" | "evidence";
   match: "lexical" | "semantic" | "both";
   deletable?: boolean;
-}
-
-export interface Coverage {
-  complete: boolean;
-  legs?: LegCoverage[];
-  sources?: SourceCoverage[];
-  sources_current?: number | null;
-  sources_more?: number | null;
-  withheld?: Record<string, number>;
-  trimmed?: Record<string, number>;
-  gaps?: Gap[];
-  facet_counts_scope?: string | null;
-  delegation?: string | null;
-  summary: string;
-  clock?: "record" | "world" | "both" | null;
-  known_as_of?: string | null;
-  record_defaulted?: boolean | null;
-  as_of?: string | null;
-  namespace?: string | null;
-  kinds?: KindCoverage[] | null;
-  todays?: string[] | null;
-  precision?: Precision | null;
-  retention_days?: number | null;
-  valid_basis?: ValidBasis | null;
-}
-
-export interface LegCoverage {
-  leg: string;
-  state: "searched" | "partial" | "cut_off" | "rate_limited" | "unavailable" | "skipped" | "refused" | "not_found";
-  reason?: string | null;
-  hits?: number | null;
-  ms?: number | null;
-  retry_after_s?: number | null;
-  namespaces?: string[] | null;
-  namespaces_more?: number | null;
-  held_back?: HeldBack | null;
-  vector?: VectorLeg[] | null;
-  rerank?: RerankLeg | null;
-  lexical?: string | null;
-  literal?: string | null;
-  tier?: string | null;
-}
-
-export interface HeldBack {
-  count: number;
-  reason: "home_fact_leads" | "tracker_verdict_leads" | "loom_output" | "below_precision_floor";
-}
-
-export interface VectorLeg {
-  namespace: string;
-  method: string;
-  skipped?: string | null;
-}
-
-export interface RerankLeg {
-  endpoint: string;
-  state: "applied" | "skipped";
-  reason?: string | null;
-}
-
-export interface SourceCoverage {
-  name: string;
-  kind: string;
-  mode?: string | null;
-  state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
-  last_synced_at?: string | null;
-  lag_bound_s?: number | null;
-}
-
-export interface Gap {
-  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
-  count?: number | null;
-}
-
-export interface KindCoverage {
-  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  level: "exact" | "identified" | "today_only" | "none";
-  retained_from?: string | null;
-  reason?: string | null;
-}
-
-export interface Precision {
-  record_clock?: "server_stamp_ns";
-  tolerance_s?: number;
-  settle_s: number;
-  documents_s?: number;
-  settled: boolean;
-}
-
-export interface ValidBasis {
-  stated?: number;
-  anchor?: number;
-  first_write?: number;
 }
 
 export interface ConversationSearchOutput {
@@ -5066,7 +5079,7 @@ export interface NotLive {
 export interface SettledNote {
   upstream_key: string;
   relation: "depends_on" | "derived_from";
-  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside";
+  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside" | "reinstated";
   changed_at: string; // date-time
   rows: SettledRow[];
 }
@@ -5555,7 +5568,7 @@ export interface SpeakerPreviewDocument {
   revision: number;
   matched_names: string[];
   selected_names: string[];
-  match_basis: "email" | "slack_id" | "name_only";
+  match_basis: "email" | "uid" | "slack_id" | "name_only";
   turns: number;
   turn_sha256s: string[];
   participant_only?: boolean;
@@ -5693,6 +5706,7 @@ export interface SuppressionEntryOut {
   created_at: string; // date-time
   requester?: string;
   turns_dropped: number;
+  comments_dropped?: number;
   documents_dropped: number;
   last_dropped_at?: string | null;
   retitle_later: boolean;
@@ -5702,6 +5716,7 @@ export interface SuppressionIdentifierCounts {
   emails: number;
   slack_user_ids: number;
   speaker_names: number;
+  upstream_ids?: number;
 }
 
 export interface ErasureSuppressionsListOutput {
@@ -9342,6 +9357,7 @@ export interface KnowledgeSearchInput {
   glossary_namespaces?: string[];
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
   live_sources?: LiveSourceRef[];
+  coverage?: "summary" | "full";
   include_hidden?: boolean;
 }
 
@@ -9498,7 +9514,7 @@ export interface KnowledgeSourceCrawlSubject {
 }
 
 export interface KnowledgeSourceKindOptions {
-  /** Whether the source's documents are to be tagged `author:<name>`, a choice stored and answered that no sync writes a tag from; null keeps the stored value on upd */
+  /** Whether the source's documents of every item type are tagged `author:<name>` from their stamped author; the copies already stored are retagged; null keeps the s */
   author_tags?: boolean | null;
   /** gdrive only: whether each file's copy ends with a Comments section, each comment's author name, time and text with its replies, at most 500 comments; a file tak */
   include_comments?: boolean | null;
@@ -9515,8 +9531,8 @@ export interface SourceRetentionInput {
 
 export interface RuleInput {
   /** What the rule matches; each source kind takes some kinds. */
-  kind: "title_contains" | "participant" | "meeting" | "occurrence" | "thread" | "document";
-  /** The kind's typed value: {text}, {email} | {slack_user_id} | {speaker_name}, {meeting_id}, {meeting_id, date, timezone}, {permalink} | {channel_id, thread_ts}, o */
+  kind: "title_contains" | "participant" | "meeting" | "occurrence" | "thread" | "document" | "author" | "label" | "container" | "path_prefix" | "min_length";
+  /** The kind's typed value: {text}, {email} | {slack_user_id} | {speaker_name}, {meeting_id}, {meeting_id, date, timezone}, {permalink} | {channel_id, thread_ts}, { */
   value: Record<string, string>;
   /** Why the rule exists, for namespace admins; default none, and a mirrored source's rule keeps none. */
   note?: string;
@@ -10515,7 +10531,7 @@ export interface RuleSample {
   first_line?: string;
   /** The item's own time, UTC. */
   item_time?: string | null;
-  /** What matched: topic, title, first_line, participant, meeting_id, starts_at, thread or address. */
+  /** What matched: topic, title, first_line, participant, meeting_id, starts_at, thread, address, author, label, container, path or length. */
   matched_field: string;
   /** The matched field's value, at most 200 characters. */
   matched_text: string;
@@ -10524,7 +10540,7 @@ export interface RuleSample {
 export interface RuleUnchecked {
   /** Stored items the rule cannot be decided on. */
   count?: number;
-  /** Why: no_participant_data, no_participant_emails, no_slack_ids, no_topic or text_not_read; '' with count 0. */
+  /** Why: no_participant_data, no_participant_emails, no_slack_ids, no_topic, text_not_read, no_author, no_labels, no_container, no_path or no_chars; '' with count 0 */
   reason?: string;
 }
 
@@ -11822,7 +11838,7 @@ export interface LiveLimits {
   max_points_per_series?: number;
   /** Most series one call may answer; default 500. */
   max_series?: number;
-  /** Legs of the source one server process runs at once, never divided among processes; default 4. */
+  /** Legs of the source one server process runs at once, never divided among processes, and objects one checklist run reads at once; default 4. */
   max_in_flight?: number;
   /** How long a cached answer may outlive a change of who may read it, in seconds (0 caches nothing, and each identical read calls the source itself); default 60. */
   permission_lag_s?: number;
@@ -11880,8 +11896,10 @@ export interface LiveSourceRow {
   credential_mode: string;
   generation: number;
   check_state: "pending" | "ready" | "refused";
+  serving: "ready" | "pending" | "refused" | "stale";
   checked_at?: string | null;
   check_ok_at?: string | null;
+  check_expires_at?: string | null;
   objects?: string[];
   cluster_reads?: boolean;
   active_spec?: string;
@@ -11897,6 +11915,13 @@ export interface LiveSourceRow {
   attested_objects?: string[] | null;
   value_columns?: string[] | null;
   required_filters?: Record<string, string> | null;
+}
+
+export interface LiveSourceCheckInput {
+  org: string;
+  namespace: string;
+  /** The source's name in the namespace. */
+  name: string;
 }
 
 export interface LiveSourceListInput {
@@ -12356,7 +12381,7 @@ export interface MemorySearchHit {
 
 export interface UpstreamFlag {
   key: string;
-  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside";
+  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside" | "reinstated";
   changed_at: string; // date-time
   more?: number;
 }
@@ -12693,7 +12718,7 @@ export interface UpstreamChange {
   user_id: string;
   session_id: string;
   relation: "depends_on" | "derived_from";
-  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside";
+  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside" | "reinstated";
   changed_at: string; // date-time
   changed_by?: string | null;
   cause?: UpstreamCause | null;
@@ -15438,6 +15463,7 @@ export interface MemorySearchInput {
   stated_dates_only?: boolean;
   since?: string | null;
   until?: string | null;
+  coverage?: "summary" | "full";
 }
 
 export interface MemorySearchOutput {
@@ -17422,6 +17448,7 @@ export interface WorklistKind {
   capped?: boolean;
   groups_total?: number | null;
   open_conflicts?: number | null;
+  paused_reason?: string | null;
 }
 
 export interface WorklistItem {
@@ -21593,6 +21620,7 @@ export type OpName =
   | "learnings.quality"
   | "learnings.review"
   | "live.source.add"
+  | "live.source.check"
   | "live.source.list"
   | "live.source.remove"
   | "live.source.rotate"
@@ -22150,6 +22178,7 @@ export interface OpMap {
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
   "live.source.add": { input: LiveSourceAddInput; output: LiveSourceRow };
+  "live.source.check": { input: LiveSourceCheckInput; output: LiveSourceRow };
   "live.source.list": { input: LiveSourceListInput; output: LiveSourceListOutput };
   "live.source.remove": { input: LiveSourceRemoveInput; output: LiveSourceRemoveOutput };
   "live.source.rotate": { input: LiveSourceRotateInput; output: LiveSourceRow };
@@ -22707,6 +22736,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
+  { name: "live.source.check", group: "live", method: "sourceCheck", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "live.source.list", group: "live", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "live.source.remove", group: "live", method: "sourceRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "live.source.rotate", group: "live", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },

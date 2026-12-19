@@ -80,8 +80,8 @@ class _Repo:
             return None
         return dict(row)
 
-    async def tombstone_pattern(self, pattern_id, when, **_):
-        self.tombstoned.append(pattern_id)
+    async def tombstone_pattern(self, found, when, **_):
+        self.tombstoned.append(found["pattern_id"])
 
 
 @pytest.fixture(autouse=True)

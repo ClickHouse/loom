@@ -89,6 +89,7 @@ from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
 from server.memory.store.rows import (
     Identity,
+    MemoryRow,
     key_in_namespace,
     next_version,
     row_field,
@@ -753,6 +754,21 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
     return past_output(answer, read.coverage)
 
 
+async def _audit_sensitive_get(input: MemoryGetInput, row: MemoryRow) -> None:
+    if str(getattr(row, "sensitivity", "") or "") == "high":
+        from server.observability import audit as _audit
+
+        note_budget_shape("audited")
+        await _audit.emit(
+            "memory.sensitive_read",
+            org=input.org,
+            namespace=input.namespace,
+            # The reader, from the token: a bulk or wildcard read names no agent.
+            actor=writer_actor(input.agent),
+            subject={"memory_key": input.memory_key, "memory_id": str(row.memory_id)},
+        )
+
+
 async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     import server.memory.store as memory_repo
 
@@ -792,20 +808,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             pinned=bool(getattr(row, "pinned", False)),
         )
 
-    if str(getattr(row, "sensitivity", "") or "") == "high":
-        # Key-only reads of a 'high' row are the one path that returns it;
-        # each one is an audit row. Never raises.
-        from server.observability import audit as _audit
-
-        note_budget_shape("audited")
-        await _audit.emit(
-            "memory.sensitive_read",
-            org=input.org,
-            namespace=input.namespace,
-            # The reader, from the token: a bulk or wildcard read names no agent.
-            actor=writer_actor(input.agent),
-            subject={"memory_key": input.memory_key, "memory_id": str(row.memory_id)},
-        )
+    await _audit_sensitive_get(input, row)
 
     # content_sha256 isn't stored on loom.memory; compute from canonical
     # JSON so the wire shape matches the SDK precondition.

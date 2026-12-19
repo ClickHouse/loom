@@ -3425,6 +3425,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::LiveSourceListOutput>, crate::CallFailure> {
         self.call("live.source.list", &request, options).await
     }
+    /// Call `live.source.check`.
+    pub async fn live_source_check(
+        &self,
+        request: crate::LiveSourceCheckInput,
+    ) -> Result<crate::LiveSourceRow, crate::Error> {
+        self.live_source_check_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.source.check` with per-request options and metadata.
+    pub async fn live_source_check_with_options(
+        &self,
+        request: crate::LiveSourceCheckInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
+        self.call("live.source.check", &request, options).await
+    }
     /// Call `help.search`.
     pub async fn help_search(
         &self,

@@ -39,7 +39,6 @@ REPO, PREPO = "ClickHouse/ClickHouse", "ClickHouse/example-private"
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
@@ -47,6 +46,7 @@ def _cfg(monkeypatch):
             f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}',
             restricted=PRIV,
             audience={"containers": [PREPO]},
+            org=ORG,
         ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
@@ -102,7 +102,7 @@ def _issue_upstream() -> dict[str, Any]:
 
 
 def test_namespace_config_inverts_the_allowlist() -> None:
-    cfg = qn.configured_namespaces()
+    cfg = qn.org_namespaces(ORG)
     assert cfg[PUB].repos == (REPO,) and not cfg[PUB].restricted and cfg[PUB].credential == "qa"
     assert cfg[PRIV].restricted and cfg[PRIV].credential == "qa"
     assert qn.tracker_namespace(ORG, "nope") is None and qn.tracker_namespace("other", PUB) is None

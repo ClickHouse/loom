@@ -1500,13 +1500,13 @@ async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
     )
 
 
-async def _budget_warning_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    from server.tasks.store import budget_notifications
+async def _inbox_notice_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    from server.tasks.store import inbox_notices
 
-    await budget_notifications.event_seqs(ORG, "warnings", _UUID, ch=ch)
-    row = {"org": ORG, "inbox": "warnings", "task_id": _UUID, "seq": 1}
-    await budget_notifications.insert_event(row, ch=ch)
-    await budget_notifications.remove_event(row, ch=ch)
+    await inbox_notices.event_seqs(ORG, "warnings", _UUID, "budget.warning", ch=ch)
+    row = {"org": ORG, "inbox": "warnings", "task_id": _UUID, "seq": 1, "event": "budget.warning"}
+    await inbox_notices.insert_event(row, ch=ch)
+    await inbox_notices.remove_event(row, ch=ch)
 
 
 async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -3555,9 +3555,9 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
-            "budget_warnings.events",
-            "server.tasks.store.budget_notifications",
-            _budget_warning_events,
+            "inbox_notices.events",
+            "server.tasks.store.inbox_notices",
+            _inbox_notice_events,
             {},
         )
     )

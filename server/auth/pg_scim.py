@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import mode_steps, pg
+from server.core.pg_registry import equals
 
 # The cell's SCIM users are under no org.
 CELL = ""
@@ -165,7 +166,7 @@ async def inactive_reaching(uid: str, subject: str) -> bool:
             "SELECT EXISTS (SELECT 1 FROM loom.namespaces AS n JOIN loom.scim_users AS u"
             f" ON u.org = $1 AND NOT u.active AND u.id <> $2"
             f" AND loom.scim_key(u.email) = loom.scim_key({email}) AND u.email = {email}"
-            f" WHERE n.owner_email = $3 AND n.active AND {pg_grants.VERIFIED_EMAIL})",
+            f" WHERE {equals('n.owner_email', '$3')} AND n.active AND {pg_grants.VERIFIED_EMAIL})",
             CELL,
             uid,
             subject,

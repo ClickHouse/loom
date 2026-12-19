@@ -1521,19 +1521,23 @@ async def test_a_retried_insert_refused_after_sending_reads_back_its_own_write()
 
 
 async def test_a_retried_insert_refused_against_a_live_foreign_key_answers_false() -> None:
-    """A retried refusal reads back another writer's live key and answers False, not raise."""
+    """The first read finds no key, so the insert is attempted; its refusal reads back another
+    writer's live key and `create` answers False, not raises."""
     from server.core.errors import RequestDeadlineError
 
     reads = 0
+    attempted: list[str] = []
 
     class _LiveForeign:
         async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
-            assert sql == cs.INSERT
+            attempted.append(sql)
             raise RequestDeadlineError("a ClickHouse insert was not started")
 
         async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
             nonlocal reads
             reads += 1
+            if reads == 1:
+                return None  # no key before the insert: the insert is sent
             return {
                 "key": "f:k",
                 "rev": 1,
@@ -1544,7 +1548,8 @@ async def test_a_retried_insert_refused_against_a_live_foreign_key_answers_false
 
     state = cs.KeeperControlState(_LiveForeign())
     assert await state.create("f:k", {"n": 1}) is False
-    assert reads == 1, "the refusal reads back and finds the live foreign key"
+    assert attempted == [cs.INSERT], "the insert was attempted"
+    assert reads == 2, "the read before the insert, then the refusal's read-back finds the key"
 
 
 async def test_a_refused_insert_with_no_row_is_raised_after_read_back() -> None:
@@ -2982,7 +2987,7 @@ async def test_a_bound_out_delete_lands_late_and_its_result_is_collected(
     assert not any("never retrieved" in str(w.message) for w in recwarn)
 
 
-# — the sweep term fails closed (review 4947581275 P2-1): an omitted term is NO_TERM,
+# — the sweep term fails closed: an omitted term is NO_TERM,
 # which matches no row, so a leader-only sweep can never silently delete unfenced.
 
 
@@ -3059,7 +3064,7 @@ async def test_the_intentional_unfenced_delete_still_works(monkeypatch: pytest.M
     assert calls[1][1][5] is True and calls[1][1][6] is None
 
 
-# — an abandoned `_bounded` task never leaks (review 4947581311 P2-3): the outer
+# — an abandoned `_bounded` task never leaks: the outer
 # cancellation cancels and collects the inner task, and a stalled predicate is
 # cancelled at its bound instead of abandoned alive on every pass.
 

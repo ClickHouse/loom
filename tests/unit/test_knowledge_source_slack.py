@@ -82,6 +82,8 @@ class _World(SimpleNamespace):
     suppressor: suppression.Suppressor | None
     # The gate each turn ran under, in order.
     gates: list[source_gate.Gate]
+    # The copies noted for governance the gate reads from the stored state (rule_stale).
+    stale: dict[str, str]
     # The thread purges each source's governance row owes, by source name.
     owed: dict[str, dict[str, int]]
     # The upstream budgets the turns draw from.
@@ -169,6 +171,7 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeB
         rules=None,
         suppressor=None,
         gates=[],
+        stale={},
         owed={},
         budgets=upstream_budgets,
     )
@@ -1233,7 +1236,8 @@ def _pass(left: int = 40) -> source_sync.Pass:
 
 
 def _gate(world: _World, src: KnowledgeSource) -> source_gate.Gate:
-    """The gate `_sync_turn` opens for a served source: its controls, held set and rules."""
+    """The gate `_sync_turn` opens for a served source: its controls, held set, rules
+    and stored notes for governance."""
     gate = source_gate.Gate(
         src=src,
         controls=world.controls_of(src),
@@ -1242,6 +1246,7 @@ def _gate(world: _World, src: KnowledgeSource) -> source_gate.Gate:
         kept_before={},
         known={},
         rules=world.rules,
+        stale_before=dict(world.stale),
         suppressor=world.suppressor
         if world.suppressor is not None
         else suppression.Suppressor.of(src.org, []),
@@ -1329,7 +1334,7 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     source_sync._budget_ending(src, turn, draws)
     assert world.slack.requests == []
     assert (turn.status, turn.paused_until) == (domain.BUDGET_UNAVAILABLE, "")
-    assert turn.status in store._PASSED_STATUSES  # the failing-sources read skips it
+    assert turn.status in store.PASSED_STATUSES  # the failing-sources read skips it
 
 
 def test_a_scope_added_later_ends_the_turn_after_auth_test(

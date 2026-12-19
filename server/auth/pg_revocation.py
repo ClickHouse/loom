@@ -19,7 +19,7 @@ from typing import Any
 
 from server.auth.pg_oauth_store import NOW_S
 from server.auth.revocation import CUTOFF_PREFIX, ORG_ADMIN_PREFIX, SCIM_PREFIX, Revocation
-from server.core import pg
+from server.core import governance_journal, pg
 
 # Each prefix and its kind, the longest first: an org admin removal is a cutoff on a key of
 # its own.
@@ -335,16 +335,18 @@ def swept(row: Revocation, now: float) -> bool:
 
 async def expire(limit: int, after: datetime | None) -> tuple[int, datetime | None]:
     """Delete up to `limit` revocations `KEPT_DAYS` past their expiry, the earliest first
-    from `after`: how many, and the latest expiry deleted."""
-    row = await pg.fetchrow(
-        "WITH gone AS (DELETE FROM loom.revoked_tokens WHERE (kind, key) IN ("
-        "SELECT kind, key FROM loom.revoked_tokens WHERE "
-        + _DUE.replace("$1", "$2")
-        + " ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING expires_at)"
-        " SELECT count(*), max(expires_at) FROM gone",
-        int(limit),
-        after,
-    )
+    from `after`: how many, and the latest expiry deleted. Unjournalled: each refused
+    tokens that expired before it lapsed, so it changes no one's access."""
+    with governance_journal.ungoverned("revocations past their tokens' expiry"):
+        row = await pg.fetchrow(
+            "WITH gone AS (DELETE FROM loom.revoked_tokens WHERE (kind, key) IN ("
+            "SELECT kind, key FROM loom.revoked_tokens WHERE "
+            + _DUE.replace("$1", "$2")
+            + " ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING expires_at)"
+            " SELECT count(*), max(expires_at) FROM gone",
+            int(limit),
+            after,
+        )
     return int(row[0]), row[1]
 
 

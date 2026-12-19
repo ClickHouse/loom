@@ -43,6 +43,7 @@ from typing import Any
 
 from server.code.domain.index.seed_document import PREFIX, key_for, split_key
 from server.core import control_state as cs
+from server.core.listed_names import quoted_name
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -243,7 +244,7 @@ async def advance(
             cs.control_state(), key_for(org, ns), decide, before_write=_check_held
         )
     if not done.result:
-        raise SeedMoved(f"{ns}: the build is no longer in {'/'.join(expect)}")
+        raise SeedMoved(f"{quoted_name(ns)}: the build is no longer in {'/'.join(expect)}")
     return done.rev
 
 
@@ -348,7 +349,7 @@ async def complete(
             cs.control_state(), key_for(org, ns), decide, before_write=_check_held
         )
     if not done.result:
-        raise SeedMoved(f"{ns}: the build ended before it could complete")
+        raise SeedMoved(f"{quoted_name(ns)}: the build ended before it could complete")
 
 
 async def _delete_verified(state: cs.ControlStore, key: str, rev: int, gen: str) -> None:
@@ -435,7 +436,7 @@ async def _is_dead(doc: cs.Versioned) -> bool:
     if not _head_query_allowed(now):
         # The head-read budget for this window is spent: this key was not judged. Defer so
         # the sweep resumes at it next time instead of advancing past it as live.
-        raise cs.SweepDeferred(f"{ns}: head read budget spent")
+        raise cs.SweepDeferred(f"{quoted_name(ns)}: head read budget spent")
     from server.code.store.index import CodeRepo
 
     if await CodeRepo().get_state(org, ns, "git_head"):

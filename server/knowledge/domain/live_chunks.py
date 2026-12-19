@@ -149,9 +149,15 @@ def has_live_chunks_sql(chunks_where: str, live: str) -> str:
     )
 
 
-# A chunk of the document revision `{rev:UInt64}`, or one written before chunks recorded
-# their revision (`has_live_chunks_sql` counts those differently, and says why).
-OF_REVISION_SQL = (
-    "(JSONExtractUInt(chunk_metadata, 'revision') = {rev:UInt64}"
-    " OR NOT JSONHas(chunk_metadata, 'revision'))"
-)
+def of_revision_sql(revision: str) -> str:
+    """A chunk of the document revision `revision` (an SQL expression), or one written
+    before chunks recorded their revision (`has_live_chunks_sql` counts those
+    differently, and says why)."""
+    return (
+        f"(JSONExtractUInt(chunk_metadata, 'revision') = {revision}"
+        " OR NOT JSONHas(chunk_metadata, 'revision'))"
+    )
+
+
+# A chunk of the document revision `{rev:UInt64}` (`of_revision_sql`).
+OF_REVISION_SQL = of_revision_sql("{rev:UInt64}")

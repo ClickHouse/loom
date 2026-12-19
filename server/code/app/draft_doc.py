@@ -1,10 +1,10 @@
 """code.draft_doc: a cited document of a directory, a file or a tree of modules, drafted
 from the code index and held as a draft until a person publishes it.
 
-Each document: the facts P3-b gathers, cut to their caps and verified against the
-index; the trunk's decided decisions that touch its files; a Purpose from a docstring,
-a README or a model; then a digest of all of it, compared with the open drafts, the live
-document and the last rejection before any model call or write (N3.9)."""
+Each document: the facts `draft_doc_facts` gathers, cut to their caps and verified
+against the index; the trunk's decided decisions that touch its files; a Purpose from a
+docstring, a README or a model; then a digest of all of it, compared with the open
+drafts, the live document and the last rejection before any model call or write."""
 
 from __future__ import annotations
 

@@ -397,6 +397,7 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
     from server.memory.domain.worklist import (
         GRADED_COVERS,
         KINDS,
+        LINK_SUGGESTION,
         RUNS_EXAMINED,
         SERVED_COVERS,
         UPSTREAM_CHANGED,
@@ -464,6 +465,8 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
                 capped=True,
                 groups_total=10**6 if k.kind == UPSTREAM_CHANGED else None,
                 open_conflicts=10**6 if k.kind == "conflict" else None,
+                # The longer of the two reasons a pass answers.
+                paused_reason="cost_cap" if k.kind == LINK_SUGGESTION else None,
             )
             for k in KINDS
         ],

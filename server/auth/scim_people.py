@@ -105,7 +105,8 @@ _PG_OWNER = f"""SELECT DISTINCT
     octet_length({_OWNER}) > $3::bigint AS oversized
 FROM loom.namespaces AS n
 WHERE n.org = $1 AND n.active
-  AND ({_OWNER} = $2 OR ({_CONTACT} = $2 AND {pg_grants.VERIFIED_EMAIL}))
+  AND ({pg_registry.equals(_OWNER, "$2")}
+       OR ({pg_registry.equals(_CONTACT, "$2")} AND {pg_grants.VERIFIED_EMAIL}))
 LIMIT 2"""
 _WITHIN = "count(*) <= $3::bigint AND coalesce(sum(octet_length(n.contact_email)), 0) <= $4::bigint"
 _PG_CONTACTS = f"""SELECT count(*) AS account_count,
@@ -115,7 +116,7 @@ _PG_CONTACTS = f"""SELECT count(*) AS account_count,
     END AS emails,
     CASE WHEN {_WITHIN} THEN array_agg({pg_grants.VERIFIED_EMAIL}) END AS verified
 FROM loom.namespaces AS n
-WHERE n.org = $1 AND {_OWNER} = $2 AND n.active"""
+WHERE n.org = $1 AND {pg_registry.equals(_OWNER, "$2")} AND n.active"""
 
 
 @dataclass

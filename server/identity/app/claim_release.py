@@ -19,7 +19,15 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
-from server.auth import agents, aliases, identity_index, machines, revocation, sso_links
+from server.auth import (
+    agents,
+    aliases,
+    identity_index,
+    machines,
+    namespace_rows,
+    revocation,
+    sso_links,
+)
 from server.auth.sharing import is_collection
 from server.core import grant_cache, pg, pg_registry
 from server.core.ch import CHClient, get_client
@@ -158,7 +166,6 @@ async def _release(
     # SELECT * so the release row mirrors EVERY column forward: loom.namespaces is
     # ReplacingMergeTree(updated_at), and an omitted column would reset to its schema
     # default under FINAL (a restricted namespace would read back as standard).
-    from server.auth.authz import identity_write
     from server.identity.store import namespaces as namespaces_repo
 
     existing = await namespaces_repo.fetch_row(org, namespace, ch=ch)
@@ -236,12 +243,10 @@ async def _release(
         return row
 
     rewritten.append(True)
-    if pg.enabled():
-        # The claim cap reads which accounts tie a person's spellings from this row.
-        await pg_registry.change(org, namespace, lambda held: held and released(held), grants=True)
-    else:
-        with identity_write(org):
-            await ch.insert("loom.namespaces", [released(existing)])
+    # The claim cap reads which accounts tie a person's spellings from this row.
+    await namespace_rows.write(
+        org, [released(existing)], edit=lambda held: held and released(held), grants=True, ch=ch
+    )
     namespace_kinds.forget(org, namespace)  # its fan-outs here stop reading it at once
 
     # A bot's exchange reads its live namespaces sequentially, so no token

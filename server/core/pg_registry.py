@@ -119,6 +119,13 @@ RANGES = {
     "evidence_threshold": (0, 4294967295),
     "conversation_logging_set_at": (0, 2**63 - 1),
 }
+# Not a head column: the org's default retention days (0 when never set), which `row` and
+# `select` alone read beside a namespace's own in the same statement (`_select_list`).
+ORG_DAYS = "org_retention_days"
+_ORG_DAYS_SQL = (
+    "coalesce((SELECT o.retention_days FROM loom.org_retention AS o "
+    "WHERE o.org = namespaces.org), 0) AS org_retention_days"
+)
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _WALK_PAGE = 5000  # not a setting: rows a page of a cell-wide read of the head
 # The columns that name a person: one Postgres cannot store is copied as '' (the row is
@@ -235,7 +242,7 @@ async def row(org: str, namespace: str, columns: Sequence[str] = ()) -> dict[str
         return None
     sql = _ROW
     if columns:
-        names = ", ".join(_column(c) for c in columns)
+        names = _select_list(columns)
         sql = f"SELECT {names} FROM loom.namespaces WHERE org = $1 AND namespace = $2"
     found = await pg.fetchrow(sql, org, namespace)
     return None if found is None else as_row(found)
@@ -272,7 +279,7 @@ async def select(
     bound = _storable(args)
     if bound is None:
         return []
-    names = ", ".join(_column(c) for c in columns)
+    names = _select_list(columns)
     sql = f"SELECT {names} FROM loom.namespaces WHERE {where}"
     if order:
         sql += " ORDER BY " + ", ".join(_sort_key(c) for c in order)
@@ -383,6 +390,43 @@ def folded_or_wide(column: str, param: str) -> str:
     `ANY($2::text[])`). `folded` lowers ASCII letters alone, so a text longer in bytes than
     in characters, which may hold another capital, is read back for the caller to fold."""
     return f"({folded(column)} = {param} OR octet_length({column}) > length({column}))"
+
+
+def index_key(expr: str) -> str:
+    """`expr` as the head's indexes key an email: its first 128 characters
+    (`loom.email_key`), which fit an index entry beside the longest org a cell holds
+    (`cell.ORG_MAX_BYTES`; without a cell an org name has no such bound). An email may be
+    longer, so a read compares the whole value beside the key (`equals`)."""
+    return f"loom.email_key({expr})"
+
+
+def index_keys(expr: str) -> str:
+    """`index_key` of each email in `expr`, a text array (`loom.email_keys`)."""
+    return f"loom.email_keys({expr})"
+
+
+def equals(expr: str, value: str) -> str:
+    """`expr = value`, with their keys compared too, so the read can use an index on
+    `index_key(expr)`."""
+    return f"({index_key(expr)} = {index_key(value)} AND {expr} = {value})"
+
+
+def equals_any(expr: str, values: str) -> str:
+    """`expr = ANY(values)` (a text array), with their keys compared too, as `equals`."""
+    return f"({index_key(expr)} = ANY({index_keys(values)}) AND {expr} = ANY({values}))"
+
+
+def exactly(column: str, param: str) -> str:
+    """`column = param` for a read of one org. The folded key lets the read use the
+    `(org, index_key(folded(column)))` index; the exact match keeps the case-sensitive one
+    ClickHouse-only makes."""
+    folded_key = index_key(folded(param + "::text"))
+    return f"({index_key(folded(column))} = {folded_key} AND {column} = {param})"
+
+
+def _select_list(columns: Sequence[str]) -> str:
+    """The select list of `columns`, where `ORG_DAYS` reads the org's default."""
+    return ", ".join(_ORG_DAYS_SQL if c == ORG_DAYS else _column(c) for c in columns)
 
 
 def _column(name: str) -> str:
@@ -553,6 +597,14 @@ async def write(
 
 
 Change = Callable[[dict[str, Any] | None], dict[str, Any] | None]
+Owed = dict[str, list[int]]
+# Runs a change's write inside its transaction, given the rows read under their locks, the
+# rows `edit` made of them, the write and the transaction's connection; returns what the
+# write returns (the governance journal's `governed_write`).
+Journal = Callable[
+    [list[dict[str, Any]], list[dict[str, Any]], Callable[[], Awaitable[Owed]], Any],
+    Awaitable[Owed],
+]
 
 
 async def change(
@@ -566,17 +618,30 @@ async def change(
 
 
 async def change_all(
-    org: str, namespaces: Sequence[str], edit: Change, *, grants: bool = False
+    org: str,
+    namespaces: Sequence[str],
+    edit: Change,
+    *,
+    grants: bool = False,
+    journal: Journal | None = None,
 ) -> list[dict[str, Any]]:
     """`change` for each of `namespaces` of `org`, in one transaction that locks them in
-    key order; the rows written."""
+    key order, its write run through `journal` when given; the rows written."""
     async with grant_cache.writing() as w:
-        rows = []
+        held: list[dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
         for namespace in sorted(set(namespaces)):
-            new = edit(await fetch(w.conn, org, namespace, lock=True))
+            row = await fetch(w.conn, org, namespace, lock=True)
+            new = edit(row)
             if new is not None:
                 rows.append(new)
-        owed = await put(w, rows, grants=grants)
+                if row is not None:
+                    held.append(row)
+
+        def write() -> Awaitable[Owed]:
+            return put(w, rows, grants=grants)
+
+        owed = await (write() if journal is None else journal(held, rows, write, w.conn))
     await land(owed)
     return rows
 
@@ -657,15 +722,11 @@ class Patching:
         if not term:
             return unpatched
         names = ", ".join(self.columns)
-        types = ", ".join(TYPES[c] for c in self.columns)
-        picks = ", ".join(f"tupleElement(p, {i}) AS {c}" for i, c in enumerate(self.columns, 1))
         parts = [f"SELECT {names} FROM loom.namespaces FINAL WHERE 1{term}"]
-        # A parameter per form field's worth: ClickHouse refuses a field past 128 KiB.
-        for n, some in enumerate(ch_params.chunks(rows)):
-            key = f"{pg_mirrors.PATCH_PARAM}{n}"
-            params[key] = some
+        if rows:
+            types = [TYPES[c] for c in self.columns]
             parts.append(
-                f"SELECT {picks} FROM (SELECT arrayJoin({{{key}:Array(Tuple({types}))}}) AS p)"
+                ch_params.bound_rows(params, pg_mirrors.PATCH_PARAM, self.columns, types, rows)
             )
         return "(" + " UNION ALL ".join(parts) + ")"
 

@@ -28,7 +28,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import pg, pg_registry
+from server.auth import namespace_rows
 from server.core.ttl_cache import TtlCache
 
 logger = logging.getLogger("loom.code_index.registry")
@@ -108,7 +108,6 @@ async def insert_first_row(
     """Write a code namespace's first directory row. The caller holds the namespace's
     account and admins claims, under which it found no row, or the soft-deleted row it
     `replaces`."""
-    from server.auth.authz import identity_write
     from server.identity.domain.take_back import kept_policy
 
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
@@ -132,11 +131,7 @@ async def insert_first_row(
         # Never behind the row it replaces: on a tie the row inserted last wins.
         "updated_at": max(now, replaces["updated_at"]) if replaces else now,
     }
-    if pg.enabled():
-        await pg_registry.write([row])
-        return
-    with identity_write(org):
-        await client.insert("loom.namespaces", [row])
+    await namespace_rows.write(org, [row], ch=client)
 
 
 async def register_taken_back(
@@ -211,15 +206,12 @@ async def _register_first_row(cfg: Any, client: Any, *, restricted: bool, public
 async def _write_again(client: Any, cfg: Any, row: dict[str, Any], changes: dict[str, Any]) -> None:
     """Write the directory row `row` again with `changes`; under the Postgres authority,
     onto the head row as it stands under its lock."""
-    from server.auth.authz import identity_write
-
-    if pg.enabled():
-        await pg_registry.change(cfg.org, cfg.namespace, lambda held: held and {**held, **changes})
-        return
-    new = dict(row)
-    new.update(changes)
-    with identity_write(cfg.org):
-        await client.insert("loom.namespaces", [new])
+    await namespace_rows.write(
+        cfg.org,
+        [{**row, **changes}],
+        edit=lambda held: held and {**held, **changes},
+        ch=client,
+    )
 
 
 async def _write_row(cfg: Any, client: Any) -> bool:

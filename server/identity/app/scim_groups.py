@@ -44,7 +44,7 @@ from server.auth.scim_routes import (
     patch_operations,
     read_body,
 )
-from server.core import grant_cache, pg, pg_groups
+from server.core import governance_journal, grant_cache, pg, pg_groups
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.principals import USER, is_principal_id
 from server.observability import audit
@@ -178,16 +178,30 @@ async def _write(row: dict[str, Any], *, event: str, actor: str) -> None:
     row Postgres cannot store is refused before anything is written or audited."""
     if pg.enabled():
         pg_groups.check_group(row)
+
+    async def write() -> None:
+        if pg.enabled():
+            await pg_groups.write_group(row)
+            return
+        await get_client().insert(
+            "loom.principal_groups",
+            [row],
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
+        )
+
     try:
         async with grant_cache.clickhouse_announced(row["org"], kind=grant_cache.GROUPS):
-            if pg.enabled():
-                await pg_groups.write_group(row)
-            else:
-                await get_client().insert(
-                    "loom.principal_groups",
-                    [row],
-                    settings={"async_insert": 0, "wait_for_async_insert": 1},
-                )
+            await governance_journal.governed_write(
+                "loom.principal_groups",
+                [row],
+                write,
+                # Postgres holds the members apart from the group's row.
+                stored=(
+                    (lambda: governance_journal.one_row(fetch_group(row["org"], row["group_id"])))
+                    if pg.enabled()
+                    else None
+                ),
+            )
     finally:
         await audit.emit(
             event,

@@ -137,7 +137,7 @@ async def handle_knowledge_source_set_rules(
         raise source_controls._change_unreadable(state)
     parsed = await _resolve_documents(src, [_parsed(src, i, r) for i, r in enumerate(input.add)])
     if not input.dry_run:
-        await source_rules.require_rules_fleet()
+        await source_rules.require_rules_fleet(parsed)
         if any(r.reason or r.requester for r in parsed):
             await source_rules.require_privacy_fleet()
     removed = [_existing(src, ruleset, rows, bad, rid) for rid in input.remove]

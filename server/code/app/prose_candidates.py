@@ -14,7 +14,7 @@ from server.code.app.common import (
     require_code_intel,
     resolve_code_thresholds,
 )
-from server.code.app.index.pass_stream import SLICE_KEY
+from server.code.app.index.pass_stream import SLICE_KEY, slice_in_flight
 from server.code.app.index_status import published_clone_head
 from server.code.domain.index.repos import RepoConfig, repo_for_namespace
 from server.code.domain.index.state import STAGE_KEY, IndexState
@@ -141,12 +141,14 @@ async def _discover(org: str, result: CodeDiscovery) -> None:
 
 
 def _settled_head(state: IndexState, cfg: RepoConfig) -> str:
-    """A completed index at its fetched branch tip, from uncached publication rows."""
+    """A completed index at its fetched branch tip, from uncached publication rows. A commit
+    cursor left behind after `git_head` moved (a pass writes the head first and clears the
+    cursor second) names another base and is not a commit under way."""
     head = str((state.get("git_head") or {}).get("value") or "")
     clone = state.get("clone_head") or {}
     if (
         published_clone_head(state, cfg.git_branch) != head
-        or (state.get(SLICE_KEY) or {}).get("value")
+        or slice_in_flight(str((state.get(SLICE_KEY) or {}).get("value") or ""), head)
         or (state.get(STAGE_KEY) or {}).get("value", "") not in ("", "ready")
         or mirror_fetch_overdue(clone.get("updated_at"))
         or failing_tiers(state, cfg, ingest_lag=0)

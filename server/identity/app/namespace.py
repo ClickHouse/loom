@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import identity_index
+from server.auth import identity_index, namespace_rows
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -662,7 +662,7 @@ async def _refuse_foreign_inboxes(input: NamespaceRegisterInput) -> None:
     """Refuse an inbox setting that names anything but a task inbox this namespace owns:
     whoever reads the inbox reads what the namespace sends there. An ownership read that
     fails raises, so an inbox that cannot be checked is not stored."""
-    from server.tasks.app.budget_notifications import inbox_owned_by
+    from server.tasks.app.inbox_notices import inbox_owned_by
 
     for field in ("budget_alert_inbox", "reminder_inbox"):
         inbox = getattr(input, field)
@@ -841,22 +841,17 @@ async def _write_registered(
 ) -> None:
     """Write a registered row. Under Postgres the claim cap's account ties and the call's
     types commit with it, and it waits for its mirror row at the end of the handler
-    (`pg_registry.landing`); ClickHouse-only writes the types after the admin grant."""
-    from server.auth.authz import identity_write
-
-    if pg.enabled():
-        await pg_registry.write(
-            [row], grants=True, beside=lambda conn: pg_namespace_types.put(conn, types)
-        )
-        return
-    with identity_write(org):
-        # A changed rule is in the table before the call answers: the next write, through
-        # any replica, reads it.
-        await ch.insert(
-            "loom.namespaces",
-            [row],
-            settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_changed else None,
-        )
+    (`pg_registry.landing`); ClickHouse-only writes the types after the admin grant. A
+    changed rule is in the table before the call answers: the next write, through any
+    replica, reads it."""
+    await namespace_rows.write(
+        org,
+        [row],
+        grants=True,
+        ch=ch,
+        settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_changed else None,
+        beside=lambda conn: pg_namespace_types.put(conn, types),
+    )
 
 
 @pg_registry.landing()
@@ -1208,20 +1203,10 @@ _GET_COLUMNS = (
 
 async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     """The namespace's registry row with its org's default retention days
-    (`org_retention_days`); under the Postgres authority, the head's row and, side by side,
-    the org's default from ClickHouse."""
+    (`org_retention_days`); under the Postgres authority, the head's row and the org's
+    default from one Postgres statement."""
     if pg.enabled():
-        row, org_days = await asyncio.gather(
-            pg_registry.row(org, namespace, _GET_COLUMNS),
-            get_client().query_one(
-                "SELECT any(retention_days) AS days FROM loom.org_retention FINAL "
-                "WHERE org = {org:String}",
-                params={"org": org},
-            ),
-        )
-        if row is None:
-            return None
-        return {**row, "org_retention_days": org_days["days"] if org_days else 0}
+        return await pg_registry.row(org, namespace, (*_GET_COLUMNS, pg_registry.ORG_DAYS))
     return await get_client().query_one(
         """
         SELECT namespace, kind, owner_email, description, tags, active,
@@ -1516,7 +1501,6 @@ async def delete_namespace(
 ) -> NamespaceDeleteOutput:
     """`namespace.delete`'s write, which `record`s its removal, and `collection.delete`'s
     once its purge ran, inside that op's removal."""
-    from server.auth.authz import identity_write
 
     ch = get_client()
     # The sources lease first, as code.repo.remove takes it, so an add sees the delete.
@@ -1559,19 +1543,21 @@ async def delete_namespace(
                 deleted=closed, namespace=namespace, updated_at=now, sources_retired=retired
             )
         active = bool(existing.get("active", False))
-        if active and pg.enabled():
-            # The claim cap reads which accounts tie a person's spellings from this row.
-            await pg_registry.change(
-                org, namespace, lambda held: held and {**held, "active": False}, grants=True
-            )
-            namespace_kinds.forget(org, namespace)
-        elif active:
-            row = dict(existing)
-            row["active"] = False
+        if active:
             # Never behind the row it replaces: on a tie the row inserted last wins.
-            row["updated_at"] = max(now, existing["updated_at"])
-            with identity_write(org):
-                await ch.insert("loom.namespaces", [row])
+            closed_row = {
+                **existing,
+                "active": False,
+                "updated_at": max(now, existing["updated_at"]),
+            }
+            # The claim cap reads which accounts tie a person's spellings from this row.
+            await namespace_rows.write(
+                org,
+                [closed_row],
+                edit=lambda held: held and {**held, "active": False},
+                grants=True,
+                ch=ch,
+            )
             namespace_kinds.forget(org, namespace)  # its fan-outs here stop reading it at once
         if existing.get("kind") == "collection":
             # The tree last, and on every delete: only it decides access, so a

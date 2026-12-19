@@ -3165,6 +3165,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::LiveSourceListOutput>, crate::CallFailure> {
         self.call("live.source.list", &request, options)
     }
+    /// Call `live.source.check`.
+    pub fn live_source_check(
+        &self,
+        request: crate::LiveSourceCheckInput,
+    ) -> Result<crate::LiveSourceRow, crate::Error> {
+        self.live_source_check_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.source.check` with per-request options and metadata.
+    pub fn live_source_check_with_options(
+        &self,
+        request: crate::LiveSourceCheckInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
+        self.call("live.source.check", &request, options)
+    }
     /// Call `help.search`.
     pub fn help_search(
         &self,

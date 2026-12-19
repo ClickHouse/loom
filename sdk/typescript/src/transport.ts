@@ -1026,9 +1026,9 @@ export class Transport {
 
 /**
  * A retried status re-runs the op, which only an idempotent op allows, so any
- * other op is retried only on an answer that proves the
- * handler never ran — a 408 (the request never fully arrived) or a refusal
- * the server makes before dispatch.
+ * other op is retried only on an answer that proves the handler never ran — a
+ * 408 (the request never fully arrived) or a refusal the server makes before
+ * dispatch.
  */
 const NEVER_RAN_CODES: ReadonlySet<string> = new Set(["AUTH_UNAVAILABLE"]);
 

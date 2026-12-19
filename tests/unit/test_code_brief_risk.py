@@ -325,12 +325,11 @@ async def test_tracker_reader_carries_the_privacy_predicate_and_the_label_rule(
     from server.tracker.store import source as src
     from server.tracker.store.source import qa_intel as qi
 
-    monkeypatch.setattr(settings, "tracker_org", ORG, raising=False)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
         tracker_sources_json(
-            json.dumps({"ClickHouse/ClickHouse": "tracker-clickhouse"}), restricted=""
+            json.dumps({"ClickHouse/ClickHouse": "tracker-clickhouse"}), restricted="", org=ORG
         ),
         raising=False,
     )

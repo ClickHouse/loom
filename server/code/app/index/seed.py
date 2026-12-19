@@ -63,6 +63,7 @@ from server.code.app.index.seed_state import (
     GIVING_UP,
     HEAL,
 )
+from server.core.listed_names import quoted_name
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.seed")
@@ -222,7 +223,9 @@ async def _repair_stale_head(repo: Any, org: str, ns: str, observed_epoch: str) 
             or str(now.body.get("phase") or "") != HEAL
             or seed_state.generation(now)[0] != observed_epoch
         ):
-            raise seed_state.SeedMoved(f"{ns}: the heal was ended while it was clearing")
+            raise seed_state.SeedMoved(
+                f"{quoted_name(ns)}: the heal was ended while it was clearing"
+            )
 
     await _clear_watermark(repo, org, ns, hold_ownership=_hold_heal)
 
@@ -293,7 +296,9 @@ async def _build_step(
                 or seed_state.generation(now) != (observed_epoch, rewound)
                 or str(now.body.get("phase") or "") != HEAL
             ):
-                raise seed_state.SeedMoved(f"{ns}: the rewind was ended while it was clearing")
+                raise seed_state.SeedMoved(
+                    f"{quoted_name(ns)}: the rewind was ended while it was clearing"
+                )
 
         await _clear_watermark(repo, org, ns, hold_ownership=_hold_rewind)
         phase, detail = HEAL, {"base": base_ns, "head": head}
@@ -337,7 +342,7 @@ async def _access_refusal(cfg: Any, base_ns: str) -> str:
 
     base = repo_for_namespace(cfg.org, base_ns)
     if base is None:
-        return f"{base_ns} is no longer an index here"
+        return f"{quoted_name(base_ns)} is no longer an index here"
     return await access_refusal(base, cfg)
 
 
@@ -362,7 +367,8 @@ async def _still_reserved(cfg: Any, epoch: str) -> Any:
         or str(now.body.get("epoch") or "") != epoch
     ):
         raise seed_state.SeedMoved(
-            f"{cfg.namespace}: another pass ended the give-up while this one was paused"
+            f"{quoted_name(cfg.namespace)}: another pass ended the give-up "
+            "while this one was paused"
         )
     return now
 
@@ -416,7 +422,9 @@ async def _give_up(
             id_seed.remember(cfg.org, cfg.namespace, "")
             return
         logger.info("seed: %s: give-up stopped: the document is not a build to end", cfg.label)
-        raise seed_state.SeedMoved(f"{cfg.namespace}: the document is not a build to end")
+        raise seed_state.SeedMoved(
+            f"{quoted_name(cfg.namespace)}: the document is not a build to end"
+        )
     try:
         await seed_state.advance(
             cfg.org,
@@ -484,7 +492,9 @@ async def _give_up(
             "",
             expect_version=cursor_version,
         ):
-            raise seed_state.SeedMoved(f"{cfg.namespace}: the give-up lost the cursor it read")
+            raise seed_state.SeedMoved(
+                f"{quoted_name(cfg.namespace)}: the give-up lost the cursor it read"
+            )
         await _clear_watermark(repo, cfg.org, cfg.namespace, hold_ownership=_hold)
         # The watermark read and its clear were two awaits: a second pass that
         # published a full build between them must not have its rows discarded
@@ -535,13 +545,14 @@ async def _give_up(
         or str(ending.body.get("epoch") or "") != observed_epoch
     ):
         raise seed_state.SeedMoved(
-            f"{cfg.namespace}: another pass ended the give-up while this one was settling"
+            f"{quoted_name(cfg.namespace)}: another pass ended the give-up "
+            "while this one was settling"
         )
     if not await seed_state.settle(
         cfg.org, cfg.namespace, expect_generation=seed_state.generation(ending), full=why
     ):
         raise seed_state.SeedMoved(
-            f"{cfg.namespace}: the give-up's settlement lost the document it reserved"
+            f"{quoted_name(cfg.namespace)}: the give-up's settlement lost the document it reserved"
         )
 
 
@@ -875,7 +886,7 @@ async def _carry(
                 expect_version=row_version,
             ):
                 raise seed_state.SeedMoved(
-                    f"{cfg.namespace}: the give-up's drop lost the row it read"
+                    f"{quoted_name(cfg.namespace)}: the give-up's drop lost the row it read"
                 )
             continue
         write = repo.rewrite_state if key == OWED_KEY else repo.set_state
@@ -1127,7 +1138,7 @@ async def _retire_error_payloads(
     body = await seed_state.body(cfg.org, cfg.namespace)
     mark = int(body.get("copy_mark") or 0)
     if mark <= 0:
-        raise seed_state.SeedMoved(f"{cfg.namespace}: the copy mark is gone")
+        raise seed_state.SeedMoved(f"{quoted_name(cfg.namespace)}: the copy mark is gone")
     paths = await repo.seed_error_payloads(cfg.org, cfg.namespace, mark)
     verdicts = dict(body.get(_PAYLOAD_EMPTY) or {})
     unknown = [p for p in paths if p not in verdicts]
@@ -1263,7 +1274,7 @@ async def _heal_batch(
         # (cleared/settled): stop as moved rather than retiring without a ceiling.
         mark = int((await seed_state.body(cfg.org, cfg.namespace)).get("copy_mark") or 0)
         if mark <= 0:
-            raise seed_state.SeedMoved(f"{cfg.namespace}: the copy mark is gone")
+            raise seed_state.SeedMoved(f"{quoted_name(cfg.namespace)}: the copy mark is gone")
         await repo.seed_retire_chunks(
             cfg.org,
             cfg.namespace,
@@ -1349,7 +1360,7 @@ async def _edges_phase(
     body = await seed_state.body(org, ns)
     mark = int(body.get("copy_mark") or 0)
     if mark <= 0:
-        raise seed_state.SeedMoved(f"{cfg.namespace}: the copy mark is gone")
+        raise seed_state.SeedMoved(f"{quoted_name(cfg.namespace)}: the copy mark is gone")
     epoch = str(body.get("epoch") or detail.get("epoch") or "")
     versions = await repo.file_versions(org, ns)
     paths = sorted(p for p, v in versions.items() if owed or v > mark)
@@ -1506,7 +1517,9 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
         or str(observed_body.get("phase") or "") not in (DEPENDENTS, FINISH)
         or str(observed_body.get("head") or "") != head
     ):
-        raise seed_state.SeedMoved(f"{cfg.namespace}: another build's document was observed")
+        raise seed_state.SeedMoved(
+            f"{quoted_name(cfg.namespace)}: another build's document was observed"
+        )
     reserved_observed = seed_state.generation(observed)
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
     # The head is written next by `finish_first_index(..., seeded=True)`, which records
@@ -1532,7 +1545,9 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
         or str(doc.body.get("head") or "") != head
         or reserved != (epoch, rev)
     ):
-        raise seed_state.SeedMoved(f"{cfg.namespace}: the finish was rewound before it published")
+        raise seed_state.SeedMoved(
+            f"{quoted_name(cfg.namespace)}: the finish was rewound before it published"
+        )
 
     from server.code.app.index import entry_lock
 
@@ -1552,7 +1567,7 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
             or str(now.body.get("head") or "") != head
         ):
             raise seed_state.SeedMoved(
-                f"{cfg.namespace}: the finish was rewound before it published"
+                f"{quoted_name(cfg.namespace)}: the finish was rewound before it published"
             )
 
     # The publication returns the version its own conditional write used: the undo

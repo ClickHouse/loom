@@ -48,6 +48,7 @@ from server.code.domain.index.state import (
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.errors import EgressRefused, error_kind
+from server.core.listed_names import quoted_name
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
 from server.settings import settings
@@ -917,7 +918,9 @@ async def finish_first_index(
             # publication is stale, and its slice cursor is not ours to blank — the
             # newer build's own pass blanks its cursor at its own finish. The caller's
             # completion CAS stops the stale finish below.
-            raise seed_state.SeedMoved(f"{ns}: another pass published over this finish's watermark")
+            raise seed_state.SeedMoved(
+                f"{quoted_name(ns)}: another pass published over this finish's watermark"
+            )
     else:
         await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
         head_version = 0
@@ -931,7 +934,7 @@ async def finish_first_index(
         if not await repo.set_state_if(
             org, ns, CURSOR_KEY, observed_cursor, "", expect_version=cursor_version
         ):
-            raise seed_state.SeedMoved(f"{ns}: the finish lost the cursor it read")
+            raise seed_state.SeedMoved(f"{quoted_name(ns)}: the finish lost the cursor it read")
     else:
         await repo.set_state(org, ns, CURSOR_KEY, "")
     logger.info(

@@ -74,7 +74,7 @@ async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
     if pg.enabled():
         rows = await pg_registry.select(
             ("namespace", "owner_email", "active", "tags", "password_hash"),
-            "org = $1 AND contact_email = $2",
+            f"org = $1 AND {pg_registry.exactly('contact_email', '$2')}",
             org,
             ident,
         )

@@ -13,11 +13,15 @@ on:
         required: true
         type: string
 
-# A new push to a pull request cancels its superseded run. Every push (to main
-# or a release/X.Y line) runs to completion in its own group, so a failure on
-# one merge commit is never hidden by the next one.
+# A new push to a pull request cancels its superseded run. On main or a
+# release/X.Y line one run at a time runs to completion, and the newest waiting
+# push replaces an older waiting one, so runs keep pace with the merge rate and a
+# failure names the merges since the last finished run. A dispatched run (the
+# translation publisher reads the run for its exact commit) and a re-run of a
+# push run (which must neither take a waiting push's place nor be cancelled by
+# the next push) each keep a group of their commit's own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.run_attempt != '1')) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Every job only reads the repository; none needs a write scope.
@@ -1709,6 +1713,7 @@ jobs:
           tests/integration/test_pg_authority.py
           tests/integration/test_control_state_live_ch.py
           tests/integration/test_control_state_r32_qa_live.py
+          tests/integration/test_control_state_r37_live.py
           tests/integration/test_code_seed_state_live_ch.py
           tests/integration/test_pg_connection_budget.py
           tests/integration/test_mcp_worker_pg_fence.py
@@ -1732,6 +1737,7 @@ jobs:
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
           tests/integration/test_sso_links_pg.py
+          tests/integration/test_person_indexes_pg.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
@@ -1771,6 +1777,7 @@ jobs:
           tests/integration/test_legal_holds.py
           tests/integration/test_legal_hold_deferral.py
           tests/integration/test_legal_hold_mirror_and_repository.py
+          tests/integration/test_vector_reuse_live_ch.py::test_mirror_copies_share_vectors
           tests/integration/test_check_document.py
           tests/integration/test_erasure_legal_holds.py
           tests/integration/test_speaker_erasure.py
@@ -1935,6 +1942,7 @@ jobs:
           tests/integration/test_provider_configuration_head_pg.py
           tests/integration/test_org_model_calls_pg.py
           tests/integration/test_namespace_types_pg.py
+          tests/integration/test_org_retention_pg.py
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_code_repos_head_pg.py
           tests/integration/test_code_repos_changes_pg.py

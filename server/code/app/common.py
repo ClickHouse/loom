@@ -21,6 +21,7 @@ from server.code.app.spans import (
 )
 from server.core.background import create_deferred_task
 from server.core.errors import PreconditionFailedError, ValidationError, caller_text
+from server.core.listed_names import quoted_name
 from server.core.relative_paths import without_dot_slashes
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
@@ -86,15 +87,10 @@ def require_code_intel() -> None:
 def plane_org_for(op_name: str) -> str:
     """The org an op is authorized against — and its handler reads — when the
     body names none. code.* defaults to the code plane (its handler's
-    `resolve_code_identity`), tracker.* to the tracker org (which falls back to
-    the code org: the two planes mirror one repository). Every
-    other op returns "", and an absent org is the verified token's own single
-    org (`server.transport.gates.resolve_org`)."""
-    if op_name.startswith("code."):
-        return str(settings.code_org)
-    if op_name.startswith("tracker."):
-        return str(settings.tracker_org or settings.code_org or "")
-    return ""
+    `resolve_code_identity`). Every other op, tracker.* among them (a tracker
+    namespace belongs to one org), returns "", and an absent org is the verified
+    token's own single org (`server.transport.gates.resolve_org`)."""
+    return str(settings.code_org) if op_name.startswith("code.") else ""
 
 
 # The gate's refusal of the default code namespace for this request, if any: the
@@ -267,7 +263,7 @@ def seeding_refusal(ns: str) -> Exception:
     from server.core.errors import BackendUnavailableError
 
     return BackendUnavailableError(
-        f"{ns} is being built from another branch and is not readable until it is "
+        f"{quoted_name(ns)} is being built from another branch and is not readable until it is "
         "published; retry once its first index is done (code.index_status)"
     )
 

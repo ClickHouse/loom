@@ -2676,6 +2676,14 @@ class LiveOps:
             "_ops.LiveSourceRow", await self._agent.call("live.source.add", body, **options)
         )
 
+    async def source_check(
+        self, body: _ops.LiveSourceCheckBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.check`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.check", body, **options)
+        )
+
     async def source_list(
         self, body: _ops.LiveSourceListBody | None = None, /, **options: Any
     ) -> _ops.LiveSourceListOutput:

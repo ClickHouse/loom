@@ -16,6 +16,7 @@ from typing import Any
 from server.auth import authz
 from server.code.app.index.repo_registry import refresh_db_repos
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.listed_names import quoted_name
 
 
 async def _readable(org: str, ns: str) -> bool:
@@ -23,7 +24,9 @@ async def _readable(org: str, ns: str) -> bool:
     could not verify refuses the call."""
     verdict = await authz.row_reach(org, ns, authz.Role.VIEWER)
     if verdict is None:
-        raise BackendUnavailableError(f"whether you can read {ns} cannot be checked; retry")
+        raise BackendUnavailableError(
+            f"whether you can read {quoted_name(ns)} cannot be checked; retry"
+        )
     return verdict
 
 
@@ -37,7 +40,9 @@ async def _stricter(org: str, ns: str, *, restricted: bool) -> bool:
     try:
         return await is_restricted(org, ns)
     except ClassificationUnavailable:
-        raise BackendUnavailableError(f"the classification of {ns} cannot be read; retry") from None
+        raise BackendUnavailableError(
+            f"the classification of {quoted_name(ns)} cannot be read; retry"
+        ) from None
 
 
 async def seed_bases(target: Any, base: str, *, restricted: bool) -> list[str]:

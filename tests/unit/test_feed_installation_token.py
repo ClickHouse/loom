@@ -325,13 +325,11 @@ async def test_a_missing_key_file_fails_before_any_request_and_hides_nothing(
     """Fails when a run with a missing key file or id connects, sends a request or
     writes the repository's row."""
     from server.core import ch
-    from server.settings import settings
 
     await _seed(env)
     for name in ("APP_ID", "INSTALLATION_ID", "APP_KEY_FILE"):
         monkeypatch.delenv(f"LOOM_TRACKER_FEED_{name}", raising=False)
     connect = AsyncMock()
-    monkeypatch.setattr(settings, "tracker_org", "team")
     monkeypatch.setattr(ch, "get_client", connect)
     values = dict(app_id="app-7", installation_id="42", app_key_file=str(env.key_file)) | changes
     if values["app_key_file"] == "missing.pem":

@@ -1,12 +1,24 @@
-"""The checks a ClickHouse registration passes before anything is stored.
+"""The checks a ClickHouse registration passes before anything is stored, and again on a
+schedule.
 
-An add or a rotate runs them on the candidate it would store, before it takes the
-namespace's claim, so a slow target never holds the claim. Items 1 to 3 run first and stop
-at the first failure, since each later item needs a connection: the host and each replica
-host vetted through `registrations.vet` (1), TLS unless every address is loopback (2), and
-a login that reads the server's version (3). A failed login is told apart by the driver's
-exception type and ClickHouse's code only, in fixed words: the driver's text can name the
-login and the address.
+An add or a rotate runs them on the candidate it would store, and a re-check on the stored
+registration, before it takes the namespace's claim, so a slow target never holds the
+claim. Items 1 to 3 run first and stop at the first failure, since each later item needs a
+connection: the host and each replica host vetted through `registrations.vet` (1), TLS
+unless every address is loopback (2), and a login that reads the server's version (3). A
+failed login is told apart by the driver's exception type and ClickHouse's code only, in
+fixed words: the driver's text can name the login and the address.
+
+Items 4 to 10 then judge the user's read-only posture on the login's connection, each
+from what the server answers: read-only mode it cannot leave (4), no DDL (5), limits
+pinned with overflow mode `throw` (6), read access only and no view of other users'
+statements (7), a quota (8), the settings Loom sends being ones it may change (9), and
+every allowed object readable (10), whose columns become the stored description. Every
+item runs, so a refusal names each failing one; a statement that fails for any reason but
+the refusal its item expects fails the item with its fixed sentence, and only the
+statement and its code are logged. The connection sends no `readonly`, and no check
+depends on the client library's own setting checks, which another module of the process
+may change.
 """
 
 from __future__ import annotations
@@ -14,18 +26,38 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import uuid
+from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import remote_ch
+from server.core.background import bounded_gather
+from server.core.ch_errors import UNKNOWN_DATABASE_CODE, UNKNOWN_TABLE_CODE, error_code
 from server.core.errors import ValidationError
 from server.live.app import registrations
-from server.live.domain import checks
+from server.live.domain import checks, digests
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import Limits, SourceRow
 from server.live.store import remote_clickhouse
+from server.live.store.remote_clickhouse import (
+    COLUMNS_READ_MAX,
+    COLUMNS_SQL,
+    ENABLED_ROLES_SQL,
+    GRANTS_SQL,
+    MODE_SQL,
+    OBJECT_SQL,
+    PROCESSES_PLAN_SQL,
+    QUOTA_SQL,
+    SETTINGS_SQL,
+    TABLES_SQL,
+)
+from server.settings import settings
+from server.tracker.app.onboarding import review_grants
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +80,8 @@ class Candidate:
     objects: tuple[str, ...]
     cluster_reads: bool
     limits: Limits
+    # Objects no row policy restricts, by the admin's word: their row counts are stored.
+    attested_objects: tuple[str, ...] = ()
 
     def connection(self) -> dict[str, Any]:
         return {
@@ -81,6 +115,7 @@ def candidate_of(row: SourceRow) -> Candidate:
         objects=row.objects,
         cluster_reads=row.cluster_reads,
         limits=row.limits,
+        attested_objects=row.attested_objects,
     )
 
 
@@ -93,38 +128,260 @@ def _login_refusal(e: BaseException) -> str:
     return checks.LOGIN_FAILED
 
 
-async def run_connect_checks(c: Candidate, password: str) -> tuple[list[CheckResult], str, str]:
-    """Items 1 to 3: (results, the server's version, the address the login reached),
-    stopping at the first failure. The hosts are vetted at once, so a slow resolver costs
-    the slowest lookup, and the first refusal in host order fails item 1."""
+async def _reach(c: Candidate) -> tuple[list[CheckResult], str]:
+    """Items 1 and 2: (results, the vetted address the login goes to, "" when one failed).
+    The hosts are vetted at once, so a slow resolver costs the slowest lookup, and the
+    first refusal in host order fails item 1."""
     hosts = (c.host, *c.replica_hosts)
     vetted = await asyncio.gather(*(registrations.vet(c.org, h) for h in hosts))
     if refusal := next((r for r, _ in vetted if r), ""):
-        return [checks.result("host", False, detail=refusal)], "", ""
+        return [checks.result("host", False, detail=refusal)], ""
     addresses = [address for _, address in vetted]
     results = [checks.result("host", True)]
     if not (c.secure or all(ipaddress.ip_address(a).is_loopback for a in addresses)):
-        return [*results, checks.result("tls", False)], "", ""
-    results.append(checks.result("tls", True))
-    try:
-        async with remote_clickhouse.connection(
-            c.connection(), password=password, address=addresses[0]
-        ) as client:
-            answer = await remote_clickhouse.query(client, "SELECT version() AS v")
-    except (DatabaseError, TimeoutError) as e:
-        log.info("live source login failed: %s", type(e).__name__)
-        return [*results, checks.result("login", False, detail=_login_refusal(e))], "", ""
-    except Exception as e:  # noqa: BLE001 — the driver's text can hold the login; its type is logged
-        log.warning("live source login failed: %s", type(e).__name__)
-        raise ValidationError(checks.LOGIN_FAILED) from None
-    version = str(answer[0].get("v", "")) if answer else ""
-    return [*results, checks.result("login", True)], version, addresses[0]
+        return [*results, checks.result("tls", False)], ""
+    return [*results, checks.result("tls", True)], addresses[0]
 
 
 async def run_full(
     c: Candidate, password: str, *, principal: str
 ) -> tuple[list[CheckResult], str, str]:
-    """The ClickHouse checklist before the golden check: (results, the server's version,
-    the objects' description as JSON)."""
-    results, version, _ = await run_connect_checks(c, password)
-    return results, version, "[]"
+    """The ClickHouse checklist before the golden check, items 1 to 10: (results, the
+    server's version, the objects' description as JSON). Items 3 to 10 share one
+    connection: a target lost after the login fails the items it no longer answers, each
+    in its fixed words. `principal`: the principal set the run is for, whose tag the
+    target counts its statements under."""
+    results, address = await _reach(c)
+    if not address:
+        return results, "", "[]"
+    async with AsyncExitStack() as stack:
+        try:
+            client = await stack.enter_async_context(
+                remote_clickhouse.connection(c.connection(), password=password, address=address)
+            )
+            answer = await remote_clickhouse.query(client, "SELECT version() AS v")
+        except (DatabaseError, TimeoutError) as e:
+            log.info("live source login failed: %s", type(e).__name__)
+            return [*results, checks.result("login", False, detail=_login_refusal(e))], "", "[]"
+        except Exception as e:  # noqa: BLE001 — the driver's text can hold the login; its type is logged
+            log.warning("live source login failed: %s", type(e).__name__)
+            raise ValidationError(checks.LOGIN_FAILED) from None
+        version = str(answer[0].get("v", "")) if answer else ""
+        read_only, objects_json = await run_read_only_checks(
+            client, c, version, principal=principal
+        )
+    return [*results, checks.result("login", True), *read_only], version, objects_json
+
+
+# What item 10 says of an object that cannot be read, by the code its read failed with.
+_UNREADABLE: Mapping[int, str] = {
+    UNKNOWN_TABLE_CODE: "not found",
+    UNKNOWN_DATABASE_CODE: "not found",
+    checks.ACCESS_DENIED: "access denied",
+    164: "a view the user cannot read in read-only mode",
+}
+
+
+async def _ask(
+    client: Any,
+    sql: str,
+    params: Mapping[str, Any] | None = None,
+    *,
+    settings: Mapping[str, Any] | None = None,
+    expected: AbstractSet[int] = frozenset(),
+) -> tuple[list[dict[str, Any]] | None, int | None]:
+    """One check statement: (its rows, None), or (None, the code it failed with: 0 when
+    the failure carries none, a timeout or a lost connection). A code outside `expected`,
+    the answers its item reads as a verdict, is logged with the statement, never the
+    driver's text."""
+    try:
+        return await remote_clickhouse.query(client, sql, params, settings=settings), None
+    except Exception as e:  # noqa: BLE001 — one statement fails its item, never the checklist; its text can name the login
+        code = error_code(e) or 0
+    if code not in expected:
+        log.info("live source check: %r failed with code %s", sql, code)
+    return None, code
+
+
+async def _refused(client: Any, sql: str) -> bool:
+    """Whether the server refused a trial statement as one setting a value the user may
+    not set; any other failure counts as not refused."""
+    _, code = await _ask(client, sql, expected=checks.REFUSED_CODES)
+    return code in checks.REFUSED_CODES
+
+
+def _number(row: Mapping[str, Any] | None) -> float:
+    """A setting's value as a number; 0 for one not read or not numeric."""
+    try:
+        return float(row["value"]) if row is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+async def _readonly(client: Any, mode: Mapping[str, Any] | None) -> CheckResult:
+    """Item 4: `readonly` 1 or 2, and a statement setting it to 0 refused."""
+    level = str(mode.get("readonly", "")) if mode is not None else ""
+    ok = level in ("1", "2") and await _refused(client, checks.trial("readonly", 0))
+    return checks.result("readonly", ok)
+
+
+async def _limits(client: Any, values: Mapping[str, Mapping[str, Any]] | None) -> CheckResult:
+    """Item 6: each limit pinned above 0 and not raisable, each overflow mode `throw` and
+    not changeable to `break`, and the client-close switch on."""
+    if values is None:
+        unread = [" or ".join(g) for g in checks.PINNED_LIMITS]
+        detail = [*unread, *checks.OVERFLOW_MODES, checks.CLIENT_CLOSE_CANCELS]
+        return checks.result("limits", False, detail=", ".join(detail))
+    failing: list[str] = []
+    for group in checks.PINNED_LIMITS:
+        pinned = next((n for n in group if _number(values.get(n)) > 0), None)
+        if pinned is None:
+            failing.append(" or ".join(group))
+            continue
+        raised = checks.raised(str(values[pinned]["value"]))
+        if not await _refused(client, checks.trial(pinned, raised)):
+            failing.append(pinned)
+    for mode in checks.OVERFLOW_MODES:
+        row = values.get(mode)
+        if row is None or str(row["value"]) != "throw":
+            failing.append(mode)
+        elif not await _refused(client, checks.trial(mode, "break")):
+            failing.append(mode)
+    if not checks.flag((values.get(checks.CLIENT_CLOSE_CANCELS) or {}).get("value")):
+        failing.append(checks.CLIENT_CLOSE_CANCELS)
+    return checks.result("limits", not failing, detail=", ".join(failing))
+
+
+async def _grants(client: Any, c: Candidate) -> CheckResult:
+    """Item 7: read access only (`REMOTE` only with cluster reads), every granted role a
+    default role, and system.processes either unreadable or under a row policy."""
+    direct, _ = await _ask(client, GRANTS_SQL[0])
+    final, _ = await _ask(client, GRANTS_SQL[1])
+    roles, _ = await _ask(client, ENABLED_ROLES_SQL)
+    plan, code = await _ask(client, PROCESSES_PLAN_SQL, expected={checks.ACCESS_DENIED})
+    # A plan that failed for another reason (a timeout, a lost connection) proves nothing.
+    unread = plan is None and code != checks.ACCESS_DENIED
+    if direct is None or final is None or roles is None or unread:
+        return checks.result("grants", False, detail=checks.GRANTS_UNREAD)
+    # FINAL repeats the direct lines: each line once, so a role is named once.
+    lines = dict.fromkeys(str(next(iter(r.values()))) for r in direct + final if r)
+    review = review_grants(
+        list(lines),
+        roles,
+        allow_remote=c.cluster_reads,
+        read_access=checks.LIVE_READ_ACCESS,
+    )
+    limited = plan is None or checks.processes_limited([str(r.get("explain", "")) for r in plan])
+    return checks.grants_result(review.refused, review.not_enabled, processes_open=not limited)
+
+
+def _bounded(row: Mapping[str, Any], *columns: str) -> bool:
+    return any(_number({"value": row.get(c)}) > 0 for c in columns)
+
+
+async def _quota(client: Any) -> CheckResult:
+    """Item 8: a quota interval bounds the user's queries, and one bounds its reads."""
+    rows, _ = await _ask(client, QUOTA_SQL)
+    ok = (
+        rows is not None
+        and any(_bounded(r, "max_queries", "max_query_selects") for r in rows)
+        and any(_bounded(r, "max_read_rows", "max_read_bytes", "max_execution_time") for r in rows)
+    )
+    return checks.result("quota", ok)
+
+
+async def _sent(
+    client: Any,
+    values: Mapping[str, Mapping[str, Any]] | None,
+    c: Candidate,
+    version: str,
+    principal: str,
+) -> CheckResult:
+    """Item 9: every setting the engine sends is one the user may change, and one
+    statement sending them all at Loom's values, tagged as a run's statements are, runs."""
+    sent = checks.sent_settings_for(version)
+    fixed = (
+        list(sent)
+        if values is None
+        else [n for n in sent if n not in values or checks.flag(values[n]["readonly"])]
+    )
+    if fixed:
+        return checks.result("sent_settings", False, detail=", ".join(fixed))
+    pinned = _number(values.get("max_execution_time") if values else None)
+    wanted = min(c.limits.max_execution_s, pinned) if pinned > 0 else c.limits.max_execution_s
+    _, code = await _ask(
+        client,
+        checks.sent_statement(version, max(1, int(wanted))),
+        # Transport settings, sent as URL parameters: no setting the client library judges.
+        settings={
+            "query_id": f"loom_check_{uuid.uuid4().hex}_sent",
+            "quota_key": digests.principal_tag(principal, secret=settings.jwt_secret),
+        },
+    )
+    return checks.result(
+        "sent_settings", code is None, detail="" if code is None else ", ".join(sent)
+    )
+
+
+def _named(obj: str) -> dict[str, str]:
+    """An object's two names, as `OBJECT_SQL` binds them."""
+    db, table = obj.split(".", 1)
+    return {"db": db, "t": table}
+
+
+async def _objects(client: Any, c: Candidate) -> tuple[CheckResult, str]:
+    """Item 10: every allowed object answers a read of no rows and is described by the
+    catalogue, read at most `limits.max_in_flight` at once; and the objects' description."""
+    reads = await bounded_gather(
+        c.limits.max_in_flight,
+        (_ask(client, OBJECT_SQL, _named(o), expected=_UNREADABLE.keys()) for o in c.objects),
+    )
+    listed = {
+        "dbs": sorted({o.split(".", 1)[0] for o in c.objects}),
+        "objects": list(c.objects),
+    }
+    tables, _ = await _ask(client, TABLES_SQL, listed)
+    columns, _ = await _ask(client, COLUMNS_SQL, listed)
+    described = {f"{t['database']}.{t['name']}" for t in tables or ()}
+    described |= {f"{r['database']}.{r['table']}" for r in columns or ()}
+    failing: list[tuple[str, str]] = []
+    for obj, (_, code) in zip(c.objects, reads, strict=True):
+        if code is not None:
+            failing.append((obj, _UNREADABLE.get(code, "not readable")))
+        elif obj not in described:
+            failing.append((obj, "its columns are not listed"))
+    objects_json = checks.describe_objects(
+        c.objects,
+        tables or [],
+        columns or [],
+        attested=c.attested_objects,
+        columns_cut=len(columns or ()) >= COLUMNS_READ_MAX,
+    )
+    result = checks.result(
+        "objects",
+        not failing,
+        detail=checks.name_list([f"{o} ({why})" for o, why in failing]),
+        subject=failing[0][0] if failing else "",
+    )
+    return result, objects_json
+
+
+async def run_read_only_checks(
+    client: Any, c: Candidate, version: str, *, principal: str
+) -> tuple[list[CheckResult], str]:
+    """Items 4 to 10 on the login's `client`: (results, the objects' description as
+    JSON)."""
+    modes, _ = await _ask(client, MODE_SQL)
+    mode = modes[0] if modes else None
+    found, _ = await _ask(client, SETTINGS_SQL, {"names": checks.settings_read(version)})
+    values = None if found is None else {str(r["name"]): r for r in found}
+    results = [
+        await _readonly(client, mode),
+        checks.result("ddl", mode is not None and not checks.flag(mode.get("allow_ddl"))),
+        await _limits(client, values),
+        await _grants(client, c),
+        await _quota(client),
+        await _sent(client, values, c, version, principal),
+    ]
+    objects, objects_json = await _objects(client, c)
+    return [*results, objects], objects_json

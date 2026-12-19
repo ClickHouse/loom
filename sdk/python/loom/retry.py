@@ -5,11 +5,10 @@ What is retried and why:
 
 - connection failures (the server never saw the request);
 - HTTP statuses in `statuses` — 408 and 5xx by default — for an op the
-  registry marks idempotent. Any
-  other op is retried only on a 408 or a refusal made before dispatch
-  (503 AUTH_UNAVAILABLE, or 503 BACKEND_UNAVAILABLE with reason
-  `idempotency_unavailable`, resent with the same key): a 5xx after the
-  handler started may have written;
+  registry marks idempotent. Any other op is retried only on a 408 or a
+  refusal made before dispatch (503 AUTH_UNAVAILABLE, or 503
+  BACKEND_UNAVAILABLE with reason `idempotency_unavailable`, resent with the
+  same key): a 5xx after the handler started may have written;
 - a read timeout only when the op is idempotent by the registry and not
   read-only (`retry_timeouts="idempotent"`): the request carried an
   `Idempotency-Key` the server dedups on, or the op is of kind

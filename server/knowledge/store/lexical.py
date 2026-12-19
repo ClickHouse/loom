@@ -118,25 +118,34 @@ def score_sql() -> str:
 
 
 async def ranked(
-    ch: _Reader, where: list[str], params: dict[str, Any], *, window: int
+    ch: _Reader,
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    window: int,
+    counted: tuple[str, str] = ("", ""),
 ) -> list[dict[str, Any]]:
     """The first `window` candidate keys under `where` by score, then by key: each
     one's key, its score and the score's bits, which say whether two keys tie. The
     table is a plain MergeTree, so one key can hold several rows; the statement keeps
     the best-scored row of each, so a key takes one place of the window. It names
     neither the vector nor `content`; the token guard lets the text indexes skip the
-    parts and granules that hold no query token."""
+    parts and granules that hold no query token. `counted` is what a statement that
+    counts withheld copies adds: its columns and its LIMIT's factor
+    (`assigned_source.counted_columns`, or `stale_column` for one whose `where` keeps
+    the withheld copies only)."""
     where, params = guarded(where, params)
+    columns, rows = counted
     return await ch.query_all(
         f"""
         WITH {WORDS} AS words
         SELECT {KEY}, {score_sql()} AS lexical,
-            reinterpretAsUInt64(lexical) AS lexical_bits
+            reinterpretAsUInt64(lexical) AS lexical_bits{columns}
         FROM loom.chunks
         WHERE {" AND ".join([*where, CANDIDATE, HAS_TEXT])}
         ORDER BY lexical DESC, {KEY}
         LIMIT 1 BY {KEY}
-        LIMIT {{window:UInt32}}
+        LIMIT {{window:UInt32}}{rows}
         """,
         # The ranking names no vector: the query's is not sent with it.
         params={**_without(params, "q", "top_k"), "window": int(window)},

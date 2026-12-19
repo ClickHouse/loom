@@ -418,7 +418,7 @@ def test_under_postgres_a_release_waits_on_its_mirror_row_after_every_step(
 ) -> None:
     # A sender slower than the wait answers 503 PUBLICATION_PENDING, which tells the caller
     # not to repeat the call: the bots' cutoffs and the forgotten links ran first.
-    from server.auth import machines, sso_links
+    from server.auth import machines, namespace_rows, sso_links
     from server.core import grant_cache, pg_lease, pg_mirrors, pg_registry
 
     steps: list[Any] = []
@@ -456,6 +456,7 @@ def test_under_postgres_a_release_waits_on_its_mirror_row_after_every_step(
         return [{"subject": "alice", "role": "admin", "granted_by": "alice"}]  # from the head
 
     monkeypatch.setattr(cr, "pg", SimpleNamespace(enabled=lambda: True, fetch_rows=live_grants))
+    monkeypatch.setattr(namespace_rows, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr(grant_cache, "writing", writing)
     monkeypatch.setattr(pg_registry, "fetch", fetch)
     monkeypatch.setattr(pg_registry, "put", put)

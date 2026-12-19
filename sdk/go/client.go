@@ -350,7 +350,7 @@ func (c *clientTransport) callWithRetry(
 		mayHaveRun = mayHaveRun || requestMayHaveRun(e)
 		// A receipt's refusal does not prove the original write was refused.
 		if e.redirected && (retry.RetryTimeouts == RetryTimeoutNever ||
-			!policy.replayable() && retry.RetryTimeouts != RetryTimeoutAlways) {
+			!policy.resendable() && retry.RetryTimeouts != RetryTimeoutAlways) {
 			e.Retryable = false
 			return err
 		}
@@ -373,7 +373,7 @@ func (c *clientTransport) callWithRetry(
 		if e.Status == 0 && e.cause != nil {
 			allowed = retry.retryNetwork(e.cause, policy)
 			e.Retryable = failedDial(e.cause) ||
-				(policy.replayable() || retry.RetryTimeouts == RetryTimeoutAlways) && ambiguousNetwork(e.cause)
+				(policy.resendable() || retry.RetryTimeouts == RetryTimeoutAlways) && ambiguousNetwork(e.cause)
 		}
 		delay, withinBudget := retry.delay(attempt, slept, e.retryHint)
 		if !allowed || !withinBudget {

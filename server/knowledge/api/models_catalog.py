@@ -78,6 +78,12 @@ class SourceCardSummary(BaseModel):
     card_lint: list[CardLintFinding] | None = None
     # The admin's grade of the source: primary, authoritative, corroborating or unrated.
     authority: SourceAuthority = "unrated"
+    # Whether some of the source's copies may not carry the card's tags yet: a card edit
+    # reaches every copy over the next governance passes. Any card edit sets it, one that
+    # changes no tag too, until a pass has scanned the copies again. A list and
+    # inspect answer it for a source shown to every reader of its namespace; None for a
+    # mirrored source, in a card write's answer and when it could not be read.
+    tags_pending: bool | None = None
 
 
 # The card fields of `knowledge.source.add` and `.update`: None keeps a field.

@@ -270,7 +270,8 @@ last message); to remove one copy, exclude it with a rule.
 A Slack source takes a retention period and exclusion rules, at add or later, as any
 shared source does: on the dashboard in the Add form or in **Privacy and retention…** on
 the source's row, and with the SDK CLI's `loom sources retention` and `loom sources rules`.
-Each is checked on what Slack lists, before a thread is read.
+Each is checked on what Slack lists, before a thread is read, except a length rule, which
+is checked once the thread is read, before it is stored.
 
 - **Retention** counts from a thread's last message. A thread whose last message is older
   is not read, and a stored one is removed; a channel-day is kept or removed whole. A
@@ -296,6 +297,20 @@ Each is checked on what Slack lists, before a thread is read.
   stored day holds leaves it once the rule is an hour old and can no longer be cancelled.
   A rule's preview counts the stored days it would remove whole (`matches`) and those it
   would only shorten (`partial`).
+- **Author, channel and length rules**: who started a thread (a Slack member ID, or any
+  bot, app, integration or webhook), a channel by its ID (from the channel's details, so a
+  rename keeps the rule), or threads shorter than a number of characters. A person rule
+  keeps out every thread the person wrote in; an author rule only the threads they
+  started. In a channel-day an author rule leaves out that writer's messages, and a
+  channel or length rule judges the day whole.
+
+  ```bash
+  loom sources rules add --namespace eng --name eng-slack --non-human --dry-run
+  loom sources rules add --namespace eng --name eng-slack --author U0123ABCD --dry-run
+  loom sources rules add --namespace eng --name eng-slack --container C0123ABCD --dry-run
+  loom sources rules add --namespace eng --name eng-slack --min-length 200 --dry-run
+  ```
+
 - Legal holds and speaker erasure apply to Slack documents as to any other: a removal of
   a held thread waits for the hold's end, and speaker erasure finds a person by Slack
   member ID or email.

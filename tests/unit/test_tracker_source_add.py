@@ -63,6 +63,8 @@ REAL_RESOLVE = hosts._resolve
 ORG = "clickhouse"
 PUB, PRIV = "tracker-clickhouse", "tracker-example-private"
 REPO, PREPO = "ClickHouse/ClickHouse", "ClickHouse/example-private"
+# The key the registered source `clickstack` of ORG is served under
+KEY = qs.registry_key(ORG, "clickstack")
 
 RO_GRANTS = [
     "GRANT CREATE TEMPORARY TABLE ON *.* TO loom_ro",
@@ -226,12 +228,11 @@ def _cfg(monkeypatch):
     reports.reset_for_tests()
     rs.reset_for_tests()
     reg.reset_for_tests()
-    qs.reset_warnings_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG, raising=False)
+    qs.reset_for_tests()
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json({REPO: PUB, PREPO: PRIV}, restricted=PRIV),
+        tracker_sources_json({REPO: PUB, PREPO: PRIV}, restricted=PRIV, org=ORG),
         raising=False,
     )
     monkeypatch.setattr(
@@ -400,11 +401,11 @@ async def test_add_registers_the_source_its_namespaces_and_the_registrant(_cfg) 
     assert json.loads(row["namespaces_json"])["tracker-stack-private"]["restricted"] is True
     assert row["created_by"] == "alice" and row["active"] is True
     # the source map now serves it, under the operator's JSON
-    assert qs.endpoints()["clickstack"].host == "cs.clickhouse.cloud"
-    assert qs.credentials_for("clickstack") == ("loom_ro", "s3cret")
-    assert qs.namespace_entries()["tracker-stack-private"].restricted
-    assert qs.source_origin("clickstack") == "registry" and qs.source_origin("qa") == "config"
-    assert qs.credential_configured("clickstack")
+    assert qs.endpoints()[KEY].host == "cs.clickhouse.cloud"
+    assert qs.credentials_for(KEY) == ("loom_ro", "s3cret")
+    assert qs.namespace_entries()[(ORG, "tracker-stack-private")].restricted
+    assert qs.source_origin(KEY) == "registry" and qs.source_origin("qa") == "config"
+    assert qs.credential_configured(KEY)
     # the directory rows and the registrant's admin grants
     by_ns = {r["namespace"]: r for r in ch.inserted["loom.namespaces"]}
     assert by_ns["tracker-clickstack"]["join_policy"] == "open"
@@ -419,7 +420,7 @@ async def test_add_registers_the_source_its_namespaces_and_the_registrant(_cfg) 
         ("alice", "tracker-stack-private", "admin"),
     }
     # the verdict is cached: the first read does not describe again
-    assert reports.cached("clickstack") is not None and reports.cached("clickstack").ok
+    assert reports.cached(KEY) is not None and reports.cached(KEY).ok
     # and the list shows it with the registrant as admin
     listed = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
     cs = next(s for s in listed.sources if s["name"] == "clickstack")
@@ -451,7 +452,7 @@ async def test_add_remembers_the_tables_a_hidden_catalogue_refused_or_left_unkno
     out = await handle_tracker_source_add(_add_input())
     assert out.contract["refused"] == ["checks"]
     assert out.contract["undescribed"] == ["component_risk_snapshot"]
-    rep = reports.cached("clickstack")
+    rep = reports.cached(KEY)
     assert rep is not None and rep.ok and rep.undescribed == ["component_risk_snapshot"]
     s = src.TrackerSource(ORG, "tracker-clickstack")
     assert await s.lacking((*RISK_SNAPSHOT, "checks")) == ["checks"]
@@ -786,13 +787,13 @@ async def test_check_runs_the_contract_now_and_says_unreachable(monkeypatch) -> 
 async def test_rotate_needs_a_namespace_admin_and_reconnects(_cfg, monkeypatch):
     ch = _cfg
     await handle_tracker_source_add(_add_input())
-    qi._slot("clickstack").client = object()  # a live connection with the old password
+    qi._slot(KEY).client = object()  # a live connection with the old password
     out = await handle_tracker_source_rotate(
         TrackerSourceRotateInput(org=ORG, name="clickstack", user="loom_ro2", password="n3w")
     )
     assert out.contract["ok"] is True and out.rotated_at
-    assert qs.credentials_for("clickstack") == ("loom_ro2", "n3w")
-    assert qi._slot("clickstack").client is None  # dropped: the next read reconnects
+    assert qs.credentials_for(KEY) == ("loom_ro2", "n3w")
+    assert qi._slot(KEY).client is None  # dropped: the next read reconnects
     rows = ch.inserted["loom.qa_sources"]
     assert len(rows) == 2 and rows[-1]["user"] == "loom_ro2" and rows[-1]["created_by"] == "alice"
     # bob: no admin grant on any of its namespaces → refused; on the standard one
@@ -812,7 +813,7 @@ async def test_rotate_needs_a_namespace_admin_and_reconnects(_cfg, monkeypatch):
         out = await handle_tracker_source_rotate(
             TrackerSourceRotateInput(org=ORG, name="clickstack", user="x", password="y")
         )
-        assert qs.credentials_for("clickstack") == ("x", "y")
+        assert qs.credentials_for(KEY) == ("x", "y")
     finally:
         current_auth_var.reset(token)
     # a configured source is never rotated from the page
@@ -840,7 +841,7 @@ async def test_a_registrant_whose_admin_grants_were_revoked_holds_the_source_no_
     await handle_tracker_source_rotate(
         TrackerSourceRotateInput(org=ORG, name="clickstack", user="x", password="y")
     )
-    assert qs.credentials_for("clickstack") == ("x", "y")
+    assert qs.credentials_for(KEY) == ("x", "y")
     ch.revoke_all()
     deleted: list[str] = []
 
@@ -853,7 +854,7 @@ async def test_a_registrant_whose_admin_grants_were_revoked_holds_the_source_no_
         await handle_tracker_source_rotate(
             TrackerSourceRotateInput(org=ORG, name="clickstack", user="z", password="w")
         )
-    assert qs.credentials_for("clickstack") == ("x", "y")
+    assert qs.credentials_for(KEY) == ("x", "y")
     with pytest.raises(AuthInsufficientError):
         await handle_tracker_source_set_mapping(
             TrackerSourceSetMappingInput(org=ORG, name="clickstack", mapping=None)
@@ -929,7 +930,7 @@ async def test_rotate_changes_only_the_credential_and_keeps_the_mapping(_cfg, mo
     assert {k: v for k, v in after.items() if k not in moved} == {
         k: v for k, v in before.items() if k not in moved
     }
-    assert qs.credentials_for("clickstack") == ("loom_ro2", "n3w")
+    assert qs.credentials_for(KEY) == ("loom_ro2", "n3w")
 
 
 _MAPPED_ISSUES = {
@@ -1040,7 +1041,7 @@ async def test_remove_retires_the_row_and_the_namespaces(_cfg, monkeypatch, stat
     ]
     assert deleted == ["tracker-clickstack", "tracker-stack-private"]
     assert ch.inserted["loom.qa_sources"][-1]["active"] is False
-    assert "clickstack" not in qs.endpoints() and rs.find(ORG, "clickstack") is None
+    assert KEY not in qs.endpoints() and rs.find(ORG, "clickstack") is None
     with pytest.raises(ValidationError) as ei:
         await handle_tracker_source_remove(
             TrackerSourceRemoveInput(org=ORG, name="clickstack", confirm="clickstack")
@@ -1270,6 +1271,7 @@ async def test_an_admin_of_a_standard_namespace_reads_the_dangling_counts(monkey
             {REPO: PUB, PREPO: PRIV},
             restricted=PRIV,
             audience={"containers": [PREPO, "ClickHouse/gone"], "values": []},
+            org=ORG,
         ),
     )
     _checked_source(monkeypatch)
@@ -1369,7 +1371,7 @@ async def test_a_restricted_only_source_is_managed_by_its_registrants_direct_gra
     await handle_tracker_source_rotate(
         TrackerSourceRotateInput(org=ORG, name="clickstack", user="x", password="y")
     )
-    assert qs.credentials_for("clickstack") == ("x", "y")
+    assert qs.credentials_for(KEY) == ("x", "y")
     with pytest.raises(AuthInsufficientError):
         await _rotate_as(_auth("alice", Role.VIEWER))
     wildcard = AuthInfo(
@@ -1388,7 +1390,7 @@ async def test_a_restricted_only_source_is_managed_by_its_registrants_direct_gra
         await handle_tracker_source_rotate(
             TrackerSourceRotateInput(org=ORG, name="clickstack", user="z", password="w")
         )
-    assert qs.credentials_for("clickstack") == ("x", "y")
+    assert qs.credentials_for(KEY) == ("x", "y")
 
 
 @pytest.mark.asyncio
@@ -1483,7 +1485,7 @@ async def test_a_delegated_token_needs_its_own_grant_and_its_creators(
         await _rotate_as(child)  # the child holds no grant of its own
     ch.grant_admin("sa:bot", _PRIVATE)
     await _rotate_as(child)
-    assert qs.credentials_for("clickstack") == ("o", "p")
+    assert qs.credentials_for(KEY) == ("o", "p")
     ch.revoke_all()
     ch.grant_admin("sa:bot", _PRIVATE)  # its own grant alone, the creator's gone
     with pytest.raises(AuthInsufficientError):
@@ -1682,7 +1684,7 @@ async def test_a_trusted_caller_acting_for_the_registrant_keeps_the_naming_rule(
     with pytest.raises(AuthInsufficientError):
         await _rotate_as(acting)
     await _rotate_as(_token(subject="alice", impersonated_by="svc", namespaces=(_PRIVATE,)))
-    assert qs.credentials_for("clickstack") == ("o", "p")
+    assert qs.credentials_for(KEY) == ("o", "p")
 
 
 @pytest.mark.parametrize(
@@ -1962,7 +1964,6 @@ def test_a_refused_entry_over_http_and_mcp_holds_no_part_of_it(
     call leaves, holds a part of a refused entry, whatever characters the entry starts
     with. MCP refuses both ops, which take a credential, before it reads the entry."""
     rows: list[Any] = []
-    monkeypatch.setattr(settings, "tracker_org", "o")  # the org of the transports' token
     wired = wire(monkeypatch, [tracker_source_add, tracker_source_inspect], rows)
     register_exception_handler(wired.app)
     add = _reading([entry]).model_dump() | {"org": "o"}

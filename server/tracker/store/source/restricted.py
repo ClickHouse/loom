@@ -384,7 +384,7 @@ class RestrictedReads(SourceBase):
                            if(direction = 'out', e.to_type, e.from_type) AS other_type,
                            if(direction = 'out', e.to_id, e.from_id) AS other_id
                     FROM {self.db}.edges AS e
-                    WHERE (direction = 'out' OR e.to_id IN {{ids:Array(UUID)}})
+                    WHERE (e.from_id IN {{ids:Array(UUID)}} OR e.to_id IN {{ids:Array(UUID)}})
                       AND e.rel_type IN {{spellings:Array(String)}}
                     GROUP BY relation, direction, other_type, other_id
                     LIMIT {{limit:UInt32}}""",

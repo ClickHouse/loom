@@ -262,7 +262,7 @@ func TestUnsentWriteRemainsRetryableWithoutCallerKey(t *testing.T) {
 // the server replays does not: another call would carry another key.
 func TestNoReplayOperationKeepsServerRetryable(t *testing.T) {
 	for _, op := range []string{"knowledge.source.push_status", "knowledge.source.worker_assign_preview"} {
-		if p := operationPolicies[op]; !p.replayable() || p.deduplicated() {
+		if p := operationPolicies[op]; !p.resendable() || p.deduplicated() {
 			t.Fatalf("%s policy: %+v", op, p)
 		}
 	}

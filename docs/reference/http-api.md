@@ -228,14 +228,15 @@ curl -sX POST "$LOOM/v1/memory.set" \
   and `session_id` default to `"-"`. On `memory.set`, `memory.get` and the other ops
   that write or address a memory by its identity, an empty `user_id` or `session_id` is
   the same as leaving it out. The token decides which of them the caller
-  may address. `code.*` and `tracker.*` ops default `org` and `namespace` to the
-  deployment's code or tracker plane when the body omits them. A token call that leaves
+  may address. `code.*` ops default `org` and `namespace` to the deployment's code
+  plane when the body omits them. A `tracker.*` op names its `namespace`, and its `org`
+  defaults as any other op's: a tracker namespace belongs to one org. A token call that leaves
   out `org`, or sends a blank or `"-"` one, runs in the token's own org. A token of
   every org (`*`) has no org of its own, so its call names one, except on an
   [org host](../architecture/cells.md#org-hosts), whose org it takes. On a single-user server, a call with no token
   that names no `org`, or a blank or `"-"` one, runs in the install's org
-  (`LOOM_SELF_SIGNUP_ORG`), the one MCP and the dashboard use; a code or tracker op
-  keeps its plane org. A call with no token to `memory.set`, `memory.append_batch`,
+  (`LOOM_SELF_SIGNUP_ORG`), the one MCP and the dashboard use; a code op keeps its
+  plane org. A call with no token to `memory.set`, `memory.append_batch`,
   `memory.bulk_set`, `memory.get`, `memory.delete`, `memory.list`, `memory.history`,
   `memory.search`,
   `memory.search_trace`, `memory.ask`, `memory.update`, `search.query` or
@@ -302,8 +303,8 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   unauthenticated caller can never drain a tenant's bucket.
 - An empty, blank or `"-"` `org` or `namespace` is treated as absent, as is an `org`
   the body leaves out where the op requires one: a code
-  or tracker op takes its plane's org (and a code op the code namespace,
-  except the `code.repo.*` writes, which must name their repository), any other
+  op takes its plane's org and the code namespace,
+  except the `code.repo.*` writes, which must name their repository, and any other
   op the token's own org (on a single-user server with no token, the install's
   org and, on the ops listed under Identity above, its namespace), and a
   namespace with no org to pair it with is `400 IDENTITY_INCOMPLETE`. Over HTTP, a
@@ -610,7 +611,7 @@ names, as `loom_op` answers over MCP. `decision.chain` is
 removed, so an SDK from an earlier release that calls it gets that answer; call
 `memory.chain` instead. One more exception: a Rust SDK client whose upstream change-kind
 enum has no `Unknown` variant fails to read an answer that carries an upstream change of
-kind `refuted` or `set_aside` ([rolling upgrades](../architecture/rolling-upgrades.md)), so
+kind `refuted`, `set_aside` or `reinstated` ([rolling upgrades](../architecture/rolling-upgrades.md)), so
 upgrade Rust SDK clients together with the server. The SDKs name themselves in
 `User-Agent` and `X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`) for proxy logs; the
 server does not read them, so attribute calls with the [consumer tag](#the-consumer-tag).
