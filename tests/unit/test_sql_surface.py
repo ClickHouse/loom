@@ -111,6 +111,18 @@ def test_a_granted_user_carries_the_views_profile_and_both_profiles_hold_the_sam
     assert ch.statements(surface.profile_user_sql("acme_bi"), kind="execute")
 
 
+def test_both_profiles_inherit_the_operators_profile_first() -> None:
+    # Every later element wins: the pins and caps override the operator's profile.
+    caps = surface.Caps(10, 1000, 2000, 4, 8)
+    statements = surface.profile_sql(caps, "analyst_work")
+    assert len(statements) == 4
+    assert all(
+        s.split("` SETTINGS ", 1)[1].startswith(f"INHERIT 'analyst_work', {surface.PINNED[0]}")
+        for s in statements
+    )
+    assert not any("INHERIT" in s for s in surface.profile_sql(caps))
+
+
 def test_a_user_on_either_profile_is_a_sql_user_of_the_surface() -> None:
     from server.insights.store import sql_access as store
 

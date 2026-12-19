@@ -1687,6 +1687,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.model_calls", true, false, &["org"], &[]),
     ("org.set_retention", true, false, &["org"], &[]),
     ("org.retention", true, false, &["org"], &[]),
+    ("org.scim.issue", false, false, &["org"], &[]),
+    ("org.scim.revoke", true, false, &["org"], &[]),
     ("org.sso.set", true, false, &["org"], &[]),
     ("org.sso.get", true, false, &["org"], &[]),
     ("org.sso.delete", true, false, &["org"], &[]),
@@ -3111,6 +3113,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "namespace.list",
     "org.create",
     "org.delete",
+    "org.scim.issue",
     "org.sso.set",
     "org.update",
     "question.ask",
@@ -87000,6 +87003,107 @@ impl OrgRetentionInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgRetentionOutput>, crate::CallFailure> {
         client.call("org.retention", &self, options).await
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimIssueOutput {
+    pub org: String,
+    pub token: String,
+    pub token_id: String,
+    pub scim_url: String,
+}
+impl std::fmt::Debug for OrgScimIssueOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrgScimIssueOutput")
+            .field("org", &self.org)
+            .field("token_id", &self.token_id)
+            .field("scim_url", &self.scim_url)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimIssueInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for OrgScimIssueInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgScimIssueInput {
+    pub fn new() -> Self {
+        Self { org: None }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgScimIssueOutput>, crate::CallFailure> {
+        client.call("org.scim.issue", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimRevokeOutput {
+    pub revoked: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimRevokeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub token_id: Option<String>,
+}
+impl Default for OrgScimRevokeInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgScimRevokeInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            token_id: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn token_id(mut self, token_id: impl Into<String>) -> Self {
+        self.token_id = Some(token_id.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgScimRevokeOutput>, crate::CallFailure> {
+        client.call("org.scim.revoke", &self, options).await
     }
 }
 

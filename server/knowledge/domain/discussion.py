@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_right
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Protocol, get_args
@@ -31,8 +31,12 @@ ITEM_TYPES = (
     "slack_thread",
     "slack_channel_day",
     "issue_thread",
+    "email_thread",
     "other_document",
 )
+# The item types of a written thread whose turns are its messages: chat discussions,
+# whatever store they come from.
+THREAD_ITEM_TYPES = ("issue_thread", "email_thread")
 # The item types whose participants' store ids are Slack member ids.
 SLACK_ITEM_TYPES = frozenset({"slack_thread", "slack_channel_day"})
 # Who wrote a turn: a person, a bot (an integration, app or webhook account) or an agent.
@@ -44,6 +48,8 @@ SpeakerKeyKind = Literal["email", "slack_id", "name", "uid"]
 # id under one of them is an upstream author id, keyed `uid:<kind>:<id>`.
 UID_KINDS: tuple[str, ...] = ("slack",)
 MAX_HIT_TURNS = 20  # not a setting: wire contract, the cited turns one hit may list
+# not a setting: a written thread's text stays under the document upload bound of 4,000,000 bytes.
+DOCUMENT_MAX_BYTES = 3_900_000
 TURNS_PAGE = 200  # not a setting: wire contract, the turns one knowledge.get page lists
 TURNS_CURSOR_CHARS = 512  # not a setting: wire bound of knowledge.get's turns_cursor
 # Query parameters a recording link never keeps: a passcode or a credential in the URL.
@@ -228,23 +234,24 @@ class DiscussionSource(Protocol):
 
 
 def discussion_kind(doc_metadata: Mapping[str, Any]) -> Kind | Literal[""]:
-    """`meeting` for a transcript, `chat` for a Slack document or an issue thread, else
-    '': the one test of whether a document is a discussion."""
+    """`meeting` for a transcript, `chat` for a Slack document, an issue thread or an email
+    thread, else '': the one test of whether a document is a discussion."""
     if doc_metadata.get("ingested_format") == "transcript":
         return "meeting"
     if (
         doc_metadata.get("source_kind") == "slack"
-        or doc_metadata.get(source_fields.ITEM_TYPE_KEY) == "issue_thread"
+        or doc_metadata.get(source_fields.ITEM_TYPE_KEY) in THREAD_ITEM_TYPES
     ):
         return "chat"
     return ""
 
 
+_THREAD_TYPES_SQL = ", ".join(f"'{t}'" for t in THREAD_ITEM_TYPES)
 # `discussion_kind` as a SQL condition on a stored document row's `metadata`.
 DISCUSSION_DOC_SQL = (
     "(JSONExtractString(metadata, 'ingested_format') = 'transcript' "
     "OR JSONExtractString(metadata, 'source_kind') = 'slack' "
-    "OR JSONExtractString(metadata, 'source_item_type') = 'issue_thread')"
+    f"OR JSONExtractString(metadata, 'source_item_type') IN ({_THREAD_TYPES_SQL}))"
 )
 
 
@@ -299,6 +306,42 @@ def section_map(
     """The map of a discussion document whose turns cannot be placed: it reads `section`
     and is never counted pending."""
     return TurnMap(kind, item_type, item_time, "section", None, "", topic, (), (), (), False)
+
+
+def fit_blocks[T](
+    fixed: Sequence[tuple[str, T | None]],
+    blocks: Sequence[tuple[str, T]],
+    omitted: Callable[[int], str],
+    max_bytes: int,
+) -> tuple[list[tuple[str, T | None]], int]:
+    """A written thread's parts, which join with a blank line: `fixed`, then `blocks`,
+    oldest first, each with who wrote it. Past `max_bytes` the fixed parts stay, the oldest
+    blocks leave first and one line, `omitted(<count>)`, takes their place; no block is
+    cut. Also answers how many blocks left."""
+    parts = list(fixed)
+    # Each block costs its text and the blank line before it. The line that counts the
+    # blocks left out is paid for only when one is left out.
+    costs = [len(text.encode()) + 2 for text, _ in blocks]
+    room = max_bytes - len("\n\n".join(text for text, _ in parts).encode())
+    cut = 0
+    if costs and sum(costs) > room:
+        room -= len(omitted(len(costs)).encode()) + 2
+        while costs and room >= costs[-1]:
+            room -= costs.pop()
+        cut = len(costs)
+        parts.append((omitted(cut), None))
+    parts += blocks[cut:]
+    return parts, cut
+
+
+def block_spans[T](parts: Sequence[tuple[str, T | None]]) -> Iterator[tuple[int, int, T]]:
+    """(start, end, who wrote it) of each part that has a writer, in the text the parts
+    make joined with a blank line, in order; `end` is exclusive: a written thread's turns."""
+    at = 0
+    for text, by in parts:
+        if by is not None:
+            yield at, at + len(text), by
+        at += len(text) + 2
 
 
 def clock_text(ms: int) -> str:
@@ -432,11 +475,13 @@ def raw_span(text: str, canonical_start: int, canonical_len: int) -> tuple[int, 
 __all__ = [
     "AUTHOR_KINDS",
     "DISCUSSION_DOC_SQL",
+    "DOCUMENT_MAX_BYTES",
     "ITEM_TYPES",
     "KINDS",
     "MAX_HIT_TURNS",
     "PASSCODE_PARAMS",
     "SLACK_ITEM_TYPES",
+    "THREAD_ITEM_TYPES",
     "TIME_PRECISIONS",
     "TURNS_CURSOR_CHARS",
     "TURNS_PAGE",
@@ -453,8 +498,10 @@ __all__ = [
     "TimePrecision",
     "Turn",
     "TurnMap",
+    "block_spans",
     "clock_text",
     "discussion_kind",
+    "fit_blocks",
     "link_source_of",
     "loom_titled",
     "normalize_name",

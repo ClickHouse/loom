@@ -10,14 +10,15 @@ rest, or after it, and finds no head of the removed records to fold.
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import jobs, pg
-from server.core.datetimes import to_naive_utc
+from server.core import governance_journal, jobs, pg
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 
@@ -277,6 +278,183 @@ async def purge_records(
         )
         leases = await jobs.scrub_memories(conn, org, [(namespace, i) for i in ids])
     await pg.wait_out(leases)
+
+
+_HEAD_COLUMNS = (
+    "org",
+    "namespace",
+    "schema_name",
+    "memory_key",
+    "record_id",
+    "schema_id",
+    "memory_id",
+    "identity_agent",
+    "user_id",
+    "session_id",
+    "record_json",
+    "valid_at",
+    "valid_to",
+    "created_at",
+    "updated_at",
+    "version",
+)
+_FIELD_COLUMNS = (
+    "org",
+    "namespace",
+    "record_id",
+    "field_name",
+    "field_type",
+    "value_string",
+    "value_number",
+    "value_bool",
+    "value_state",
+    "evidence_id",
+)
+_KEY_HEAD = "org = $1 AND namespace = $2 AND schema_name = $3 AND memory_key = $4"
+
+
+def _pg_value(column: str, value: Any) -> Any:
+    """A ClickHouse row's value as the head tables store it: a time as UTC, an id as a
+    UUID, a field's text as its JSON string."""
+    if isinstance(value, datetime):
+        return as_aware_utc(value)
+    if column in ("record_id", "schema_id", "memory_id", "evidence_id") and value is not None:
+        return UUID(str(value))
+    if column == "value_string":
+        return json.dumps(value or "")
+    return value
+
+
+async def _put_head(conn: Any, row: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]) -> None:
+    head = [_pg_value(c, row[c]) for c in _HEAD_COLUMNS]
+    marks = ", ".join(f"${n}" for n in range(1, len(head) + 1))
+    await conn.execute(
+        f"INSERT INTO loom.records ({', '.join(_HEAD_COLUMNS)}) VALUES ({marks})", *head
+    )
+    if fields:
+        marks = ", ".join(f"${n}" for n in range(1, len(_FIELD_COLUMNS) + 1))
+        await conn.executemany(
+            f"INSERT INTO loom.record_fields ({', '.join(_FIELD_COLUMNS)}) VALUES ({marks})",
+            [[_pg_value(c, f[c]) for c in _FIELD_COLUMNS] for f in fields],
+        )
+
+
+# The version each record of `$3` stands at in the namespace's open `record.publish` jobs
+# (`$4` the kind): the highest row its entries carry, found through `job_memories`.
+_PENDING_VERSIONS = """
+SELECT m.memory_id::text AS rid, max((r.value->>'version')::bigint) AS version
+FROM loom.job_memories m
+JOIN loom.jobs j ON j.org = m.org AND j.id = m.job_id
+CROSS JOIN LATERAL jsonb_array_elements(
+    j.payload #> ARRAY['memories', m.namespace, m.user_id, m.memory_id::text, 'records']) AS r
+WHERE m.org = $1 AND m.namespace = $2 AND m.memory_id = ANY($3::uuid[])
+  AND j.kind = $4 AND j.state IN ('ready', 'running')
+GROUP BY m.memory_id"""
+
+
+def _active(row: Mapping[str, Any]) -> bool:
+    return row["status"] == "active" and row["tombstoned_at"] is None
+
+
+def _left(
+    rows: Mapping[str, Mapping[str, Any]],
+    held: Sequence[tuple[str, int]],
+    head_id: str | None,
+    read_versions: Mapping[str, int],
+    *,
+    whole: bool,
+) -> set[str]:
+    """The records of `rows` a rewrite leaves: each the authority holds (`held`, the head's
+    and the pending jobs' record ids and versions) at another version than the one read,
+    and a row made active while the head is a record the rewrite does not take. With
+    `whole` (the call sets a status) leaving one leaves them all."""
+    left = {rid for rid, v in held if rid in rows and v != read_versions[rid]}
+    if head_id is not None and (head_id not in rows or head_id in left):
+        left |= {rid for rid, r in rows.items() if _active(r)}
+    return set(rows) if whole and left else left
+
+
+class HeadRestamp(NamedTuple):
+    """A record rewrite's Postgres step: the records it left, which ClickHouse must not
+    take either, and the leases under which a run in flight may still send the old rows."""
+
+    left: frozenset[str]
+    leases: list[float]
+
+
+async def restamp_heads(
+    org: str,
+    namespace: str,
+    schema: str,
+    memory_key: str,
+    rows: Sequence[Mapping[str, Any]],
+    fields: Mapping[str, Sequence[Mapping[str, Any]]],
+    read_versions: Mapping[str, int],
+    *,
+    scrub: bool,
+    whole: bool,
+) -> HeadRestamp:
+    """A record rewrite's Postgres step, before its ClickHouse insert: under the key's
+    record lock, in one transaction, the held head rewritten from `rows` (the call's new
+    `memory_records` rows, with their `fields` by record id): replaced when its record
+    stays active, deleted when it leaves active, and swapped for the row a change makes
+    active; none is written when the key holds no head. Each record's entry in the open
+    `record.publish` jobs carrying it takes the new rows (with `scrub`, its conflict rows
+    gone too).
+
+    ClickHouse, where the caller read the records, lags the authority, so the step leaves
+    a record the authority holds at a version other than its `read_versions` one (the
+    head, or a pending job's row) and a row made active while the head is another record
+    the call does not rewrite: the call was built from a state a newer write replaced. With
+    `whole`, a call that sets a status, leaving one row leaves every row, so the head is
+    never deleted for a swap whose other half is left. A head replaced this way serves in
+    place of the rows it drops (`store.superseded`)."""
+    if not rows or not _storable(org, namespace, schema, memory_key):
+        return HeadRestamp(frozenset(), [])
+    by_id = {str(r["record_id"]): r for r in rows}
+    with governance_journal.not_journalled("store.superseded"):
+        async with pg.transaction() as conn:
+            await lock_keys(conn, org, namespace, [(schema, memory_key)])
+            head = await conn.fetchrow(
+                f"SELECT record_id::text AS rid, version FROM loom.records WHERE {_KEY_HEAD}",
+                org,
+                namespace,
+                schema,
+                memory_key,
+            )
+            pending = await conn.fetch(
+                _PENDING_VERSIONS, org, namespace, [UUID(rid) for rid in sorted(by_id)], KIND
+            )
+            held = [(str(r["rid"]), int(r["version"])) for r in pending]
+            head_id = None if head is None else str(head["rid"])
+            if head is not None:
+                held.append((str(head_id), int(head["version"])))
+            left = _left(by_id, held, head_id, read_versions, whole=whole)
+            kept = {rid: r for rid, r in by_id.items() if rid not in left}
+            active = next((r for r in kept.values() if _active(r)), None)
+            if head_id in kept:
+                await conn.execute(
+                    f"DELETE FROM loom.records WHERE {_KEY_HEAD}",
+                    org,
+                    namespace,
+                    schema,
+                    memory_key,
+                )
+                if active is not None:
+                    await _put_head(conn, active, fields.get(str(active["record_id"]), ()))
+            leases: list[float] = []
+            for rid, row in sorted(kept.items()):
+                entry = encode_payload([row], fields.get(rid, ()))["memories"]
+                leases += await jobs.rewrite_memory(
+                    conn,
+                    org,
+                    KIND,
+                    namespace,
+                    UUID(rid),
+                    entry[namespace][str(row["user_id"])][rid],
+                    drop=("conflicts", "priors") if scrub else (),
+                )
+    return HeadRestamp(frozenset(left), leases)
 
 
 async def decision_record_ids(org: str, namespace: str, keys: Sequence[str]) -> dict[str, set[str]]:

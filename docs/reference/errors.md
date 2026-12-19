@@ -886,7 +886,7 @@ Raised in `server/memory/app/decision.py`, `server/memory/app/kind_records.py`, 
 
 #### `MISSING_REQUIRED_FIELD`
 
-Raised in `server/memory/domain/record_values.py`.
+Raised in `server/memory/app/records.py`, `server/memory/domain/record_values.py`.
 
 #### `MISSING_SCOPE`
 
@@ -1070,7 +1070,7 @@ HTTP 409, raised as `server.core.errors.OrgRegistryRequiredError`. 409 — `org.
 
 #### `ORG_REGISTRY_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.errors.OrgRegistryUnavailableError`. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its `remove_org_admin`. Category `configuration`, retryable: no.
+HTTP 503, raised as `server.core.errors.OrgRegistryUnavailableError`. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), an org's own cell for its `remove_org_admin`, and… Category `configuration`, retryable: no.
 
 #### `ORG_SIGNUP_DISABLED`
 

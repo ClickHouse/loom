@@ -8,7 +8,9 @@ sync retires a copy on (`thread_removed`, `file_gone`, `_document_gone`, `_looku
 not-found that evidence does not confirm reads `unknown`, as does a slack thread that may
 be below the oldest history Slack returns, whose copy the sync keeps. A copy whose
 upstream id is no id its client could ask about reads `unknown` too: there is no evidence
-either way.
+either way. The text is read after the state, in a call of its own: an error its client
+answers there, a text past the size bound included, drops the text and keeps the state
+read.
 """
 
 from __future__ import annotations
@@ -88,16 +90,11 @@ async def slack_thread_item(
     at = slack_domain.parse_ts(
         max(ts, str(parent.get("latest_reply") or ts), key=slack_domain.ts_key)
     )
-    copy = {
-        "reply_count": str(opts.stored_reply_count),
-        "message_count": str(opts.stored_message_count),
-        "read_at": opts.stored_read_at,
-    }
     return ItemRead(
         state="present",
         revision=sync.stamp_of(at) if at is not None else None,
         source_modified_at=at,
-        changed=bool(source_sync_slack.thread_behind(parent, copy)),
+        changed=bool(source_sync_slack.thread_behind(parent, opts.stored)),
     )
 
 
@@ -119,22 +116,6 @@ async def linear_document_item(
         return _CREDENTIAL
     try:
         state = await linear.document_state(key, document_id)
-        if state.get("trashed"):
-            return _GONE
-        if state.get("archivedAt"):
-            return ItemRead(state="gone", status="archived")
-        project = state.get("project")
-        if not isinstance(project, dict) or project.get("id") not in item_ids(src.items, "project"):
-            return ItemRead(state="moved")
-        revision = _value(state.get("updatedAt"))
-        text = None
-        if opts.text and revision != opts.stored_revision:
-            # A document past what one read takes keeps its state, with no text.
-            with contextlib.suppress(linear.TooLarge):
-                doc = await linear.document(
-                    key, document_id, max_bytes=settings.knowledge_source_sync_max_file_bytes
-                )
-                text = str(doc.get("content") or "")
     except linear.NotFound:
         return _GONE
     except linear.RateLimited:
@@ -143,6 +124,21 @@ async def linear_document_item(
         return _CREDENTIAL
     except linear.LinearError as e:
         return _NO_ACCESS if e.refused else _UNAVAILABLE
+    if state.get("trashed"):
+        return _GONE
+    if state.get("archivedAt"):
+        return ItemRead(state="gone", status="archived")
+    project = state.get("project")
+    if not isinstance(project, dict) or project.get("id") not in item_ids(src.items, "project"):
+        return ItemRead(state="moved")
+    revision = _value(state.get("updatedAt"))
+    text = None
+    if opts.text and revision != opts.stored_revision:
+        with contextlib.suppress(linear.LinearError):
+            doc = await linear.document(
+                key, document_id, max_bytes=settings.knowledge_source_sync_max_file_bytes
+            )
+            text = str(doc.get("content") or "")
     return ItemRead(
         state="present",
         revision=revision,
@@ -164,17 +160,6 @@ async def notion_page_item(
         return _CREDENTIAL
     try:
         page = await notion.page(token, page_id)
-        if page.get("in_trash"):
-            return _GONE
-        revision = _value(page.get("last_edited_time"))
-        text = None
-        if opts.text and revision != opts.stored_revision:
-            # A page past what one read takes keeps its state, with no text.
-            with contextlib.suppress(notion.TooLarge):
-                blocks = await notion.page_blocks(
-                    token, page_id, max_requests=source_sync_notion.MAX_BLOCK_REQUESTS
-                )
-                text = convert.page_markdown(blocks)[0]
     except notion.NotFound:
         return _GONE
     except notion.RateLimited:
@@ -183,6 +168,16 @@ async def notion_page_item(
         return _NO_ACCESS if e.status == 403 else _CREDENTIAL
     except notion.VendorError:
         return _UNAVAILABLE
+    if page.get("in_trash"):
+        return _GONE
+    revision = _value(page.get("last_edited_time"))
+    text = None
+    if opts.text and revision != opts.stored_revision:
+        with contextlib.suppress(notion.VendorError):
+            blocks = await notion.page_blocks(
+                token, page_id, max_requests=source_sync_notion.MAX_BLOCK_REQUESTS
+            )
+            text = convert.page_markdown(blocks)[0]
     return ItemRead(
         state="present",
         revision=revision,
@@ -217,18 +212,6 @@ async def gdrive_file_item(
         if mirror_synced(src):
             permissions = await gdrive.file_permissions(token, file_id)
             access = access_list.from_drive_permissions(permissions)
-        revision = _value(meta.get("modifiedTime"))
-        text = None
-        if (
-            opts.text
-            and revision != opts.stored_revision
-            and meta.get("mimeType") == GDRIVE_MIME_TYPES["docs"]
-        ):
-            # A file past what one read takes keeps its state, with no text.
-            with contextlib.suppress(gdrive.TooLarge):
-                text = await gdrive.export_markdown(
-                    token, file_id, max_bytes=settings.knowledge_source_sync_max_file_bytes
-                )
     except gdrive.NotFound:
         return _GONE
     except gdrive.RateLimited:
@@ -239,6 +222,17 @@ async def gdrive_file_item(
         return _NO_ACCESS if e.status == 403 else _CREDENTIAL
     except gdrive.VendorError:
         return _UNAVAILABLE
+    revision = _value(meta.get("modifiedTime"))
+    text = None
+    if (
+        opts.text
+        and revision != opts.stored_revision
+        and meta.get("mimeType") == GDRIVE_MIME_TYPES["docs"]
+    ):
+        with contextlib.suppress(gdrive.VendorError):
+            text = await gdrive.export_markdown(
+                token, file_id, max_bytes=settings.knowledge_source_sync_max_file_bytes
+            )
     return ItemRead(
         state="present",
         revision=revision,
@@ -250,7 +244,9 @@ async def gdrive_file_item(
     )
 
 
-read_item.register("slack", slack_thread_item, binds=slack_thread)
+read_item.register(
+    "slack", slack_thread_item, binds=slack_thread, stored=source_sync_slack.stored_of
+)
 read_item.register("linear", linear_document_item, binds=linear_document)
 read_item.register("notion", notion_page_item)
 read_item.register("gdrive", gdrive_file_item)

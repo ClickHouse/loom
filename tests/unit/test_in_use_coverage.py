@@ -133,6 +133,10 @@ EXEMPT: dict[str, str] = {
         "is that namespace's, naming only an address here"
     ),
     "loom.document_link_targets": "the reverse index of loom.document_links, filled by its view",
+    "loom.decision_proposals": (
+        "a proposal belongs to a decision with the matching key, whose rows the lookup "
+        "reads; the cited namespace identifies the document it quotes"
+    ),
     "loom.decision_sources": (
         "an edge belongs to a decision with the matching memory id, whose rows the lookup "
         "reads; the cited namespace identifies the document on that edge"

@@ -1,15 +1,16 @@
 """Token revocations' statements under the Postgres authority (`server.auth.revocation`).
 
-`loom.revoked_tokens` holds a row per (kind, key), written in place. A revocation key's
-NUL prefix (`CUTOFF_PREFIX`, `SCIM_PREFIX`, an org admin removal's cutoff) is its `kind`
-here and the rest its `key`, stored escaped (`pg.escape_text`) with the reason and who
-revoked: every key, reason and name comes back as the revocation module wrote it, so its
-snapshot and readers are the same in both modes. `folded` holds the key lower-cased by
-Python, as the readers that fold a subject lower it, then escaped: Postgres's lower() folds
-ASCII letters alone under the column's C collation. Owed session revocations are rows of
-`loom.oauth_state` (`record_type = 'revocation_owed'`, org ''), read beside them. Each write
-of either takes the next `seq` of `loom.revocation_seq` in its own statement, which the
-delta read follows (`delta`, `full_read`). Every time is the Postgres clock."""
+`loom.revoked_tokens` holds a row per (kind, key), written in place. A revocation key's NUL
+prefix (`CUTOFF_PREFIX`, `SCIM_PREFIX`, an org admin removal's cutoff, an org SCIM token's
+`ORG_SCIM_PREFIX`) is its `kind` here and the rest its `key`, stored escaped
+(`pg.escape_text`) with the reason and who revoked: every key, reason and name comes back as
+the revocation module wrote it, so its snapshot and readers are the same in both modes.
+`folded` holds the key lower-cased by Python, as the readers that fold a subject lower it,
+then escaped: Postgres's lower() folds ASCII letters alone under the column's C collation.
+Owed session revocations are rows of `loom.oauth_state` (`record_type = 'revocation_owed'`,
+org ''), read beside them. Each write of either takes the next `seq` of
+`loom.revocation_seq` in its own statement, which the delta read follows (`delta`,
+`full_read`). Every time is the Postgres clock."""
 
 from __future__ import annotations
 
@@ -18,7 +19,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.auth.pg_oauth_store import NOW_S
-from server.auth.revocation import CUTOFF_PREFIX, ORG_ADMIN_PREFIX, SCIM_PREFIX, Revocation
+from server.auth.revocation import (
+    CUTOFF_PREFIX,
+    ORG_ADMIN_PREFIX,
+    ORG_SCIM_PREFIX,
+    SCIM_PREFIX,
+    Revocation,
+)
 from server.core import governance_journal, pg
 
 # Each prefix and its kind, the longest first: an org admin removal is a cutoff on a key of
@@ -27,6 +34,7 @@ _KINDS = (
     (CUTOFF_PREFIX + ORG_ADMIN_PREFIX, "org_admin"),
     (CUTOFF_PREFIX, "cutoff"),
     (SCIM_PREFIX, "scim"),
+    (ORG_SCIM_PREFIX, "org_scim"),
 )
 _PREFIX = {kind: prefix for prefix, kind in _KINDS}
 BARE = "subject_or_jti"
@@ -236,16 +244,18 @@ async def active(
     since: datetime | None,
     limit: int | None,
 ) -> list[dict[str, Any]]:
-    """The unexpired rows, newest first: with `keys`, theirs and the org admin removals of
-    `subject` in every org; with `since`, those written since; at most `limit`."""
+    """The unexpired rows, newest first: with `keys`, theirs and the org admin removals and
+    org SCIM revocations of `subject` in every org; with `since`, those written since; at
+    most `limit`."""
     where = [_UNEXPIRED]
     args: list[Any] = []
     if keys is not None:
         kinds, stored_keys = _pairs(keys)
         args += [kinds, stored_keys, pg.escape_text(subject or "")]
-        # An org admin key is the org, a `/` and the subject, and an org name holds no `/`.
+        # An org's key is the org, a `/` and the subject, and an org name holds no `/`.
         where.append(
-            f"({_IN_KEYS} OR (kind = 'org_admin' AND substr(key, strpos(key, '/') + 1) = $3))"
+            f"({_IN_KEYS} OR (kind IN ('org_admin', 'org_scim') "
+            "AND substr(key, strpos(key, '/') + 1) = $3))"
         )
     if since is not None:
         args.append(_aware(since))
@@ -276,6 +286,24 @@ async def outright_among(lowered: Sequence[str]) -> list[dict[str, Any]]:
         {"subject": pg.unescape_text(r["subject"]), "reason": pg.unescape_text(r["reason"])}
         for r in rows
     ]
+
+
+async def org_scim_outright_among(pairs: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
+    """Those of the (org, subject) pairs (subjects lower-cased by Python) that the org's own
+    SCIM token revoked outright, each with its `org`, `subject` and `reason` (`loom instance
+    export`). An org with a token is a DNS label (`revocation.scim_org`), so the first `/`
+    of a key ends its org."""
+    rows = await pg.fetch(
+        "SELECT folded, reason FROM loom.revoked_tokens "
+        "WHERE folded = ANY($1::text[]) AND issued_before IS NULL "
+        f"AND kind = 'org_scim' AND {_UNEXPIRED}",
+        [pg.escape_text(f"{org}/{subject}") for org, subject in pairs],
+    )
+    found = []
+    for r in rows:
+        org, _, subject = pg.unescape_text(r["folded"]).partition("/")
+        found.append({"org": org, "subject": subject, "reason": pg.unescape_text(r["reason"])})
+    return found
 
 
 # -- the one-time step of the upgrade's boot (`revocation.copy_step`) ----------------------

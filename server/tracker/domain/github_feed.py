@@ -20,7 +20,8 @@ from server.knowledge.domain.kinds.issues import (
     IssueRecord,
     compose_issue,
 )
-from server.tracker.domain.columns import feed_columns
+from server.tracker.domain.columns import COLUMNS_READ
+from server.tracker.domain.item_ids import item_id
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 SECRET_PURPOSE = "tracker-github-feed"
@@ -79,7 +80,17 @@ def writer_grants(lines: list[str], database: str) -> None:
         for name in ("columns", "tables", "databases")
         for table in (name, f"`{name}`")
     }
-    allowed = {"SELECT", "INSERT", "CREATE TABLE", "CREATE VIEW", "SHOW TABLES", "SHOW COLUMNS"}
+    # `init` adds a column an older record's item tables lack and replaces its views
+    allowed = {
+        "SELECT",
+        "INSERT",
+        "CREATE TABLE",
+        "CREATE VIEW",
+        "ALTER ADD COLUMN",
+        "DROP VIEW",
+        "SHOW TABLES",
+        "SHOW COLUMNS",
+    }
     if not lines:
         raise FeedInputError("writer grants could not be verified")
     for line in lines:
@@ -149,12 +160,15 @@ def names(value: Any, key: str) -> list[str]:
 def item_row(repo: str, data: dict[str, Any], *, is_pr: bool) -> dict[str, Any]:
     repo = repository(repo)
     number = positive_id(data.get("number"))
-    kind = "github_pr" if is_pr else "github_issue"
-    row = {name: column_default(family) for name, family in feed_columns(kind + "s").items()}
+    table = "github_prs" if is_pr else "github_issues"
+    row = {name: column_default(family) for name, family in COLUMNS_READ[table].items()}
     source_id = f"{repo}#{number}"
+    # the host's global node id, which a transfer or a visibility change keeps
+    upstream_id = str(data.get("node_id") or "")[:128]
     user = data.get("user") or {}
     row.update(
-        id=uuid.uuid5(uuid.NAMESPACE_DNS, f"{kind}:{source_id}"),
+        id=item_id("change" if is_pr else "issue", upstream_id or source_id),
+        upstream_id=upstream_id,
         source_id=source_id,
         number=number,
         url=f"https://github.com/{repo}/{'pull' if is_pr else 'issues'}/{number}",

@@ -1681,17 +1681,18 @@ creation remains unavailable until the read and session protections are complete
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential
-those routes take. Loom refuses to start with one shorter than 32 characters, and with
-SCIM set while sign-in is not SSO or auth is off, where a deactivation would refuse nobody. A
-deactivation revokes outright every subject an SSO sign-in with the email could reach, in
-any org, which ends their sessions and every token delegated from them, and
+those routes take, beside an org's own token on its host ([An org's own SCIM
+token](#an-orgs-own-scim-token)). Loom refuses to start with one shorter than 32 characters,
+and with SCIM set while sign-in is not SSO or auth is off, where a deactivation would refuse
+nobody. A deactivation revokes outright every subject an SSO sign-in with the email could
+reach, in any org, which ends their sessions and every token delegated from them, and
 `loom.scim_users` refuses SSO sign-in with the email until a reactivation, which narrows the
 revocations to tokens issued before it. SCIM's revocation of a subject is stored under its
 own key (`revocation.SCIM_PREFIX`), beside the subject's own row, and every reader takes it
 as it takes that row: the subject is revoked while either says so. SCIM writes only its own
 key and an operator's `revoke-token` only the subject's, so neither undoes the other: an
-operator's time-box or lift does not let a deactivated person in, and a reactivation does not
-lift an operator's revocation. One shared key would make SCIM read, merge and repair the
+operator's time-box or lift does not let a deactivated person in, and a reactivation does
+not lift an operator's revocation. One shared key would make SCIM read, merge and repair the
 operator's row around each write, and an operator's write landing in between could still
 replace SCIM's or be replaced by it; the operator cutoffs (`CUTOFF_PREFIX`) are kept apart
 for the same reason. A SCIM user's id is a UUIDv5 of its email, so it is a pseudonym, not a
@@ -2120,9 +2121,10 @@ read included; the reply is taken only uncompressed and read up to 1 MiB. With C
 alone there is no table, `org.sso.*` answers 409, and sign-in is the deployment's as before.
 
 A connection serves only with org hosts on (`LOOM_ORG_HOST_SUFFIX`), since its provider
-calls back on `https://<org>.<suffix>/oauth/callback`, and not on a cell that requires
-SCIM provisioning for every person, whose SCIM deprovisions only the cell provider's
-people. While one serves:
+calls back on `https://<org>.<suffix>/oauth/callback`, and on a cell that requires SCIM
+provisioning for every person only while the org holds a live SCIM token of its own
+([below](#an-orgs-own-scim-token)), whose SCIM provisions the people the connection signs
+in. While one serves:
 
 - the org host is the org's OAuth issuer, and its sign-in, device and connect pages start
   at the org's provider;
@@ -2153,10 +2155,52 @@ at. A device approval after the callback checks only that the same connection st
 at the same issuer, so a role the connection lowers in between holds from the session's
 first refresh.
 
-Each process keeps an org's rows and the set of orgs with an enabled connection for at
-most `LOOM_ORG_IDENTITY_CACHE_S`, so a change reaches every process within it. A set
-that could not be read again within that bound answers 503 rather than reopening a
-closed way in.
+Each process keeps an org's rows, the set of orgs with an enabled connection and the set of
+orgs holding a SCIM token for at most `LOOM_ORG_IDENTITY_CACHE_S`, so a change reaches every
+process within it. A set that could not be read again within that bound answers 503 rather
+than reopening a closed way in.
+
+### An org's own SCIM token
+
+Under the Postgres memory authority, with org hosts on, an org's admin issues the org's own
+SCIM token with `org.scim.issue` (rows of `loom.org_scim_tokens`,
+`server/auth/org_scim_tokens.py`) and revokes one, or every one, with `org.scim.revoke`. The
+token, `lsco_` and 64 hex characters, is answered once, with the SCIM URL on the org's host.
+Loom stores only its SHA-256, which is its `token_id`, and the audit row records the id
+alone. The SCIM routes take the token on the org's host alone: on any other host, the
+deployment's own included, it is refused 401 as any unknown bearer is. An org with no host
+on the server, such as one whose name is reserved or is not a DNS label (`org_host.serves`),
+is refused 409 by `org.scim.issue`, and no reader looks for the revocations of an org whose
+name is not a DNS label. Each request reads its row, so a revoked token stops at once on
+every process. With ClickHouse alone there is no table, both ops answer 503
+`ORG_REGISTRY_UNAVAILABLE`, and SCIM takes the cell's token alone.
+
+A request with an org's token reads and writes only that org's SCIM users: rows of
+`loom.scim_users` under the org, each id a UUIDv5 of the email under a namespace of the
+org's, so one email has another id in each org and in the cell. A find, a page, a read, a
+change or a delete never reaches another org's user or the cell's, and the groups routes
+answer the token an empty list, as they answer the cell's. A deactivation or a delete
+revokes the subjects the email reaches in that org alone, outright, under the kind
+`org_scim` keyed `<org>/<subject>`, where the first `/` ends the org, as a DNS label holds
+none. It stops their connected accounts in that org and revokes the tokens they made there.
+Every reader of a subject's revocations for that org takes the row as it takes the subject's
+own (`revocation.scim_org`): the token check, which compares it with the token's org
+(`jwt._check_org_scim`) as it compares an org admin removal, and the sign-in, invite,
+acted-for, steward, copy rule and source checks. The same subject name in another org is
+another account and is untouched. A reactivation narrows the revocations to the tokens
+issued before it, as the cell's does. The cell's token keeps its users under org '', and its
+deactivation still reaches every org.
+
+A person decision for an org reads the cell's users and that org's own, never another org's,
+and an inactive or deleted user in either refuses: neither scope lets back in whom the other
+deprovisioned. On a cell that requires provisioning for every person, an email is
+provisioned by the cell's active user, or by the org's own active user while the org holds a
+live token. So an org's first token refuses no one the cell provisioned, and once its tokens
+are all revoked its active users admit no one while its inactive ones still refuse. Without
+required provisioning, an email the org deactivated is refused in that org alone, a first
+sign-in that would create its account there included. Each process keeps the set of orgs
+holding a live token for at most `LOOM_ORG_IDENTITY_CACHE_S`. An org's deletion deletes its
+tokens and its SCIM users.
 
 ### An org's own end-user issuers
 

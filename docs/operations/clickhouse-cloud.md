@@ -380,6 +380,30 @@ org that sign-ups share ([access](../reference/sql-surface.md#access)). `--all` 
 `--org … --namespaces …` fits a deployment whose data belongs to one org. Revoke the user
 before uninstalling: `loom sql-access revoke --user acme_sql`, run the same way.
 
+## A compute for analyst queries
+
+`insights.query` and the SQL surface can run on a second compute group of the same
+service, which shares its storage and access entities, so their scans never take the
+threads memory reads and writes need. Create the compute group in the Cloud console, then
+create a settings profile for its work as an admin and name both on every replica
+([analyst queries apart from serving](deployment.md#analyst-queries-apart-from-serving)):
+
+```sql
+CREATE SETTINGS PROFILE analyst_work SETTINGS workload = 'analyst', priority = 5;
+```
+
+```yaml
+settingsFile:
+  ch_profile_analyst: analyst_work
+  ch_analyst_host: <the compute group's endpoint>
+```
+
+Give SQL-surface clients the compute group's endpoint too. The analyst's main profile
+picks up the operator profile at the next entity write and the SQL-surface profiles at the
+next `loom sql-access grant`. While the compute group does not answer, `insights.query`
+answers 503 (`BACKEND_UNAVAILABLE`, or `OVERLOADED` until a probe reaches the compute
+group), which a client retries; memory traffic on the serving endpoint is not affected.
+
 ## Restoring a service
 
 A restore of either service is followed by `loom migrate` and `loom reconcile`, each run

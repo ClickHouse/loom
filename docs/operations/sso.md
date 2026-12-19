@@ -1320,13 +1320,33 @@ org's own OIDC provider, apart from the deployment's:
    `org.sso.set` with that id changes only the fields it names. `org.sso.get` shows whether
    it serves, and why not.
 
-From then on the org host offers only that provider, and the org's passwords,
-self-signup, set-password links, agent claims and password invites are refused. A
-change reaches every replica within `LOOM_ORG_IDENTITY_CACHE_S`. Disabling or deleting
-the connection ends its sessions at their next refresh and reopens the org's other ways
-in. On a cell that requires SCIM provisioning for every person, connections do not
-serve. The rules are in
+From then on the org host offers only that provider, and the org's passwords, self-signup,
+set-password links, agent claims and password invites are refused. A change reaches every
+replica within `LOOM_ORG_IDENTITY_CACHE_S`. Disabling or deleting the connection ends its
+sessions at their next refresh and reopens the org's other ways in. On a cell that requires
+SCIM provisioning for every person, a connection serves only while the org holds a SCIM
+token of its own (below). The rules are in
 [security](../architecture/security.md#an-orgs-own-sign-in-connection).
+
+### An org's own SCIM token
+
+The org's admin can also let the org's own provider deprovision the org's people:
+
+1. Call `org.scim.issue` with the org. The answer carries the token, shown only this once,
+   its `token_id` and the `scim_url`, `https://<org>.<LOOM_ORG_HOST_SUFFIX>/scim/v2`.
+2. At the provider, point the org's SCIM application at that URL with the token as its
+   bearer. Loom takes the token on the org's host alone.
+3. To rotate, issue a second token, switch the provider to it, then call `org.scim.revoke`
+   with the first one's `token_id`. With no `token_id` it revokes every token of the org. A
+   revoked token is refused at its next request.
+
+The token reads and writes only the org's own SCIM users. A deactivation or delete through
+it revokes the person's subjects and stops their connected accounts in that org alone; the
+deployment's `LOOM_SCIM_TOKEN` keeps reaching every org. A person is refused in the org
+while either the deployment's provider or the org's has them inactive. On a cell that
+requires SCIM provisioning for every person, the org's active users admit its people while
+the org holds a live token, beside the deployment's users. With ClickHouse alone both ops
+answer 503. The rules are in [security](../architecture/security.md#an-orgs-own-scim-token).
 
 ## Turning SSO off
 

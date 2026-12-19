@@ -2055,7 +2055,7 @@ def test_a_mint_by_a_revoked_token_and_a_refused_scim_bearer_are_counted(monkeyp
     counter = _Counter()
     monkeypatch.setattr(metrics, "_auth_refusals", counter)
 
-    async def _cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def _cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         return {"alice": None}
 
     monkeypatch.setattr(revocation, "cutoffs", _cutoffs)

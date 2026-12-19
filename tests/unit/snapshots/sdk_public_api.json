@@ -2207,6 +2207,14 @@
               "body",
               "options"
             ],
+            "scim_issue": [
+              "body",
+              "options"
+            ],
+            "scim_revoke": [
+              "body",
+              "options"
+            ],
             "set_model_calls": [
               "body",
               "options"
