@@ -53,6 +53,9 @@ from server.settings.catalog import (
     TaskSettings,
     TrackerSettings,
     is_builtin_cohere,
+    local_rerank_alias,
+    local_rerank_refusal,
+    local_rerank_unserved,
 )
 
 
@@ -246,6 +249,13 @@ class Settings(
         )
         return out
 
+    def rerank_defaults(self) -> dict[str, str]:
+        """The code and knowledge search default rerankers, stripped, by variable."""
+        return {
+            "LOOM_CODE_SEARCH_RERANK_DEFAULT": self.code_search_rerank_default.strip(),
+            "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT": self.knowledge_search_rerank_default.strip(),
+        }
+
     def loaded_from(self, source: str) -> frozenset[str]:
         """The fields `source` (env, env_file, env_copied_from_env_file, settings_file,
         env_copied_from_settings_file) supplied when this object loaded."""
@@ -387,19 +397,20 @@ class Settings(
         return self
 
     @model_validator(mode="after")
-    def _check_rerank_defaults_behind_the_gateway(self) -> Settings:
-        """`builtin:cohere` calls Cohere's own API, and the code and knowledge rerankers
-        fail open: while the gateway is required, neither default may name it."""
+    def _check_rerank_defaults(self) -> Settings:
+        """The code and knowledge rerankers fail open, so a default they could never run is
+        refused at load: `builtin:cohere`, which calls Cohere's own API, while the gateway
+        is required, and a `builtin:local` alias that is not pinned or that
+        `local_rerankers` does not list. Whether fastembed is installed is the server's
+        check at boot (`boot.require_local_rerank_package`), so a script that only reads
+        the settings runs without the package."""
         why = self.gateway_required_by()
-        if not why:
-            return self
-        defaults = {
-            "LOOM_CODE_SEARCH_RERANK_DEFAULT": self.code_search_rerank_default,
-            "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT": self.knowledge_search_rerank_default,
-        }
-        for env, value in defaults.items():
-            if is_builtin_cohere(value.strip()):
+        served = self.local_reranker_aliases()
+        for env, name in self.rerank_defaults().items():
+            if why and is_builtin_cohere(name):
                 raise ValueError(f"{why} refuses {env}=builtin:cohere: rerank through the gateway")
+            if refusal := local_rerank_refusal(name, served, package=False):
+                raise ValueError(f"{env}={name}: {refusal}")
         return self
 
     @model_validator(mode="after")
@@ -509,6 +520,9 @@ __all__ = [
     "VECTOR_ORG_SHARE_SETTING",
     "VECTOR_PART_BUDGET_SETTING",
     "is_builtin_cohere",
+    "local_rerank_alias",
+    "local_rerank_refusal",
+    "local_rerank_unserved",
     "log_unknown_env_keys",
     "settings",
 ]

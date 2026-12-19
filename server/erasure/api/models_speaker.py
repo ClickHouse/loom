@@ -91,9 +91,12 @@ class ErasureSpeakerPreviewInput(BaseModel):
     """Preview one person's words in the meetings and chats of one or more namespaces:
     the documents and turns that match, what could not be checked, names the person may
     appear under, titles that name them, documents on legal hold, and the decisions that
-    quote or name them. Writes nothing but an audit row with hashed identifiers. A later
-    minor release stops serving it over MCP: a person previews on the dashboard's Erasures
-    tab or with `loom erasure speaker preview`."""
+    quote or name them. Writes the preview record, which a confirmation reads by the
+    answer's preview_id (addresses, revisions and hashes, kept 90 days), and an audit row
+    with hashed identifiers. ["*"] over more namespaces with meetings or chats in the
+    caller's view than erasure_preview_org_max_namespaces is refused 422
+    preview_org_too_large. A later minor release stops serving it over MCP: a person
+    previews on the dashboard's Erasures tab or with `loom erasure speaker preview`."""
 
     org: str
     namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
@@ -231,6 +234,9 @@ class SpeakerPreviewNamespace(BaseModel):
 
 class ErasureSpeakerPreviewOutput(BaseModel):
     namespaces: list[SpeakerPreviewNamespace]
+    # The preview record's id: the erasure request names it, with only the edits of the
+    # selection; a request for a record more than 89 days old answers preview_stale.
+    preview_id: str
     preview_sha256: str
     leads_with_unchecked: bool  # nothing matched and something could not be checked
     as_of: datetime

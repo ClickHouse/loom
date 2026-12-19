@@ -1424,6 +1424,12 @@ def _save(args: argparse.Namespace, server: str | None) -> int:
         return 2
     if args.from_memory:
         return cli_skill_from_memory.save(args, server)
+    try:
+        # What the save sends and the plan prints: what names the repository, alone.
+        args.source_repo = _checkout.repo_reference(args.source_repo or "", option="--source-repo")
+    except ValueError as e:
+        print(f"loom skill save: {e}; nothing was sent", file=sys.stderr)
+        return 2
     folder = Path(args.dir)
     try:
         files = read_folder(folder)
