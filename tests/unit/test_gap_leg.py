@@ -15,13 +15,7 @@ from typing import Any, get_args
 import pytest
 
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app.retrieval import gap_leg, vector_search
-from server.memory.app.retrieval.fact_rank import (
-    _fact_boost_terms,
-    _fact_mode_rank_score,
-    _personalize_fact_terms,
-)
-from server.memory.domain.search_sql import _build_where
+from server.memory.app.retrieval import gap_leg, search, vector_search
 from server.memory.domain.search_types import Overlay, SearchQuery
 from server.memory.store.rows import build_embedding_row
 from server.settings import settings
@@ -269,15 +263,47 @@ def _top_level_or(term: str) -> bool:
     return False
 
 
+@pytest.mark.parametrize(
+    "memory", [{}, {"memory_type": "semantic"}, {"memory_types": ("semantic",)}]
+)
 @pytest.mark.parametrize("mode", get_args(MemorySearchInput.model_fields["search_mode"].annotation))
-def test_each_entry_of_the_legs_where_is_one_term(mode: str) -> None:
+async def test_each_entry_of_the_legs_where_is_one_term(
+    monkeypatch: pytest.MonkeyPatch, mode: str, memory: dict[str, Any]
+) -> None:
     """An entry with an OR outside parentheses, joined with AND, would let a row its last
-    arm matches skip every entry before it."""
-    q = replace(_temporal(_query(None, mode, False)), category="ops")
-    where, params = _build_where(q)
-    terms = _fact_boost_terms(q, params)
-    _personalize_fact_terms(q, params, terms)
-    _fact_mode_rank_score(q, where, params, terms)
+    arm matches skip every entry before it. The list is the one `vector_search`'s own
+    phases hand both legs, for a search of today's rows that sets every filter
+    `_build_where` reads, each form of the memory type filter, and every plane, so no mode
+    falls back to semantic."""
+    handed: list[tuple[str, list[str]]] = []
+
+    def gap_leg_sql(q: SearchQuery, where: list[str], *args: Any) -> Any:
+        handed.append((q.search_mode, list(where)))
+        return gap_leg.gap_leg_sql(q, where, *args)
+
+    class _NoRows:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            return []
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            return None
+
+    monkeypatch.setattr(search, "gap_leg_sql", gap_leg_sql)
+    q = replace(
+        _temporal(_query(None, mode, False)),
+        category="ops",
+        since=datetime(2023, 5, 1),
+        until=datetime(2023, 5, 31),
+        session_id="s",
+        session_ids=["s"],
+        run_id="r",
+        reviewed_only=True,
+        execution_planes=["fact", "lexical", "graph", "temporal"],
+        **memory,
+    )
+    await vector_search(q, ch=_NoRows())
+    [(searched_mode, where)] = handed
+    assert searched_mode == mode
     assert [w for w in where if _top_level_or(w)] == []
 
 
