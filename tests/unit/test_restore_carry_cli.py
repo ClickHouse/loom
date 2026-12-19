@@ -129,6 +129,7 @@ def _store(
     kept: Answer | None = None,
     records: Answer | None = None,
     calls: Answer | None = None,
+    late: Answer | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
@@ -141,11 +142,13 @@ def _store(
     rows after its one completed erasure; `kept` the heads an earlier apply kept with what
     it cleared beside their value; `records` the typed records of a redacted version's key
     (`kind_records`); `calls` the `memory.delete` calls that asked for its tombstones, its
-    delete's by default (`_proofs`)."""
+    delete's by default (`_proofs`); `late` the receipts of erasures but a session's
+    (`_late_erasures`)."""
     ch = _instances(_authority(RecordingCH()), older_build, clock, audit_days, changes, audit_ttl)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     # The receipts' read joins the starts of the runs they name: routed first.
     ch.on("AS run_from", sessions or [])
+    ch.on("AS receipt_at", late or [])
     ch.on("event_type = 'erasure.started'", started or [])
     held = [
         {
@@ -1851,6 +1854,64 @@ def test_an_unfinished_erasure_the_store_finished_after_the_backup_exits_3(
     assert "the copy holds erasure e-open (o user_id, in_progress)" in captured.out
     assert _SEND_AGAIN in captured.out
     assert "1 erasures are not carried" in captured.err
+
+
+def test_the_export_names_an_erasure_the_store_completed_that_the_ledger_read_leaves_out(
+    tmp_path: Path,
+) -> None:
+    """Requested before the live ledger and completed since: its receipt names it, its
+    scope and its latest completion. One the ledger read holds is carried as an erasure."""
+    receipt = {"org": "o", "scope_type": "user_id", "scope_value": "u9"}
+    late = [
+        receipt | {"id": "e-old", "receipt_at": "2000-01-01 00:00:05"},
+        receipt | {"id": "e-1", "receipt_at": "2000-01-01 00:00:00"},  # the ledger's
+    ]
+    out = tmp_path / "carry.jsonl"
+    assert asyncio.run(restore_carry.export(_store(late=late), out)) == 0
+    lines = [json.loads(line) for line in out.read_text().splitlines()[1:]]
+    named = [e for e in lines if e["kind"] == restore_carry.LATE]
+    assert named == [
+        {"kind": restore_carry.LATE, "at": "2000-01-01T00:00:05+00:00", "id": "e-old"} | receipt
+    ]
+    assert lines[-1] == {"kind": "end", "entries": 7}
+    # The apply reads the record whole: the kind is one of its own.
+    assert restore_carry._checked(out)["format"] == restore_carry.FORMAT
+
+
+def _late(at: datetime, erasure_id: str = "e-old", **scope: str) -> dict[str, Any]:
+    named = {"org": "o", "scope_type": "user_id", "scope_value": "u1"} | scope
+    return {"kind": restore_carry.LATE, "at": _iso(at), "id": erasure_id, **named}
+
+
+def test_an_erasure_the_store_completed_after_the_point_is_named_with_no_ledger_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The copy's ledger row of it left with the ledger's TTL, and its refusal is older than
+    the time erasures are run again from: its receipt's line names it, once, whatever else
+    names it. One that completed before then is in the copy."""
+    copy = _Copy(monkeypatch, _copy())
+    erased = {"scope_kind": "user_id", "scope_value": "u1"}
+    refusal = _refusal(POINT - timedelta(minutes=30)) | erased
+    rc = _run(_record(tmp_path, refusal, _late(AFTER)), apply=False, ch=copy.ch)
+    assert rc == restore_carry.UNCARRIED_EXIT
+    captured = capsys.readouterr()
+    assert "an erasure of the user_id of o completed at line 3 of" in captured.out
+    assert "1 erasures are not carried" in captured.err
+    # A refusal line of its scope, and the copy's row of it, name the same erasure.
+    copy.open = [{"id": "e-old", "org": "o", "scope_type": "user_id", "scope_value": "u1"}]
+    for n, entries in enumerate(((_refusal(AFTER) | erased, _late(AFTER)), (_late(AFTER),))):
+        again = tmp_path / str(n)
+        again.mkdir()
+        rc = _run(_record(again, *entries), apply=False, ch=copy.ch)
+        assert rc == restore_carry.UNCARRIED_EXIT
+        captured = capsys.readouterr()
+        assert "the copy holds erasure e-old (o user_id, in_progress)" in captured.out
+        assert "1 erasures are not carried" in captured.err
+    copy.open = []
+    before = tmp_path / "before"
+    before.mkdir()
+    assert _run(_record(before, _late(BEFORE)), apply=False, ch=copy.ch) == 0
+    assert "completed at line" not in capsys.readouterr().out
 
 
 def test_an_unfinished_speaker_erasure_of_the_copy_fences_no_write(

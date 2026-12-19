@@ -493,6 +493,22 @@ _SESSION_ERASURES = (
     "AND JSONExtractString(c.subject, 'scope_type') = 'session') "
     "GROUP BY id, org, scope_value ORDER BY completed_at SETTINGS join_use_nulls = 1"
 )
+# The receipt of each erasure of the store but a session's, which `_SESSION_ERASURES`
+# reads, with its latest time: `erasure.completed` names the scope as the saga shows it
+# (`saga._audit_completed`), and outlives the ledger row for the audit log's retention
+# (`_late_erasures`). An apply's own are left out.
+_RECEIPTS = (
+    "SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
+    "JSONExtractString(subject, 'scope_type') AS scope_type, "
+    "JSONExtractString(subject, 'scope_value') AS scope_value, max(ts) AS receipt_at "
+    "FROM loom.audit_log WHERE event_type = 'erasure.completed' "
+    "AND JSONExtractString(subject, 'scope_type') != 'session' "
+    "AND NOT JSONExtractBool(subject, 'restore_carry') "
+    "GROUP BY id, org, scope_type, scope_value ORDER BY receipt_at"
+)
+# The record's kind of an erasure the store completed that it does not carry: its request
+# is older than the live ledger, and an apply names it (`_uncarried_erasures`).
+LATE = "late_erasure"
 # The orgs of the deployment's own directory that are not active (no router).
 _ORG_STATES = "SELECT org, state FROM loom.org_directory FINAL WHERE state != 'active'"
 _SESSION_OF = (
@@ -1403,6 +1419,27 @@ async def _session_erasures(
     return carried
 
 
+async def _late_erasures(
+    ch: Any, held: list[dict[str, Any]], kept: Callable[[str], bool]
+) -> list[dict[str, Any]]:
+    """The erasures but a session's that the store completed and the ledger read leaves
+    out, by their receipts: requested before the live ledger, and run since, a failed one
+    with `loom erasure-re-verify --resume`. A backup taken before one completed holds rows
+    of its scope that a later step deleted, which no entry carries, and the copy's ledger
+    row of it leaves with the ledger's TTL a day after the export at most: the record
+    names each by its scope and its latest completion."""
+    from server.core.ch_stream import stream_rows
+
+    read = {str(r["id"]) for r in held}
+    late: list[dict[str, Any]] = []
+    # The whole audit log, streamed: a read under the read limit could fail the export.
+    async for r in stream_rows(ch, _RECEIPTS, {}):
+        if str(r["id"]) not in read and kept(str(r["org"])):
+            at = _when(r.pop("receipt_at"))
+            late.append({"kind": LATE, "at": at, **{c: str(v) for c, v in r.items()}})
+    return late
+
+
 async def _open_sessions(
     ch: Any, held: list[dict[str, Any]], kept: Callable[[str], bool], since: datetime
 ) -> list[dict[str, Any]]:
@@ -1587,6 +1624,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             )
             return 2
         erasures += await _session_erasures(ch, erasures, kept)
+        late = await _late_erasures(ch, erasures, kept)
         # The ledger's window and the audit log's retention run on the server's clock: a
         # time read after every scan is no earlier than any scan's start.
         read = await audit_retention.server_now(ch)
@@ -1619,6 +1657,9 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
                 async for entry in _entries(ch, erasures, kept):
                     f.write(json.dumps(entry, default=str) + "\n")
                     counts[entry["kind"]] += 1
+                for entry in late:
+                    f.write(json.dumps(entry) + "\n")
+                    counts[entry["kind"]] += 1
                 # Its last line: a record cut off before it is refused.
                 f.write(json.dumps({"kind": END, "entries": counts.total()}) + "\n")
         except BaseException:
@@ -1635,7 +1676,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
 def _checked(path: Path) -> dict[str, Any]:
     """The record's header, once every line of it reads and its end line counts its
     entries: ValueError names the first line that does not, before anything is issued."""
-    kinds = {step.kind for step in _STEPS}
+    kinds = {step.kind for step in _STEPS} | {LATE}
     with path.open() as f:
         try:
             header = json.loads(f.readline())
@@ -1850,8 +1891,8 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
                 file=sys.stderr,
             )
             return 2
-    named = _uncarried_erasures(path, run)
-    uncarried = len(named) + await _unfinished_erasures(path, run, named)
+    count, named = _uncarried_erasures(path, run)
+    uncarried = count + await _unfinished_erasures(path, run, named)
     sessions_left = _uncarried_sessions(run)
     later = await _later_checkpoints(path, run)
     beyond = [row for row in later if _after_backup(run, as_aware_utc(row["at"]))]
@@ -1986,13 +2027,16 @@ async def _skipped_erasures_held(path: Path, point: datetime, ch: Any) -> str:
     return ""
 
 
-def _uncarried_erasures(path: Path, run: _Apply) -> set[tuple[str, str, str]]:
+def _uncarried_erasures(path: Path, run: _Apply) -> tuple[int, set[tuple[str, str, str]]]:
     """Name, by the first line of the record that holds its refusals, each user and
     namespace whose erasure refusals the record carries from `run.since` on and no
     carried erasure names: the erasure's request is older than the record's erasures
     (`--past-erasure-window`, or a request just before the window), and its deletes are
-    not carried. Returns the scopes named, (org, kind, scope); the line holds the scope,
-    never printed."""
+    not carried. Then, by its line, each erasure the store completed from `run.since` on
+    whose request is older than them (`_late_erasures`) and whose scopes no line named:
+    its refusals may be older. Returns how many it named, and the scopes and erasure ids
+    named, (org, kind, scope) and (org, "erasure", id); the line holds the scope, never
+    printed."""
     from server.erasure.domain.scopes import parse_namespace_list
 
     named: set[tuple[str, str, str]] = set()
@@ -2020,13 +2064,27 @@ def _uncarried_erasures(path: Path, run: _Apply) -> set[tuple[str, str, str]]:
             f"  an erasure of the {kind} of {org} at line {n} of {path} is not carried: its "
             "request is older than the record's erasures; send `erasure.request` for it again"
         )
-    return set(lines)
+    shown, count = set(lines), len(lines)
+    for n, e in _numbered(path, LATE):
+        if datetime.fromisoformat(e["at"]) < run.since:
+            continue
+        scopes = _refused_scopes(e)
+        if not scopes or not scopes <= shown:
+            count += 1
+            print(
+                f"  an erasure of the {e['scope_type']} of {e['org']} completed at line {n} "
+                f"of {path} is not carried: its request is older than the record's "
+                "erasures; send `erasure.request` for it again"
+            )
+        shown |= scopes | {(str(e["org"]), "erasure", str(e["id"]))}
+    return count, shown
 
 
 def _uncarried_sessions(run: _Apply) -> bool:
     """Whether the point is older than the session erasures the record holds
     (`--past-erasure-window`), with the lines that say so: a session's erasure records
-    no refusal, so none erased since the point is named."""
+    no refusal, so none erased since the point is named, and the receipts of the
+    erasures the record names by them (`_late_erasures`) go with the same retention."""
     lines = []
     if run.point < run.sessions_from:
         lines.append(
@@ -2034,6 +2092,10 @@ def _uncarried_sessions(run: _Apply) -> bool:
             "carried only where the ledger or a receipt still held them: the store's audit "
             "log, which its retention bounds, may have dropped their receipts, "
             "and the start row of one whose receipt never landed"
+        )
+        lines.append(
+            "  an erasure requested before the record's erasures that completed before then "
+            "is named only where a receipt still held it"
         )
     if run.point < run.receipts_from:
         lines.append(
@@ -2078,7 +2140,10 @@ async def _unfinished_erasures(path: Path, run: _Apply, named: set[tuple[str, st
     requested before it. The store may have finished it since, an abandoned one with
     `loom erasure-re-verify --resume`, so the copy may hold rows of its scope that a later
     step deleted, and its refusals older than `run.since` name no line. Returns how many
-    it names whose scope no line of the record named (`named`, `_uncarried_erasures`)."""
+    it names whose scope or id no line of the record named (`named`,
+    `_uncarried_erasures`). The record names one the store completed by its receipt, which
+    outlives this row: the copy's ledger drops it with its TTL, 90 days after the request,
+    a day after the export at most."""
     from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 
     carried = {str(e["id"]) for e in _read(path, "erasure")}
@@ -2089,7 +2154,8 @@ async def _unfinished_erasures(path: Path, run: _Apply, named: set[tuple[str, st
         other_org = run.orgs is not None and str(row["org"]) not in run.orgs
         if other_org or str(row["erasure_id"]) in carried:
             continue
-        again += not _refused_scopes(row) & named
+        scopes = _refused_scopes(row) | {(str(row["org"]), "erasure", str(row["erasure_id"]))}
+        again += named.isdisjoint(scopes)
         print(
             f"  the copy holds erasure {row['erasure_id']} ({row['org']} "
             f"{row['scope_type']}, {row['status']}), which the record does not carry: "
@@ -2114,18 +2180,15 @@ async def _later_checkpoints(path: Path, run: _Apply) -> list[dict[str, Any]]:
 
 
 def _refused_scopes(row: dict[str, Any]) -> set[tuple[str, str, str]]:
-    """The scopes a copy's erasure records its refusals under, as `_uncarried_erasures`
-    names them: a list's under each of its namespaces, and none for a session's or a
-    speaker's, which `_COPY_UNFINISHED` reads no value of."""
+    """The scopes an erasure records its refusals under, as `_uncarried_erasures` names
+    them: a list's under each of its namespaces, and none for a copy's row of a session's
+    or a speaker's, which `_COPY_UNFINISHED` reads no value of."""
     from server.erasure.domain.scopes import parse_namespace_list
 
     org, kind, value = str(row["org"]), str(row["scope_type"]), str(row["scope_value"])
-    if kind != "namespace_list":
-        return {(org, kind, value)} if value else set()
-    try:
+    if kind == "namespace_list":
         return {(org, "namespace", n) for n in parse_namespace_list(value)}
-    except ValueError:  # a list its request could not have stored: counted on its own
-        return set()
+    return {(org, kind, value)} if value else set()
 
 
 def _abandoned(row: dict[str, Any]) -> bool:

@@ -976,23 +976,25 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   each delete, clear and blacklist sweep, an earlier apply's included at the version of
   the last delete of its key it carried, and for a `memory.delete_version` the version it
   checked: the apply removes no later version, since a write that call did not see was
-  written again above its tombstone. A delete is told by the hash of the value its refusal
-  holds, and a refusal names no key: an expiry or a supersession of a key keeps a value its
-  identity deleted under another key, and no time tells them apart (a `memory.clear`
-  stamps all its tombstones with its start and records each page's refusals as it writes
-  them). A tombstone a sweep, a `memory.delete_version` or an apply wrote names its own
-  removal. Any other is a delete when the store's audit log holds a call that asked for
-  it, from the tombstone's second on: a `memory.delete` naming its namespace, user and key,
-  or a `memory.clear` of its namespace whose user and agent, where it names them, are the
-  tombstone's. A delete call counts under its own agent and session. Any other removes one
-  row at most, its own identity's or, failing that, one of the user's, and its audit row
-  names the version, agent and session of the tombstone it wrote, or that it wrote none:
-  it counts for that tombstone alone (after a clear, writes under the clocks' skew can
-  give two identities' tombstones of a key one version). A row an older build wrote names
-  none of them, and that call counts for no other identity's tombstone: a delete records
-  its call after it retires what was derived from the row, so an expiry may land between
-  its tombstone and that row, and a token whose read scope is its own session reads only
-  that session.
+  written again above its tombstone. It also names, by its `erasure.completed` receipt,
+  each erasure but a session's that the store completed and whose request is older than
+  the ledger it reads, with its scope and its latest completion. A delete is told by the
+  hash of the value its refusal holds, and a refusal names no key: an expiry or a
+  supersession of a key keeps a value its identity deleted under another key, and no time
+  tells them apart (a `memory.clear` stamps all its tombstones with its start and records
+  each page's refusals as it writes them). A tombstone a sweep, a `memory.delete_version`
+  or an apply wrote names its own removal. Any other is a delete when the store's audit
+  log holds a call that asked for it, from the tombstone's second on: a `memory.delete`
+  naming its namespace, user and key, or a `memory.clear` of its namespace whose user and
+  agent, where it names them, are the tombstone's. A delete call counts under its own
+  agent and session. Any other removes one row at most, its own identity's or, failing
+  that, one of the user's, and its audit row names the version, agent and session of the
+  tombstone it wrote, or that it wrote none: it counts for that tombstone alone (after a
+  clear, writes under the clocks' skew can give two identities' tombstones of a key one
+  version). A row an older build wrote names none of them, and that call counts for no
+  other identity's tombstone: a delete records its call after it retires what was derived
+  from the row, so an expiry may land between its tombstone and that row, and a token
+  whose read scope is its own session reads only that session.
   Without one its entry says `unproven`: the apply leaves the copy's head of
   its key, names the line of the file that holds the entry, and exits 3; delete the key if
   its writer did. A delete no op call made (the extraction's forget, a procedure's
@@ -1212,7 +1214,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   and the session erasures the ledger or a receipt still held, and says the others are not
   carried. The apply names each erasure whose refusals the file holds from the point on
   and which it does not carry, one requested before the file's window, by the line of the
-  file that holds its user or namespace: its deletes are not carried. It then exits 3 once
+  file that holds its user or namespace, and each erasure the store completed from the
+  point on whose request is older still, by its receipt's line, unless a line of its
+  refusals named it: its deletes are not carried. It then exits 3 once
   nothing failed: start the server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on
   an address no client is configured for, send `erasure.request` for the user, namespace
   or session of each one named, stop it, and start the deployment as usual. A copy taken
@@ -1250,13 +1254,12 @@ restore did not bring back. An erasure the copy holds unfinished and the file do
 carry is named: one requested before the file's erasures, which no command runs again.
 The store may have finished it after the backup copied its ledger, an abandoned one with
 `loom erasure-re-verify --resume`, so the copy may hold rows of its scope that a later
-step deleted, and no line names it when its refusals are older than twice the write limit
-and the clocks' skew before the point. The apply then exits 3: send `erasure.request` for
-the scope of each one named, as above, to remove them. Its request is older than the
-ledger `erasure.status` reads, and the copy's `loom.erasure_requests` row of the id holds
-the scope. A carried delete in its scope fails until the ledger's TTL drops it, 90 days
-after its request: run the apply again then. An abandoned one, a session's and a speaker's
-fence no write, which the refusal check leaves out. A session
+step deleted: the apply exits 3 and names it by its receipt's line, as above, and by its
+row here until the copy's ledger drops it with its TTL, 90 days after its request, a day
+after the export at most. Its request is older than the ledger `erasure.status` reads, and
+that row holds the scope. A carried delete in its scope fails until the ledger's TTL
+drops it: run the apply again then. An abandoned one, a session's and a speaker's fence
+no write, which the refusal check leaves out. A session
 saga's row older than 6 days is left out, as every reader of the ledger leaves it. A
 session's erasure the apply runs again writes its ledger rows at the apply's time, which a
 later apply of the file reads until the ledger's TTL drops them, 7 days after the apply:
