@@ -171,7 +171,8 @@ export function deletedLine(row: KnowledgeEntry, nameOf: NameOf = asIs): string 
 function reasonLine(row: KnowledgeEntry, nameOf: NameOf): string {
   const day = utcDate(row.deleted_at);
   const on = day ? ` ${day}` : "";
-  const who = row.deleted_by ? ` by ${row.deleted_by}` : "";
+  // A move records its writer as an actor (`human:<subject>`), a delete by the subject alone.
+  const who = row.deleted_by ? ` by ${row.deleted_by.replace(/^(human|process):/, "")}` : "";
   const source = row.deleted_source ?? "";
   switch (row.deleted_reason) {
     case "moved":
@@ -201,11 +202,12 @@ export type DeletedAction =
   | { kind: "let-in"; source: string }
   | { kind: "disabled"; reason: string; letIn: boolean };
 
-/** Where a moved row is restored from: the place it went to, named when the caller reads it. */
+/** Where a moved row comes back from: the place it went to, named when the caller reads it,
+ *  where it is live unless it was deleted there since. */
 function movedBack(where: string): string {
-  return where
-    ? `A move took it to ${where}: restore it from ${where}'s Recently deleted, or move it back.`
-    : "A move took it to another place: restore it from that place's Recently deleted, or move it back.";
+  const place = where || "another place";
+  const its = where ? `${where}'s` : "that place's";
+  return `A move took it to ${place}: move it back from there, or, if it was deleted there, restore it from ${its} Recently deleted.`;
 }
 
 export function deletedAction(row: KnowledgeEntry, nameOf: NameOf = asIs): DeletedAction {

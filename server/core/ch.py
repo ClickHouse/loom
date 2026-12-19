@@ -23,7 +23,7 @@ from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import FrameType
-from typing import Any, cast
+from typing import Any, Final, cast
 
 import clickhouse_connect
 from clickhouse_connect.driver.asyncclient import AsyncClient
@@ -34,7 +34,6 @@ from server.core import diagnostics, request_work, scan_slots, write_deadline
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
-    QUANTIZED_SETTING,
     TIMEOUT_EXCEEDED_CODE,
     TOO_MANY_BYTES_CODE,
     TOO_MANY_ROWS_CODE,
@@ -47,8 +46,6 @@ from server.core.ch_errors import (
     is_shared_memory_limit,
     is_throw_if_refusal,
     is_transient_network_error,
-    is_unknown_quantized_setting,
-    strip_quantized_setting,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
 from server.core.ch_params import encodes
@@ -473,6 +470,99 @@ def own_write_reads() -> Iterator[None]:
     that a request on another worker would never see."""
     with sequential_reads():
         yield
+
+
+# Whether this task's statements are decision statements (docs/architecture/clickhouse.md,
+# "Decision statements"). `query_settings` reads it as each statement is built, so tasks
+# spawned inside a `decision_reads()` block inherit it; a sequential read is no decision read.
+decision_reads_var: ContextVar[bool] = ContextVar("ch_decision_reads", default=False)
+
+
+def decision_settings() -> dict[str, int]:
+    """The settings a decision statement sends: the query condition cache off. A new dict
+    on every call, so a caller may merge into it."""
+    return {"use_query_condition_cache": 0}
+
+
+@contextmanager
+def decision_reads() -> Iterator[None]:
+    """Every ClickHouse statement in this block is a decision statement."""
+    token = decision_reads_var.set(True)
+    try:
+        yield
+    finally:
+        decision_reads_var.reset(token)
+
+
+# The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
+# insert: acknowledged once a majority of the table's replicas hold it. Its wait ends past
+# Keeper's default session timeout (30 s), by when a replica that died without a clean
+# shutdown has lost its `is_active` node; a quorum the replicas cannot form is retried once
+# with the active ones (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT,
+# TIMEOUT_EXCEEDED), the same block under the same deduplication token. Parallel quorum
+# inserts, so concurrent removals into one table do not refuse each other.
+# not a setting: it must outlast Keeper's session timeout, which `is_active` follows
+QUORUM_TIMEOUT_MS: Final = 35_000
+QUORUM_SETTINGS: Final[dict[str, Any]] = {
+    "insert_quorum": "auto",
+    "insert_quorum_parallel": 1,
+    "insert_quorum_timeout": QUORUM_TIMEOUT_MS,
+}
+QUORUM_RETRY_CODES: Final = frozenset({285, 319, 159})
+# A mutation sent with `mutations_sync = 2` (or `lightweight_deletes_sync = 2`) raises
+# UNFINISHED with this text only once every active replica applied it; the replicated log
+# carries it to the inactive one when it returns. Inside the scope that answers as done.
+UNFINISHED_CODE: Final = 341
+INACTIVE_REPLICAS_TEXT: Final = "some replicas are inactive"
+quorum_writes_var: ContextVar[bool] = ContextVar("ch_quorum_writes", default=False)
+_MUTATION_RE = re.compile(
+    LEADING_COMMENTS
+    + r"(?:ALTER\s+TABLE\s+(\S+)(?:\s+ON\s+CLUSTER\s+\S+)?\s+(?:UPDATE|DELETE)\b"
+    + r"|DELETE\s+FROM\s+(\S+))",
+    re.IGNORECASE,
+)
+_ACTIVE_REPLICAS = (
+    "SELECT max(active_replicas) AS n FROM system.replicas "
+    "WHERE database = {db:String} AND table = {table:String}"
+)
+# table -> when its last inactive-replica warning was logged (`time.monotonic()`).
+_INACTIVE_WARNED: dict[str, float] = {}
+
+
+@contextmanager
+def quorum_writes() -> Iterator[None]:
+    """Every insert in this block is a quorum insert, and a mutation every active replica
+    applied answers as done while a replica is down."""
+    token = quorum_writes_var.set(True)
+    try:
+        yield
+    finally:
+        quorum_writes_var.reset(token)
+
+
+def _mutation_table(sql: str) -> str | None:
+    """The table an `ALTER TABLE … UPDATE|DELETE` or a lightweight `DELETE FROM` names."""
+    m = _MUTATION_RE.match(sql)
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def _applied_by_active_replicas(sql: str, e: BaseException) -> bool:
+    """Whether `e` is a removal mutation's UNFINISHED that every active replica applied,
+    inside a `quorum_writes()` scope. Logs one warning per table a minute, naming no
+    replica."""
+    if not quorum_writes_var.get() or error_code(e) != UNFINISHED_CODE:
+        return False
+    if INACTIVE_REPLICAS_TEXT not in str(e) or (table := _mutation_table(sql)) is None:
+        return False
+    now = time.monotonic()
+    if now - _INACTIVE_WARNED.get(table, -60.0) >= 60.0:
+        _INACTIVE_WARNED[table] = now
+        log.warning(
+            "removal mutation on %s applied by every active replica; an inactive replica "
+            "applies it when it returns",
+            table,
+        )
+    return True
 
 
 # Every statement belongs to a class with its own deadline.
@@ -1037,10 +1127,14 @@ def _is_plumbing(module: str) -> bool:
 
 
 def query_settings(extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Per-query settings: the caller's `extra` plus `log_comment` — the tag,
-    or the calling function when no tag is set — and
-    `select_sequential_consistency` inside a `sequential_reads()` scope."""
+    """Per-query settings: the caller's `extra` plus `log_comment` (the tag, or
+    the calling function when no tag is set), `select_sequential_consistency`
+    inside a `sequential_reads()` scope and the decision settings inside a
+    `decision_reads()` one."""
     out: dict[str, Any] = dict(extra or {})
+    if decision_reads_var.get():
+        # Over a caller's own value: a decision never reads the condition cache.
+        out.update(decision_settings())
     if "log_comment" not in out:
         tag = query_tag_var.get() or _untagged_caller()
         if tag:
@@ -1057,24 +1151,22 @@ def query_settings(extra: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 async def _probe_vector_state(client: CHClient) -> None:
-    """The vector read state (does every replica know the codes setting, which
-    columns are coded, which tables carry patch parts) is probed by whichever
-    process connects first, not only by the server's lifespan, so CLIs and
-    benches build the same reads as the server. Once per process; a reconnect
-    skips it. Unit tests (fake clients) replace this function."""
+    """The vector read state (which columns are coded, which tables carry patch
+    parts) is probed by whichever process connects first, not only by the server's
+    lifespan, so CLIs and benches build the same reads as the server. Once per
+    process; a reconnect skips it. Unit tests (fake clients) replace this function."""
     from server.core.vectors.codes_state import ensure_probed
 
     await ensure_probed(client)
 
 
 def condition_cache_unsafe(oldest_version: str) -> bool:
-    """The query condition cache can record granules as non-matching, so a later
-    SELECT with the same condition silently returns fewer rows:
-    - before 26.8, after a vector-search read with a WHERE clause (ClickHouse #112086);
-    - before 26.12, after a statement with a JOIN, or with a filter above LIMIT or
-      LIMIT BY on a join side (ClickHouse #121946).
-    True when the oldest replica is older than 26.12, so every Loom connection
-    turns the cache off whatever any profile says."""
+    """Before 26.12 the query condition cache can record granules as non-matching
+    after a statement with a JOIN, or with a filter above LIMIT or LIMIT BY on a join
+    side (ClickHouse #121946), so a later SELECT with the same condition silently
+    returns fewer rows. True when the oldest replica is older than 26.12, so every
+    Loom connection turns the cache off whatever any profile says. Decision statements
+    send their own setting on every release (`decision_reads`)."""
     from server.core.schema.preflight import version_key
 
     return version_key(oldest_version)[:2] < (26, 12)
@@ -1082,7 +1174,7 @@ def condition_cache_unsafe(oldest_version: str) -> bool:
 
 async def _turn_off_unsafe_condition_cache(client: AsyncClient) -> None:
     """Run every Loom connection with the query condition cache off when any
-    replica predates the fixes `condition_cache_unsafe` names, or when the
+    replica predates the fix `condition_cache_unsafe` names, or when the
     replicas cannot be asked. Each new connection asks, so a reconnect keeps
     the setting."""
     from server.core.schema.preflight import CLUSTER_DOESNT_EXIST, replica_versions_sql, version_key
@@ -1885,13 +1977,13 @@ class CHClient:
     ) -> dict[str, Any] | None:
         """Execute a SELECT and return the first row as a dict, or None if no rows."""
 
-        result = await self._query_fail_open("query_one", sql, params)
+        result = await self._select("query_one", sql, params)
         rows = result.result_rows
         if not rows:
             return None
         return dict(zip(result.column_names, rows[0], strict=False))
 
-    async def _query_fail_open(
+    async def _select(
         self,
         op_name: str,
         sql: str,
@@ -1899,11 +1991,7 @@ class CHClient:
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
     ) -> Any:
-        """Run a SELECT with the standard retry; if the server rejects the
-        quantized-codes setting (a replica that does not know it), turn the
-        setting off for this process and run the query once
-        more without the fragment. The codec path is a speed-up; a read that
-        fails for want of it is the wrong trade."""
+        """Run a SELECT with the standard retry."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
         # Passed only with tables, so every other read, chDB's included, is sent as before.
@@ -1911,11 +1999,11 @@ class CHClient:
             {"external_data": external_data} if external_data is not None else {}
         )
 
-        async def _q(text: str) -> Any:
+        async def _q() -> Any:
             res = await self._statement_client().query(
-                text,
+                sql,
                 parameters=bound,
-                settings=statement_settings(text, settings, cls="read"),
+                settings=statement_settings(sql, settings, cls="read"),
                 **payload,
                 **_reader_auth(),
             )
@@ -1923,26 +2011,7 @@ class CHClient:
             return res
 
         await self._guard_schema(op_name, sql, "read")
-        try:
-            return await self._with_retry(op_name, lambda: _q(sql), cls="read")
-        except Exception as e:
-            if not is_unknown_quantized_setting(e):
-                raise
-            stripped = strip_quantized_setting(sql)
-            from server.core.vectors import quantized_setting
-
-            if quantized_setting.quantized_codes_supported():
-                log.warning(
-                    "ch %s: a replica rejected %s (%s); turning the setting off for "
-                    "this process and retrying without it",
-                    op_name,
-                    QUANTIZED_SETTING,
-                    str(e)[:80],
-                )
-                quantized_setting.set_quantized_codes_supported(False)
-            if stripped == sql:
-                raise
-            return await self._with_retry(op_name, lambda: _q(stripped), cls="read")
+        return await self._with_retry(op_name, _q, cls="read")
 
     async def query_all(
         self,
@@ -1955,7 +2024,7 @@ class CHClient:
         """A SELECT's rows as dicts. `external_data` sends tables in the request's body,
         which ClickHouse does not log, unlike a parameter, which it writes into the
         statement's text in `system.query_log`."""
-        result = await self._query_fail_open("query_all", sql, params, settings, external_data)
+        result = await self._select("query_all", sql, params, settings, external_data)
         return [dict(zip(result.column_names, row, strict=False)) for row in result.result_rows]
 
     async def query_columns(
@@ -1963,7 +2032,7 @@ class CHClient:
     ) -> tuple[list[str], list[str], list[tuple[Any, ...]]]:
         """A SELECT's column names, column type names and rows, for a statement
         whose columns the caller does not know (two columns may share a name)."""
-        result = await self._query_fail_open("query_columns", sql, params)
+        result = await self._select("query_columns", sql, params)
         types = [t.name for t in result.column_types]
         return list(result.column_names), types, [tuple(r) for r in result.result_rows]
 
@@ -2056,7 +2125,8 @@ class CHClient:
         `external_data` instead of oversized HTTP parameter fields. Each attempt of an
         INSERT starts only before the request's write deadline (`write_deadline`), and
         each attempt of any statement only once the block's check passes
-        (`checked_attempts`)."""
+        (`checked_attempts`). Inside `quorum_writes()`, a mutation's UNFINISHED that names
+        inactive replicas returns: every active replica applied it."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
         cls = statement_class(sql)
@@ -2086,7 +2156,11 @@ class CHClient:
             note_result_summary(res)
 
         await self._guard_schema("execute", sql, cls)
-        await self._with_retry("execute", _q, cls=cls)
+        try:
+            await self._with_retry("execute", _q, cls=cls)
+        except Exception as e:  # only a removal mutation's UNFINISHED returns
+            if not _applied_by_active_replicas(sql, e):
+                raise
 
     async def insert(
         self,
@@ -2110,7 +2184,8 @@ class CHClient:
         `required_columns` must occur in every row and every INSERT attempt;
         they are never projected away when cached or live schema is behind. Each attempt
         starts only before the request's write deadline (`write_deadline`) and once the
-        block's check passes (`checked_attempts`)."""
+        block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
+        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum."""
         if not rows:
             return
         settings = await _guard_statement("", table, settings)
@@ -2226,6 +2301,10 @@ class CHClient:
         required_columns: frozenset[str] = frozenset(),
     ) -> None:
         _validate_required_insert_columns(table, rows, required_columns)
+        # A removal's insert is a quorum insert, unless its caller asked for a quorum.
+        quorum = quorum_writes_var.get() and "insert_quorum" not in (settings or {})
+        if quorum:
+            settings = {**(settings or {}), **QUORUM_SETTINGS}
         columns = list(rows[0].keys())
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
@@ -2341,7 +2420,17 @@ class CHClient:
             note_result_summary(res)
 
         async def _run() -> None:
-            await self._with_retry("insert", _q, cls="write")
+            nonlocal settings
+            try:
+                await self._with_retry("insert", _q, cls="write")
+            except Exception as e:  # only a quorum insert's quorum error retries
+                if not quorum or error_code(e) not in QUORUM_RETRY_CODES:
+                    raise
+                # Once, with a quorum of the replicas active now: the same block and token,
+                # so a block that reached its quorum before the error lands once.
+                active = await self._active_replicas(table)
+                settings = {**(settings or {}), "insert_quorum": max(active, 1)}
+                await self._with_retry("insert", _q, cls="write")
 
         try:
             await _run()
@@ -2349,8 +2438,13 @@ class CHClient:
             from server.core.errors import LoomServerError
 
             # The re-describe ladder below re-runs the INSERT; never for a
-            # refused slot, a cut deadline or an attempt check that refuses.
-            if isinstance(e, LoomServerError) or error_code(e) == WIDTH_MISMATCH_CODE:
+            # refused slot, a cut deadline, an attempt check that refuses or a quorum
+            # its retry could not form.
+            if (
+                isinstance(e, LoomServerError)
+                or error_code(e) == WIDTH_MISMATCH_CODE
+                or (quorum and error_code(e) in QUORUM_RETRY_CODES)
+            ):
                 raise
             _check_attempt()
             _validate_required_insert_columns(table, rows, required_columns)
@@ -2386,6 +2480,12 @@ class CHClient:
                 observe(table, rows)
             except Exception:
                 log.debug("ch insert observer %r failed", observe, exc_info=True)
+
+    async def _active_replicas(self, table: str) -> int:
+        """How many replicas of `table` are active; 0 for a table that is not Replicated."""
+        db, name = split_table(table)
+        row = await self.query_one(_ACTIVE_REPLICAS, {"db": db, "table": name})
+        return int(row["n"] or 0) if row else 0
 
     async def _live_column_types(self, table: str) -> dict[str, str] | None:
         """`{column: type}` of `table` from the per-process cache, filled by

@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
@@ -20,7 +20,9 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
+from server.core.principals import UNMAPPED, USER
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.erasure.domain.person_hash import hash_prefix
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store.census import _count_deadline
@@ -37,6 +39,7 @@ from server.erasure.store.predicates import (
     CORRECTION_IDS,
     CORRECTION_PEOPLE,
     DECISION_REVOKER,
+    ERASED_SAVED_EMBEDDINGS,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -52,12 +55,14 @@ from server.erasure.store.predicates import (
     REPORT_REASON_BY,
     REPORT_TAKEN,
     REPORT_WRITER,
+    SPEAKER_RECEIPT_SQL,
     STEWARD_OR_ACTOR,
     SUPPORTED_LEARNINGS,
     UID,
     label_actors,
     session_pred,
 )
+from server.erasure.store.steps_memory import EVENT_TABLES, SPEAKER_EVENTS, SPEAKER_SPEND
 from server.erasure.store.steps_pg import (
     delete_pg_idempotency,
     erased_message_terms,
@@ -133,19 +138,61 @@ async def delete_conversations_by_namespace(
     return await _delete_many(_conversation_tables(), org, NS_EQ, {"ns": namespace}, ch)
 
 
+# FINAL reads only the keys with rows naming the user and rows naming another user, and the
+# user test applies after it, so a key whose latest version names another user stays out. A
+# merge folds a key's versions into one, so the set is empty after merges.
+_USER_KEYS_WITH_OLDER_OWNER = """
+SELECT DISTINCT namespace, thread_id, msg_id FROM loom.conversation_embeddings FINAL
+WHERE org = {org:String}
+  AND (namespace, embedding_model, thread_id, msg_id) IN (
+      SELECT namespace, embedding_model, thread_id, msg_id FROM loom.conversation_embeddings
+      WHERE org = {org:String} AND user_id != {uid:String}
+        AND (namespace, embedding_model, thread_id, msg_id) IN (
+            SELECT namespace, embedding_model, thread_id, msg_id
+            FROM loom.conversation_embeddings
+            WHERE org = {org:String} AND user_id = {uid:String}))
+  AND user_id = {uid:String}
+"""
+
+
 async def delete_conversations_by_user(
     org: str, user_id: str, *, tombstoned_by: datetime | None = None, ch: _CHClient | None = None
 ) -> int:
     """The user's turns, threads, embeddings and saved versions, and under the Postgres
     authority the rows of the message keys `pg_conversation_states.delete` recorded:
     a message the user saved goes with its saver whatever user its row names."""
-    total = await _delete_many(
+    total = 0
+    if pg.enabled() and tombstoned_by is None:
+        total += await _delete_user_keys_with_older_owner(org, user_id, ch)
+    total += await _delete_many(
         _conversation_tables(), org, UID, {"uid": user_id}, ch, tombstoned_by=tombstoned_by
     )
     if tombstoned_by is not None:
         return total
     for table, pred, params in erased_message_terms(await erased_messages(org)):
         total += await delete_scoped(table, org=org, scope_where=pred, params=params, ch=ch)
+    return total
+
+
+async def _delete_user_keys_with_older_owner(org: str, user_id: str, ch: _CHClient | None) -> int:
+    """Every version of each embedding key whose latest version names the user while an
+    older one names another user. Under the Postgres authority a save or an unsave adds a
+    version row and leaves the older ones, which name whoever owned the row before ('-' for
+    a turn saved from unowned), so the by-user delete alone would serve such a row again.
+    Runs before that delete, so a step cut off between the two finds the keys again."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        rows = await ch.query_all(_USER_KEYS_WITH_OLDER_OWNER, params={"org": org, "uid": user_id})
+    keys = sorted((str(r["namespace"]), str(r["thread_id"]), str(r["msg_id"])) for r in rows)
+    total = 0
+    for part in chunks(keys):
+        total += await delete_scoped(
+            "loom.conversation_embeddings",
+            org=org,
+            scope_where=ERASED_SAVED_EMBEDDINGS,
+            params={"saved3": part},
+            ch=ch,
+        )
     return total
 
 
@@ -417,11 +464,18 @@ async def delete_memory_exposures_by_user(
 
 
 # Read receipts: which revision of which item a read's answer carried, and who read it.
-# A namespace's go with the namespace that holds the items; a user's are the reads the
-# user made. Both deletes are lightweight in every mode: a namespace's or a reader's rows
-# sit in every monthly part, so a mutation would rewrite the whole table. The saga runs
-# both steps unbounded; a re-verify of a completed erasure runs them bounded, so a receipt
-# written after the erasure stays, and its count reads the same predicate.
+# A namespace's go with the namespace that holds the items; a user's are the reads that
+# name the user. Both deletes are lightweight in every mode: a namespace's or a reader's
+# rows sit in every monthly part, so a mutation would rewrite the whole table. The saga
+# runs both steps unbounded; a re-verify of a completed erasure runs them bounded, so a
+# receipt written after the erasure stays, and its count reads the same predicate. Each
+# step covers both stores: the ordinary one and the private one, which holds the receipts
+# of mirrored and reserved items and of reads made while diagnostics were private. The
+# erasure store may not import the memory store: the names are literals, which a unit test
+# ties to `read_receipts.TABLE` and `read_receipts.PRIVATE_TABLE`.
+RECEIPT_TABLES = ("loom.read_receipts", "loom.read_receipts_private")
+
+
 def _namespace_receipts(
     namespace: str | Sequence[str], before: datetime | None
 ) -> tuple[str, dict[str, Any]]:
@@ -448,9 +502,10 @@ async def delete_read_receipts_by_namespace(
     ch: _CHClient | None = None,
 ) -> int:
     where, params = _namespace_receipts(namespace, before)
-    return await delete_scoped(
-        "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch
-    )
+    total = 0
+    for table in RECEIPT_TABLES:
+        total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
+    return total
 
 
 async def delete_read_receipts_by_user(
@@ -460,19 +515,21 @@ async def delete_read_receipts_by_user(
     up_to_recorded: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
-    """The receipts of reads made under any of `spellings`, the user's id and its other
-    spellings; with `up_to_recorded`, only those a census counts: up to `recorded_at()`,
-    which the caller binds (`recorded_scope`). Outside one that is the present second, and
-    the step deletes every receipt of the reader."""
+    """The receipts of both tables that name any of `spellings`, the user's id and its
+    other spellings, in a role `RECEIPT_READER` matches; with `up_to_recorded`, only those
+    a census counts: up to `recorded_at()`, which the caller binds (`recorded_scope`).
+    Outside one that is the present second, and the step deletes every receipt of the
+    reader."""
     where, params = _reader_receipts(spellings, up_to_recorded)
     # The sort key does not order a reader's rows, so the step's count reads every receipt
     # of the org: it takes the DDL class's deadline, as the delete after it does, where
     # the read deadline would fail the step on a large org. With `ch_timeout_ddl_s` 0 the
     # scope sets nothing and the read deadline stands.
+    total = 0
     with statement_timeout(class_timeout_s("ddl")):
-        return await delete_scoped(
-            "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch
-        )
+        for table in RECEIPT_TABLES:
+            total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
+    return total
 
 
 async def count_late_read_receipts(
@@ -494,12 +551,175 @@ async def count_late_read_receipts(
             params["ns"] = [str(x) for x in scope_value]
     else:
         where, params = _reader_receipts(spellings, up_to_recorded=True)
+    total = 0
     with _count_deadline(scope_type):
-        row = await (ch or _default_client()).query_one(
-            f"SELECT count() AS n FROM loom.read_receipts WHERE org = {{org:String}} AND {where}",
-            params={"org": org, **params},
+        for table in RECEIPT_TABLES:
+            row = await (ch or _default_client()).query_one(
+                f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {where}",
+                params={"org": org, **params},
+            )
+            total += int((row or {}).get("n") or 0)
+    return total
+
+
+# A person erasure's receipts (`speaker.receipts`): those that name the person by an
+# identifier that is no Loom user id, as the person read for or in the audience, and name
+# no Loom user id in any role (`SPEAKER_RECEIPT_SQL`), in the scope's namespaces and their
+# mirrors. A speaker scope stores the person's identifiers as hashes only, so the step
+# first reads the clear values these rows hold whose hash the scope holds. Every value is
+# read raw, as the hash compares it after its own normalization; only an unmapped id or an
+# address can be one of the person's identifiers.
+_PERSON_VALUE = f"(position(v, '{UNMAPPED}') > 0 OR position(v, '@') > 0)"
+_SPEAKER_VALUES = " UNION ALL ".join(
+    [
+        # A receipt names the person read for in `person`, in `user_id` (the end user the
+        # read ran as), in `actor` (the subject a trusted caller acted for) or in
+        # `audience`.
+        *(
+            f"SELECT arrayJoin(arrayConcat([person, user_id, actor], audience)) AS v FROM {t}"
+            " WHERE org = {org:String} AND namespace IN {ns:Array(String)}"
+            f" AND {_PERSON_VALUE}"
+            for t in RECEIPT_TABLES
+        ),
+        # A ledger row names them in `user_id`, `subject` or `audience`.
+        *(
+            f"SELECT arrayJoin([user_id, subject, audience]) AS v FROM {t}"
+            " WHERE org = {org:String} AND namespace IN {ns:Array(String)}"
+            f" AND {_PERSON_VALUE}"
+            for t in EVENT_TABLES
+        ),
+        # The spend rollup names them as the user a row sums. The step scrubs the ledger
+        # before it deletes these rows, so a rerun after a failed delete finds them here.
+        "SELECT user_id AS v FROM loom.agent_spend_hourly WHERE org = {org:String}"
+        f" AND namespace IN {{ns:Array(String)}} AND scope = 'u' AND {_PERSON_VALUE}",
+    ]
+)
+
+
+# Of those values, the ones that may be the person's: the identifier, after a `user:`
+# and an `unmapped:` prefix, hashes as `person_hash` does to one of their address hashes,
+# or behind `unmapped:` to a chat member id hash. Printable ASCII alone folds the same here
+# as in `normalize_identifier` (no whitespace to strip, `lower`), so a value holding any
+# other character comes back for the caller to fold; the caller checks every value.
+_SPEAKER_CANDIDATES = (
+    "SELECT v FROM ("
+    f"SELECT v, if(startsWith(lower(v), '{USER}'), substring(v, {len(USER) + 1}), v) AS named,"
+    f" startsWith(lower(named), '{UNMAPPED}') AS unmapped,"
+    f" lower(if(unmapped, substring(named, {len(UNMAPPED) + 1}), named)) AS ident"
+    f" FROM (SELECT DISTINCT v FROM ({_SPEAKER_VALUES}))"
+    ") WHERE NOT match(v, '^[!-~]+$')"
+    " OR lower(hex(SHA256(concat({email:String}, ident)))) IN {emails:Array(String)}"
+    " OR (unmapped AND lower(hex(SHA256(concat({slack_id:String}, ident))))"
+    " IN {slack_ids:Array(String)})"
+)
+
+
+async def speaker_values(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    emails: Collection[str],
+    slack_ids: Collection[str],
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The distinct unmapped ids and addresses the receipts, the ledger rows and the spend
+    rollup rows of `namespaces` name a person by that may be the person's, whose address
+    hashes are `emails` and chat member id hashes `slack_ids` (`person_hash`): each
+    receipt's `person`, `user_id`, `actor` and audience entries, each ledger row's
+    `user_id`, `subject` and `audience`, and each spend rollup row's user. Hashed in the
+    statement, so a namespace's other users do not come back; a value with a character
+    outside printable ASCII does, which `speaker_match.receipt_spellings` folds. No
+    namespace or no hash: no statement. Read with sequential consistency: a value another
+    replica wrote is counted by the census, so it is also found here."""
+    if not namespaces or not (emails or slack_ids):
+        return []
+    params = {
+        "org": org,
+        "ns": list(namespaces),
+        "email": hash_prefix(org, "email"),
+        "slack_id": hash_prefix(org, "slack_id"),
+        "emails": sorted(emails),
+        "slack_ids": sorted(slack_ids),
+    }
+    with sequential_reads(), statement_timeout(class_timeout_s("ddl")):
+        rows = await (ch or _default_client()).query_all(_SPEAKER_CANDIDATES, params=params)
+    return sorted({str(r["v"]) for r in rows if r.get("v")})
+
+
+# A person erasure's receipts in `ns`, under `sp`.
+_SPEAKER_RECEIPTS = f"{NS_IN} AND {SPEAKER_RECEIPT_SQL}"
+
+
+async def delete_speaker_receipts(
+    org: str,
+    namespaces: Sequence[str],
+    spellings: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """One lightweight delete per receipt table of the rows `SPEAKER_RECEIPT_SQL` takes
+    under `spellings` (lower-cased) in `namespaces`. No spelling or no namespace: no
+    statement."""
+    if not spellings or not namespaces:
+        return 0
+    params = {"ns": list(namespaces), "sp": list(spellings)}
+    total = 0
+    for table in RECEIPT_TABLES:
+        total += await delete_scoped(
+            table, org=org, scope_where=_SPEAKER_RECEIPTS, params=params, ch=ch
         )
-    return int((row or {}).get("n") or 0)
+    return total
+
+
+# What a person erasure's census counts of them: the rows stamped up to the second the
+# erasure was recorded in, as for `RECEIPT_READER_UP_TO`. A person still being served (a
+# trusted caller answering them, a bot naming them as its end user) adds rows after the
+# step deletes and scrubs, and those are not the erasure's to delete. A rollup row is
+# bounded by its watermark, the ingest time the fold that wrote it reached: a row whose
+# watermark is at or before the bound sums no later call. That second counts; a ledger
+# row's `ts` and the watermark hold milliseconds, so each is cut to its second.
+_SPEAKER_CENSUS = {
+    **dict.fromkeys(
+        RECEIPT_TABLES,
+        f"org = {{org:String}} AND {_SPEAKER_RECEIPTS} AND ts <= {{recorded_at:DateTime}}",
+    ),
+    **dict.fromkeys(
+        EVENT_TABLES, f"{SPEAKER_EVENTS} AND toDateTime(ts) <= {{recorded_at:DateTime}}"
+    ),
+    "loom.agent_spend_hourly": (
+        f"{SPEAKER_SPEND} AND toDateTime(ingested_hwm) <= {{recorded_at:DateTime}}"
+    ),
+}
+
+
+async def count_speaker_rows(
+    org: str,
+    namespaces: Sequence[str],
+    spellings: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """The rows `delete_speaker_receipts` and `steps_memory.scrub_speaker_events` take that
+    are still there, per table, up to the second the erasure was recorded in
+    (`recorded_at()`, which the caller binds): a person erasure's census of its receipts,
+    its ledger rows and its spend rollup rows. Sequential, as every other census count."""
+    if not spellings or not namespaces:
+        return {}
+    out: dict[str, int] = {}
+    params = {
+        "org": org,
+        "ns": list(namespaces),
+        "sp": list(spellings),
+        "recorded_at": erasure_mutations.recorded_at(),
+    }
+    with sequential_reads():
+        for table, where in _SPEAKER_CENSUS.items():
+            row = await (ch or _default_client()).query_one(
+                f"SELECT count() AS n FROM {table} WHERE {where}", params=params
+            )
+            if n := int((row or {}).get("n") or 0):
+                out[table] = n
+    return out
 
 
 # The usage ledger: counts by memory id and, on an agent's label, the run id and the
@@ -837,10 +1057,10 @@ async def delete_copy_rules_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every copy rule stored in the namespace or reading from it, tombstones included:
-    names, typed conditions and the owner's subject. Before them, the last unattended
-    run of each such rule, a deleted rule's included: times, counts and codes. The run
-    rows go first: a step that stops between the two leaves rules to delete, never a
-    run row whose rule is gone."""
+    names, typed conditions and the owner's subject. Before them, the last run of each
+    such rule, a deleted rule's included: times, counts and codes. The run rows go
+    first: a step that stops between the two leaves rules to delete, never a run row
+    whose rule is gone."""
     return await _delete_many(_COPY_RULE_TABLES, org, COPY_RULE_NS_EQ, {"ns": namespace}, ch)
 
 
@@ -993,6 +1213,80 @@ async def scrub_decision_reviews_by_user(
         final=False,
         ch=ch,
     )
+
+
+# A source removal's requester and the admins who wrote, confirmed or removed a source's
+# rules and changes: the requester is blanked, an admin's name becomes `<erased>`. The
+# rules' typed values stay: a rule naming a person keeps that person out. A requester is
+# stored case-folded (`removal_request.requester_of`); an admin's name as its token gave
+# it, so it is compared lower-cased.
+_REQUESTER = "requester IN {forms:Array(String)}"
+
+
+def _admin(column: str) -> str:
+    return f"lowerUTF8({column}) IN {{forms:Array(String)}}"
+
+
+def _erased(column: str) -> str:
+    return f"{column} = if({_admin(column)}, '{ERASED}', {column})"
+
+
+# (table, the rows naming the user, the scrub)
+_SOURCE_REQUESTER_TABLES: tuple[tuple[str, str, str], ...] = (
+    (
+        "loom.knowledge_source_rules",
+        f"({_REQUESTER} OR {_admin('created_by')} OR {_admin('removed_by')})",
+        f"UPDATE requester = if({_REQUESTER}, '', requester), "
+        f"{_erased('created_by')}, {_erased('removed_by')}",
+    ),
+    (
+        "loom.knowledge_source_changes",
+        f"({_REQUESTER} OR {_admin('confirmed_by')})",
+        f"UPDATE requester = if({_REQUESTER}, '', requester), {_erased('confirmed_by')}",
+    ),
+)
+
+
+def requester_forms(spellings: Sequence[str]) -> list[str]:
+    """How a source removal's requester or a source admin's name spells the user: each
+    principal `label_actors` gives, `user:<spelling>`, and each spelling that is an email
+    address. Case-folded and sorted, as `label_actors`."""
+    forms = set(label_actors(spellings))
+    forms |= {f"user:{s}".casefold() for s in spellings}
+    forms |= {s.casefold() for s in spellings if "@" in s}
+    return sorted(forms)
+
+
+async def blank_source_requester_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The source rules and changes naming the user as a removal's requester or as the
+    admin who wrote, confirmed or removed them, in every namespace of the org, rewritten in
+    place (every version), then counted again in sequence. The rows rewritten; raises
+    while a row still names the user."""
+    client = ch or _default_client()
+    params = {"org": org, "forms": requester_forms(spellings)}
+    rewritten = 0
+    for table, names, scrub in _SOURCE_REQUESTER_TABLES:
+        where = f"org = {{org:String}} AND {names}"
+        rewritten += await count_then_mutate(
+            table,
+            count_where=where,
+            mutation=scrub,
+            mutation_where=where,
+            params=params,
+            final=False,
+            ch=client,
+        )
+    with sequential_reads():
+        for table, names, _ in _SOURCE_REQUESTER_TABLES:
+            row = await client.query_one(
+                f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {names}",
+                params=params,
+            )
+            if left := int((row or {}).get("n") or 0):
+                raise RuntimeError(f"{table}: {left} row(s) still name the user")
+    return rewritten
 
 
 async def delete_schema_checks_by_namespace(

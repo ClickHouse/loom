@@ -24,7 +24,7 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import covered_sql
-from server.knowledge.domain.removals import Removal, record_doc_id
+from server.knowledge.domain.removals import STATES, Removal, record_doc_id
 
 TABLE: Final = "loom.document_removals"
 _NS: Final = "org = {org:String} AND namespace = {ns:String}"
@@ -254,6 +254,27 @@ async def deferred_uris(
     return {str(r["source_uri"]) for r in rows}
 
 
+async def state_counts(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    source_name: str,
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """How many of the source's records of `cause` changed since `since` are in each state."""
+    with own_write_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT state, count() AS n FROM {TABLE} FINAL WHERE {_NS}"
+            " AND cause = {cause:String} AND source_name = {name:String}"
+            " AND changed_at >= {since:DateTime64(3, 'UTC')}"
+            f" GROUP BY state ORDER BY state LIMIT {len(STATES)}",
+            {"org": org, "ns": namespace, "cause": cause, "name": source_name, "since": since},
+        )
+    return {str(r["state"]): int(r["n"]) for r in rows}
+
+
 async def deferred_namespaces(*, ch: _CHClient | None = None) -> dict[tuple[str, str], int]:
     """Every namespace holding a deferred record, with its newest version. No FINAL: a
     stale version only adds a namespace whose page is empty."""
@@ -265,9 +286,10 @@ async def deferred_namespaces(*, ch: _CHClient | None = None) -> dict[tuple[str,
     return {(str(r["org"]), str(r["namespace"])): int(r["v"]) for r in rows}
 
 
-# Deferred records no active hold of their namespace covers: by the address, by any
-# `source:` tag of its head, or by the source the record names. `{held_ns}` is the one
-# namespace; a hold target of a kind this build does not know fails the statement.
+# Deferred records no active hold of their namespace covers (a mirror's: its namespace's
+# source targets): by the address, by any `source:` tag of its head, or by the source the
+# record names. `{held_ns}` is the one namespace; a hold target of a kind this build does
+# not know fails the statement.
 _FREE: Final = f"NOT {covered_sql()}"
 
 
@@ -275,6 +297,7 @@ async def free_deferred(
     org: str,
     namespace: str,
     *,
+    holds: Mapping[str, Any],
     after: Key,
     upto: str,
     limit: int,
@@ -282,7 +305,9 @@ async def free_deferred(
 ) -> list[Removal]:
     """One page of the namespace's deferred records no active hold covers, in key order
     after `after` and below the address hash `upto` ("g" sorts above every hash): what a
-    hold release may run. Read past every cache, as the holds are."""
+    hold release may run. `holds`: the namespace's hold parameters
+    (`legal_holds.held_params_of`), read once for its pages. Read past every cache, as
+    the holds are."""
     with own_write_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {_NS} AND state = 'deferred'"
@@ -290,9 +315,8 @@ async def free_deferred(
             f" AND address_sha256 < {{upto:String}} AND {_FREE}"
             " ORDER BY address_sha256, removal_id LIMIT {lim:UInt32}",
             {
-                "org": org,
+                **holds,
                 "ns": namespace,
-                "held_ns": [namespace],
                 "a_hash": after[0],
                 "a_id": after[1],
                 "upto": upto,

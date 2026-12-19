@@ -815,7 +815,14 @@ def test_the_retrieval_judge_drops_a_switched_off_orgs_sample(monkeypatch) -> No
     monkeypatch.setattr(
         "server.observability.langfuse_scores.post_score", lambda **k: scored.append(k["name"])
     )
-    item = {"org": "acme", "namespace": "n", "query": "q", "excerpts": ["x"], "trace_id": "t"}
+    item = {
+        "org": "acme",
+        "namespace": "n",
+        "query": "q",
+        "excerpts": ["x"],
+        "carried": [],
+        "trace_id": "t",
+    }
     switch_off("acme")
     asyncio.run(rj._judge_one(item))  # the refusal drops the sample; nothing raises
     assert sent == [] and scored == []

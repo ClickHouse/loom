@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { joinState } from "./joinActions";
 import {
+  audienceOf,
   canAdminister,
   contractRows,
   FEED_ERROR_TEXT,
@@ -12,10 +13,15 @@ import {
   mappingProblems,
   namespaceLabel,
   namespaceState,
+  notProvidedRows,
   operatorOwned,
+  samplesLine,
   sortSources,
+  templatesLine,
+  type TemplateReadiness,
   type TrackerContractReport,
   type TrackerSource,
+  type TrackerSourceCheckResult,
   type TrackerSourceNamespace,
 } from "./trackerSources";
 
@@ -197,14 +203,18 @@ describe("trackerVerbs", () => {
   const admin = { org: "dev", roles: ["admin"] };
 
   it("a writer session holding the grants manages a public tracker", () => {
-    expect(trackerVerbs(source({ namespaces: [pub] }), "dev", writer)).toEqual({ manage: true, reason: "" });
+    expect(trackerVerbs(source({ namespaces: [pub] }), "dev", writer)).toEqual({
+      manage: true,
+      reason: "",
+      audience: [],
+    });
   });
   it("a private namespace needs an admin-role token of the org, whatever the grant", () => {
     const mixed = source({ namespaces: [pub, priv] });
     const v = trackerVerbs(mixed, "dev", writer);
     expect(v.manage).toBe(false);
     expect(v.reason).toMatch(/admin-role token of this org/);
-    expect(trackerVerbs(mixed, "dev", admin)).toEqual({ manage: true, reason: "" });
+    expect(trackerVerbs(mixed, "dev", admin)).toEqual({ manage: true, reason: "", audience: ["tracker-priv"] });
     expect(trackerVerbs(mixed, "dev", { org: "other", roles: ["admin"] }).manage).toBe(false);
     expect(trackerVerbs(mixed, "dev", null).manage).toBe(false);
   });
@@ -221,6 +231,50 @@ describe("trackerVerbs", () => {
       expect(v.manage).toBe(false);
       expect(v.reason).toMatch(/every namespace/);
     }
+  });
+  it("offers a private namespace's audience to its admin, whatever the other namespaces say", () => {
+    const notPub = ns({ namespace: "tracker-pub", member_role: "viewer" });
+    const notPriv = ns({ namespace: "tracker-priv2", classification: "restricted", member_role: "writer" });
+    const v = trackerVerbs(source({ namespaces: [notPub, priv, notPriv] }), "dev", admin);
+    expect(v.manage).toBe(false);
+    expect(v.audience).toEqual(["tracker-priv"]);
+    // admin held without an admin-role token, or no private namespace: none
+    expect(trackerVerbs(source({ namespaces: [notPub, priv] }), "dev", writer).audience).toEqual([]);
+    expect(trackerVerbs(source({ namespaces: [pub] }), "dev", admin).audience).toEqual([]);
+  });
+});
+
+describe("audienceOf", () => {
+  it("reads one entry per line, trimmed and once each, and declares none for two empty fields", () => {
+    expect(audienceOf(" Acme/kj \n\nAcme/kj\nAcme/cases", "fleet\n  ")).toEqual({
+      containers: ["Acme/kj", "Acme/cases"],
+      values: ["fleet"],
+    });
+    expect(audienceOf("", "billing")).toEqual({ containers: [], values: ["billing"] });
+    expect(audienceOf(" \n", "\n")).toBeNull();
+  });
+  it("types a check's audiences as the server sends them", () => {
+    const check: TrackerSourceCheckResult = {
+      name: "kj",
+      database: "loom_tracker",
+      reachable: true,
+      contract: { ok: true, summary: "ok" },
+      audiences: [
+        {
+          namespace: "tracker-priv",
+          declared: false,
+          ok: false,
+          problem: "private namespace tracker-priv declares no audience",
+          containers: 0,
+          values: 0,
+          tables: {},
+          unmatched_containers: [],
+          unmatched_count: 0,
+          notes: [],
+        },
+      ],
+    };
+    expect(check.audiences?.map((a) => [a.namespace, a.ok])).toEqual([["tracker-priv", false]]);
   });
 });
 
@@ -286,5 +340,37 @@ describe("contractRows", () => {
         detail: "optional, not described: reads that need it run",
       },
     ]);
+  });
+});
+
+describe("readiness", () => {
+  const row = (over: Partial<TemplateReadiness>): TemplateReadiness => ({
+    template: "item",
+    access: "public",
+    status: "ready",
+    not_provided: [],
+    parts_not_provided: {},
+    when_not_provided: {},
+    inputs: [],
+    ...over,
+  });
+
+  it("lists each template not provided, then each part a ready one leaves out", () => {
+    const rows = [
+      row({ template: "escalation_context", status: "not_provided", not_provided: ["support_cases"] }),
+      row({ template: "incident_context", parts_not_provided: { rca: ["core_incidents.rca_confidence"] } }),
+      row({ template: "flaky", status: "unchecked", parts_not_provided: { x: ["y"] } }),
+      row({}),
+    ];
+    expect(notProvidedRows(rows)).toEqual([
+      { template: "escalation_context", part: "", missing: ["support_cases"] },
+      { template: "incident_context", part: "rca", missing: ["core_incidents.rca_confidence"] },
+    ]);
+    expect(templatesLine(18, 4)).toBe("18 ready · 4 not provided");
+  });
+
+  it("says what each table's sample held", () => {
+    expect(samplesLine({ github_issues: "zero", github_prs: "empty" })).toBe("github_issues zero, github_prs empty");
+    expect(samplesLine(undefined)).toBe("");
   });
 });

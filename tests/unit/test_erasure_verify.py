@@ -141,8 +141,8 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     assert set(out) == set(erasure_census.census_tables("namespace"))
     # every namespace-scoped substrate, entity, identity, cache, chunk-link and code table,
     # the spelling counts, the org's instance transfers, the lineage edges of mined
-    # decisions, their review records, the turn maps of meeting and chat documents,
-    # the seed documents, the close marks of workstream briefs, the suggestion jobs,
+    # decisions, their review records, the turn maps of meeting and chat documents, the
+    # seed documents, the close marks of workstream briefs, the suggestion jobs,
     # suggestions and rejections, the sources' exclusion rules, and the speaker
     # suppression entries
     assert len(out) == 149 and sum(out.values()) == 0
@@ -265,7 +265,7 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.decision_reviews" in out
     # the close and reopen marks on the user's workstream briefs
     assert "loom.session_brief_marks" in out
-    assert len(out) == 95
+    assert len(out) == 96
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

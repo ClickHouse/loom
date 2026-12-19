@@ -134,7 +134,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         "export_memory",
         "export_knowledge",
         "export_agent_events",
-        "export_audit_namespace",
+        "export_audit_namespaces",
         "export_audit_by_subject_substring",
     ):
         monkeypatch.setattr(erasure_exports, name, _rows)
@@ -548,13 +548,18 @@ async def test_only_a_platform_admin_names_a_mirror_in_an_erasure(
     assert await _request_as(PRINCIPALS["platform_admin"]) == "ok"
 
 
-@pytest.mark.parametrize("scope_type", ["namespace", "namespace_list"])
+@pytest.mark.parametrize(
+    "scope", [("namespace", MIRROR), ("namespace_list", f'["team", "{MIRROR}"]')]
+)
 @pytest.mark.parametrize("principal", [None, "org_admin", "platform_admin"])
-async def test_no_export_names_a_mirror(world: Any, principal: str | None, scope_type: str) -> None:
-    # The export reads every scope but a user id as one namespace's name.
+async def test_no_export_names_a_mirror(
+    world: Any, principal: str | None, scope: tuple[str, str]
+) -> None:
+    # A namespace export, or a list one of whose names is a mirror, is refused for anyone.
     set_current_auth(PRINCIPALS[principal] if principal else None)
+    scope_type, scope_value = scope
     export = handlers.handle_erasure_export(
-        ErasureExportInput(org="o", scope_type=scope_type, scope_value=MIRROR, requester="r")
+        ErasureExportInput(org="o", scope_type=scope_type, scope_value=scope_value, requester="r")
     )
     assert await _outcome(export) == "403"
 
@@ -760,6 +765,37 @@ async def test_a_speaker_erasure_waits_for_every_replica_to_know_the_scope(
         )
     assert refused.value.status_code == 503
     assert refused.value.code == "OVERLOADED"
+
+
+async def test_a_speaker_erasure_waits_for_every_replica_to_erase_both_receipt_stores(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older replica resuming the saga would skip `speaker.receipts`, and its census
+    would pass with the receipts left: the request waits for the receipts' migration."""
+    from server.memory.app import read_receipts
+
+    asked: list[int] = []
+
+    async def _fleet_at(_ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        return migration < read_receipts.MIGRATION_V2
+
+    monkeypatch.setattr(handlers.machines, "fleet_at", _fleet_at)
+    set_current_auth(PRINCIPALS["admin"])
+    with pytest.raises(LoomServerError) as refused:
+        await handlers.handle_erasure_request(
+            ErasureRequestInput(
+                org="o",
+                scope_type="speaker",
+                scope_value=_speaker(["A"]),
+                requester="r",
+                preview_sha256="a" * 64,
+            )
+        )
+    assert refused.value.status_code == 503 and refused.value.code == "OVERLOADED"
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert str(refused.value) == handlers.machines.ROLLOUT_INCOMPLETE
+    assert read_receipts.MIGRATION_V2 in asked
 
 
 async def test_a_reference_waits_for_every_replica_to_store_it(

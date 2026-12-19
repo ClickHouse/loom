@@ -15,15 +15,18 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 from server.cli import instance_export, secrets
 from server.core import pg
+from server.core.ch_params import FIELD_BYTES
 from server.erasure.app import ledger_reads
 from server.erasure.store import census
 from server.identity.store import namespace_census
@@ -65,6 +68,9 @@ CALLS: dict[str, Call] = {
     "list_sources": lambda ch: sources.list_sources(ORG, NS, ch=ch),
     "reads_through": lambda ch: sources.reads_through(ORG, NS, ["c1"], ch=ch),
     "sources_in": lambda ch: sources.sources_in(ORG, [NS], ch=ch),
+    "names_by_id": lambda ch: sources.names_by_id(
+        ORG, [SOURCE.source_id, "00000000-0000-4000-8000-0000000000ff"], ch=ch
+    ),
     "active_sources_in": lambda ch: sources.active_sources_in(ORG, [NS], ch=ch),
     "collection_sources": lambda ch: sources.collection_sources(
         ORG, hidden=["c/x"], limit=5, ch=ch
@@ -105,6 +111,7 @@ CALLS: dict[str, Call] = {
         ORG, sample=3, scope="", scope_params={}, ch=ch
     ),
     "sources_changed_since": lambda ch: sources.sources_changed_since(AT, ch=ch),
+    "slack_team_ids": lambda ch: sources.slack_team_ids(ORG, NS, ch=ch),
     "worker_restore_inventory": lambda ch: sources.worker_restore_inventory(ch=ch),
     "worker_account_sources": lambda ch: sources.worker_account_sources(ORG, ["c1"], ch=ch),
     "erase_worker_accounts": lambda ch: sources.erase_worker_accounts(ORG, NS, ["c1"], ch=ch),
@@ -121,6 +128,7 @@ CALLS: dict[str, Call] = {
     "mirrors_of": lambda ch: mirrors.mirrors_of(ORG, [NS], ch=ch),
     "mirrors_of_live": lambda ch: mirrors.mirrors_of(ORG, [NS], live_only=True, ch=ch),
     "mirrors_any_live": lambda ch: mirrors.any_live(ch=ch),
+    "mirror_owners": lambda ch: mirrors.owners_of([(ORG, "acl-1")], ch=ch),
     "forget_mirrors": lambda ch: mirrors.forget_mirrors(ORG, {"acl-1": NS}, ch=ch),
     "add_mirror": lambda ch: mirrors.add_mirror(ORG, NS, "acl-1", ch=ch),
     "active_sources": lambda ch: source_access.active_sources(ORG, [NS], ch=ch),
@@ -205,6 +213,23 @@ def test_each_function_sends_the_recorded_statements_and_no_postgres_call(
     assert recorded.keys() == golden.keys()
     for label, sent in recorded.items():
         assert sent == golden[label], label
+
+
+def test_names_by_id_binds_a_summarys_5000_sources_in_parameters_that_each_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whole, 5,000 uuid-shaped ids are past the server's default field limit of 128 KiB."""
+    _clickhouse_alone(monkeypatch)
+    ids = [str(uuid.UUID(int=i)) for i in range(5000)]
+    assert len(format_bind_value(ids).encode()) > 128 * 1024
+    ch = RecordingCH(strict=False)
+    asyncio.run(sources.names_by_id(ORG, ids, ch=ch))
+    (sent,) = ch.calls
+    bound = {name: value for name, value in sent.params.items() if name.startswith("ids")}
+    assert len(bound) > 1
+    assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
+    assert [i for value in bound.values() for i in value] == ids
+    assert all(f"toString(source_id) IN {{{name}:Array(String)}}" in sent.sql for name in bound)
 
 
 def _capture() -> None:

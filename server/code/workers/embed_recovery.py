@@ -38,7 +38,7 @@ from typing import Any, NamedTuple
 
 from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
 from server.code.app.index import erasing
-from server.core import org_registry
+from server.core import governance_journal, org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ProviderUnavailableError, caller_text
@@ -228,7 +228,10 @@ async def run_pass() -> CodeEmbedRecoveryResult:
     from server.code.domain.index.repos import derived_once
 
     result = CodeEmbedRecoveryResult()
-    with record_pass("code_embed_recovery") as rec:
+    with (
+        record_pass("code_embed_recovery") as rec,
+        governance_journal.not_journalled("code.reindex"),
+    ):
         # the entries to scan, then each namespace with a chunk is asked for its entry
         with derived_once():
             await _run(result)
@@ -561,7 +564,7 @@ async def _vectors_for(
     vectors: dict[int, list[float]] = {}
     for i in todo:
         try:
-            vectors[i] = await embed_shrinking(embedder, texts[i])
+            vectors[i] = await embed_shrinking(embedder, texts[i], path="code")
             outage.answered()
         except customer.HOLDS:
             raise
@@ -604,7 +607,6 @@ async def _embed_rows(
         return EmbedCall(0, [])
     from server.code.app.index.embed_text import clip_for_embedding
 
-    counter = getattr(embedder, "_count_tokens", None)
     replacements: list[dict[str, Any]] = []
     embedded = 0
     unanswered: list[dict[str, Any]] = []
@@ -621,7 +623,7 @@ async def _embed_rows(
         source = _reuse_source(table, org, ns)
         for start in range(0, len(whole), batch):
             group = whole[start : start + batch]
-            texts = [clip_for_embedding(text_of(r), count_tokens=counter) for r in group]
+            texts = await clip_for_embedding([text_of(r) for r in group], embedder)
             staged = await _group_vectors(
                 repo, org, ns, source, group, texts, embedder, result, calls
             )

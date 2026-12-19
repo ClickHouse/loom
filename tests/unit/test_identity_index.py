@@ -626,7 +626,7 @@ async def test_a_reconcile_keeps_an_owner_row_only_while_the_registry_holds_no_r
     active account is read, yet the owner row goes."""
     from server.identity.app import identity_reindex
 
-    async def no_rows(sql: str, org: str, key: str) -> AsyncIterator[list[dict[str, Any]]]:
+    async def no_rows(read: Any, key: str) -> AsyncIterator[list[dict[str, Any]]]:
         return
         yield
 

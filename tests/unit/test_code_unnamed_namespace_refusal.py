@@ -126,6 +126,9 @@ class Served:
         monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
         monkeypatch.setattr(settings, "web_workers", 1)
         monkeypatch.setattr(settings, "ratelimit_shared", "off")
+        # The mentor is off: a served call starts its profile read for the token, which
+        # makes the listing's reads of its own (tests/unit/test_mentor_code_reach.py).
+        monkeypatch.setattr(settings, "mentor_ttl_seconds", 0)
         self.ch = RecordingCH(strict=False)
         self.ch.install(monkeypatch)
         self.clock = ManualClock()

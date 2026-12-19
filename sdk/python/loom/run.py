@@ -185,10 +185,23 @@ def run_header(run_id: str | None) -> dict[str, str]:
     return {}
 
 
+def _takes_run(op_path: str, payload: Mapping[str, Any]) -> bool:
+    """Whether a write to `op_path` takes the open run's id: its body names no run."""
+    return op_path in AMBIENT_WRITE_PATHS and str(payload.get("run_id") or "") in ("", "-")
+
+
 def stamp_write(op_path: str, payload: dict[str, Any], run_id: str | None) -> None:
     """Carry `run_id` on a write body that names no run of its own."""
-    if run_id and op_path in AMBIENT_WRITE_PATHS and str(payload.get("run_id") or "") in ("", "-"):
+    if run_id and _takes_run(op_path, payload):
         payload["run_id"] = run_id
+
+
+def stamps_run(op_path: str, payload: Mapping[str, Any], *, ambient: bool) -> bool:
+    """Whether the Agent would write a run's id into this body: inside a `run_scope`,
+    or, when it binds an `AmbientRun` (`ambient`), on that run's planes."""
+    if not _takes_run(op_path, payload):
+        return False
+    return current_run_id() is not None or (ambient and op_path.startswith(AMBIENT_PLANE_PREFIXES))
 
 
 # Recall reads where a body `run_id` filters to the run's own rows (see
@@ -755,12 +768,12 @@ class RunClient:
     ) -> dict[str, Any]:
         """The revisions of one memory, document or skill of the agent's
         namespace that reads were served in [`since`, `until`) (30 days up to
-        now by default, at most 190), newest served first: `found`, `revisions`
-        (each with `versions`, `written_at`, `comparable`, `revision_recorded`,
-        the served times, `receipts`, `runs`, `session_runs`, `readers`, the
-        runs that read it and a `statement`), `revisions_total`, `truncated`
-        and `statement`. `key` is the memory key, the document's source URI or
-        the skill's name.
+        now by default, at most as long as the server keeps read receipts),
+        newest served first: `found`, `revisions` (each with `versions`,
+        `written_at`, `comparable`, `revision_recorded`, the served times,
+        `receipts`, `runs`, `session_runs`, `readers`, the runs that read it
+        and a `statement`), `revisions_total`, `truncated` and `statement`.
+        `key` is the memory key, the document's source URI or the skill's name.
 
         Of a revision's `runs`, `runs_readable` have a row in the namespace or
         in `run_namespaces` (each needs `viewer`; `@me` is the end user's
@@ -805,10 +818,10 @@ class RunClient:
     ) -> dict[str, Any]:
         """Two revisions of one memory, document or skill of the agent's
         namespace compared by the runs each was served in [`since`, `until`)
-        (30 days up to now by default, at most 190). `baseline` and `compared`
-        each name a revision by one of its versions: copy it from the
-        `versions` of a `revision_runs` answer (text or an integer; it is sent
-        as decimal text).
+        (30 days up to now by default, at most as long as the server keeps
+        read receipts). `baseline` and `compared` each name a revision by one
+        of its versions: copy it from the `versions` of a `revision_runs`
+        answer (text or an integer; it is sent as decimal text).
 
         The answer holds `found`, `baseline` and `compared` (each with `runs`,
         `grades`, `pass_share` and its 95% Wilson interval

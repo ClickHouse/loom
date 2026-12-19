@@ -29,7 +29,8 @@ from __future__ import annotations
 import difflib
 import re
 import textwrap
-from collections.abc import Set
+from collections.abc import Mapping, Set
+from types import MappingProxyType
 from typing import Any
 
 from server.core.invisible_chars import json_literal
@@ -142,9 +143,18 @@ def callable_on_listing(op: Operation, listed: Set[str], *, writes: bool) -> boo
     return op.mcp_tool_name in listed or (LOOM_OP_TOOL_NAME in listed and _routed(op, writes))
 
 
+# A tool's former name → the op that now serves it under another. A call to the former
+# name runs as the op's tool, and no listing names it, so a client listed by a replica
+# that still lists the old name keeps working while both builds serve (rule 457 of
+# docs/architecture/rolling-upgrades.md). The release after the rename removes it.
+RENAMED_TOOLS: Mapping[str, str] = MappingProxyType({"loom_knowledge_get": "knowledge.get"})
+
 # Tool name → op: how a `tools/call` resolves its op, and how prose naming a
-# tool is read back to its op.
-TOOLS_BY_NAME: dict[str, Operation] = {op.mcp_tool_name: op for op in ALL_OPERATIONS}
+# tool is read back to its op. A former name resolves too; listings read the registry.
+TOOLS_BY_NAME: dict[str, Operation] = {
+    **{old: OPERATIONS_BY_NAME[op] for old, op in RENAMED_TOOLS.items()},
+    **{op.mcp_tool_name: op for op in ALL_OPERATIONS},
+}
 # A dotted op name as prose spells it (`memory.set`, `knowledge.source.add`).
 OP_MENTION = r"[a-z_]+(?:\.[a-z_]+){1,2}"
 # What may follow a name before its marker: a closing backtick, a possessive.
@@ -290,6 +300,8 @@ def catalog(
 
 
 _NO_WORKAROUND = "Don't look for another route, token or credential to do it yourself"
+# How every refusal built below ends.
+_TELL_THE_USER = f"Tell the user. {_NO_WORKAROUND}"
 
 # The opening of the refusal of an op whose input can carry an upstream credential: no
 # route takes a secret from a chat. Each op's row goes on with where the user sets it.
@@ -297,11 +309,39 @@ _CREDENTIAL_INPUT = (
     "this operation takes a credential (a password, token or secret), and a credential "
     "never passes through a chat"
 )
+# The openings of the refusals of an admin's or operator's read and of a person's decision.
+OPERATOR_READ = "an admin or operator reads this outside the chat"
+PERSON_DECISION = "only a person decides this, outside the chat"
 
 
 def _credential_instead(where: str) -> str:
     """The refusal of a credential op: the shared opening, then who sets it and where."""
-    return f"{_CREDENTIAL_INPUT}; {where}. Tell the user. {_NO_WORKAROUND}"
+    return f"{_CREDENTIAL_INPUT}; {where}. {_TELL_THE_USER}"
+
+
+def _names_no_op(command: str) -> str:
+    """`command` unchanged. A hidden op's refusal sends the user to a page or a command a
+    person runs, never to an op or a tool, which a read-only connection may not reach: a
+    command naming one raises ValueError when the module loads."""
+    named = [
+        m.group(1)
+        for m in _NAMED_OP.finditer(command)
+        if m.group(1) in OPERATIONS_BY_NAME or m.group(1) in TOOLS_BY_NAME
+    ]
+    if named:
+        raise ValueError(f"a refusal's command names {named}: name the command a person runs")
+    return command
+
+
+def person_decision(place: str, command: str) -> str:
+    """The refusal of an op only a person decides: the dashboard place, then the command,
+    its dedicated one or "the CLI's `loom call` with this operation"."""
+    return f"{PERSON_DECISION}: {place}, or {_names_no_op(command)}. {_TELL_THE_USER}"
+
+
+def operator_read(place: str, command: str) -> str:
+    """The refusal of an admin's or operator's read, in the same form."""
+    return f"{OPERATOR_READ}, {place}, or {_names_no_op(command)}. {_TELL_THE_USER}"
 
 
 # One text for the three tracker ops: the Trackers list takes the credential.
@@ -360,10 +400,20 @@ _INSTEAD: dict[str, str] = {
         "dashboard's Documents page: tell the user, and read the retention with "
         "knowledge.source.inspect"
     ),
-    "knowledge.source.set_rules": (
-        "only a person adds or removes a source's exclusion rules, in the dashboard (Privacy "
-        "and retention… → Exclusion rules) or with `loom sources rules` (the SDK CLI): tell "
-        "the user, and read the counts with knowledge.source.inspect"
+    "knowledge.source.set_rules": person_decision(
+        "in the dashboard, a document's Exclude from its source… → Delete for good now on the "
+        "Documents page, or a source's Privacy and retention… → Exclusion rules",
+        "`loom sources rules add --name <source> --document <address> --reason privacy "
+        "--dry-run`, then the same command with `--confirm <source> --preview-sha256 <hash>` "
+        "(the SDK CLI)",
+    ),
+    "knowledge.source.import_archive": person_decision(
+        "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
+        "import or cancels one",
+        "the CLI's `loom call` with this operation",
+    ),
+    "cost.summary": operator_read(
+        "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
@@ -394,6 +444,10 @@ _INSTEAD: dict[str, str] = {
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,
+    "tracker.source.set_audience": person_decision(
+        "the dashboard's Trackers list on the Repositories page (Edit audience)",
+        "the CLI's `loom call` with this operation",
+    ),
     # The dashboard sets no sign-in connection.
     "org.sso.set": _credential_instead(
         "an org admin sets the org's sign-in secret through the API or an SDK"
@@ -476,6 +530,22 @@ _PERSON_FIELD_INSTEAD = {
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
         "Exclusion rules) or with `loom sources optout-reaction --reaction` (the "
         f"clickhouse-loom CLI, signed in with `loom login`). {_NO_WORKAROUND}"
+    ),
+    "mode": (
+        "A person removes a document for good, which cannot be restored: in the dashboard, "
+        "the document's Exclude from its source… → Delete for good now on the Documents "
+        "page, or with `loom sources rules add --name <source> --document <address> --reason "
+        "privacy --dry-run`, then the same command with `--confirm <source> --preview-sha256 "
+        "<hash>` (the SDK CLI). The same call without mode is served: it excludes the "
+        f"document restorably. {_NO_WORKAROUND}"
+    ),
+    "delete_documents": (
+        "A person removes a source's documents for good, which cannot be restored: in the "
+        "dashboard, the source's Retire under Sources on the Documents page with \"Remove "
+        'its documents for good", or with `loom knowledge source remove --name <source> '
+        "--confirm <source> --delete-documents --reason privacy` (the server CLI). The same "
+        "call without delete_documents is served: it retires the source and keeps a "
+        f"namespace source's documents. {_NO_WORKAROUND}"
     ),
 }
 
@@ -695,6 +765,10 @@ def route(
         emit_token_refusal(op.name, auth, error_code=code)
         # The op's arguments ride the refusal, so the retry needs no help call.
         row = {k: v for k, v in _row(op).items() if k != "purpose"}
-        return req, _result(req.get("id"), {**body, **row}, error=True)
+        body = {**body, **row}
+        if op.error_detail is not None:
+            # The op's own fields, as on its other refusals, before the text is rendered.
+            body = op.error_detail(body, 0)
+        return req, _result(req.get("id"), body, error=True)
     rewritten = {**req, "params": {**params, "name": op.mcp_tool_name, "arguments": dict(raw)}}
     return rewritten, None

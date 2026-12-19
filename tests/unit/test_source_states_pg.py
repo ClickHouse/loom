@@ -303,7 +303,7 @@ _FRESH = {
     ("app.connected_sources", "_add"),
     ("app.crawl_sources", "_commit"),
     ("app.mcp_worker_setup_register", "_write"),
-    ("app.sources", "handle_knowledge_source_add"),
+    ("app.sources", "_add_shared"),
     ("app.sources", "retire_owner_inactive"),
 }
 # Writers that write the state their caller read: each of their callers must read it.
@@ -330,12 +330,14 @@ _MAPS_READERS = {
     ("app.source_sync", "_extract_pending"),
     ("app.source_sync", "_extract_source"),
 }
-# The state reads; `source_sync._states` passes its caller's `maps` on.
+# The state reads; `source_sync._states` and `source_revocation._running` pass their
+# caller's `maps` on.
 _STATE_READS = {
     ("store.sources", "read_states"),
     ("store.sources", "read_states_of"),
     ("store.sources", "read_states_across"),
     ("app.source_sync", "_states"),
+    ("app.source_revocation", "_running"),
 }
 Target = tuple[str, str]
 _PACKAGE = "server.knowledge."

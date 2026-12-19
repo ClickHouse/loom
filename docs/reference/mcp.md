@@ -211,8 +211,11 @@ instructions.
 A server on a non-loopback `LOOM_BIND_HOST` refuses to start with `open` unless
 `LOOM_ALLOW_INSECURE=1`. A deployment with auth off (`LOOM_AUTH_REQUIRED=false`)
 behaves as `open`. A missing or invalid bearer on a gated method is HTTP `401` with
-`WWW-Authenticate: Bearer realm="loom"` (plus `error="invalid_token"` when a
-token was sent). A token that cannot be checked yet, because the revocation
+`WWW-Authenticate: Bearer realm="loom"` (plus `error="invalid_token"` and an
+`error_description` that starts with the reason when a token was sent). The JSON-RPC error
+frame's `data` carries `code: AUTH_INVALID` and `reason`: `missing`, `malformed`,
+`expired`, `revoked`, `invalid`, or `authorized_party` for a token that misses a required
+claim condition of its end-user issuer. A token that cannot be checked yet, because the revocation
 list has not loaded, is HTTP `503` with `Retry-After` instead, so the client
 keeps the token and retries. **Why a 401 and not a JSON-RPC error:** clients key their
 "needs authentication" flow, and their OAuth discovery, on the HTTP status; a
@@ -239,6 +242,9 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
 - `/oauth/authorize` and `/oauth/token` issue an access token plus a rotating
   refresh token. A refresh succeeds only when the request names the
   `client_id` the token was issued to.
+- Every redirect back to the client, with a code or an error, carries `iss`, the
+  issuer that discovery names (RFC 9207). Discovery says so with
+  `authorization_response_iss_parameter_supported`.
 - The access token is a Loom JWT for the signed-in user, so namespaces the user
   joins later are reachable on the same connection.
 - Sign-in uses Loom's password login unless `LOOM_OAUTH_LOGIN_PROVIDER=oidc`
@@ -353,7 +359,29 @@ What a client gets with and without a plugin is in
 - **Identity defaults.** Tool calls usually carry only the action's arguments. The
   server fills `org` from the token (an org-wide or org-less token's is the sign-up org,
   `LOOM_SELF_SIGNUP_ORG`) and `namespace` and `agent` from the caller's default
-  workspace; explicit arguments win. The pre-dispatch namespace check reads a call's
+  workspace; explicit arguments win. An argument key with a word starting `org` (`Org`,
+  `organization`) leaves `org` unfilled, so an op that requires it fails validation
+  naming it rather than acting in the default org. On a connection that has identity defaults, a call
+  that names no `agent`, or names the connection's own, is recorded under the agent of
+  its connection, which is the agent the session's client name gave it (the Session id
+  item above), whatever the operation: its row in the trace, its budget row and its
+  `policy.decisions` rows carry that agent, and a
+  [history policy](../features/tasks-and-decisions.md#history-policies) rule keyed by
+  agent judges it under that agent. That holds for an operation whose input takes no
+  `agent`, for a `code.*` call, for `memory.update`, which still resolves its key across
+  agents, and for the reads across agents (`memory.search`, `memory.list`,
+  `memory.search_trace`, `memory.history`, `memory.related`), which still read every
+  agent's rows. The span of an operation whose input has no `agent` field carries that
+  agent too, and so does its read receipt; for an operation whose input declares `agent`
+  they keep the agent its handler receives (`*` for a read across agents, `-` for a
+  `code.*` call and for `memory.update`), and so does the `loom.code_search_trace` row
+  of a served `code.*` call. A
+  [named consumer](../architecture/read-receipts.md#the-consumer) is the receipt's agent
+  in place of the connection's agent where the input has no `agent` field, and in place
+  of a `*` or `-` the handler receives. A call that names
+  another agent, `*` included, is recorded under the one it names. A row filed under no
+  org and a refusal answered before the caller is bound name no agent. The pre-dispatch
+  namespace check reads a call's
   `namespace` in the org the call acts in. The default workspace is a namespace of the
   caller's own org, so a call that names another org and no `namespace` (a blank or `-`
   one names none) gets none: an op whose `namespace` is required fails validation naming
@@ -459,7 +487,10 @@ What a client gets with and without a plugin is in
 Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
 
 - **Name.** `loom_` plus the op name with dots as underscores (`memory.set` →
-  `loom_memory_set`).
+  `loom_memory_set`), except where the op's `Operation.mcp_tool` names its tool:
+  `search.query` is `loom_search` and `knowledge.get` is `loom_fetch`. A call to
+  `loom_fetch`'s former name `loom_knowledge_get` is answered as `loom_fetch` and is
+  not listed.
 - **Description.** The curated text in `TOOL_DESCRIPTIONS`
   (`server/transport/mcp_descriptions.py`) when there is one, else a one-line
   fallback with the op's latency budget, idempotency and minimum role. The
@@ -522,6 +553,10 @@ No listing names `namespace_scope` or `include_turns`, and a toolset with a `cod
 does not list `since` and `until`; a call that sends any of them is served. Passages
 filtered by a document's folder, format, block type or every one of several tags come
 from `knowledge.search`, called by name through `loom_op` on a curated listing.
+
+`live_deadline_ms` gives `live` its time
+([live connected sources](../features/unified-search.md#live-connected-sources)). A toolset
+with a `coding` or `tasks` part does not list it; a call that sends it is served.
 
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
@@ -719,7 +754,9 @@ that serves it, and give it a `viewer` token in any case. On it:
   `namespace.worklist` runs with `limit: 5`, whatever the call sends, and lists one kind
   a call: its listing offers no `limit` and shows `kinds` as an array of at most one name.
   A call that names no kind answers every kind's `total` and no rows, a call that names
-  one kind adds five of its rows, and a call that names two is refused with
+  one kind adds up to five of its rows, as many as fit
+  `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to fit mark the kind `truncated`),
+  and a call that names two is refused with
   `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind.
   `memory.search`, which the other listings leave to `loom_search`, and
   `knowledge.search`, which `all` and `readonly` list and the other listings call by
@@ -876,13 +913,19 @@ cause and fix, is in the [errors reference](./errors.md).
   without the session the handshake would have opened. An `initialize` sent with no
   verified token draws nothing.
 - **Audit**: ops declared `audit=True` write the same `loom.audit_log` rows.
-- **Idempotency**: MCP has no idempotency header, so an idempotent op takes
-  `_idempotency_key` (or `idempotency_key`) in its arguments. It is removed
-  before validation and replays exactly as the HTTP `Idempotency-Key` does: only
-  after authorization, and only to the caller that stored it (its org, subject and
-  pinned end user). A stored answer is served once the caller holds each role the first
-  call's handler was admitted at on a namespace, and that of a call addressed by a row's
-  id once the caller also holds the op's role on the namespace that held the row;
+- **Idempotency**: MCP has no idempotency header, so every op but one of kind `read`,
+  `idempotent, no replay` or `write, no replay` takes `_idempotency_key` (or
+  `idempotency_key`) in its arguments. It is removed before validation and replays
+  exactly as the HTTP `Idempotency-Key` does: only after authorization, and only to the
+  caller that stored it (its org, subject and pinned end user). A keyed call whose stored
+  answer cannot be read, or that has none and cannot take its in-progress claim, fails
+  closed (under the Postgres memory authority, so does one Postgres cannot answer): a
+  JSON-RPC error whose `data` holds `code: "BACKEND_UNAVAILABLE"`, `status: 503`,
+  `retryable: true` and `reason: "idempotency_unavailable"`. Nothing ran, so send it
+  again with the same key. A stored answer needs no claim, so it is still served while
+  only the claim store is down, once the caller holds each role the first call's
+  handler was admitted at on a namespace, and that of a call addressed by a row's id
+  once the caller also holds the op's role on the namespace that held the row;
   otherwise the call runs and its result carries no `_meta.idempotentReplay`.
 
 ## Exporting the action schema

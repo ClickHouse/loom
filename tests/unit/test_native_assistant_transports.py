@@ -1155,8 +1155,6 @@ def test_native_row_selectors_reach_authenticated_memory_get(native_row_reader, 
 def test_native_row_selectors_keep_token_and_answer_ceilings(native_row_reader):
     from dataclasses import replace
 
-    from server.core.errors import AuthInsufficientError
-
     state = native_row_reader
     state.principal = replace(state.principal, read_scope="own_user", read_user_id="person-a")
     arguments = {
@@ -1172,9 +1170,9 @@ def test_native_row_selectors_keep_token_and_answer_ceilings(native_row_reader):
             "found"
         ] is True
         for changed in ({"org": "other"}, {"namespace": "outside"}):
-            with pytest.raises(AuthInsufficientError):
+            with pytest.raises(AssistantUpstreamError, match="this answer"):
                 await native.call("loom_memory_get", {**arguments, **changed}, origin="model_tool")
-        with pytest.raises(AuthInsufficientError):
+        with pytest.raises(AssistantUpstreamError, match="this answer"):
             await native.call("loom_memory_set", arguments, origin="model_tool")
         with pytest.raises(AssistantUpstreamError):
             await native.call(
@@ -1241,8 +1239,6 @@ def native_history_reader(native_row_reader, monkeypatch):
 def test_history_read_keeps_authenticated_scope_and_live_delegation(native_history_reader):
     from dataclasses import replace
 
-    from server.core.errors import AuthInsufficientError
-
     state = native_history_reader
     state.principal = replace(state.principal, read_scope="own_user", read_user_id="person-a")
     arguments = {
@@ -1270,11 +1266,11 @@ def test_history_read_keeps_authenticated_scope_and_live_delegation(native_histo
             "conversation-a",
         )
         for changed in ({"org": "other"}, {"namespace": "outside"}):
-            with pytest.raises(AuthInsufficientError):
+            with pytest.raises(AssistantUpstreamError, match="this answer"):
                 await native.call(
                     "loom_memory_history", {**arguments, **changed}, origin="model_tool"
                 )
-        with pytest.raises(AuthInsufficientError):
+        with pytest.raises(AssistantUpstreamError, match="this answer"):
             await native.call("loom_memory_set", arguments, origin="model_tool")
         for changed in ({"user_id": "other-user"}, {"limit": 0}, {"limit": 501}):
             with pytest.raises(AssistantUpstreamError):
@@ -1321,7 +1317,6 @@ def test_inventory_read_preserves_token_scope_and_private_members(native_row_rea
     from dataclasses import replace
 
     from server.auth.context import current_auth
-    from server.core.errors import AuthInsufficientError
     from server.identity.api.models_inventory import (
         NamespaceInventoryInput,
         NamespaceInventoryOutput,
@@ -1388,7 +1383,7 @@ def test_inventory_read_preserves_token_scope_and_private_members(native_row_rea
         assert members["total"] is None and not members["top"] and not members["complete"]
         assert [row["name"] for row in agents["top"]] == ["scoped-bot"]
         for changed in ({"org": "other"}, {"namespace": "outside"}):
-            with pytest.raises(AuthInsufficientError):
+            with pytest.raises(AssistantUpstreamError, match="this answer"):
                 await native.call("loom_namespace_inventory", changed, origin="model_tool")
         for changed in (
             {"read_scope": "namespace"},
@@ -1419,7 +1414,6 @@ def test_code_reads_resolve_plane_default_under_live_delegated_grants(
     from dataclasses import replace
 
     from server.auth import authz
-    from server.core.errors import AuthInsufficientError
     from server.transport import mcp_call
     from tests.unit.mcp_probe import _Out
 
@@ -1462,7 +1456,7 @@ def test_code_reads_resolve_plane_default_under_live_delegated_grants(
         assert await call({**raw, "namespace": "n"})
         assert seen == [("acme", "code-acme")] * 2
         for identity in [{"namespace": "code-acme"}, {"namespace": "other"}, {"org": "other"}]:
-            with pytest.raises(AuthInsufficientError):
+            with pytest.raises(AssistantUpstreamError, match="this answer"):
                 await call({**raw, **identity})
         assert len(seen) == 2
         state.grant = None

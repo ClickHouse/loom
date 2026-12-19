@@ -128,7 +128,13 @@ Commands fall into three kinds:
     `not applied by the server: <field>, ...` for a field the server served the call without
     and one `degraded: <entry>` line for each part the answer is missing; with `--json` the
     answer printed holds both, and `knowledge source search --json`, which prints the `live`
-    section alone, prints the lines too. `ingest-transcript`, `import-native-memory`,
+    section alone, prints the lines too. A field that `knowledge source add` or
+    `knowledge source update` sent and the server served the call without is no such note:
+    after the answer the command prints
+    `not applied by this server: <field>, ...; try again after the upgrade` (after an add,
+    which made the source, `...; the server stored the source without it`, then, for
+    recording links, retention and exclusion rules, how to set them after the upgrade) and
+    exits 1. `ingest-transcript`, `import-native-memory`,
     `export-okf`, `import-okf` and `reextract`, and `import-recall` and `import-brain` with
     `--base-url`, send many calls and print counts, so each prints, on standard error
     after its own output, one line for each distinct note its answers carried and the
@@ -146,9 +152,9 @@ Commands fall into three kinds:
     reached the server the `default` profile signed in to or, with no session stored,
     `http://localhost:7777`; a `loom login` line, only when the run read no `LOOM_BASE_URL`
     and reached `http://localhost:7777`, since `loom login` reads no stored session. The
-    line of any other such run names, as `--server`, the server the run reached: these
-    commands read no `~/.loom/config.json` and no `.env` file, and the shell the line is
-    run in need not hold a variable the run was given. A run given no `--profile` that
+    line of any other such run names, as `--server`, the server the run reached: `loom login`
+    reads no `~/.loom/config.json`, none of these commands reads a `.env` file, and the
+    shell the line is run in need not hold a variable the run was given. A run given no `--profile` that
     signed its call with the session of the profile it read from `LOOM_PROFILE` names that
     profile, as `--profile`, on a `loom call` or `loom proposals` line: in place of the
     server when it was given no `--server-url`, and beside the address when it was given
@@ -170,8 +176,8 @@ Commands fall into three kinds:
   with only the SDK installed), so the server package's `loom` needs
   `pip install clickhouse-loom` for them. `loom` hands their arguments to the SDK before
   it loads a checkout's `.env`, so the checkout's `LOOM_BASE_URL` and `LOOM_API_KEY` do
-  not replace your own session. They are the rows of the [table](#commands) from
-  `loom login` to its end.
+  not replace your own session. They are the first rows of the [table](#commands), from
+  `loom login`, as the help of `loom` lists them first.
   - `loom login [--server URL] [--profile NAME] [--no-browser] [--org ORG [--wait S]]`
     signs in with a one-time code, with `--org` at that org's
     [cell](../architecture/cells.md), as the router's lookup names it. `--server` takes
@@ -179,14 +185,21 @@ Commands fall into three kinds:
     `user:password@`, a query or a fragment before it sends anything.
   - A command takes `--profile`, and one that calls a server also takes `--server`, whose
     default is `LOOM_BASE_URL`, then the server `loom login` signed in to, then
-    `http://localhost:7777`; with `--profile` it is the server that profile signed in to.
-    `loom login` reads no stored session, so its `--server` defaults to `LOOM_BASE_URL`,
-    then `http://localhost:7777`. `loom logout` acts on the stored session, and
-    `loom whoami` asks with the credential `loom call` would send, at its server: with
-    no `--profile`, `LOOM_API_KEY`, else a bot's `LOOM_CLIENT_ID`, else the stored
-    session, else `~/.loom/token`. Refused, it names the `loom login` to run for a
-    session; a key or bot is to be replaced or unset, and `~/.loom/token` replaced,
-    deleted or outranked by a `loom login`. While the default profile holds a session
+    `~/.loom/config.json` `url`, then `http://localhost:7777`; with `--profile` it is the
+    server that profile signed in to. Its token, first found: `LOOM_API_KEY`, a bot's
+    `LOOM_CLIENT_ID`, the file `LOOM_API_KEY_FILE` names, the stored session when it signed
+    in to that server, `~/.loom/config.json` `token`, then, with `LOOM_API_KEY_FILE` unset,
+    `~/.loom/token`: the server package's order, with the bot where an agent there takes
+    no saved token. `loom login` reads no stored session, so its `--server` defaults to
+    `LOOM_BASE_URL`, then `http://localhost:7777`. `loom logout` acts on the stored
+    session, and `loom whoami` asks with the credential `loom call` would send, at its
+    server. Refused, or answered that the server verifies no one with it (exit 1), it
+    names the `loom login` to run for a session; a key or bot is to be replaced or unset,
+    the named file replaced, deleted or unset, and `~/.loom/config.json` or
+    `~/.loom/token` replaced, deleted or outranked by a `loom login`. A call that sent no
+    token and is refused for it names, in place of the server's line, `LOOM_API_KEY`, the
+    `loom login` to run and `~/.loom/token`, or the file `LOOM_API_KEY_FILE` names. That
+    file is read as the server package reads it: the path as written and the whole file. While the default profile holds a session
     for another server, it names no `loom login` of that profile, which would end the
     session: it names the `loom whoami --profile` that asks it and the `loom login` that
     signs in beside it under another profile, and no other of these commands names a
@@ -288,6 +301,10 @@ failing check. `loom serve` runs the control plane under uvicorn for local use
 docker exec loom-server loom mint-token --subject my-bot --org dev \
   --namespaces local --roles writer --ttl-days 30
 
+# An org admin's token, for an account that already is one (Users → Make org admin, org.admin.add)
+docker exec loom-server loom mint-token --subject oz@example.com --org acme \
+  --namespaces '*' --roles org_admin --ttl-days 30
+
 # A scoped token: per-namespace roles, in read-priority order
 loom mint-token --subject triage --org acme \
   --namespace-role priv=admin --namespace-role pub=viewer --json
@@ -350,7 +367,7 @@ docker exec loom-server loom reembed --delete-old        # re-embed, then delete
 Loom never re-embeds on its own: after changing `LOOM_EMBEDDING_MODEL`, run
 `loom reembed`. It regenerates vectors from stored content and keeps every
 other column. `--in-database <named collection>` embeds inside ClickHouse with
-`aiEmbed` (ClickHouse 26.7 or later) as one `INSERT … SELECT` per table, refused
+`aiEmbed` as one `INSERT … SELECT` per table, refused
 while a customer or identity header is set or the inference gateway is required;
 `--resume` continues after the row a previous run's `resume:` line names. See
 [Maintenance](../operations/maintenance.md).
@@ -502,12 +519,28 @@ loom call <op> --help
 loom call --list [PREFIX]
 ```
 
-An op name is sent as `POST /v1/<op>` with the org and the namespace of the token (its
-first namespace) unless `--org` and `--namespace` give them. A name the installed SDK's
-op table lacks is refused (exit 2) with a line that names `loom call --list` and
-`loom call /v1/<name>`. A target that starts with `/` is sent as given, as a GET without a
-body and a POST with one: its `name=text` is sent as text and its `name:=json` as a JSON
-value, and nothing is typed, read from a file or checked.
+An op name is sent as `POST /v1/<op>` with the org of the token unless `--org`, or an
+`org` in the body, gives one. An op that takes a namespace is sent the one `--namespace`
+gives, or, with none, the token's default namespace: the one a call that names none lands
+in over MCP, which the command asks the server for (`GET /v1/me/default-namespace`) and
+names on standard error. It is never the `*` of a claim. A code or tracker op gets no
+default, as over MCP: a code op's namespace comes from the code plane, and a tracker op
+names its tracker index. A token whose org is `*`, or that names none, acts in the org the
+route answers for it unless the call names one, whatever namespace the call names, and the
+command names that org on standard error; so do the commands that share the session of
+`loom proposals` and `loom curator`, and `loom copy-rule`. Such a token's code op, and its
+tracker op whose org is optional, is sent with no org instead, so the server takes the
+code plane's (`LOOM_CODE_ORG`), as over MCP; `loom pointers`, `loom catch-up`, `loom why`,
+`loom docs from-code` and `loom repo-group` do the same, and so does the repository
+listing of `loom docs`, which then reads a repository's documents in the repository's org.
+With no token, each of these calls names org `dev`. A token with no default namespace, a
+call in an org other than the one the route answers, a server that answers the route 404,
+or a token the route refuses 403 (an end user's) sends no namespace, and the command says
+on standard error to pass `--namespace`; any other refusal of the route fails the command.
+A name the installed SDK's op table lacks is refused (exit 2) with a line that names
+`loom call --list` and `loom call /v1/<name>`. A target that starts with `/` is sent as
+given, as a GET without a body and a POST with one: its `name=text` is sent as text and
+its `name:=json` as a JSON value, and nothing is typed, read from a file or checked.
 
 `--run-id ID` labels an op call with a [run](../features/runs.md#what-is-listed) through
 the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` prints
@@ -515,6 +548,11 @@ the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` pr
 
 The answer is printed as JSON on standard output. After it, on standard error, comes
 `not applied by the server: <field>, ...` for a field the server served the call without.
+A field the SDK must see applied (a filter or a confirm the op's
+`server/operations/applied_fields.py` entry names) prints no answer: the command prints
+`loom call: not applied by this server: <field>; try again after the upgrade`, or, for a
+write the server made without it, `...; the server stored the call without it`, and exits 1.
+The `loom docs` commands print their own line for such a field and exit 2.
 The exit code is 0 when the server answered, 1 when it refused the call or the call
 failed (one line `loom call: <message>` and the refusal's detail lines on standard
 error), and 2 for a usage error, which is refused before any request. The detail lines
@@ -552,11 +590,12 @@ one of its own arguments or flags already sets.
 `loom call <op> --help` prints the op's section of the
 [operations reference](./operations.md) as the server serves it. When the server does not
 serve that section, the command prints the fields the installed SDK knows (how each is
-written, its type, `required`, its values) with the role the op needs, and the reason on
-standard error. `loom call --list [PREFIX]` prints the server's operations with the role
-each needs and marks one the installed SDK lacks with the route to call it by; when the
-server's list cannot be read it prints the installed table, with one line on standard
-error. Neither exits 1: a server that cannot be asked gives the installed table, exit 0.
+written, its type, `required`, its values) with the role the op needs and its maturity, or
+`contract <n> (<maturity>)` once the op's schema is pinned, and the reason on standard
+error. `loom call --list [PREFIX]` prints the server's operations with the role each needs
+and marks one the installed SDK lacks with the route to call it by; when the server's list
+cannot be read it prints the installed table, with one line on standard error. Neither
+exits 1: a server that cannot be asked gives the installed table, exit 0.
 `loom call <name> --help` for a name the installed SDK lacks, where the server serves no
 reference for it, is exit 2.
 
@@ -565,7 +604,7 @@ Identity decisions have no verb of their own: `loom call` reaches
 [`entity.history`](operations/entity.md#entityhistory). A decision is previewed first: the
 dry run, the default, takes no reason and writes nothing; the commit sends the reason and
 `dry_run:=false`. Every example names `--namespace`, since without it `loom call` uses the
-token's first namespace, and sends a value that is not text as JSON with `:=`.
+token's default namespace, and sends a value that is not text as JSON with `:=`.
 
 ```bash
 loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger keep=other
@@ -605,6 +644,239 @@ python scripts/codegen/docs_reference.py
 
 | Command | Summary | Arguments and flags |
 | --- | --- | --- |
+| `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
+| `loom logout` | End the stored session on the server and forget it here. | `--profile` |
+| `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile` |
+| `loom call` | Call any operation or API route with the stored session (`loom call --help`). | `--profile`, `--server`, `<target>`, `<fields>`, `--data`, `--org`, `--namespace`, `--method`, `--run-id`, `--show-request-id`, `--list` |
+| `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
+| `loom token create` | a token that reads everything you belong to, or only the namespaces named | `--profile`, `--server`, `--name`, `--namespace-role`, `--namespace`, `--saves-to`, `--ttl-days` |
+| `loom token list` | the tokens you made | `--profile`, `--server` |
+| `loom token revoke` | end a token now | `--profile`, `--server`, `--name` |
+| `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. | `<provider>`, `--profile`, `--server` |
+| `loom pointers` | Print the code pointer block for the task prompt on standard input. | `--namespace`, `--org`, `--top-k`, `--checkout-prefix`, `--server`, `--profile` |
+| `loom curator` | Report what in a namespace needs a person, ask a model about chosen proposals, set its curator mode and name its reminders inbox (`loom curator --help`). |  |
+| `loom curator status` | the proposal queue, the facts that need a second look and the startup budget | `--namespace`, `--section`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
+| `loom curator opinions` | ask the deployment's model for its opinion on chosen pending proposals | `<KEY>`, `--id`, `--namespace`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom curator mode` | set whether the curator's scheduled pass reads the namespace | `<mode>`, `--namespace`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
+| `loom curator reminders` | name the task inbox that receives the namespace's weekly reminder, or turn it off | `--namespace`, `--inbox`, `--off`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
+| `loom skill` | List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, report which revisions were fetched, and fork… |  |
+| `loom skill list` | list the skills the server holds | `--namespace`, `--scope`, `--kind`, `--query`, `--state`, `--open-drafts`, `--limit`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill show` | print one skill: its notice, SKILL.md and files | `<skill>`, `--builtin`, `--files`, `--revision`, `--history`, `--evidence`, `--path`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill check` | check a folder and list the operations it names | `<dir>`, `--namespace`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill save` | save a folder as a namespace's next draft | `<dir>`, `--namespace`, `--from-memory`, `--name`, `--description`, `--expected-revision`, `--note`, `--source-repo`, `--source-path`, `--source-commit`, `--source-class`, `--evidence`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill delete` | delete a revision or a whole skill | `<skill>`, `--revision`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill diff` | compare two revisions, or a revision and a folder | `<skill>`, `<dir>`, `--from`, `--to`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill publish` | publish a revision to the namespace | `<skill>`, `--revision`, `--sha256`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill reject` | reject the open draft, with the reason | `<skill>`, `--revision`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill archive` | stop a skill being served | `<skill>`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill pull` | write a published skill to a folder | `<skill>`, `--to`, `--revision`, `--unreviewed`, `--raw`, `--force`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill status` | compare pulled folders with the server | `<dir>`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill usage` | report which revisions were fetched | `<namespace[/name]>`, `--days`, `--by-subject`, `--org`, `--json`, `--server`, `--profile` |
+| `loom skill fork` | fork another namespace's skill as a draft | `<skill>`, `--namespace`, `--expected-revision`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
+| `loom copy-rule` | Preview a namespace's copy rule or run it to propose each new match for review, consent to its schedule, and list a namespace's rules (`loom copy-rule --help`). |  |
+| `loom copy-rule save` | save a copy rule from a JSON file: a dry run that says what changes, or the save with --apply | `--from`, `--apply`, `--dry-run`, `--json`, `--namespace`, `--org`, `--server`, `--profile` |
+| `loom copy-rule pause` | pause a copy rule: it keeps its revision and its schedule and makes no run | `<rule_id>`, `--json`, `--namespace`, `--org`, `--server`, `--profile` |
+| `loom copy-rule resume` | enable a paused copy rule | `<rule_id>`, `--json`, `--namespace`, `--org`, `--server`, `--profile` |
+| `loom copy-rule delete` | delete a copy rule with --apply; no memory is deleted | `<rule_id>`, `--apply`, `--dry-run`, `--json`, `--namespace`, `--org`, `--server`, `--profile` |
+| `loom copy-rule run` | preview what a copy rule would propose, or propose it with --apply | `<rule_id>`, `--revision`, `--limit`, `--apply`, `--dry-run`, `--json`, `--namespace`, `--org`, `--server`, `--profile` |
+| `loom copy-rule schedule` | consent that a copy rule runs unattended at the revision previewed, or turn it off | `<rule_id>`, `--every`, `--revision`, `--off`, `--namespace`, `--org`, `--server`, `--profile` |
+| `loom copy-rule list` | list a namespace's copy rules with what each selects, its schedule and its last run | `--json`, `--namespace`, `--org`, `--server`, `--profile` |
+| `loom copy-rule runs` | list the namespace's past previews and runs of copy rules, newest first | `--rule`, `--limit`, `--json`, `--namespace`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `audit.list` |
+| `loom proposals` | List a namespace's pending proposals, read one whole, accept or reject by the hash of the text that was read, and read or set the namespace's review rule (`loom proposals --help`). |  |
+| `loom proposals list` | the pending proposals, one line each | `--namespace`, `--key`, `--prefix`, `--tag`, `--ready`, `--order`, `--limit`, `--cursor`, `--all`, `--mine`, `--count`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.proposals` |
+| `loom proposals show` | one key's pending proposals whole, with the hash to accept by | `--namespace`, `<KEY>`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.proposals` |
+| `loom proposals accept` | accept one key by its hash, or each line of a batch file | `--namespace`, `<KEY>`, `--sha256`, `--from`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom proposals reject` | reject one key by its hash, or each line of a batch file | `--namespace`, `<KEY>`, `--sha256`, `--from`, `--reason`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom proposals reopen` | reopen one key by its hash, or each line of a batch file | `--namespace`, `<KEY>`, `--sha256`, `--from`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom proposals review-policy` | print the namespace's review rule, or set it | `--namespace`, `<value>`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom review` | List the meeting and Slack decisions that wait for review, read one with the quote it was mined from, and confirm, edit, mark wrong or withdraw by the hash of the text you read (`loom review --help`). |  |
+| `loom review list` | list the meeting and Slack decisions that wait for a person, newest first | `--namespace`, `--origin`, `--source`, `--source-uri`, `--key`, `--mine`, `--with-check-flags`, `--needs-evidence`, `--window-days`, `--all-dates`, `--marked-wrong`, `--quotes`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
+| `loom review show` | print a decision with its quote, check flags, confirmation and content_sha256 | `<MEMORY_ID>`, `--namespace`, `--save`, `--history`, `--json`, `--org`, `--server`, `--profile` |
+| `loom review confirm` | confirm a decision as written, by the hash of the text you read | `<ID>`, `--namespace`, `--sha256`, `--from`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom review correct` | edit a decision's outcome, reasoning or alternatives and confirm it, by the hash of the text you read | `--outcome`, `--reasoning`, `--alternative`, `<ID>`, `--namespace`, `--sha256`, `--from`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom review reject` | mark a decision wrong, by the hash of the text you read; it leaves search and is not mined again from its quote | `--reason`, `<ID>`, `--namespace`, `--sha256`, `--from`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom review withdraw` | withdraw your own confirmation of a decision, or your mark, which reopens it | `<ID>`, `--namespace`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom history` | Read what a memory key or a namespace held at another time, or what a run was served, with what the answer covers (`loom history --help`). |  |
+| `loom history get` | one key at a record time, about a world time, or at one version | `<MEMORY_KEY>`, `--skill`, `--guide`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--id`, `--version`, `--known-as-of`, `--as-of`, `--stated-only`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
+| `loom history list` | the keys a namespace held at a record time or about a world time | `--namespace`, `--agent`, `--user-id`, `--session-id`, `--prefix`, `--type`, `--tag`, `--records`, `--filter`, `--definitions`, `--limit`, `--cursor`, `--all`, `--known-as-of`, `--as-of`, `--stated-only`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
+| `loom history changes` | the keys that changed between two record times, without their text | `--namespace`, `--since`, `--until`, `--agent`, `--user-id`, `--session-id`, `--kind`, `--limit`, `--cursor`, `--all`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
+| `loom history search` | search what a namespace held at a record time or about a world time | `<QUERY>`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--type`, `--tag`, `--top-k`, `--answer`, `--shared`, `--documents`, `--known-as-of`, `--as-of`, `--stated-only`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
+| `loom history versions` | the revisions of one key, or a diff of two of them | `<MEMORY_KEY>`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--since`, `--until`, `--limit`, `--cursor`, `--json`, `--diff`, `--org`, `--server`, `--profile` |
+| `loom history coverage` | what a read of a namespace at another time can answer for, with no content | `--namespace`, `--known-as-of`, `--as-of`, `--since`, `--until`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
+| `loom history document` | read a document as it was recorded at a time or at a revision | `<SOURCE_URI>`, `--namespace`, `--known-as-of`, `--revision`, `--revisions`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
+| `loom history amend` | correct what one key says about a past period, keeping its current text | `<MEMORY_KEY>`, `--namespace`, `--from`, `--to`, `--value`, `--value-file`, `--agent`, `--user-id`, `--session-id`, `--reason`, `--if-match`, `--json`, `--org`, `--server`, `--profile` |
+| `loom history run` | what a run was served, as it was then beside what it says now | `<RUN_ID>`, `--namespace`, `--request-id`, `--content`, `--key`, `--also-namespace`, `--served-key`, `--kind`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
+| `loom history restore` | write an earlier version of one key back as a new version | `<MEMORY_KEY>`, `--namespace`, `--version`, `--agent`, `--user-id`, `--session-id`, `--apply`, `--dry-run`, `--if-match-sha256`, `--json`, `--org`, `--server`, `--profile` |
+| `loom history revisions` | the revisions of one item that reads were served, with the runs that read each | `<KEY>`, `--report`, `--limit`, `--namespace`, `--kind`, `--since`, `--until`, `--run-namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom history compare` | two served revisions of one item compared by the runs each was served | `<KEY>`, `<BASELINE>`, `<COMPARED>`, `--namespace`, `--kind`, `--since`, `--until`, `--run-namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `run.compare_revisions` |
+| `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
+| `loom corrections list` | the corrections, one line each, newest change first | `--namespace`, `--state`, `--plan-state`, `--interrupted`, `--report`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
+| `loom corrections show` | one correction with its inputs, its change plan and the review calls you may make | `--namespace`, `<CORRECTION_ID>`, `--json`, `--org`, `--server`, `--profile` |
+| `loom corrections cancel` | end an open correction, or reject a change plan, with a reason; a dry run without --apply | `--namespace`, `<CORRECTION_ID>`, `--reason`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom corrections accept` | publish a change plan's items as your own memory writes; a dry run without --apply | `--namespace`, `<CORRECTION_ID>`, `--sha256`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
+| `loom reports` | List a namespace's reports on memories and documents, read, file and settle one, and ask to remove a meeting or thread (`loom reports --help`; `loom report` prints a bug report about Loom itself). |  |
+| `loom reports list` | the reports, one line each, or the reported revisions | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--state`, `--kind`, `--mine`, `--filed-by-me`, `--limit`, `name=value` [fields](#operation-fields) of `knowledge.reports.list` |
+| `loom reports show` | one report with its words, evidence and version | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>` |
+| `loom reports take` | assign a report to yourself | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason` |
+| `loom reports release` | put a taken report back in the queue | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason` |
+| `loom reports ask-evidence` | ask the reporter for evidence, with a reason | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason` |
+| `loom reports resolve` | resolve a report with the revision or the item that settles it | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason`, `--revision`, `--resolution-kind`, `--resolution-key`, `--resolution-agent`, `--related`, `--removal`, `--removal-ref` |
+| `loom reports dismiss` | dismiss a report, with a reason | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason` |
+| `loom reports reopen` | reopen a resolved or dismissed report, with a reason | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason` |
+| `loom reports evidence` | add references to a report you filed | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--run`, `--ref` |
+| `loom reports file` | file a report on a memory, a document or missing knowledge | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `--target-kind`, `--target-key`, `--problem`, `--suggest`, `name=value` [fields](#operation-fields) of `knowledge.reports.submit` |
+| `loom reports request-removal` | ask the namespace's admins to remove a meeting, a thread or your words in it | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--document`, `--memory-id`, `--remove`, `--note` |
+| `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). | `--namespace`, `--verbose`, `--kind`, `--upstream`, `--limit`, `--window-days`, `--json`, `--org`, `--server`, `--profile` |
+| `loom holds` | Place, change, list, read and release a namespace's legal holds, with what each covers and what a release lets run (`loom holds --help`). |  |
+| `loom holds place` | place a legal hold over sources, repositories and documents | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--reason`, `--source`, `--repository`, `--document`, `--dry-run` |
+| `loom holds update` | add or remove targets, or change the matter | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--add-source`, `--remove-source`, `--add-repository`, `--remove-repository`, `--add-document`, `--remove-document`, `--reason`, `--dry-run`, `--confirm`, `--preview-sha256` |
+| `loom holds release` | release a legal hold | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--dry-run`, `--confirm`, `--preview-sha256` |
+| `loom holds show` | one hold, and its documents with --documents | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--documents`, `--waiting`, `--if-removed-source`, `--if-removed-repository`, `--if-removed-document`, `--limit`, `--cursor` |
+| `loom holds list` | the namespace's legal holds | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all-namespaces`, `--include-released`, `--limit`, `--cursor` |
+| `loom audit` | Check whether and why one document was deleted (`loom audit --help`). |  |
+| `loom audit document` | whether and why one document was deleted | `<ADDRESS_OR_LINK>`, `--namespace`, `--source`, `--day`, `--json`, `--org`, `--server`, `--profile` |
+| `loom erasure` | Erase or export what is filed under a user id or namespaces; preview one person's words in a namespace's meetings and chats, with what could not be checked, names they may appear under and titles… |  |
+| `loom erasure speaker` | one person's words in meetings and chats |  |
+| `loom erasure speaker preview` | list where the person's words are | `--namespace`, `--all-namespaces`, `--email`, `--slack-user-id`, `--speaker-name`, `--from-preview`, `--skip-document`, `--limit`, `--save`, `--json`, `--org`, `--server`, `--profile` |
+| `loom erasure speaker erase` | erase what a saved preview answered (admins of its namespaces) | `--preview-file`, `--confirm`, `--delete-naming-decisions`, `--keep-title`, `--no-retitle-later`, `--reference`, `--requester`, `--report`, `--keep-preview`, `--org`, `--server`, `--profile` |
+| `loom erasure request` | erase what is filed under a user id, or one or more namespaces | `--user-id`, `--namespace`, `--requester`, `--reference`, `--confirm`, `--json`, `--org`, `--server`, `--profile` |
+| `loom erasure export` | what Loom holds for a user id or namespaces, as one JSON file | `--user-id`, `--namespace`, `--requester`, `--out`, `--section-limit`, `--org`, `--server`, `--profile` |
+| `loom erasure status` | one erasure: what it did and what is left | `<ERASURE_ID>`, `--json`, `--org`, `--server`, `--profile` |
+| `loom erasure list` | recent erasures, newest first | `--email`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
+| `loom erasure suppressions` | the words speaker erasures keep out of later syncs (namespace admins) |  |
+| `loom erasure suppressions list` | the namespace's entries, newest first | `--namespace`, `--email`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
+| `loom erasure suppressions remove` | let later syncs write this person's turns again | `<ID>`, `--namespace`, `--confirm`, `--org`, `--server`, `--profile` |
+| `loom sources` | Read and change one source's retention and exclusion rules, previewed and confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); adding a source or its channels is the… |  |
+| `loom sources retention` | change one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--retention-days`, `--no-retention`, `--retention-scope`, `--dry-run`, `--confirm`, `--preview-sha256`, `--cancel-pending`, `--follow-store`, `--no-follow-store`, `--check-store` |
+| `loom sources show` | print one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom sources links` | turn a Zoom source's recording links on or off | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--on`, `--off`, `--confirm` |
+| `loom sources optout-reaction` | set or clear a Slack source's opt-out reaction | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--reaction`, `--clear`, `--confirm` |
+| `loom sources rules` | one source's exclusion rules |  |
+| `loom sources rules list` | list the source's exclusion rules | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom sources rules add` | preview and add one exclusion rule | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--title-contains`, `--email`, `--slack-user-id`, `--speaker-name`, `--meeting`, `--occurrence`, `--thread`, `--document`, `--on`, `--tz`, `--note`, `--reason`, `--requester`, `--dry-run`, `--confirm`, `--preview-sha256` |
+| `loom sources rules remove` | remove one exclusion rule | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--rule`, `--dry-run`, `--confirm` |
+| `loom sources rules cancel` | stop a rule's pending deletion | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--cancel-pending` |
+| `loom memory` | Write, read and search memories (`loom memory set\|get\|search`, as `loom call memory.set\|get\|search`); preview one change over a set of memories and apply a plan file; preview the merges of an agent's… |  |
+| `loom memory set` | write one memory: KEY VALUE [name=value ...] (`loom call memory.set`) |  |
+| `loom memory get` | read one memory: KEY [name=value ...] (`loom call memory.get`) |  |
+| `loom memory search` | search memories: QUERY [name=value ...] (`loom call memory.search`) |  |
+| `loom memory consolidate` | preview the merges of an agent's near-duplicates to a file, or merge the clusters named by hash | `--namespace`, `--agent`, `--user-id`, `--out`, `--apply`, `--only`, `--limit`, `--min-age-seconds`, `--similarity-threshold`, `--json`, `--org`, `--server`, `--profile` |
+| `loom memory apply-everywhere` | make a memory kept for one session, branch or person apply everywhere, or undo that | `<TARGET>`, `--undo`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--json`, `--org`, `--server`, `--profile` |
+| `loom memory user-corrections` | list, dismiss and undecline user corrections |  |
+| `loom memory user-corrections list` | the namespace's totals and your corrections | `--all`, `--weeks`, `--dismissed`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom memory user-corrections dismiss` | dismiss a correction, or a memory's | `<EVENT_ID\|MEMORY_KEY>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom memory user-corrections undecline` | have a declined offer made again | `<SUBJECT\|OFFER_ID>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom memory chain` | print what a memory rests on, or what rests on it, one sentence per edge | `<key>`, `--impact`, `--both`, `--depth`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom memory health` | print a namespace's memory health report, or with --out-of-date its out-of-date memories | `--namespace`, `--window-days`, `--out-of-date`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.health` |
+| `loom memory consolidations` | list a namespace's consolidation runs, newest first | `--namespace`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
+| `loom memory extractions` | list a namespace's deferred extraction batches, newest first | `--namespace`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.extraction_status` |
+| `loom memory copy` | write a live copy of a memory into another namespace now, with no review | `<KEY>`, `--namespace`, `--to`, `--as`, `--reason`, `--agent`, `--user-id`, `--session-id`, `--json`, `--org`, `--server`, `--profile` |
+| `loom memory apply` | preview one change over a set of memories to a plan file, or apply a plan file | `--namespace`, `--agent`, `--action`, `--reason`, `--key`, `--query`, `--min-score`, `--tag`, `--any-tag`, `--type`, `--key-prefix`, `--created-before`, `--created-after`, `--confidence-lte`, `--source-trace`, `--pinned`, `--verified`, `--has-files`, `--limit`, `--expire-ttl-seconds`, `--expire-until`, `--spec`, `--user-id`, `--session-id`, `--out`, `--from`, `--json`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
+| `loom namespace` | List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, take a namespace up, join one and decide join requests (`loom namespace --help`). |  |
+| `loom namespace list` | one line for each namespace you reach, with whether it is in your sessions; --all: every namespace of the org | `--all`, `--json`, `--org`, `--server`, `--profile` |
+| `loom namespace show` | print the settings a namespace's row holds | `<NS>`, `--json`, `--org`, `--server`, `--profile` |
+| `loom namespace set` | change settings of a registered namespace | `<NS>`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `namespace.register` |
+| `loom namespace tune` | read the drafts of changes to the namespace's settings, and apply chosen ones | `<NS>`, `--out`, `--from`, `--only`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `namespace.tune` |
+| `loom namespace take-up` | record your visit to a namespace | `<NS>`, `--json`, `--org`, `--server`, `--profile` |
+| `loom namespace join` | join a namespace, or ask its admins for a role | `<NS>`, `--role`, `--json`, `--org`, `--server`, `--profile` |
+| `loom namespace requests` | the join requests of the org that wait for you to decide them | `--json`, `--org`, `--server`, `--profile` |
+| `loom namespace approve` | approve a join request | `<NS>`, `<SUBJECT>`, `--role`, `--json`, `--org`, `--server`, `--profile` |
+| `loom namespace deny` | deny a join request | `<NS>`, `<SUBJECT>`, `--json`, `--org`, `--server`, `--profile` |
+| `loom instructions` | Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`). |  |
+| `loom instructions sync` | write the copies of the source, or check them for drift | `--source`, `--client`, `--apply`, `--dry-run`, `--check`, `--root`, `--json` |
+| `loom repo-group` | List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`). |  |
+| `loom repo-group list` | one line for each group with a member you read | `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom repo-group set` | create a group, or set or change its members | `<name>`, `--member`, `--add`, `--remove`, `--description`, `--if-version`, `--json`, `--org`, `--server`, `--profile` |
+| `loom repo-group delete` | delete a group | `<name>`, `--yes`, `--json`, `--org`, `--server`, `--profile` |
+| `loom docs` | Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge`, in the server package, manages their sources and schema checks). |  |
+| `loom docs ls` | list a folder: its documents and subfolders | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<prefix>`, `--tag`, `--all-tags`, `--since`, `--until`, `--no-tag`, `--order`, `--in`, `-l` |
+| `loom docs cat` | print a document, or a range of its lines | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<address>`, `--lines`, `-n`, `--turns`, `--include-hidden` |
+| `loom docs grep` | print the lines of documents that match a pattern | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<pattern>`, `<prefix>`, `-E`, `-i`, `-C`, `--in`, `--limit`, `--include-hidden` |
+| `loom docs search` | find the passages of documents that answer a query, best first | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<QUERY>`, `--top-k`, `--tag`, `--all-tags`, `--since`, `--until`, `--folder`, `--exact`, `--order`, `--cursor`, `--explain`, `name=value` [fields](#operation-fields) of `knowledge.search` |
+| `loom docs stale` | list the sections whose code changed since they were written | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--repo`, `--mine`, `--by-commit`, `--refresh`, `--cause`, `--limit` |
+| `loom docs confirm` | record that a section still holds after the change you read | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--section`, `--document`, `--seen`, `--seen-revision`, `--seen-decision`, `--mark`, `--row`, `--commit`, `--moved`, `--body`, `--returned`, `--note` |
+| `loom docs covering` | list the document sections that describe a file or a symbol, nearest first | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<path>`, `--symbol`, `--changed`, `--repo`, `--in`, `--limit` |
+| `loom docs check` | check stored documents, or the Markdown files of this checkout before they merge | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--changed`, `--local`, `--codes` |
+| `loom docs from-code` | draft a document of a directory or file from the code index (a person publishes it) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<path>`, `--repo`, `--tree`, `--resume`, `--again`, `--replace-edits` |
+| `loom docs enable` | turn a repository's Markdown files into documents (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--repo`, `--paths` |
+| `loom docs recheck-hidden` | re-extract documents from their stored originals to check them for hidden text | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--apply`, `--resume` |
+| `loom docs drafts` | list the agents' document drafts waiting for review | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--mine` |
+| `loom docs diff` | show what a draft changes against the published revision | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri` |
+| `loom docs publish` | publish a draft (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri`, `--note` |
+| `loom docs reject` | reject a draft with a note (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri`, `--note` |
+| `loom docs protect` | let only a person change a document or every document under a prefix (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<target>`, `--prefix`, `--repo` |
+| `loom docs unprotect` | remove a document's or a prefix's protection (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<target>`, `--prefix`, `--repo` |
+| `loom docs review-policy` | show or set whether agents' edits of published documents wait for a person | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<policy>`, `--apply` |
+| `loom docs deleted` | list the deleted documents a restore can still bring back | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<PREFIX>`, `--limit`, `--cursor` |
+| `loom agent-use` | Print how coding agents used the code index, one row per repository (`loom agent-use --help`). | `--namespace`, `--repo-group`, `--branch`, `--days`, `--client`, `--json`, `--org`, `--server`, `--profile` |
+| `loom rename-plan` | Print the code index's plan to rename a definition, or with `--patch` the whole diff for `git apply` (`loom rename-plan --help`). | `<NAME>`, `<NEW_NAME>`, `--namespace`, `--symbol-id`, `--patch`, `--offset`, `--include-mentions`, `--org`, `--server`, `--profile` |
+| `loom lookup` | Print where a name is defined, what calls it, or what a file declares, from the code index, one place a line (`loom lookup --help`). |  |
+| `loom lookup def` | print where NAME is defined | `<NAME>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom lookup callers` | print the call sites of NAME | `<NAME>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom lookup outline` | print the file's declarations | `<PATH>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom suites` | List and read a namespace's regression suites, publish one from a file, retire one, dismiss draft cases, and read or record the results of its cases (`loom suites --help`). |  |
+| `loom suites list` | the suites, one line each | `--namespace`, `--org`, `--server`, `--profile`, `--json` |
+| `loom suites show` | one suite: what it covers, its cases and its waiting drafts | `--namespace`, `--org`, `--server`, `--profile`, `<SUITE>`, `--revision`, `--out`, `--json` |
+| `loom suites publish` | publish a suite file as the next revision; a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `<FILE>`, `--repin`, `--apply`, `--dry-run`, `--json` |
+| `loom suites retire` | publish a suite's cases with nothing covered; a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `<SUITE>`, `--apply`, `--dry-run`, `--json` |
+| `loom suites drafts` | dismiss waiting draft cases of a suite |  |
+| `loom suites drafts dismiss` | dismiss the waiting drafts named by id; a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `<SUITE>`, `<ID>`, `--apply`, `--dry-run`, `--json` |
+| `loom suites results` | how a suite's cases went for one content of a key or document | `--namespace`, `--org`, `--server`, `--profile`, `--key`, `--source-uri`, `--sha256`, `--json` |
+| `loom suites submit` | record how a suite's cases went, from a file; a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `<FILE>`, `--apply`, `--dry-run`, `--json` |
+| `loom definitions` | List the names whose definitions in a namespace differ, and record by hash that two both apply or that they disagree, or withdraw that record (`loom definitions --help`). |  |
+| `loom definitions disputes` | the names whose definitions differ, with each definition | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--term` |
+| `loom definitions allow` | record that two definitions both apply; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--reason`, `--keys`, `--apply`, `--dry-run`, `--sha256`, `--peer-sha256` |
+| `loom definitions confirm` | record that two definitions disagree; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--reason`, `--keys`, `--apply`, `--dry-run`, `--sha256`, `--peer-sha256` |
+| `loom definitions withdraw` | remove a recorded allow or confirmation; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--reason`, `--keys`, `--apply`, `--dry-run` |
+| `loom learnings` | List the candidates that wait for review in a namespace, read one whole, and accept, reject or rewrite it, a curator's draft by the hash of the text read (`loom learnings --help`). |  |
+| `loom learnings list` | the candidates of one status, one line each | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `--status`, `--limit`, `name=value` [fields](#operation-fields) of `learnings.list` |
+| `loom learnings show` | one candidate whole, with its hash and the command that accepts it | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `<ID>` |
+| `loom learnings accept` | store a pending candidate as a memory or a document | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--sha256`, `--destination`, `--reason`, `--apply`, `--dry-run` |
+| `loom learnings reject` | reject a pending candidate, with a reason | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--reason`, `--apply`, `--dry-run` |
+| `loom learnings rewrite` | store your own text in place of a curator's draft | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--from`, `--sha256`, `--apply`, `--dry-run` |
+| `loom stewardship` | List who answers for a namespace's shared memories and documents, read one with its reviews, assign a steward, and record a review by the hash of the content read (`loom stewardship --help`). |  |
+| `loom stewardship list` | the items under stewardship, one line each | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--mine`, `--problems`, `--limit`, `name=value` [fields](#operation-fields) of `stewardship.list` |
+| `loom stewardship show` | one item with its reviews and the content to review | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `<KEY>`, `--agent` |
+| `loom stewardship assign` | name a target's steward, its review interval, or both | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `<KEY>`, `--agent`, `--steward`, `--every`, `--apply`, `--dry-run` |
+| `loom stewardship review` | record your review of the content you read | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `<KEY>`, `--agent`, `--result`, `--sha256`, `--apply`, `--dry-run` |
+| `loom tasks` | List the tasks of an inbox or the ones you posted, read one with a weekly reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`). |  |
+| `loom tasks list` | the tasks of an inbox or the ones you posted, one line each | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--inbox`, `--posted-by-me`, `--status`, `--all`, `--limit`, `name=value` [fields](#operation-fields) of `task.list` |
+| `loom tasks show` | one task, a weekly reminder with its counts as lines | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<TASK_ID>`, `--history` |
+| `loom tasks accept` | move a task in triage to todo | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<TASK_ID>`, `--priority`, `--note` |
+| `loom tasks complete` | finish a task as done, claiming it first when needed | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<TASK_ID>`, `--outcome`, `--note` |
+| `loom tasks dismiss` | close a task as wont_do, with a reason | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<TASK_ID>`, `--reason` |
+| `loom tasks reassign` | cancel a task and post its copy to another inbox | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<TASK_ID>`, `--to`, `--reason` |
+| `loom tasks inboxes` | the inboxes a namespace owns, one line each | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--everywhere`, `--limit` |
+| `loom git-hook` | Add or remove the opt-in Loom-Run commit trailer hook in a repository, and say whether it is installed (`loom git-hook --help`). |  |
+| `loom git-hook install` | add the block to the repository's prepare-commit-msg hook | `--path` |
+| `loom git-hook uninstall` | remove the block, and the hook when nothing else is left in it | `--path` |
+| `loom git-hook status` | say whether the block is installed and whether LOOM_RUN_ID is set | `--path` |
+| `loom runs` | List your active runs and a PR's runs, read one run whole, grade a closed run and retract a run's credit (`loom runs --help`; `loom history run` prints the text a run was served). | `--namespace`, `--repo`, `--state`, `--all`, `--pr`, `--watch`, `--interval`, `--json`, `--org`, `--server`, `--profile` |
+| `loom runs list` | the runs, one line each | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `--status`, `--agent`, `--session`, `-q`, `--served-key`, `--served-kind`, `--limit`, `name=value` [fields](#operation-fields) of `run.list` |
+| `loom runs show` | one run: its state, code, checks, decisions, grade and figures | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN>`, `--served` |
+| `loom runs grade` | record whether a closed run's result held up | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `<grade>`, `--source`, `--reason`, `--ref` |
+| `loom runs retract-credit` | cancel the usage credit of a run or of a window; a dry run without --apply | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `--since`, `--until`, `--apply`, `--dry-run` |
+| `loom guardrails` | Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`). |  |
+| `loom guardrails rules` | show, set and clear the extraction rules |  |
+| `loom guardrails rules show` | the rules an org or a namespace runs under | `--json`, `--org`, `--server`, `--profile`, `--namespace` |
+| `loom guardrails rules set` | replace a scope's rules with the text of a file | `--json`, `--org`, `--server`, `--profile`, `--scope`, `--namespace`, `--from`, `--apply`, `--dry-run` |
+| `loom guardrails rules clear` | remove a scope's rules | `--json`, `--org`, `--server`, `--profile`, `--scope`, `--namespace`, `--apply`, `--dry-run` |
+| `loom guardrails never-save` | list, add, remove and sweep never-save patterns |  |
+| `loom guardrails never-save list` | the patterns that apply to a namespace, newest first | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `--scope` |
+| `loom guardrails never-save add` | refuse the writes whose value matches a pattern | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<PATTERN>`, `--type`, `--reason`, `--scope` |
+| `loom guardrails never-save remove` | remove a pattern | `--json`, `--org`, `--server`, `--profile`, `<PATTERN_ID>`, `--namespace`, `--apply`, `--dry-run` |
+| `loom guardrails never-save sweep` | delete the stored memories a pattern matches | `--json`, `--org`, `--server`, `--profile`, `<PATTERN_ID>`, `--namespace`, `--apply`, `--dry-run` |
+| `loom why` | Print why lines of a file exist: the merged pull requests that last changed them, the runs behind each and the decisions linked to the file (`loom why --help`). | `<PATH:L1[-L2]>`, `--repo`, `--at`, `--limit-prs`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom pr` | Preview and apply the Loom decisions block of a pull request's description through gh (`loom pr decisions --help`). |  |
+| `loom pr decisions` | preview or apply the Loom decisions block of a PR | `<number>`, `--repo`, `--apply`, `--expect`, `--overwrite`, `--raw`, `--run`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom catch-up` | Print what merged in a folder, a file or a symbol since your last catch-up there, with the runs behind each pull request (`loom catch-up --help`). | `<SCOPE>`, `--kind`, `--since`, `--until`, `--repo`, `--remember`, `--limit`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
+| `loom questions` | List the agent questions for you, read one, answer it or dismiss it (`loom questions --help`). | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all` |
+| `loom questions list` | the open questions for you and for anyone (the default) | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all` |
+| `loom questions show` | one question with its options, status and answer | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>` |
+| `loom questions answer` | answer an open question | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `<CHOICE>`, `--text`, `--note` |
+| `loom questions dismiss` | close an open question with no answer | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--reason` |
+| `loom parity` | Replay a baseline system's recorded queries under read-only tokens and report coverage, recall and identifier parity (`loom parity --help`). |  |
+| `loom parity run` | replay the recording and write the report | `--recording`, `--map`, `--principal-token`, `--k`, `--classes`, `--as-of`, `--sample`, `--seed`, `--identifier-gate`, `--show-queries`, `--server`, `--out`, `--json` |
 | `loom code` | Code intelligence plane operations. |  |
 | `loom code init` | Create the bare clone + seed state. | `--org`, `--namespace` |
 | `loom code backfill` | Full-tree indexing (resumable). | `--org`, `--namespace`, `--phase`, `--embed`, `--include-poisoned`, `--allow-fake-embedder`, `--no-fetch`, `--limit`, `--commit`, `--paths-file`, `--languages`, `--contract-facets`, `--concurrency`, `--workers`, `--edges-second-pass`, `--no-edges-second-pass`, `--dialect-folder-pass`, `--embedding-model-suffix`, `--context-callees`, `--callers-from` |
@@ -642,13 +914,13 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
 | `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times and its mined decisions… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
-| `loom knowledge source add` | Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--meeting-id`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified` |
-| `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item-json`, `--include`, `--remove-link`, `--remove-item-json`, `--read-again`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified` |
+| `loom knowledge source add` | Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item`, `--item-json`, `--include`, `--meeting-id`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified`, `--kind-option` |
+| `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--kind-option` |
 | `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file` |
 | `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
 | `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; every reader of the namespace reads the copies (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--dry-run` |
-| `loom knowledge source remove` | Retire a source: its row goes inactive and its credential is cleared. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--confirm`, `--delete-documents` |
-| `loom knowledge source exclude` | Keep documents of this source out of search: each copy is retired, and the source's sync passes store the document no more. --id is a document's address, its source_uri as… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--id`, `--remove` |
+| `loom knowledge source remove` | Retire a source: its row goes inactive and its credential is cleared. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--confirm`, `--delete-documents`, `--reason`, `--requester` |
+| `loom knowledge source exclude` | Keep documents of this source out of search: each copy is retired, and the source's sync passes store the document no more. --id is a document's address, its source_uri as… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--id`, `--remove`, `--reason`, `--requester` |
 | `loom knowledge source push` | Read, start, confirm and end the change notifications a source's provider sends; the source keeps polling beside them. |  |
 | `loom knowledge source push status` | Print a source's notification setup: its status, its callback address, its generation, its channels' expiry and the last notification that started a sync (knowledge.source.push_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json`, `--reveal-challenge` |
 | `loom knowledge source push enable` | Start a new notification setup for a gdrive, notion or linear source and print its status, the address to give the provider and the next step (knowledge.source.push_configure). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
@@ -669,7 +941,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source live` | Read one selected resource of a worker source now, through your linked account; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--resource`, `--json` |
 | `loom knowledge source search` | Search up to three connected sources now, beside the namespace's documents, and print each source's hits and what happened to it; nothing is stored (knowledge.search). | `<query>`, `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--source`, `--top-k`, `--json` |
 | `loom knowledge vector-search` | A namespace's document vector search method, over a running server. |  |
-| `loom knowledge vector-search status` | Print the namespace's method, the state of its index and the measured trade between the two methods (knowledge.vector_search_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
+| `loom knowledge vector-search status` | Print the namespace's method, the state of its index, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
 | `loom knowledge vector-search set` | Set the namespace's method. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<method>`, `--apply`, `--json` |
 | `loom knowledge schema-checks` | A namespace's schema checks, over a running server. |  |
 | `loom knowledge schema-checks list` | Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--state` |
@@ -728,6 +1000,14 @@ python scripts/codegen/docs_reference.py
 | `loom mentor` | The store's advice to one agent (mentor.brief): what it called, the planes its namespace offers, the hints with their evidence, and how often past hints were followed. | `--org`, `--namespace`, `--agent`, `--window-days`, `--json` |
 | `loom serve` | Boot the control plane (uvicorn). | `--host`, `--port`, `--log-level`, `--reload` |
 | `loom lite` | Run Loom Lite: the server on embedded chDB, for one user on this machine. | `--port`, `--path`, `--open`, `--restore-cleanup`, `--apply` |
+| `loom lite service` | Run Lite at login for this user on Windows, macOS or Linux. |  |
+| `loom lite service install` | Install and start the user service. | `--port`, `--path` |
+| `loom lite service status` | Show the service, its data directory and server health. |  |
+| `loom lite service start` | Start the installed service. |  |
+| `loom lite service stop` | Stop the service until the next login or start. |  |
+| `loom lite service restart` | Restart the service to read loom.env again. |  |
+| `loom lite service uninstall` | Stop and remove the service, keeping the data. |  |
+| `loom lite service logs` | Show recent service logs. | `--follow` |
 | `loom migrate` | Apply schema migrations against the configured CH. | `--status`, `--dry-run`, `--strict`, `--target`, `--migrations-dir`, `--discard-failed-model-change` |
 | `loom reconcile-status` | Re-emit memory_embeddings rows whose status diverged from loom.memory (superseded / conflicted / duplicate marks the pool never saw), compared and re-emitted per identity row (org, namespace, agent… | `--org`, `--namespace`, `--all-namespaces`, `--since-days`, `--exclude`, `--limit`, `--apply`, `--dry-run` |
 | `loom period-digest` | Write period digests — one derived semantic memory over K consecutive session digests of each identity in one namespace. | `--org`, `--namespace`, `--sessions`, `--max-identities`, `--max-periods`, `--apply`, `--dry-run`, `--rewrite` |
@@ -790,7 +1070,7 @@ python scripts/codegen/docs_reference.py
 | `loom tracker-feed configure` | Enable one allowlisted repository for a source, with a sealed provider token or an application key | `--org`, `--writer-user`, `--writer-password-env`, `--source`, `--repo`, `--app-id`, `--installation-id`, `--app-key-file`, `--provider`, `--token-env`, `--read-only-token`, `--max-pages` |
 | `loom tracker-feed sync` | Import issues, pull requests and comments from an allowlisted repository into the tracker record | `--org`, `--writer-user`, `--writer-password-env`, `--source`, `--repo`, `--app-id`, `--installation-id`, `--app-key-file` |
 | `loom tracker-feed documents` | Show the issue documents of the feed; --rebuild composes them again from the stored rows. | `--org`, `--writer-user`, `--writer-password-env`, `--source`, `--repo`, `--rebuild` |
-| `loom tracker-feed ignore` | Leave issues with these labels, and issues and comments by these logins, out of the feed's documents. | `--org`, `--writer-user`, `--writer-password-env`, `--source`, `--label`, `--login`, `--remove-label`, `--remove-login` |
+| `loom tracker-feed ignore` | Leave out of the feed's documents the issues with these labels, the issues and comments by the logins of --login, and the comments by the logins of --comment-login, keeping the issues those logins… | `--org`, `--writer-user`, `--writer-password-env`, `--source`, `--label`, `--login`, `--comment-login`, `--remove-label`, `--remove-login`, `--remove-comment-login` |
 | `loom namespaces-adopt` | Give namespaces that hold live memory and no registry row an owner row: kind=bench under the bench prefixes, else memory; retention_days 0, no TTL. | `--org`, `--owner`, `--prefix`, `--namespace`, `--kind`, `--apply`, `--dry-run`, `--show` |
 | `loom sensitivity-sweep` | Label live rows the sensitivity detector would have labelled on write but a path skipped. | `--org`, `--namespace`, `--since-days`, `--limit`, `--show`, `--only-shape`, `--apply`, `--dry-run` |
 | `loom integrity-repair` | Read the row-level integrity gauges (dim-0 rows holding a vector, tombstoned_at/status drift, active rows past valid_to) and, with --apply, re-emit the dim-0 rows with their true dimension so search… | `--org`, `--namespace`, `--limit`, `--show`, `--apply`, `--dry-run` |
@@ -804,231 +1084,8 @@ python scripts/codegen/docs_reference.py
 | `loom demo` | The first five minutes: ingest this repo's AGENTS.md (or --file) into the knowledge plane the way `make ingest` does, ask it a question, and print the answer with its evidence rows. | `--file`, `--question`, `--tags`, `--base-url`, `--token`, `--org`, `--namespace`, `--root`, `--search-only` |
 | `loom init` | Create an identity on a Loom server. | `--agent`, `--server-url`, `--org`, `--purpose`, `--ttl-days`, `--token-path`, `--config-path`, `--no-files`, `--json` |
 | `loom ingest-transcript` | Import into Loom's conversation record the sessions coding tools keep on this machine, a transcript file, or a Claude or ChatGPT export .zip. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--thread-id`, `--file`, `--discover`, `--project`, `--client`, `--extract`, `--undo`, `--newest`, `--retention-days`, `--list`, `--title`, `--since`, `--until`, `--select`, `--apply`, `--dry-run` |
-| `loom memory-search` | Run a memory.search from the shell. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--user-id`, `--query`, `--top-k`, `--search-mode`, `--namespace-scope`, `--reviewed-only`, `--since`, `--until`, `--tag`, `--type`, `--explain`, `--json`, `--json-agent` |
+| `loom memory-search` | Print one line per memory.search hit, with filter flags; --json-agent emits a `{command, results}` JSON envelope for agent pipelines. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--user-id`, `--query`, `--top-k`, `--search-mode`, `--namespace-scope`, `--reviewed-only`, `--since`, `--until`, `--tag`, `--type`, `--explain`, `--json`, `--json-agent` |
 | `loom set-host` | Designate the Loom host(s) for this deployment. | `<emails>`, `--env-file`, `--append`, `--dry-run` |
-| `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
-| `loom logout` | End the stored session on the server and forget it here. | `--profile` |
-| `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile` |
-| `loom call` | Call any operation or API route with the stored session (`loom call --help`). | `--profile`, `--server`, `<target>`, `<fields>`, `--data`, `--org`, `--namespace`, `--method`, `--run-id`, `--show-request-id`, `--list` |
-| `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
-| `loom token create` | a token that reads everything you belong to, or only the namespaces named | `--profile`, `--server`, `--name`, `--namespace-role`, `--namespace`, `--saves-to`, `--ttl-days` |
-| `loom token list` | the tokens you made | `--profile`, `--server` |
-| `loom token revoke` | end a token now | `--profile`, `--server`, `--name` |
-| `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. | `<provider>`, `--profile`, `--server` |
-| `loom pointers` | Print the code pointer block for the task prompt on standard input. | `--namespace`, `--org`, `--top-k`, `--checkout-prefix`, `--server`, `--profile` |
-| `loom curator` | Report what in a namespace needs a person, ask a model about chosen proposals, set its curator mode and name its reminders inbox (`loom curator --help`). |  |
-| `loom curator status` | the proposal queue, the facts that need a second look and the startup budget | `--namespace`, `--section`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
-| `loom curator opinions` | ask the deployment's model for its opinion on chosen pending proposals | `<KEY>`, `--id`, `--namespace`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom curator mode` | set whether the curator's scheduled pass reads the namespace | `<mode>`, `--namespace`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
-| `loom curator reminders` | name the task inbox that receives the namespace's weekly reminder, or turn it off | `--namespace`, `--inbox`, `--off`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
-| `loom skill` | List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, report which revisions were fetched, and fork… |  |
-| `loom skill list` | list the skills the server holds | `--namespace`, `--scope`, `--kind`, `--query`, `--state`, `--open-drafts`, `--limit`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill show` | print one skill: its notice, SKILL.md and files | `<skill>`, `--builtin`, `--files`, `--revision`, `--history`, `--evidence`, `--path`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill check` | check a folder and list the operations it names | `<dir>`, `--namespace`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill save` | save a folder as a namespace's next draft | `<dir>`, `--namespace`, `--from-memory`, `--name`, `--description`, `--expected-revision`, `--note`, `--source-repo`, `--source-path`, `--source-commit`, `--source-class`, `--evidence`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill delete` | delete a revision or a whole skill | `<skill>`, `--revision`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill diff` | compare two revisions, or a revision and a folder | `<skill>`, `<dir>`, `--from`, `--to`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill publish` | publish a revision to the namespace | `<skill>`, `--revision`, `--sha256`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill reject` | reject the open draft, with the reason | `<skill>`, `--revision`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill archive` | stop a skill being served | `<skill>`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill pull` | write a published skill to a folder | `<skill>`, `--to`, `--revision`, `--unreviewed`, `--raw`, `--force`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill status` | compare pulled folders with the server | `<dir>`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill usage` | report which revisions were fetched | `<namespace[/name]>`, `--days`, `--by-subject`, `--org`, `--json`, `--server`, `--profile` |
-| `loom skill fork` | fork another namespace's skill as a draft | `<skill>`, `--namespace`, `--expected-revision`, `--note`, `--apply`, `--org`, `--json`, `--server`, `--profile` |
-| `loom copy-rule` | Preview a namespace's copy rule or run it to propose each new match, consent to its schedule, and list a namespace's rules (`loom copy-rule --help`). |  |
-| `loom copy-rule save` | save a copy rule from a JSON file: a dry run that says what changes, or the save with --apply | `--from`, `--apply`, `--dry-run`, `--json`, `--namespace`, `--org`, `--server`, `--profile` |
-| `loom copy-rule pause` | pause a copy rule: it keeps its revision and its schedule and makes no run | `<rule_id>`, `--json`, `--namespace`, `--org`, `--server`, `--profile` |
-| `loom copy-rule resume` | enable a paused copy rule | `<rule_id>`, `--json`, `--namespace`, `--org`, `--server`, `--profile` |
-| `loom copy-rule delete` | delete a copy rule with --apply; no memory is deleted | `<rule_id>`, `--apply`, `--dry-run`, `--json`, `--namespace`, `--org`, `--server`, `--profile` |
-| `loom copy-rule run` | preview what a copy rule would propose, or propose it with --apply | `<rule_id>`, `--revision`, `--limit`, `--apply`, `--dry-run`, `--json`, `--namespace`, `--org`, `--server`, `--profile` |
-| `loom copy-rule schedule` | consent that a copy rule runs unattended at the revision previewed, or turn it off | `<rule_id>`, `--every`, `--revision`, `--off`, `--namespace`, `--org`, `--server`, `--profile` |
-| `loom copy-rule list` | list a namespace's copy rules with what each selects, its schedule and its last run | `--json`, `--namespace`, `--org`, `--server`, `--profile` |
-| `loom copy-rule runs` | list the namespace's past previews and runs of copy rules, newest first | `--rule`, `--limit`, `--json`, `--namespace`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `audit.list` |
-| `loom proposals` | List a namespace's pending proposals, read one whole, accept or reject by the hash of the text that was read, and read or set the namespace's review rule (`loom proposals --help`). |  |
-| `loom proposals list` | the pending proposals, one line each | `--namespace`, `--key`, `--prefix`, `--tag`, `--ready`, `--order`, `--limit`, `--cursor`, `--all`, `--mine`, `--count`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.proposals` |
-| `loom proposals show` | one key's pending proposals whole, with the hash to accept by | `--namespace`, `<KEY>`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.proposals` |
-| `loom proposals accept` | accept one key by its hash, or each line of a batch file | `--namespace`, `<KEY>`, `--sha256`, `--from`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom proposals reject` | reject one key by its hash, or each line of a batch file | `--namespace`, `<KEY>`, `--sha256`, `--from`, `--reason`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom proposals reopen` | reopen one key by its hash, or each line of a batch file | `--namespace`, `<KEY>`, `--sha256`, `--from`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom proposals review-policy` | print the namespace's review rule, or set it | `--namespace`, `<value>`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom review` | List the meeting and Slack decisions that wait for review, read one with the quote it was mined from, and confirm, edit, mark wrong or withdraw by the hash of the text you read (`loom review --help`). |  |
-| `loom review list` | list the meeting and Slack decisions that wait for a person, newest first | `--namespace`, `--origin`, `--source`, `--source-uri`, `--key`, `--mine`, `--with-check-flags`, `--needs-evidence`, `--window-days`, `--all-dates`, `--marked-wrong`, `--quotes`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
-| `loom review show` | print a decision with its quote, check flags, confirmation and content_sha256 | `<MEMORY_ID>`, `--namespace`, `--save`, `--history`, `--json`, `--org`, `--server`, `--profile` |
-| `loom review confirm` | confirm a decision as written, by the hash of the text you read | `<ID>`, `--namespace`, `--sha256`, `--from`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom review correct` | edit a decision's outcome, reasoning or alternatives and confirm it, by the hash of the text you read | `--outcome`, `--reasoning`, `--alternative`, `<ID>`, `--namespace`, `--sha256`, `--from`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom review reject` | mark a decision wrong, by the hash of the text you read; it leaves search and is not mined again from its quote | `--reason`, `<ID>`, `--namespace`, `--sha256`, `--from`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom review withdraw` | withdraw your own confirmation of a decision, or your mark, which reopens it | `<ID>`, `--namespace`, `--note`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom history` | Read what a memory key or a namespace held at another time, or what a run was served, with what the answer covers (`loom history --help`). |  |
-| `loom history get` | one key at a record time, about a world time, or at one version | `<MEMORY_KEY>`, `--skill`, `--guide`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--id`, `--version`, `--known-as-of`, `--as-of`, `--stated-only`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
-| `loom history list` | the keys a namespace held at a record time or about a world time | `--namespace`, `--agent`, `--user-id`, `--session-id`, `--prefix`, `--type`, `--tag`, `--records`, `--filter`, `--definitions`, `--limit`, `--cursor`, `--all`, `--known-as-of`, `--as-of`, `--stated-only`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
-| `loom history changes` | the keys that changed between two record times, without their text | `--namespace`, `--since`, `--until`, `--agent`, `--user-id`, `--session-id`, `--kind`, `--limit`, `--cursor`, `--all`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
-| `loom history search` | search what a namespace held at a record time or about a world time | `<QUERY>`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--type`, `--tag`, `--top-k`, `--answer`, `--shared`, `--documents`, `--known-as-of`, `--as-of`, `--stated-only`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
-| `loom history versions` | the revisions of one key, or a diff of two of them | `<MEMORY_KEY>`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--since`, `--until`, `--limit`, `--cursor`, `--json`, `--diff`, `--org`, `--server`, `--profile` |
-| `loom history coverage` | what a read of a namespace at another time can answer for, with no content | `--namespace`, `--known-as-of`, `--as-of`, `--since`, `--until`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
-| `loom history document` | read a document as it was recorded at a time or at a revision | `<SOURCE_URI>`, `--namespace`, `--known-as-of`, `--revision`, `--revisions`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
-| `loom history amend` | correct what one key says about a past period, keeping its current text | `<MEMORY_KEY>`, `--namespace`, `--from`, `--to`, `--value`, `--value-file`, `--agent`, `--user-id`, `--session-id`, `--reason`, `--if-match`, `--json`, `--org`, `--server`, `--profile` |
-| `loom history run` | what a run was served, as it was then beside what it says now | `<RUN_ID>`, `--namespace`, `--request-id`, `--content`, `--key`, `--also-namespace`, `--served-key`, `--kind`, `--json`, `--fail-incomplete`, `--org`, `--server`, `--profile` |
-| `loom history restore` | write an earlier version of one key back as a new version | `<MEMORY_KEY>`, `--namespace`, `--version`, `--agent`, `--user-id`, `--session-id`, `--apply`, `--dry-run`, `--if-match-sha256`, `--json`, `--org`, `--server`, `--profile` |
-| `loom history revisions` | the revisions of one item that reads were served, with the runs that read each | `<KEY>`, `--report`, `--limit`, `--namespace`, `--kind`, `--since`, `--until`, `--run-namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom history compare` | two served revisions of one item compared by the runs each was served | `<KEY>`, `<BASELINE>`, `<COMPARED>`, `--namespace`, `--kind`, `--since`, `--until`, `--run-namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `run.compare_revisions` |
-| `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
-| `loom corrections list` | the corrections, one line each, newest change first | `--namespace`, `--state`, `--plan-state`, `--interrupted`, `--report`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
-| `loom corrections show` | one correction with its inputs, its change plan and the review calls you may make | `--namespace`, `<CORRECTION_ID>`, `--json`, `--org`, `--server`, `--profile` |
-| `loom corrections cancel` | end an open correction, or reject a change plan, with a reason; a dry run without --apply | `--namespace`, `<CORRECTION_ID>`, `--reason`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom corrections accept` | publish a change plan's items as your own memory writes; a dry run without --apply | `--namespace`, `<CORRECTION_ID>`, `--sha256`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile` |
-| `loom reports` | List a namespace's reports on memories and documents, read, file and settle one, and ask to remove a meeting or thread (`loom reports --help`; `loom report` prints a bug report about Loom itself). |  |
-| `loom reports list` | the reports, one line each, or the reported revisions | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--state`, `--kind`, `--mine`, `--filed-by-me`, `--limit`, `name=value` [fields](#operation-fields) of `knowledge.reports.list` |
-| `loom reports show` | one report with its words, evidence and version | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>` |
-| `loom reports take` | assign a report to yourself | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason` |
-| `loom reports release` | put a taken report back in the queue | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason` |
-| `loom reports ask-evidence` | ask the reporter for evidence, with a reason | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason` |
-| `loom reports resolve` | resolve a report with the revision or the item that settles it | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason`, `--revision`, `--resolution-kind`, `--resolution-key`, `--resolution-agent`, `--related`, `--removal`, `--removal-ref` |
-| `loom reports dismiss` | dismiss a report, with a reason | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason` |
-| `loom reports reopen` | reopen a resolved or dismissed report, with a reason | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--reason` |
-| `loom reports evidence` | add references to a report you filed | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<REPORT_ID>`, `--run`, `--ref` |
-| `loom reports file` | file a report on a memory, a document or missing knowledge | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `--target-kind`, `--target-key`, `--problem`, `--suggest`, `name=value` [fields](#operation-fields) of `knowledge.reports.submit` |
-| `loom reports request-removal` | ask the namespace's admins to remove a meeting, a thread or your words in it | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--document`, `--memory-id`, `--remove`, `--note` |
-| `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). | `--namespace`, `--verbose`, `--kind`, `--upstream`, `--limit`, `--window-days`, `--json`, `--org`, `--server`, `--profile` |
-| `loom holds` | Place, change, list, read and release a namespace's legal holds, with what each covers and what a release lets run (`loom holds --help`). |  |
-| `loom holds place` | place a legal hold over sources and documents | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--reason`, `--source`, `--document`, `--dry-run` |
-| `loom holds update` | add or remove targets, or change the matter | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--add-source`, `--remove-source`, `--add-document`, `--remove-document`, `--reason`, `--dry-run`, `--confirm`, `--preview-sha256` |
-| `loom holds release` | release a legal hold | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--dry-run`, `--confirm`, `--preview-sha256` |
-| `loom holds show` | one hold, and its documents with --documents | `<H-N>`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--documents`, `--waiting`, `--if-removed-source`, `--if-removed-document`, `--limit`, `--cursor` |
-| `loom holds list` | the namespace's legal holds | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all-namespaces`, `--include-released`, `--limit`, `--cursor` |
-| `loom audit` | Check whether and why one document was deleted (`loom audit --help`). |  |
-| `loom audit document` | whether and why one document was deleted | `<ADDRESS_OR_LINK>`, `--namespace`, `--source`, `--day`, `--json`, `--org`, `--server`, `--profile` |
-| `loom erasure` | Preview one person's words in a namespace's meetings and chats, with what could not be checked, names they may appear under and titles that name them, erase what the preview answered, follow the… |  |
-| `loom erasure speaker` | one person's words in meetings and chats |  |
-| `loom erasure speaker preview` | list where the person's words are | `--namespace`, `--all-namespaces`, `--email`, `--slack-user-id`, `--speaker-name`, `--from-preview`, `--skip-document`, `--limit`, `--save`, `--json`, `--org`, `--server`, `--profile` |
-| `loom erasure speaker erase` | erase what a saved preview answered (admins of its namespaces) | `--preview-file`, `--confirm`, `--delete-naming-decisions`, `--keep-title`, `--no-retitle-later`, `--reference`, `--requester`, `--report`, `--keep-preview`, `--org`, `--server`, `--profile` |
-| `loom erasure status` | one erasure: what it did and what is left | `<ERASURE_ID>`, `--json`, `--org`, `--server`, `--profile` |
-| `loom erasure list` | recent erasures, newest first | `--email`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
-| `loom erasure suppressions` | the words speaker erasures keep out of later syncs (namespace admins) |  |
-| `loom erasure suppressions list` | the namespace's entries, newest first | `--namespace`, `--email`, `--limit`, `--cursor`, `--json`, `--org`, `--server`, `--profile` |
-| `loom erasure suppressions remove` | let later syncs write this person's turns again | `<ID>`, `--namespace`, `--confirm`, `--org`, `--server`, `--profile` |
-| `loom sources` | Read and change one source's retention and exclusion rules, previewed and confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); adding a source or its channels is the… |  |
-| `loom sources retention` | change one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--retention-days`, `--no-retention`, `--retention-scope`, `--dry-run`, `--confirm`, `--preview-sha256`, `--cancel-pending`, `--follow-store`, `--no-follow-store`, `--check-store` |
-| `loom sources show` | print one source's retention | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom sources links` | turn a Zoom source's recording links on or off | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--on`, `--off`, `--confirm` |
-| `loom sources optout-reaction` | set or clear a Slack source's opt-out reaction | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--reaction`, `--clear`, `--confirm` |
-| `loom sources rules` | one source's exclusion rules |  |
-| `loom sources rules list` | list the source's exclusion rules | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom sources rules add` | preview and add one exclusion rule | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--title-contains`, `--email`, `--slack-user-id`, `--speaker-name`, `--meeting`, `--occurrence`, `--thread`, `--document`, `--on`, `--tz`, `--note`, `--dry-run`, `--confirm`, `--preview-sha256` |
-| `loom sources rules remove` | remove one exclusion rule | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--rule`, `--dry-run`, `--confirm` |
-| `loom sources rules cancel` | stop a rule's pending deletion | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--cancel-pending` |
-| `loom memory` | Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or… |  |
-| `loom memory consolidate` | preview the merges of an agent's near-duplicates to a file, or merge the clusters named by hash | `--namespace`, `--agent`, `--user-id`, `--out`, `--apply`, `--only`, `--limit`, `--min-age-seconds`, `--similarity-threshold`, `--json`, `--org`, `--server`, `--profile` |
-| `loom memory apply-everywhere` | make a memory kept for one session, branch or person apply everywhere, or undo that | `<TARGET>`, `--undo`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--json`, `--org`, `--server`, `--profile` |
-| `loom memory user-corrections` | list, dismiss and undecline user corrections |  |
-| `loom memory user-corrections list` | the namespace's totals and your corrections | `--all`, `--weeks`, `--dismissed`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom memory user-corrections dismiss` | dismiss a correction, or a memory's | `<EVENT_ID\|MEMORY_KEY>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom memory user-corrections undecline` | have a declined offer made again | `<SUBJECT\|OFFER_ID>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom memory chain` | print what a memory rests on, or what rests on it, one sentence per edge | `<key>`, `--impact`, `--both`, `--depth`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom memory health` | print a namespace's memory health report, or with --out-of-date its out-of-date memories | `--namespace`, `--window-days`, `--out-of-date`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.health` |
-| `loom memory consolidations` | list a namespace's consolidation runs, newest first | `--namespace`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
-| `loom memory extractions` | list a namespace's deferred extraction batches, newest first | `--namespace`, `--status`, `--limit`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `memory.extraction_status` |
-| `loom memory copy` | copy a memory into another namespace | `<KEY>`, `--namespace`, `--to`, `--as`, `--reason`, `--agent`, `--user-id`, `--session-id`, `--json`, `--org`, `--server`, `--profile` |
-| `loom memory apply` | preview one change over a set of memories to a plan file, or apply a plan file | `--namespace`, `--agent`, `--action`, `--reason`, `--key`, `--query`, `--min-score`, `--tag`, `--any-tag`, `--type`, `--key-prefix`, `--created-before`, `--created-after`, `--confidence-lte`, `--source-trace`, `--pinned`, `--verified`, `--has-files`, `--limit`, `--expire-ttl-seconds`, `--expire-until`, `--spec`, `--user-id`, `--session-id`, `--out`, `--from`, `--json`, `--apply`, `--dry-run`, `--org`, `--server`, `--profile` |
-| `loom namespace` | List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, take a namespace up and join one (`loom namespace --help`). |  |
-| `loom namespace list` | one line for each namespace you reach, with whether it is in your sessions | `--json`, `--org`, `--server`, `--profile` |
-| `loom namespace show` | print the settings a namespace's row holds | `<NS>`, `--json`, `--org`, `--server`, `--profile` |
-| `loom namespace set` | change settings of a registered namespace | `<NS>`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `namespace.register` |
-| `loom namespace tune` | read the drafts of changes to the namespace's settings, and apply chosen ones | `<NS>`, `--out`, `--from`, `--only`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `namespace.tune` |
-| `loom namespace take-up` | record your visit to a namespace | `<NS>`, `--json`, `--org`, `--server`, `--profile` |
-| `loom namespace join` | join a namespace, or ask its admins for a role | `<NS>`, `--role`, `--json`, `--org`, `--server`, `--profile` |
-| `loom instructions` | Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`). |  |
-| `loom instructions sync` | write the copies of the source, or check them for drift | `--source`, `--client`, `--apply`, `--dry-run`, `--check`, `--root`, `--json` |
-| `loom repo-group` | List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`). |  |
-| `loom repo-group list` | one line for each group with a member you read | `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom repo-group set` | create a group, or set or change its members | `<name>`, `--member`, `--add`, `--remove`, `--description`, `--if-version`, `--json`, `--org`, `--server`, `--profile` |
-| `loom repo-group delete` | delete a group | `<name>`, `--yes`, `--json`, `--org`, `--server`, `--profile` |
-| `loom docs` | Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge`, in the server package, manages their sources and schema checks). |  |
-| `loom docs ls` | list a folder: its documents and subfolders | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<prefix>`, `--tag`, `--all-tags`, `--since`, `--until`, `--no-tag`, `--order`, `--in`, `-l` |
-| `loom docs cat` | print a document, or a range of its lines | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<address>`, `--lines`, `-n`, `--turns`, `--include-hidden` |
-| `loom docs grep` | print the lines of documents that match a pattern | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<pattern>`, `<prefix>`, `-E`, `-i`, `-C`, `--in`, `--limit`, `--include-hidden` |
-| `loom docs search` | find the passages of documents that answer a query, best first | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<QUERY>`, `--top-k`, `--tag`, `--all-tags`, `--since`, `--until`, `--folder`, `--exact`, `--order`, `--cursor`, `--explain`, `name=value` [fields](#operation-fields) of `knowledge.search` |
-| `loom docs stale` | list the sections whose code changed since they were written | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--repo`, `--mine`, `--by-commit`, `--refresh`, `--cause`, `--limit` |
-| `loom docs confirm` | record that a section still holds after the change you read | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--section`, `--document`, `--seen`, `--seen-revision`, `--seen-decision`, `--mark`, `--row`, `--commit`, `--moved`, `--body`, `--returned`, `--note` |
-| `loom docs covering` | list the document sections that describe a file or a symbol, nearest first | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<path>`, `--symbol`, `--changed`, `--repo`, `--in`, `--limit` |
-| `loom docs check` | check stored documents, or the Markdown files of this checkout before they merge | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--changed`, `--local`, `--codes` |
-| `loom docs from-code` | draft a document of a directory or file from the code index (a person publishes it) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<path>`, `--repo`, `--tree`, `--resume`, `--again`, `--replace-edits` |
-| `loom docs enable` | turn a repository's Markdown files into documents (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--repo`, `--paths` |
-| `loom docs recheck-hidden` | re-extract documents from their stored originals to check them for hidden text | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--apply`, `--resume` |
-| `loom docs drafts` | list the agents' document drafts waiting for review | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--mine` |
-| `loom docs diff` | show what a draft changes against the published revision | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri` |
-| `loom docs publish` | publish a draft (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri`, `--note` |
-| `loom docs reject` | reject a draft with a note (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<draft_id>`, `--row`, `--uri`, `--note` |
-| `loom docs protect` | let only a person change a document or every document under a prefix (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<target>`, `--prefix`, `--repo` |
-| `loom docs unprotect` | remove a document's or a prefix's protection (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<target>`, `--prefix`, `--repo` |
-| `loom docs review-policy` | show or set whether agents' edits of published documents wait for a person | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<policy>`, `--apply` |
-| `loom docs deleted` | list the deleted documents a restore can still bring back | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<PREFIX>`, `--limit`, `--cursor` |
-| `loom agent-use` | Print how coding agents used the code index, one row per repository (`loom agent-use --help`). | `--namespace`, `--repo-group`, `--branch`, `--days`, `--client`, `--json`, `--org`, `--server`, `--profile` |
-| `loom rename-plan` | Print the code index's plan to rename a definition, or with `--patch` the whole diff for `git apply` (`loom rename-plan --help`). | `<NAME>`, `<NEW_NAME>`, `--namespace`, `--symbol-id`, `--patch`, `--offset`, `--include-mentions`, `--org`, `--server`, `--profile` |
-| `loom lookup` | Print where a name is defined, what calls it, or what a file declares, from the code index, one place a line (`loom lookup --help`). |  |
-| `loom lookup def` | print where NAME is defined | `<NAME>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom lookup callers` | print the call sites of NAME | `<NAME>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom lookup outline` | print the file's declarations | `<PATH>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom suites` | List and read a namespace's regression suites, publish one from a file, retire one, dismiss draft cases, and read or record the results of its cases (`loom suites --help`). |  |
-| `loom suites list` | the suites, one line each | `--namespace`, `--org`, `--server`, `--profile`, `--json` |
-| `loom suites show` | one suite: what it covers, its cases and its waiting drafts | `--namespace`, `--org`, `--server`, `--profile`, `<SUITE>`, `--revision`, `--out`, `--json` |
-| `loom suites publish` | publish a suite file as the next revision; a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `<FILE>`, `--apply`, `--dry-run`, `--json` |
-| `loom suites retire` | publish a suite's cases with nothing covered; a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `<SUITE>`, `--apply`, `--dry-run`, `--json` |
-| `loom suites drafts` | dismiss waiting draft cases of a suite |  |
-| `loom suites drafts dismiss` | dismiss the waiting drafts named by id; a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `<SUITE>`, `<ID>`, `--apply`, `--dry-run`, `--json` |
-| `loom suites results` | how a suite's cases went for one content of a key or document | `--namespace`, `--org`, `--server`, `--profile`, `--key`, `--source-uri`, `--sha256`, `--json` |
-| `loom suites submit` | record how a suite's cases went, from a file; a dry run without --apply | `--namespace`, `--org`, `--server`, `--profile`, `<FILE>`, `--apply`, `--dry-run`, `--json` |
-| `loom definitions` | List the names whose definitions in a namespace differ, and record by hash that two both apply or that they disagree, or withdraw that record (`loom definitions --help`). |  |
-| `loom definitions disputes` | the names whose definitions differ, with each definition | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--term` |
-| `loom definitions allow` | record that two definitions both apply; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--reason`, `--keys`, `--apply`, `--dry-run`, `--sha256`, `--peer-sha256` |
-| `loom definitions confirm` | record that two definitions disagree; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--reason`, `--keys`, `--apply`, `--dry-run`, `--sha256`, `--peer-sha256` |
-| `loom definitions withdraw` | remove a recorded allow or confirmation; a dry run without --apply | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<NAME>`, `--reason`, `--keys`, `--apply`, `--dry-run` |
-| `loom learnings` | List the candidates that wait for review in a namespace, read one whole, and accept, reject or rewrite it, a curator's draft by the hash of the text read (`loom learnings --help`). |  |
-| `loom learnings list` | the candidates of one status, one line each | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `--status`, `--limit`, `name=value` [fields](#operation-fields) of `learnings.list` |
-| `loom learnings show` | one candidate whole, with its hash and the command that accepts it | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `<ID>` |
-| `loom learnings accept` | store a pending candidate as a memory or a document | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--sha256`, `--destination`, `--reason`, `--apply`, `--dry-run` |
-| `loom learnings reject` | reject a pending candidate, with a reason | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--reason`, `--apply`, `--dry-run` |
-| `loom learnings rewrite` | store your own text in place of a curator's draft | `--namespace`, `--source-kind`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--from`, `--sha256`, `--apply`, `--dry-run` |
-| `loom stewardship` | List who answers for a namespace's shared memories and documents, read one with its reviews, assign a steward, and record a review by the hash of the content read (`loom stewardship --help`). |  |
-| `loom stewardship list` | the items under stewardship, one line each | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--mine`, `--problems`, `--limit`, `name=value` [fields](#operation-fields) of `stewardship.list` |
-| `loom stewardship show` | one item with its reviews and the content to review | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `<KEY>`, `--agent` |
-| `loom stewardship assign` | name a target's steward, its review interval, or both | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `<KEY>`, `--agent`, `--steward`, `--every`, `--apply`, `--dry-run` |
-| `loom stewardship review` | record your review of the content you read | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--kind`, `<KEY>`, `--agent`, `--result`, `--sha256`, `--apply`, `--dry-run` |
-| `loom tasks` | List the tasks of an inbox or the ones you posted, read one with a weekly reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`). |  |
-| `loom tasks list` | the tasks of an inbox or the ones you posted, one line each | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--inbox`, `--posted-by-me`, `--status`, `--all`, `--limit`, `name=value` [fields](#operation-fields) of `task.list` |
-| `loom tasks show` | one task, a weekly reminder with its counts as lines | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<TASK_ID>`, `--history` |
-| `loom tasks accept` | move a task in triage to todo | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<TASK_ID>`, `--priority`, `--note` |
-| `loom tasks complete` | finish a task as done, claiming it first when needed | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<TASK_ID>`, `--outcome`, `--note` |
-| `loom tasks dismiss` | close a task as wont_do, with a reason | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<TASK_ID>`, `--reason` |
-| `loom tasks reassign` | cancel a task and post its copy to another inbox | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<TASK_ID>`, `--to`, `--reason` |
-| `loom tasks inboxes` | the inboxes a namespace owns, one line each | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--everywhere`, `--limit` |
-| `loom git-hook` | Add or remove the opt-in Loom-Run commit trailer hook in a repository, and say whether it is installed (`loom git-hook --help`). |  |
-| `loom git-hook install` | add the block to the repository's prepare-commit-msg hook | `--path` |
-| `loom git-hook uninstall` | remove the block, and the hook when nothing else is left in it | `--path` |
-| `loom git-hook status` | say whether the block is installed and whether LOOM_RUN_ID is set | `--path` |
-| `loom runs` | List your active runs and a PR's runs, read one run whole, grade a closed run and retract a run's credit (`loom runs --help`; `loom history run` prints the text a run was served). | `--namespace`, `--repo`, `--state`, `--all`, `--pr`, `--watch`, `--interval`, `--json`, `--org`, `--server`, `--profile` |
-| `loom runs list` | the runs, one line each | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `--status`, `--agent`, `--session`, `-q`, `--served-key`, `--served-kind`, `--limit`, `name=value` [fields](#operation-fields) of `run.list` |
-| `loom runs show` | one run: its state, code, checks, decisions, grade and figures | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN>`, `--served` |
-| `loom runs grade` | record whether a closed run's result held up | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `<grade>`, `--source`, `--reason`, `--ref` |
-| `loom runs retract-credit` | cancel the usage credit of a run or of a window; a dry run without --apply | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `--since`, `--until`, `--apply`, `--dry-run` |
-| `loom guardrails` | Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`). |  |
-| `loom guardrails rules` | show, set and clear the extraction rules |  |
-| `loom guardrails rules show` | the rules an org or a namespace runs under | `--json`, `--org`, `--server`, `--profile`, `--namespace` |
-| `loom guardrails rules set` | replace a scope's rules with the text of a file | `--json`, `--org`, `--server`, `--profile`, `--scope`, `--namespace`, `--from`, `--apply`, `--dry-run` |
-| `loom guardrails rules clear` | remove a scope's rules | `--json`, `--org`, `--server`, `--profile`, `--scope`, `--namespace`, `--apply`, `--dry-run` |
-| `loom guardrails never-save` | list, add, remove and sweep never-save patterns |  |
-| `loom guardrails never-save list` | the patterns that apply to a namespace, newest first | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `--scope` |
-| `loom guardrails never-save add` | refuse the writes whose value matches a pattern | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<PATTERN>`, `--type`, `--reason`, `--scope` |
-| `loom guardrails never-save remove` | remove a pattern | `--json`, `--org`, `--server`, `--profile`, `<PATTERN_ID>`, `--namespace`, `--apply`, `--dry-run` |
-| `loom guardrails never-save sweep` | delete the stored memories a pattern matches | `--json`, `--org`, `--server`, `--profile`, `<PATTERN_ID>`, `--namespace`, `--apply`, `--dry-run` |
-| `loom why` | Print why lines of a file exist: the merged pull requests that last changed them, the runs behind each and the decisions linked to the file (`loom why --help`). | `<PATH:L1[-L2]>`, `--repo`, `--at`, `--limit-prs`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom pr` | Preview and apply the Loom decisions block of a pull request's description through gh (`loom pr decisions --help`). |  |
-| `loom pr decisions` | preview or apply the Loom decisions block of a PR | `<number>`, `--repo`, `--apply`, `--expect`, `--overwrite`, `--raw`, `--run`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom catch-up` | Print what merged in a folder, a file or a symbol since your last catch-up there, with the runs behind each pull request (`loom catch-up --help`). | `<SCOPE>`, `--kind`, `--since`, `--until`, `--repo`, `--remember`, `--limit`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
-| `loom questions` | List the agent questions for you, read one, answer it or dismiss it (`loom questions --help`). | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all` |
-| `loom questions list` | the open questions for you and for anyone (the default) | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--all` |
-| `loom questions show` | one question with its options, status and answer | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>` |
-| `loom questions answer` | answer an open question | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `<CHOICE>`, `--text`, `--note` |
-| `loom questions dismiss` | close an open question with no answer | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--reason` |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

@@ -11,7 +11,7 @@ holds it (`registered`) and merges it UNDER the operator's JSON (a JSON entry wi
 
 The password is stored encrypted at rest (Fernet, key derived from the
 deployment's JWT secret — the code plane's shape) and never leaves this
-process except toward the source itself.
+process except toward the source itself. A retired row keeps no password.
 """
 
 from __future__ import annotations
@@ -23,12 +23,15 @@ import time
 from datetime import datetime
 from typing import Any
 
+from pydantic import ValidationError
+
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import sources
+from server.tracker.domain.scope import Audience
 from server.tracker.domain.sources import DbSource
 
 logger = logging.getLogger("loom.tracker.registry_sources")
@@ -75,8 +78,26 @@ def _namespaces_of(raw: Any, *, org: str, name: str) -> dict[str, dict[str, Any]
             "repos": [str(r) for r in (spec.get("repos") or []) if str(r).strip()],
             "restricted": bool(spec.get("restricted", False)),
             "join_policy": str(spec.get("join_policy") or ""),
+            **_stored_audience(spec.get("audience"), org=org, name=name, ns=str(ns)),
         }
     return out
+
+
+def _stored_audience(raw: Any, *, org: str, name: str, ns: str) -> dict[str, Any]:
+    """`{"audience": ...}` for a stored audience that validates, else `{}`: a restricted
+    namespace without one serves nothing. A dropped one is warned once per process, by its
+    type, never its values: every sources refresh parses it again."""
+    if raw is None:
+        return {}
+    try:
+        return {"audience": Audience.model_validate(raw).model_dump()}
+    except ValidationError:
+        sources._warn_once(
+            f"stored-audience:{org}/{name}/{ns}",
+            f"tracker source {org}/{name}: namespace {ns}: stored audience "
+            f"({type(raw).__name__}) is not valid; the namespace serves nothing",
+        )
+        return {}
 
 
 _COLUMNS = (
@@ -177,7 +198,9 @@ def _row(src: DbSource, *, active: bool, now: Any) -> dict[str, Any]:
         "secure": bool(src.secure),
         "database": src.database,
         "user": src.user,
-        "password_enc": encrypt_password(src.password),
+        # No read returns a retired row's password, so the row keeps none: a sealed copy
+        # would outlive the source and be sealed again at every rotation.
+        "password_enc": encrypt_password(src.password) if active else "",
         "namespaces_json": json.dumps(src.namespaces, sort_keys=True),
         "created_by": src.created_by,
         "mapping_json": src.mapping_json,
@@ -198,8 +221,9 @@ async def insert_source(src: DbSource, *, active: bool = True, ch: Any | None = 
 
 
 async def deactivate_source(org: str, name: str, *, ch: Any | None = None) -> bool:
-    """Retire a source: a new version of its row with active=false, every
-    other column carried forward (ReplacingMergeTree). False when unknown."""
+    """Retire a source: a new version of its row with active=false and no
+    password, every other column carried forward (ReplacingMergeTree). False
+    when unknown."""
     src = find(org, name)
     if src is None:
         return False

@@ -22,6 +22,7 @@ from server.code.app.answers_entry import (
     normalize_question,
 )
 from server.code.store.index import CodeRepo, build_row
+from server.core import governance_journal
 from server.core.shielded import shielded
 from server.observability import degradations
 from server.settings import settings
@@ -543,7 +544,8 @@ async def _tombstone_entry(repo: CodeRepo, entry: dict[str, Any]) -> bool:
             logger.warning("code.ask refused to tombstone an entry with no namespace")
             return False
         row = CodeRepo.tombstone_of("code_answers", entry)
-        await repo.insert_rows("code_answers", [row])
+        with governance_journal.not_journalled("code.answer_cache"):
+            await repo.insert_rows("code_answers", [row])
         return True
     except Exception as e:  # noqa: BLE001 — invalidation is best-effort
         logger.debug("code answer tombstone failed: %s", e)

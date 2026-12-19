@@ -10,8 +10,13 @@ deleting one write's object never deletes another's. The org and namespace
 segments are percent-encoded, so a `/` in a name cannot place an object under
 another namespace's prefix.
 
+Under the Postgres authority a context offload's bytes are an object too,
+`<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`, beside the originals'
+root (`offload_root`), named by its head's `location`
+(server/memory/store/pg_context_offloads.py).
+
 The bucket is written with the store's own SHA-256 check, so bytes that do not
-hash to the sha in their key are refused by the store, not kept.
+hash to the given sha are refused by the store, not kept.
 
 Under the Postgres authority the bucket also holds the parts of compiler-tier uploads
 placed there, under a root of their own beside the originals' (`scip_root`), so the
@@ -35,7 +40,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -44,7 +49,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote, unquote
 
-from server.core import pg
+from server.core import hosts, pg
 from server.core.ch import acquire_slot
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.slots import loop_semaphore
@@ -96,6 +101,12 @@ class Location:
         return cls(bucket, key)
 
 
+def roots() -> list[str]:
+    """Every root this cell writes under, each ending in '/': the originals', the
+    compiler-tier upload parts' and the context offloads'."""
+    return [root_prefix(), scip_root(), offload_root()]
+
+
 def root_prefix() -> str:
     return f"{settings.document_s3_prefix}/"
 
@@ -125,6 +136,42 @@ def in_namespaces(key: str, org: str, namespaces: Collection[str]) -> bool:
     namespace `acme`."""
     scope = scope_of(key)
     return scope is not None and scope[0] == org and scope[1] in namespaces
+
+
+def offload_root() -> str:
+    """The key prefix every context offload's object sits under: beside the originals'
+    root, not under it, so the originals' sweep and erasure never list one."""
+    return f"{settings.document_s3_prefix}-offloads/"
+
+
+def offload_prefix(org: str, *scope: str) -> str:
+    """The prefix of an org's offload objects, or of a namespace's and a user's in it
+    (`scope`: the namespace, then the user), ending in '/'."""
+    return offload_root() + "".join(f"{quote(part, safe='')}/" for part in (org, *scope))
+
+
+def offload_scope_of(key: str) -> tuple[str, str, str, str] | None:
+    """The (org, namespace, user_id, write id) of a key under `offload_root()`, or None
+    for a key that is not an offload's."""
+    root = offload_root()
+    if not key.startswith(root):
+        return None
+    parts = key[len(root) :].split("/")
+    if len(parts) != 4 or not all(parts) or len(parts[3]) != _WRITE_ID_LEN:
+        return None
+    return unquote(parts[0]), unquote(parts[1]), unquote(parts[2]), parts[3]
+
+
+def offload_location(org: str, namespace: str, user_id: str, write_id: str) -> Location:
+    """Where an offload's bytes go: `<offload root><org>/<namespace>/<user_id>/<write id>`.
+    Refuses names whose key would pass MAX_KEY, the bucket walk's cursor."""
+    key = f"{offload_prefix(org, namespace, user_id)}{write_id}"
+    if len(key) > MAX_KEY:
+        raise ValidationError(
+            f"the org, namespace and user names are too long for an object key "
+            f"({len(key)} > {MAX_KEY})"
+        )
+    return Location(settings.document_s3_bucket, key)
 
 
 def original_prefix(org: str, namespace: str, sha: str) -> str:
@@ -256,8 +303,10 @@ def _client_for(endpoint: str, region: str, connect_s: float, read_s: float) -> 
     config = _client_config(connect_s, read_s)
     with _CLIENT_LOCK:
         session = boto3.session.Session()
-        return session.client(
-            "s3", endpoint_url=endpoint or None, region_name=region or None, config=config
+        return hosts.guard_boto_client(
+            session.client(
+                "s3", endpoint_url=endpoint or None, region_name=region or None, config=config
+            )
         )
 
 
@@ -596,9 +645,179 @@ async def _pages(bucket: str, prefix: str) -> AsyncGenerator[list[str], None]:
         after = listing.objects[-1].key
 
 
+async def sub_prefixes(bucket: str, prefix: str) -> AsyncGenerator[list[str], None]:
+    """The prefixes one level below `prefix` (up to the next '/'), a listing page at a
+    time: one entry for each, however many objects it holds."""
+    token = ""
+    while True:
+        args: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix, "Delimiter": "/"}
+        if token:
+            args["ContinuationToken"] = token
+        try:
+            page = await _listing_or_delete("list_objects_v2", **args)
+        except _store_errors() as e:
+            raise _failed("list", f"s3://{bucket}/{prefix}", e) from e
+        found = [str(p["Prefix"]) for p in page.get("CommonPrefixes", [])]
+        if found:
+            yield found
+        token = str(page.get("NextContinuationToken") or "")
+        if not page.get("IsTruncated") or not token:
+            return
+
+
 async def keys_under(bucket: str, prefix: str) -> list[str]:
     """Every key under `prefix`: for a prefix known to hold few."""
     return [k async for keys in _pages(bucket, prefix) for k in keys]
+
+
+# The permission each read of `bucket_rules` needs, named when the store refuses it.
+_VERSIONING = "s3:GetBucketVersioning"
+_LIFECYCLE = "s3:GetLifecycleConfiguration"
+_REPLICATION = "s3:GetReplicationConfiguration"
+
+
+@dataclass(frozen=True, slots=True)
+class ReplicaRule:
+    """A bucket an Enabled replication rule copies the document prefix into: whether
+    every such rule replicates delete markers (without them the replica keeps a deleted
+    object as its current version), and the fewest days after which its lifecycle
+    expires every noncurrent version under the prefix (`covering_days`; None when no
+    rule does, or when its lifecycle was not read, `readable` False)."""
+
+    destination: str
+    delete_markers: bool
+    days: int | None
+    readable: bool
+
+
+@dataclass(frozen=True, slots=True)
+class BucketRules:
+    """What a bucket does with a deleted object: whether it keeps it as a noncurrent
+    version (`versioned`, suspended versioning included), the fewest days after which
+    an Enabled rule expires every noncurrent version under the prefix (`days`, None when
+    no rule does), and the buckets it replicates the prefix into (`replicas`). `error` is
+    the store's code, or the error's type, of the first read that failed, and `refused`
+    the permission it needs when the store denied it (AccessDenied); both '' when every
+    read answered."""
+
+    versioned: bool
+    days: int | None
+    replicas: tuple[ReplicaRule, ...] = ()
+    error: str = ""
+    refused: str = ""
+
+
+def bound_hours(days: int) -> int:
+    """The longest, in hours, an object deleted at any moment stays as a noncurrent
+    version under a rule of `days`: the store counts the days from the deletion, rounds
+    up to the next midnight UTC and removes expired versions asynchronously, a day
+    allowed for each of the last two."""
+    return (days + 2) * 24
+
+
+def covering_days(lifecycle: Mapping[str, Any], prefix: str) -> int | None:
+    """The fewest NoncurrentDays of an Enabled rule that expires every noncurrent version
+    under `prefix`: NoncurrentDays of 1 or more and no NewerNoncurrentVersions (which keeps
+    versions with no bound), and a filter that is empty, a Prefix, or an And holding only
+    a Prefix (a tag or size filter covers some objects only), whose prefix `prefix` starts
+    with. A rule's top-level Prefix counts as a filter's."""
+    found: int | None = None
+    for rule in lifecycle.get("Rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("Status") != "Enabled":
+            continue
+        expiry = rule.get("NoncurrentVersionExpiration") or {}
+        days = expiry.get("NoncurrentDays")
+        if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+            continue
+        if "NewerNoncurrentVersions" in expiry:
+            continue
+        scope = _rule_prefix(rule)
+        if scope is None or not prefix.startswith(scope):
+            continue
+        found = days if found is None else min(found, days)
+    return found
+
+
+def _rule_prefix(rule: Mapping[str, Any]) -> str | None:
+    """The prefix under which a lifecycle rule covers every object; None for a filter that
+    covers some objects only."""
+    if "Filter" not in rule:
+        return str(rule.get("Prefix") or "")
+    given = rule.get("Filter") or {}
+    if "And" in given and set(given) == {"And"}:
+        given = given.get("And") or {}
+    if set(given) <= {"Prefix"}:
+        return str(given.get("Prefix") or "")
+    return None
+
+
+def bucket_rules(bucket: str, prefix: str) -> BucketRules:
+    """Read the bucket's versioning and, for a versioned bucket, its lifecycle rules
+    (NoSuchLifecycleConfiguration: none) and, once one covers `prefix`, its replication
+    rules (ReplicationConfigurationNotFoundError: none) and each destination's lifecycle,
+    with the document store's client. A bucket no rule covers keeps erased originals
+    whatever its replicas do, so its replication is not read. Never raises for a failed
+    read: it sets `error`, and `refused` when the store denied it, and the caller grades
+    it; a destination's failed read sets its `readable` False."""
+    client = _client()
+    errors = _store_errors()
+
+    def failed(
+        e: Exception, permission: str, *, versioned: bool = True, days: int | None = None
+    ) -> BucketRules:
+        code = _code(e)
+        refused = permission if code == "AccessDenied" else ""
+        return BucketRules(versioned, days, error=code or type(e).__name__, refused=refused)
+
+    def replica(destination: str, delete_markers: bool) -> ReplicaRule:
+        try:
+            lifecycle = client.get_bucket_lifecycle_configuration(Bucket=destination)
+        except errors as e:
+            readable = _code(e) == "NoSuchLifecycleConfiguration"
+            return ReplicaRule(destination, delete_markers, None, readable)
+        return ReplicaRule(destination, delete_markers, covering_days(lifecycle, prefix), True)
+
+    try:
+        status = str(client.get_bucket_versioning(Bucket=bucket).get("Status") or "")
+    except errors as e:
+        return failed(e, _VERSIONING, versioned=False)
+    if status not in ("Enabled", "Suspended"):
+        return BucketRules(False, None)
+    try:
+        days = covering_days(client.get_bucket_lifecycle_configuration(Bucket=bucket), prefix)
+    except errors as e:
+        if _code(e) != "NoSuchLifecycleConfiguration":
+            return failed(e, _LIFECYCLE)
+        days = None
+    if days is None:
+        return BucketRules(True, None)
+    try:
+        replication = client.get_bucket_replication(Bucket=bucket)
+    except errors as e:
+        if _code(e) == "ReplicationConfigurationNotFoundError":
+            return BucketRules(True, days)
+        return failed(e, _REPLICATION, days=days)
+    destinations = _destinations(replication.get("ReplicationConfiguration") or {}, prefix)
+    return BucketRules(True, days, tuple(replica(d, m) for d, m in destinations.items()))
+
+
+def _destinations(replication: Mapping[str, Any], prefix: str) -> dict[str, bool]:
+    """Each bucket (its ARN's last part) an Enabled replication rule copies objects under
+    `prefix` into, and whether every such rule into it replicates delete markers. A rule
+    whose filter has no prefix (a tag filter) may copy any object, so it counts."""
+    found: dict[str, bool] = {}
+    for rule in replication.get("Rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("Status") != "Enabled":
+            continue
+        given = rule.get("Filter") if "Filter" in rule else {"Prefix": rule.get("Prefix")}
+        given = given or {}
+        scope = str((given.get("And") or given).get("Prefix") or "")
+        if not (prefix.startswith(scope) or scope.startswith(prefix)):
+            continue  # it copies objects outside the prefix only
+        destination = str((rule.get("Destination") or {}).get("Bucket") or "").rpartition(":")[2]
+        markers = (rule.get("DeleteMarkerReplication") or {}).get("Status") == "Enabled"
+        found[destination] = found.get(destination, True) and markers
+    return found
 
 
 async def count_under(bucket: str, prefix: str) -> int:
@@ -627,6 +846,18 @@ async def delete(bucket: str, keys: list[str]) -> None:
                 f"object store delete kept {len(errors)} object(s) ({errors[0].get('Code', '')})",
                 operation="delete",
             )
+
+
+async def delete_locations(locations: Collection[str]) -> None:
+    """The objects among `locations` (`s3://<bucket>/<key>`), by bucket; any other location
+    is not an object and is passed over."""
+    keys: dict[str, list[str]] = {}
+    for location in locations:
+        if location.startswith(SCHEME):
+            loc = Location.parse(location)
+            keys.setdefault(loc.bucket, []).append(loc.key)
+    for bucket, batch in keys.items():
+        await delete(bucket, batch)
 
 
 async def delete_under(bucket: str, prefixes: list[str], owned: Callable[[str], bool]) -> None:

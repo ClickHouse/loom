@@ -309,14 +309,14 @@ def test_activation_triggers_are_one_list_on_both_tiers():
         "Do NOT call for general knowledge",
     ):
         assert must in coding_s["description"], must
-    # The same schema less the date window, which the coding listing does not list.
+    # The same schema less the date window and the section options, which the coding
+    # listing does not list.
+    unlisted = ("since", "until", "sections", "coverage")
     core_schema = core_s["inputSchema"]
-    assert {"since", "until"} <= core_schema["properties"].keys()
+    assert set(unlisted) <= core_schema["properties"].keys()
     assert coding_s["inputSchema"] == {
         **core_schema,
-        "properties": {
-            k: v for k, v in core_schema["properties"].items() if k not in ("since", "until")
-        },
+        "properties": {k: v for k, v in core_schema["properties"].items() if k not in unlisted},
     }
     # the inert-default rule reaches the synthetic schemas on every tier
     props = core_s["inputSchema"]["properties"]

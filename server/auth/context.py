@@ -8,22 +8,28 @@ fall back to an explicit `subject` in the input body.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import asyncio
+import json
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
+from server.auth.reader_identity import reader_subject
 from server.core.ch import set_quota_key
 from server.core.ch_params import chunks, none_of
 from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
+from server.core.read_envelope import principal_set_digest
 
 if TYPE_CHECKING:
     from server.auth.authz import CachedGate
     from server.auth.fanout import Fanout
     from server.auth.jwt import AuthInfo
+    from server.core.grant_cache import GrantMap
     from server.operations.base import Role
 
 current_auth_var: ContextVar[AuthInfo | None] = ContextVar(
@@ -69,6 +75,63 @@ def quota_key_for(auth: AuthInfo | None) -> str:
     return f"{auth.org}:{auth.subject}"
 
 
+def principal_of(auth: AuthInfo | None) -> str:
+    """The digest of the principal set a token asks as (`principal_set_digest`): its
+    org, its subject, the parties acting for it (a delegated token's creator, the bearer
+    acting on behalf of the subject, the agent an end-user token names), its reach claim
+    (the per-namespace roles, or else the namespaces) and what else in the token changes
+    which rows it reads: the roles it wields, whether its principal uses it itself, the
+    person it reads mirrored documents as, an answer token's mirror admission,
+    `read_scope` and `read_user_id`. A part the token leaves unset adds nothing. It reads
+    the token, the request's host and the auth setting, with no grant and no query, so a
+    stored continuation binds who asked and the content it serves is checked against the
+    caller's grants when served. Every value is empty with no caller.
+
+    The org is the token's: a `*` token, which may act in more than one org, hashes alike
+    in each. A store that keeps content under the digest also keys it by the org the
+    request acts in, as the identity tuple of every row does."""
+    if auth is None:
+        return principal_set_digest(org="", subject="", acting_party="", audience="", reach=())
+    return principal_set_digest(
+        org=auth.org,
+        subject=auth.subject,
+        acting_party=_tagged(
+            creator=auth.creator,
+            impersonated_by=auth.impersonated_by,
+            agent_principal=auth.agent_principal,
+        ),
+        audience="",
+        reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
+        read_claims=_tagged(
+            # what every check counts: a platform_admin the principal does not wield itself
+            # counts as writer, and as org_admin on an org host
+            roles=",".join(sorted({r.name.lower() for r in auth.wielded_roles})),
+            # an org admin reaches past its claim only on a token its principal uses itself
+            principal_own=auth.principal_own,
+            reader=reader_subject(auth),
+            answer_mirrors=_answer_mirrors(auth),
+            read_scope=auth.read_scope,
+            read_user_id=auth.read_user_id,
+        ),
+    )
+
+
+def _answer_mirrors(auth: AuthInfo) -> str:
+    """Whether an answer token reads mirrored documents: only when its caller's session
+    protection and its own mirror admission both hold (`source_access.prepare`); '' for
+    any other token."""
+    if not is_answer_token(auth):
+        return ""
+    return "admitted" if auth.session_protection and auth.answer_mirrors else "refused"
+
+
+def _tagged(**claims: str | bool) -> str:
+    """The claims that are set, as canonical JSON keyed by claim, so one value under two
+    claims never hashes alike; '' when none is set."""
+    held = {name: value for name, value in claims.items() if value}
+    return json.dumps(held, sort_keys=True, separators=(",", ":")) if held else ""
+
+
 def org_quota_key(org: str) -> str:
     """The ClickHouse quota key of a read the org's callers share, `<org>:`: it carries no
     subject, so the read is charged to the org rather than to the caller who started it."""
@@ -83,10 +146,15 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     set_quota_key(quota_key_for(auth))
 
 
-# The fan-out the current principal resolved (`server.auth.fanout`), kept for
-# the rest of its request: MCP resolves it to address an unaddressed search,
-# and the search handler reads it again. Binding a principal clears it.
-fanout_memo: ContextVar[Fanout | None] = ContextVar("loom_fanout", default=None)
+# The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap
+# and kinds, kept for the rest of its request: MCP resolves one to address an
+# unaddressed search, and the search's plan and sections read it again beside the
+# knowledge fan-out.
+# Each read sets a new mapping, so a task's reads stay its own. Binding a
+# principal clears it.
+fanout_memo: ContextVar[Mapping[tuple[str, int, str | None], Fanout] | None] = ContextVar(
+    "loom_fanout", default=None
+)
 
 # A delegated token's creator grants, (org, namespace, creator) -> role, read
 # once per request by `authz._check_delegated`. Binding a principal resets it.
@@ -108,7 +176,9 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
       capped to the caller's live grant at mint time.
     * **Flat / wildcard token** (no `ns_roles`): union of the JWT
       `namespaces` claim and active `loom.namespace_grants` rows (grants
-      widen), returned sorted.
+      widen), returned sorted. Under Postgres the grants come from the
+      cached grant maps the gate decides on; a ClickHouse-only deployment
+      reads them on each request.
 
     A delegated token (a `creator` claim) is neither: its claim narrowed to
     the creator's live grants (`_delegated_namespaces`).
@@ -119,8 +189,9 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 
     `subject` lets dev mode pass an explicit identity when no JWT is present.
     """
-    from server.auth.authz import may_act_in_org
-    from server.auth.service_accounts import inheriting_creator
+    from server.auth import sharing
+    from server.auth.authz import CachedGate, may_act_in_org
+    from server.core import pg
 
     auth = current_auth()
 
@@ -131,14 +202,18 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     if auth is not None and not may_act_in_org(auth, org):
         return []
 
-    # Delegated token: its claim, cut down to the creator's live grants.
-    if auth is not None and auth.creator:
-        return await _gate_readable(auth, org, await _delegated_namespaces(auth, org))
-
-    # Scoped token: the ordered namespace claim is authoritative. Preserve
-    # order (= read priority); do not union other grants (= subset restrict).
-    if auth is not None and auth.has_ns_roles():
-        return await _gate_readable(auth, org, named_claims(auth, org))
+    gate: CachedGate | None = None
+    if auth is not None:
+        # One gate for the request: its checks reuse the maps the resolver reads through it.
+        gate = CachedGate(auth, org)
+        # Delegated token: its claim, cut down to the creator's live grants.
+        if auth.creator:
+            delegated = await _delegated_namespaces(auth, org, gate)
+            return await _gate_readable(auth, org, delegated, gate)
+        # Scoped token: the ordered namespace claim is authoritative. Preserve
+        # order (= read priority); do not union other grants (= subset restrict).
+        if auth.has_ns_roles():
+            return await _gate_readable(auth, org, named_claims(auth, org), gate)
 
     jwt_namespaces: set[str] = set()
     resolved_subject: str | None = None
@@ -148,30 +223,29 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
     if not resolved_subject:
         resolved_subject = subject
 
+    # Collections come from their own resolver (grants of every principal of the request,
+    # inherited down the tree), already decided by the gate's rule; none with auth off.
     grant_namespaces: set[str] = set()
-    if resolved_subject:
-        from server.auth.aliases import subject_aliases
-
-        # Grants under the person's other spelling count too, and a service
-        # account reads through its creator's live grants when its row says
-        # it inherits (the gate's rule, server/auth/service_accounts.py).
-        subjects = await subject_aliases(org, resolved_subject)
-        creator = await inheriting_creator(org, resolved_subject)
-        if creator is not None:
-            subjects = [*subjects, *await subject_aliases(org, creator)]
-        grant_namespaces = await _granted_namespaces(org, subjects)
+    if pg.enabled():
+        # Collections first: their batch reads the subject's map beside the other
+        # principals', so a cold map is one wait.
+        shared = await sharing.readable(auth, org)
+        if resolved_subject:
+            grant_namespaces = await _mapped_grants(org, resolved_subject, gate)
+    else:
+        # ClickHouse-only keeps its grant read per request by design: a grant made or
+        # revoked in another process shows at the next request, not at a cache drop.
+        if resolved_subject:
+            spellings = await _grant_spellings(org, resolved_subject)
+            grant_namespaces = await _granted_namespaces(org, spellings)
+        shared = await sharing.readable(auth, org)
 
     candidates = jwt_namespaces | grant_namespaces
     if auth is None:
         # No gate runs to refuse a mirror or a code store here, so its name is left out by hand.
         return sorted(ns for ns in candidates if not is_reserved_name(ns))
-    # Collections come from their own resolver (grants of every principal of
-    # the request, inherited down the tree), already decided by the gate's rule.
-    from server.auth import sharing
-
-    shared = await sharing.readable(auth, org)
     others = sorted(ns for ns in candidates if not sharing.is_collection(ns))
-    return [*await _gate_readable(auth, org, others), *shared]
+    return [*await _gate_readable(auth, org, others, gate), *shared]
 
 
 def named_claims(auth: AuthInfo, org: str) -> list[str]:
@@ -185,17 +259,57 @@ def named_claims(auth: AuthInfo, org: str) -> list[str]:
     return list(dict.fromkeys(ns for ns in auth.namespaces if present(ns) and ns != "*"))
 
 
-async def _gate_readable(auth: AuthInfo, org: str, namespaces: list[str]) -> list[str]:
-    """Those of `namespaces`, in order, the gate lets `auth` read."""
+async def _gate_readable(
+    auth: AuthInfo, org: str, namespaces: list[str], gate: CachedGate | None = None
+) -> list[str]:
+    """Those of `namespaces`, in order, `gate` (a new `authz.CachedGate` when not
+    given) lets `auth` read."""
     from server.auth.authz import CachedGate
     from server.operations.base import Role
 
-    gate = CachedGate(auth, org)
+    gate = gate or CachedGate(auth, org)
     return [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
 
 
+async def _mapped_grants(org: str, subject: str, gate: CachedGate | None) -> set[str]:
+    """Namespaces where `subject`, or the creator it inherits from, holds a live grant, from
+    their grant maps, which cover every spelling of the person. The maps are read side by
+    side through `gate`, whose checks then reuse them, or directly with auth off."""
+    from server.auth.service_accounts import inheriting_creator
+    from server.core import grant_cache
+
+    creator = await inheriting_creator(org, subject)
+    holders = [subject, *([creator] if creator else [])]
+    if gate is None:
+        maps = await asyncio.gather(*(grant_cache.grant_map(org, s) for s in holders))
+    else:
+        maps = await asyncio.gather(*(gate.grants(s) for s in holders))
+    return _granted_from(maps)
+
+
+async def _grant_spellings(org: str, subject: str) -> list[str]:
+    """The subjects whose grants count for `subject` in a ClickHouse-only read: the person's
+    other spellings too, and a service account's creator's when its row says it inherits
+    (the gate's rule, server/auth/service_accounts.py)."""
+    from server.auth.aliases import subject_aliases
+    from server.auth.service_accounts import inheriting_creator
+
+    subjects = await subject_aliases(org, subject)
+    creator = await inheriting_creator(org, subject)
+    if creator is not None:
+        subjects = [*subjects, *await subject_aliases(org, creator)]
+    return subjects
+
+
+def _granted_from(maps: Iterable[GrantMap]) -> set[str]:
+    """The namespaces where one of `maps` holds a live grant."""
+    return {ns for m in maps for ns, rank in m.ranks.items() if ns and rank > 0}
+
+
 async def _granted_namespaces(org: str, subjects: list[str]) -> set[str]:
-    """Namespaces of `org` where any of `subjects`, in any case, holds a live grant."""
+    """Namespaces of `org` where any of `subjects`, in any case, holds a live grant, read
+    from ClickHouse: under Postgres the grants' head holds the rows, and its callers take
+    the grant maps instead."""
     from server.core.ch import get_client
     from server.core.grant_sql import LIVE_GRANT
 
@@ -210,16 +324,21 @@ async def _granted_namespaces(org: str, subjects: list[str]) -> set[str]:
     return {str(r["namespace"]) for r in rows if r.get("namespace")}
 
 
-async def _delegated_namespaces(auth: AuthInfo, org: str) -> list[str]:
+async def _delegated_namespaces(auth: AuthInfo, org: str, gate: CachedGate) -> list[str]:
     """A delegated token's namespaces: where its creator holds a live grant
     now, inside the token's own claim (all of them under a flat `*` claim).
-    Claim order is kept; nothing when the creator's account is disabled."""
+    Claim order is kept; nothing when the creator's account is disabled.
+    Under Postgres the creator's grants are its map, read through `gate`."""
     from server.auth.aliases import subject_aliases
     from server.auth.delegation import creator_account_active
+    from server.core import pg
 
     if not await creator_account_active(org, auth.creator):
         return []
-    granted = await _granted_namespaces(org, await subject_aliases(org, auth.creator))
+    if pg.enabled():
+        granted = _granted_from([await gate.grants(auth.creator)])
+    else:
+        granted = await _granted_namespaces(org, await subject_aliases(org, auth.creator))
     if "*" in auth.namespaces and not auth.has_ns_roles():
         return sorted(granted)
     return [ns for ns in auth.namespaces if ns in granted]
@@ -497,8 +616,8 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
 
 
 async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
-    """WHERE fragment for a caller that reads every namespace of `org` (an org
-    admin, or a flat `*` claim): all of them EXCEPT the restricted namespaces
+    """WHERE fragment for a caller that reads every namespace of `org`
+    (`reads_every_namespace`): all of them EXCEPT the restricted namespaces
     it holds no grant + claim for and the repositories an org admin's reach
     leaves out (`org_wide_read_hidden`), the namespaces its claim names that the
     gate refuses (a claim capped at a revoked grant), the collections it
@@ -526,6 +645,19 @@ def flat_star_claim(auth: AuthInfo) -> bool:
     instead, nor a delegated one's, which the gate admits only where its creator holds a
     live grant (`authz._check_delegated`)."""
     return "*" in auth.namespaces and not auth.has_ns_roles() and not auth.creator
+
+
+def reads_past_claims(auth: AuthInfo) -> bool:
+    """Whether the gate admits `auth` in its own org past the namespaces its claim names
+    and its grants: a platform or org admin's own reach there (`authz.own_reach`), or a
+    flat `*` claim (`flat_star_claim`) in a tenant org (not blank, `-` or `*`). A
+    restricted namespace and a collection keep their own gates either way, and an org
+    admin's reach covers no repository. `/v1/whoami` answers it, so the dashboard opens a
+    link to such a namespace."""
+    from server.auth.authz import own_reach
+    from server.core.cell import ORG_FREE
+
+    return own_reach(auth, auth.org) or (flat_star_claim(auth) and auth.org not in ORG_FREE)
 
 
 def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
@@ -617,6 +749,7 @@ __all__ = [
     "readable_collections",
     "readable_named_claims",
     "reads_every_namespace",
+    "reads_past_claims",
     "resolve_my_namespaces",
     "resolve_org_scope",
     "restricted_hidden",

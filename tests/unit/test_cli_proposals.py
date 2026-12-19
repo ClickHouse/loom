@@ -76,6 +76,14 @@ NOW = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
 LISTED = "a1" * 32
 READ = "b2" * 32
 HINT = "dry run: nothing was sent; re-run with --apply to send it"
+# Who decides a proposal, which the server checks only when a decision is sent.
+DECIDERS = (
+    "an administrator of the namespace decides a proposal, and accepting needs one who is a "
+    "person, other than its proposer where the namespace requires independent review; in a "
+    "namespace that is yours alone, a writer keeps, drops and reopens the session memories it "
+    "wrote; on a single-user server its one user decides every proposal"
+)
+UNCHECKED = f"not checked with the server: {DECIDERS}"
 STATUS = {"accept": "active", "reject": "rejected", "reopen": "proposed"}
 # The graded line of a proposal no graded run relied on, as a current server lists it.
 _GRADED_NONE = "  graded runs     0 pass, 0 fail (runs that started after this text was written)"
@@ -333,6 +341,57 @@ def test_an_accept_on_a_terminal_shows_the_text_and_its_hash_and_asks(
     assert "could not be read; list it again" in err
 
 
+def test_an_accept_of_a_key_alone_off_a_terminal_says_it_asks_only_at_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The help's `accept KEY` shows the proposal and asks at a terminal; off one the
+    refusal says so, beside the hash to name."""
+    server = _wired(monkeypatch, tmp_path, _Server())
+    code, out, err = _run(capsys, "accept", "deploy_window")
+    assert (code, out, server.calls) == (2, "", [])
+    assert "--sha256" in err and "at a terminal, `accept KEY` alone shows the proposal" in err
+
+
+def test_a_refused_decision_names_who_decides_a_proposal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The operation's gate names the least role that may call it, writer, which a viewer
+    reads as enough to accept: the refusal is followed by who decides a proposal."""
+    refusal = {
+        "code": "AUTH_INSUFFICIENT",
+        "message": "role WRITER required; principal has ['VIEWER']",
+    }
+    _wired(monkeypatch, tmp_path, _Server(refusal={"detail": refusal}))
+    code, out, err = _run(capsys, "accept", "deploy_window", "--sha256", READ, "--apply")
+    assert (code, out) == (1, "")
+    assert "role WRITER required" in err
+    assert err.rstrip("\n").endswith(f"loom proposals accept: {DECIDERS}")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        # The handler's refusal says who decides already.
+        "An administrator of the namespace decides its proposals; in a namespace that is yours "
+        "alone, you decide the session memories you wrote.",
+        # A refusal of the namespace's reach is about the namespace, not who decides.
+        "token does not cover namespace 'dev/team'",
+    ],
+)
+def test_a_refusal_other_than_the_role_gates_is_not_followed_by_who_decides(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    message: str,
+) -> None:
+    refusal = {"code": "AUTH_INSUFFICIENT", "message": message}
+    _wired(monkeypatch, tmp_path, _Server(refusal={"detail": refusal}))
+    code, out, err = _run(capsys, "reject", "deploy_window", "--sha256", READ, "--apply")
+    assert (code, out) == (1, "")
+    assert message in err
+    assert "decides a proposal" not in err
+
+
 @pytest.mark.parametrize("flags", [(), ("--dry-run",)])
 def test_a_decision_without_apply_prints_what_it_would_send_and_sends_nothing(
     monkeypatch: pytest.MonkeyPatch,
@@ -343,7 +402,7 @@ def test_a_decision_without_apply_prints_what_it_would_send_and_sends_nothing(
     server = _wired(monkeypatch, tmp_path, _Server())
     code, out, err = _run(capsys, "reject", "deploy_window", "--sha256", READ, *flags)
     assert (code, err) == (0, "")
-    assert out.split("\n") == [f"would reject deploy_window  {READ}", HINT, ""]
+    assert out.split("\n") == [f"would reject deploy_window  {READ}", UNCHECKED, HINT, ""]
     # `--json` leaves the operation's arguments alone on stdout: the hint is on stderr.
     named = ("deploy_window", "--sha256", READ, "--reason", "Out of date.")
     code, out, err = _run(capsys, "reject", *named, "--json", *flags)
@@ -1719,7 +1778,8 @@ def test_show_prints_where_a_copy_came_from(
 ) -> None:
     """Fails when `show` does not name the namespace, the rule and the revision a copy
     rule's run copied the text from under the proposer, names a source for a proposal
-    the answer names no rule or no namespace for, or prints a served name unescaped."""
+    the answer names no rule for, does not say a source the answer withholds is
+    withheld, or prints a served name unescaped."""
     monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
     pending = [
         _proposal("copied", copied_from="handbook", copy_rule="rule-7f3a@3"),
@@ -1737,9 +1797,12 @@ def test_show_prints_where_a_copy_came_from(
         "  copied from     handbook by copy rule rule-7f3a, revision 3",
         _PROPOSED,
     ]
-    for key in ("typed", "no_revision", "no_rule", "no_namespace"):
+    for key in ("typed", "no_revision", "no_rule"):
         head = _shown(capsys, key)
-        assert head[2] == _PROPOSED and "copied from" not in "\n".join(head), key
+        assert head[2] == _PROPOSED and "copied" not in "\n".join(head), key
+    assert _shown(capsys, "no_namespace")[2] == (
+        "  copied by       copy rule rule-7f3a, revision 3; source withheld"
+    )
     assert _shown(capsys, "forged")[2] == (
         "  copied from     hand\\x1b[2Jbook by copy rule rule@7f3a, revision 4\\n"
     )
@@ -1873,7 +1936,7 @@ def test_reopen_without_apply_prints_the_key_and_the_hash_and_sends_nothing(
     server = _wired(monkeypatch, tmp_path, _Server())
     code, out, err = _run(capsys, "reopen", "deploy_window", "--sha256", LISTED)
     assert (code, err) == (0, "")
-    assert out.split("\n") == [f"would reopen deploy_window  {LISTED}", HINT, ""]
+    assert out.split("\n") == [f"would reopen deploy_window  {LISTED}", UNCHECKED, HINT, ""]
     code, out, err = _run(capsys, "reopen", "deploy_window", "--sha256", LISTED, "--json")
     assert (code, err) == (0, HINT + "\n")
     assert json.loads(out) == {

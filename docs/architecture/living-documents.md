@@ -605,8 +605,10 @@ claim, on the head read there:
    (which folds whitespace and compatibility characters), stores nothing and answers
    `unchanged` with the live revision, whatever revision it names. So the repeat of a
    guarded write whose answer was lost gets the revision it stored. An unguarded write
-   that sends the same text is stored again: a reindex, a rechunk and a new embedding send
-   it on purpose. For `knowledge.update_metadata`, an edit that changes nothing and asks
+   that sends the same text is stored again: a reindex and a rechunk send it on purpose. A
+   window whose embedding input is unchanged keeps its stored vector, so only a new
+   embedding model embeds it again ([vector cost](failure-and-recovery.md#vector-cost)).
+   For `knowledge.update_metadata`, an edit that changes nothing and asks
    no `reindex`; with `replace`, a `knowledge.bulk_add` entry the live document holds,
    whose live chunks are that version's alone; an unguarded entry compares only the
    fields an entry can send, whatever original the document keeps.
@@ -712,11 +714,12 @@ stores the document without one.
 The SDKs tell such an answer by the field only a build that applied the guard sends.
 `server/operations/applied_fields.py` names, per op, the request fields a client checks
 and each one's proof field (`outcome`; `outcomes` for a field of each bulk entry, which no
-`ignored_args` names); the SDK generators copy it into `loom.ops.APPLIED_FIELDS` and each
-TypeScript `OpSpec.appliedFields`, and the Python and TypeScript transports check every
-2xx answer against it. A guarded write answered without its proof, or with the field in
-`ignored_args`, raises `OlderReplicaError`; the write was stored, so the caller reads the
-document back instead of sending it again.
+`ignored_args` names); the SDK generators copy it into each generated SDK's op table, and
+the Python, TypeScript, Ruby, Rust and Go transports check every 2xx answer against it. A
+guarded write answered without its proof, or with the field in `ignored_args`, raises
+`OlderReplicaError` in Python and TypeScript and the not-applied error with `stored` set
+in Ruby, Rust and Go; the write was stored, so the caller reads the document back instead
+of sending it again.
 
 ### Cost
 
@@ -2102,6 +2105,19 @@ table `loom.document_link_targets`, sorted by target, is written only by
 `document_links FINAL`, matching the exact address, so a stale reverse row or a key
 collision names nothing. `document_links.insert` sends
 `ch_writes.mirrored_insert_settings()`, so a retried block still reaches the view.
+
+**Bounds.** A write names at most `knowledge_derived_from_max` sources and
+`knowledge_replaces_max` replaced documents. `link_targets.resolve` refuses a longer list
+(`derived_from_limit`, `replaces_limit`, naming the count and the setting) before any
+source or replaced document is read, for every entry of a bulk call. The wire bound of
+each field is its setting's ceiling (`DERIVED_FROM_CEILING`, `REPLACES_CEILING` in
+`server/settings/catalog.py`), so raising a setting changes no published schema. A
+document holds at most `DERIVED_FROM_CEILING` derived_from edges, twice
+`REPLACES_CEILING` replaces edges (the field and the frontmatter each name up to the
+setting, and `plan_replaces` keeps both, by address) and `DECISIONS_MAX` rests_on edges.
+The edge read of a document (`document_links.of_documents`) takes up to that sum, never
+the current settings, so a lowered setting hides no edge stored under a higher one, and
+the next write's diff does not end it.
 
 **Writes.** `link_targets.resolve` checks a write's sources before anything is
 embedded, with reads shared by every entry of a bulk call: one permission check per

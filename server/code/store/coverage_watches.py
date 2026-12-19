@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from server.code.domain.coverage_watch import CoverageWatch
-from server.core import org_registry
+from server.core import governance_journal, org_registry
 from server.core.repo_base import _CHClient, _default_client
 
 WATCH_COLS = (
@@ -114,9 +114,10 @@ async def clear_watches(*, ch: _CHClient | None = None) -> None:
     """Submit the delete of every watch, not waited for: under the Postgres authority no
     path reads the table once the first boot copied the undelivered ones."""
     ch = ch or _default_client()
-    await ch.execute(
-        "ALTER TABLE loom.code_coverage_watches DELETE WHERE 1 SETTINGS mutations_sync = 0"
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute(
+            "ALTER TABLE loom.code_coverage_watches DELETE WHERE 1 SETTINGS mutations_sync = 0"
+        )
 
 
 async def insert_watch_version(watch: CoverageWatch, *, ch: _CHClient | None = None) -> None:

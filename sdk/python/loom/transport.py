@@ -43,7 +43,7 @@ from typing import Any, NamedTuple
 
 import httpx
 
-from loom._address import SERVER_PLACEHOLDER, parses, path_shown, sendable, server_shown
+from loom._address import not_sendable, path_shown, sendable, server_shown
 from loom._logging import is_header_name, logger, redact_headers, redact_secret
 from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
@@ -52,6 +52,12 @@ from loom.credentials import (
     DEFAULT_SERVER,
     StoredLogin,
     _header_text,
+    check_stored_address,
+    config_source,
+    config_value,
+    default_profile,
+    held_elsewhere,
+    in_command_order,
     login_command,
     same_server,
     signed_in_server,
@@ -217,6 +223,9 @@ class CallResult:
     # None when the server sent none. Logged at INFO once per distinct text.
     hint: str | None = None
     hint_code: str = ""
+    # The server answered from its replay of an earlier send of this Idempotency-Key
+    # (`X-Idempotent-Replay: true`), not by running the op again.
+    replayed: bool = False
 
 
 @dataclass
@@ -262,15 +271,22 @@ _CUT_OFF_ERRORS = (httpx.ReadError, httpx.RemoteProtocolError, httpx.DecodingErr
 # the timeout policy says so (by default, only for an op whose Idempotency-Key the server
 # dedups on: idempotent and not read-only, so a timed-out `memory.ask` is not run twice).
 _MAY_HAVE_RUN = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.WriteError, *_CUT_OFF_ERRORS)
-# A retried status re-runs the op: only an idempotent op's Idempotency-Key is
-# deduplicated, so any other op is retried only on an answer that proves the
-# handler never ran — a 408 (the request never fully arrived) or a refusal
-# the server makes before dispatch.
+# A retried status may re-run the op, so an op that is not idempotent is retried only on
+# an answer that proves the handler never ran: a 408 (the request never fully arrived), a
+# refusal the server makes before dispatch, or the refusal of a keyed call whose
+# idempotency store did not answer, resent with the same key.
 _NEVER_RAN_CODES = frozenset({"AUTH_UNAVAILABLE"})
 
 
-def _never_ran(status: int, code: str) -> bool:
-    return status == 408 or code in _NEVER_RAN_CODES
+def _never_ran(err: LoomError) -> bool:
+    return (
+        err.status == 408
+        or err.code in _NEVER_RAN_CODES
+        or (
+            err.code == "BACKEND_UNAVAILABLE"
+            and err.detail.get("reason") == "idempotency_unavailable"
+        )
+    )
 
 
 # The statuses an HTTP library answers with a second request, to the address the first
@@ -309,7 +325,7 @@ def _mark_maybe_applied(err: LoomError, *, idempotent: bool) -> None:
     a write the call made (as the server's own rule says), unless its code proves the
     handler never ran: not retryable, whatever its status alone would say."""
     named = isinstance(err.detail.get("retryable"), bool)
-    if idempotent or named or err.status < 500 or _never_ran(err.status, err.code):
+    if idempotent or named or err.status < 500 or _never_ran(err):
         return
     _set_sdk_class(err, err.category, False)
 
@@ -447,25 +463,13 @@ def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
 SESSION_PROTECTION_HEADER = "X-Loom-Session-Protection"
 
 
-def _base_url_refusal(base_url: str) -> str:
-    """What refuses `base_url`, a value `sendable` does not take: an http(s) URL with a
-    host is refused for its `@`, or for the `%40` of its host part. The text holds no
-    part of the value."""
-    if not parses(base_url):
-        return "Transport: base_url must be an http(s) URL with a host"
-    escaped = (
-        "; an @ in its path is written %40" if server_shown(base_url) == SERVER_PLACEHOLDER else ""
-    )
-    return f"Transport: base_url must be an http(s) URL without user:password@{escaped}"
-
-
 def checked_base_url(base_url: str) -> str:
     """`base_url` without its trailing slashes, as a transport is built on it. Raises
-    the `input` `LoomError`, not retryable, of `_base_url_refusal` for a value
+    the `input` `LoomError`, not retryable, that `not_sendable` words for a value
     `sendable` does not take."""
     address = base_url.rstrip("/")
     if not sendable(address):
-        bad = LoomError(_base_url_refusal(address))
+        bad = LoomError(not_sendable("Transport: base_url", address))
         _set_sdk_class(bad, "input", False)
         raise bad
     return address
@@ -473,8 +477,9 @@ def checked_base_url(base_url: str) -> str:
 
 class Credential(NamedTuple):
     """What a call sends, and where (`resolve_credential`). `source` names it:
-    `login:<profile>`, `api_key`, `LOOM_API_KEY`, `LOOM_CLIENT_ID`, `~/.loom/token`, or ""
-    when there is none."""
+    `login:<profile>`, `api_key`, `LOOM_API_KEY`, `LOOM_CLIENT_ID`, `~/.loom/token`, in a
+    command's order (`credentials.command_order`) the path `LOOM_API_KEY_FILE` names or
+    the client config file's (`credentials.config_source`), or "" when there is none."""
 
     server: str
     key: str | None
@@ -486,20 +491,24 @@ def resolve_credential(
     base_url: str | None, api_key: str | None, profile: str | None
 ) -> Credential:
     """The server and credential a call uses. A `profile` named here is the `loom login`
-    session to use, on the server it signed in to; a `base_url` given with a profile that
-    holds a session is judged as the transport judges it (`checked_base_url`) before it
-    is compared with that server. Otherwise the server is `base_url=`, else
-    LOOM_BASE_URL, else localhost, and the credential, first found wins: `api_key=`,
-    LOOM_API_KEY, a bot's LOOM_CLIENT_ID (loom.machine), the session of LOOM_PROFILE
-    (else `default`) for that server, `~/.loom/token` (what `loom mint-token --save`
-    writes); an `api_key=` or a LOOM_API_KEY that is empty or only whitespace counts as
-    not given."""
+    session to use, on the server it signed in to: a session stored under an address no
+    request goes to is refused with the sign-in to run (`check_stored_address`), and a
+    `base_url` given with a profile that holds a session is judged as the transport
+    judges it (`checked_base_url`) before it is compared with that server. Otherwise the
+    server is `base_url=`, else LOOM_BASE_URL, else localhost, judged the same way
+    before a credential is looked up for it, and the credential, first found wins:
+    `api_key=`, LOOM_API_KEY, a bot's LOOM_CLIENT_ID (loom.machine), the session of
+    LOOM_PROFILE (else `default`) for that server, `~/.loom/token` (what
+    `loom mint-token --save` writes); an `api_key=` or a LOOM_API_KEY that is empty or
+    only whitespace counts as not given. Inside `credentials.command_order` a `loom`
+    command's order applies."""
     if profile:
         server = signed_in_server(profile)
         if server is None:
             raise AuthInvalid(
                 f"not signed in (profile {profile!r}); run `{login_command(profile, base_url)}`"
             )
+        check_stored_address(profile, server)
         if base_url:
             # The comparison below reads no `user:password@`: the address is judged as
             # given, not as the session's server.
@@ -511,16 +520,52 @@ def resolve_credential(
             )
         return Credential(server, None, StoredLogin(profile, server), f"login:{profile}")
     base_url = base_url or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER
+    # No bot login is built, no session looked up and no token file read for an address
+    # the transport refuses.
+    checked_base_url(base_url)
     if key := first_key(api_key):
         return Credential(base_url, key, None, "api_key")
     if key := first_key(os.environ.get("LOOM_API_KEY")):
         return Credential(base_url, key, None, "LOOM_API_KEY")
     if bot := machine_login(base_url):
         return Credential(base_url, None, bot, "LOOM_CLIENT_ID")
+    command = in_command_order()
+    named = os.environ.get("LOOM_API_KEY_FILE") if command else None
+    if named and (key := named_file_token(named)):
+        return Credential(base_url, key, None, str(Path(named)))
     if auth := stored_login(base_url):
         return Credential(base_url, None, auth, f"login:{auth.profile}")
-    key = token_from_file()
+    if command and (key := first_key(config_value("token"))):
+        return Credential(base_url, key, None, config_source())
+    key = None if named else token_from_file()
     return Credential(base_url, key, None, "~/.loom/token" if key else "")
+
+
+def named_file_token(named: str) -> str | None:
+    """The token in the file `LOOM_API_KEY_FILE` names, read as the server package's
+    client commands and the plugin hooks read it: the path as written and the whole
+    file, stripped; None when it is missing, unreadable or blank."""
+    try:
+        return Path(named).read_text(encoding="utf-8").strip() or None
+    except (OSError, ValueError):
+        return None
+
+
+# How the server's 401 for a request with no bearer token begins (`server.auth.bearer`).
+_MISSING_BEARER = "missing bearer token"
+
+
+def _no_credential(server: str) -> str:
+    """What a call refused for sending no credential is told: where a token comes from
+    (in a command with `LOOM_API_KEY_FILE` set, the file it names, which held none), or,
+    where the default profile holds a session for another server, that session
+    (`credentials.held_elsewhere`)."""
+    if held := held_elsewhere(server):
+        return f"this call sent no token: {held}"
+    login = login_command(default_profile(), server)
+    named = os.environ.get("LOOM_API_KEY_FILE") if in_command_order() else None
+    saved = f"{named} (LOOM_API_KEY_FILE)" if named else "~/.loom/token"
+    return f"this call sent no token: set LOOM_API_KEY, run `{login}`, or save a token in {saved}"
 
 
 class Transport:
@@ -560,8 +605,10 @@ class Transport:
         auth: StoredLogin | MachineLogin | None = None,
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
+        key_source: str = "api_key",
     ) -> None:
-        # Refused when built, not on the first call.
+        # Refused when built, not on the first call. `key_source` names where `api_key`
+        # came from (`Credential.source`) in a refusal of it.
         self._base_url = checked_base_url(base_url)
         if declare_session_protection and session_protection is None:
             # The declaration promises what only a capsule enforces.
@@ -583,9 +630,8 @@ class Transport:
             # Refused when built, so no request is built on it; the refusal holds no
             # part of the key.
             bad = LoomError(
-                "Transport: api_key (the argument, LOOM_API_KEY or ~/.loom/token) must be "
-                "printable ASCII: it holds a line break or another character outside "
-                "printable ASCII"
+                f"Transport: {key_source} must be printable ASCII: it holds a line break or "
+                "another character outside printable ASCII"
             )
             _set_sdk_class(bad, "input", False)
             raise bad
@@ -596,6 +642,8 @@ class Transport:
             self._key_hint = f"login:{auth.profile}"
         else:
             self._key_hint = redact_secret(api_key) if api_key else "none"
+        # A call that sends no credential: its 401 says where one comes from.
+        self._anonymous = auth is None and not api_key
         # The credential lives in the httpx client's header set only; this
         # object's attributes and repr never carry it.
         self._hints_seen: set[str] = set()
@@ -946,9 +994,9 @@ class Transport:
                 server, starting with one `/`.
             payload: JSON request body.
             idempotency_key: Sent as the Idempotency-Key header; when omitted,
-                a UUID is generated for an op the server replays (any but a
-                read-only one). Printable ASCII text with no space at either
-                end.
+                a UUID is generated for any op but a read-only one (the server
+                ignores it on an op of kind `no replay`). Printable ASCII text
+                with no space at either end.
             timeout_s: Per-call override of the Transport's timeout. With
                 neither set, an op that declares a longer timeout
                 (`OpSpec.client_timeout_s`) waits that long for its answer;
@@ -1175,7 +1223,7 @@ class Transport:
                     # Only the server's `configuration` class stops a resend; `retryable: false`
                     # alone does not (an INTERNAL_ERROR on an idempotent op is worth one).
                     and err.detail.get("category") != "configuration"
-                    and (idempotent or _never_ran(resp.status_code, err.code))
+                    and (idempotent or _never_ran(err))
                 )
                 delay = self._retry_delay(
                     op_path,
@@ -1197,6 +1245,8 @@ class Transport:
                 op_path.rsplit("/", 1)[-1],
                 payload,
                 result.data,
+                # What httpx sent: the client's headers, `extra_headers` and the hook's.
+                headers=resp.request.headers,
                 request_id=echoed,
                 status=result.status,
             )
@@ -1236,6 +1286,7 @@ class Transport:
             attempts=attempt,
             hint=hint,
             hint_code=resp.headers.get("X-Loom-Hint-Code", ""),
+            replayed=resp.headers.get("X-Idempotent-Replay") == "true",
         )
 
     @staticmethod
@@ -1305,11 +1356,12 @@ class Transport:
         await asyncio.sleep(delay)
         return delay
 
-    @staticmethod
-    def _error_for(op_path: str, resp: httpx.Response, request_id: str) -> LoomError:
+    def _error_for(self, op_path: str, resp: httpx.Response, request_id: str) -> LoomError:
         """The exception for an answer `_is_error` raises (`from_response`), with the
         request id and the server's bounded retry hint. A redirect's is built from
-        `_redirect_detail` in place of its body."""
+        `_redirect_detail` in place of its body. The server's missing-bearer 401 to a call
+        that sent no credential says, in place of its line, where one comes from
+        (`_no_credential`); any other 401 refused a token a proxy added, and keeps it."""
         body: object
         if resp.status_code in _REDIRECTS:
             body = {"detail": _redirect_detail(resp.status_code)}
@@ -1318,6 +1370,14 @@ class Transport:
                 body = resp.json()
             except ValueError:  # a text or HTML error page
                 body = resp.text
+        detail = body.get("detail") if isinstance(body, dict) else None
+        if (
+            resp.status_code == 401
+            and self._anonymous
+            and isinstance(detail, dict)
+            and str(detail.get("message", "")).startswith(_MISSING_BEARER)
+        ):
+            body = {"detail": {**detail, "message": _no_credential(self._base_url)}}
         err = from_response(body, resp.status_code, request_id=request_id)
         if hasattr(err, "retry_after_s"):
             err.retry_after_s = retry_after_from(resp, err.detail)
@@ -1351,18 +1411,22 @@ def _require_coverage(
     op_path: str, payload: Mapping[str, Any], body: Mapping[str, Any], request_id: str
 ) -> None:
     """Raise `PastTimeNotAnswered` when the request asked the op for another time and
-    the answer has no coverage block: a server that did not read the time field served
-    today's state. An op whose answer never carries the block is not checked."""
+    the answer has no past-time coverage block, one whose `clock` is set: a server that
+    did not read the time field served today's state. Some ops answer a present-time
+    block on every request, so the block alone proves nothing. An op whose answer never
+    carries the block is not checked."""
     from loom.ops import PAST_TIME_OPS  # generated; imported lazily to keep import time low
 
     fields, block = PAST_TIME_OPS.get(op_path.rsplit("/", 1)[-1], ((), ""))
     sent = tuple(f for f in fields if payload.get(f) is not None)
-    if not sent or body.get(block) is not None:
+    answered = body.get(block)
+    if not sent or (isinstance(answered, Mapping) and answered.get("clock") is not None):
         return
     err = PastTimeNotAnswered(
-        f"{op_path} was sent {', '.join(sent)} and its answer carries no {block}: the "
-        "server that answered did not read the time field and served today's state. "
-        "Send the request again; during a rolling upgrade an older build answers this way.",
+        f"{op_path} was sent {', '.join(sent)} and its answer carries no {block} for that "
+        "time: the server that answered did not read the time field and served today's "
+        "state. Send the request again; during a rolling upgrade an older build answers "
+        "this way.",
         sent,
     )
     err.request_id = request_id
@@ -1370,8 +1434,9 @@ def _require_coverage(
 
 
 def _replayed(op_path: str) -> bool:
-    """Whether the server keeps a replay of the op behind `/v1/<op>`: any but
-    a read-only one (an op this SDK does not know included)."""
+    """Whether this SDK keys a call of the op behind `/v1/<op>`: any but a read-only one
+    (an op this SDK does not know included). The server keeps no answer of an op of kind
+    `no replay` and ignores its key."""
     from loom.ops import spec  # generated; imported lazily to keep import time low
 
     s = spec(op_path.rsplit("/", 1)[-1])

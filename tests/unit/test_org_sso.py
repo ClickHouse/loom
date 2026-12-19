@@ -398,7 +398,7 @@ async def test_with_clickhouse_alone_the_deployments_idp_reads_as_before(
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(org_connections, "closed_orgs", unread)
-    assert await sso_links.env_scope() == sso_links.Scope("", "", {})
+    assert sso_links.scope("") == sso_links.Scope("", "", {})
 
 
 async def test_closed_ways_in_name_the_org(table: _Table, monkeypatch: pytest.MonkeyPatch) -> None:

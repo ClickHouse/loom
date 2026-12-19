@@ -137,11 +137,11 @@ async def test_extract_auth_trusted_caller_without_obo_header_is_noop() -> None:
     assert out.impersonated_by == ""
 
 
-@pytest.mark.parametrize("header", ["-", " - ", "user:u-1"])
+@pytest.mark.parametrize("header", ["-", " - ", "user:u-1", "unmapped:U1"])
 async def test_extract_auth_refuses_a_header_that_names_no_loom_subject(header: str) -> None:
-    """Fails when a trusted caller that names `-` or a grant principal is acted for, or
-    served as itself: the request answers 403 AUTH_INSUFFICIENT with the subject rule's
-    reason."""
+    """Fails when a trusted caller that names `-`, a grant principal or an unmapped person
+    is acted for, or served as itself: the request answers 403 AUTH_INSUFFICIENT with the
+    subject rule's reason."""
     from fastapi import HTTPException
 
     from server.core import principals
@@ -584,6 +584,7 @@ def test_an_op_refuses_acting_for_a_tokens_own_subject(
     assert r.json()["detail"] == {
         "code": "AUTH_INSUFFICIENT",
         "message": "an sa: subject is acted for only while it names an active bot or its agent",
+        "reason": "subject_refused",
         "category": "auth",
         "retryable": False,
     }
@@ -606,6 +607,7 @@ def test_an_op_refuses_a_revoked_acted_for_subject_with_no_index_reason(
     assert r.json()["detail"] == {
         "code": "AUTH_INSUFFICIENT",
         "message": "the subject this request acts for is revoked or deprovisioned",
+        "reason": "subject_refused",
         "category": "auth",
         "retryable": False,
     }

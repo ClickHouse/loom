@@ -175,9 +175,11 @@ pinned. A pin is a write-time rule, not a ranking hint:
 - A close write against a pinned peer of its own scope is refused with 409
   `PINNED_CONFLICT` (a `decision`, `definition`, `requirement`, `hypothesis` or
   `experiment` excepted, see above);
-  `pinned_blocker_id` names the row. An override kept for one session or branch beside
-  a pinned rule that applies everywhere is stored; `memory.apply_everywhere` on it is
-  then checked against the rows that apply everywhere and answers 409 `PINNED_CONFLICT`.
+  `pinned_blocker_id` names the row. The check finds a close pinned peer however many
+  nearer rows are retired, of another type or kept for another scope. An override kept
+  for one session or branch beside a pinned rule that applies everywhere is stored;
+  `memory.apply_everywhere` on it is then checked against the rows that apply everywhere
+  and answers 409 `PINNED_CONFLICT`.
   Under a namespace-wide token, a write that names its user and restates another user's
   or a shared pinned value contradicts nothing and is written as that user's row; under a
   token bounded to one user it is refused like any close write, so the answer does not
@@ -649,9 +651,11 @@ on the pair.
 Only a refused templated substitution changes what the write answers: `conflict`, not
 `refines`, with the rows left live as its `peers` (a peer that did retire is not
 listed). A refusal on any other path is settled after the write's verdict. A write
-whose same-key retirement was refused, or a `memory.bulk_set` whose pair inside the
-batch was refused, answers the verdict and `status` the row was written with, and its
-`conflicted` list does not name the key; the pair shows in the Review queue, on a read
+whose same-key retirement was refused answers the verdict it was written with and the
+`status` its row then holds: `conflicted` once the flag landed on it, as when a
+templated substitution is refused. `memory.bulk_set` answers each entry with the verdict
+its row was written with, and its `conflicted` list names the key of every row a refusal
+flagged, a pair inside the batch included. Each pair shows in the Review queue, on a read
 of either row and in the audit row.
 
 A row is listed once a re-read after the write finds its superseded version at the head;
@@ -884,14 +888,30 @@ curl -sX POST http://localhost:7777/v1/blacklist.add \
        "reason":"never store national id numbers","sweep":true}'
 ```
 
-**Across replicas.** Each replica caches the patterns in process. Adding or removing one
-bumps a one-row version watermark (`loom.blacklist_version`); replicas poll it every
-`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s), with a hard cache TTL
-(`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s). For up to one interval, another replica can
-still accept a newly refused value. Under the Postgres authority a write that captures
-policy generations learns of a change from them, and its commit refuses one that moved
-since ([storage authority](../../architecture/storage-authority.md)). It reads no
-watermark, so a change whose generation bump failed reaches it within the cache TTL.
+**Across replicas.** Each replica caches the patterns in process, with a hard cache TTL
+(`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s) after which it reads them all again. Under
+ClickHouse-only, adding or removing one bumps a one-row version watermark
+(`loom.blacklist_version`); replicas poll it every
+`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s), so for up to one interval another
+replica can still accept a newly refused value. Under the Postgres authority a change
+bumps its org's blacklist generation (the global one for a global pattern) and its policy
+generation in one transaction, then notifies every web process, and fails if the notice
+was not sent. A memory write that captures policy generations reads its org's blacklist
+generations again once its policy moved, and its commit refuses a change that moved since
+([storage authority](../../architecture/storage-authority.md)). Any other check reloads
+only an org whose generation the replica heard move; a process that hears no notices
+(the workers child, the CLI, a web process whose listener is down) reads the generations
+once per check interval.
+
+Two failures leave a change unseen for longer, and both answer the add or remove an error. A
+change whose notice was not sent reaches a replica that missed it at a memory write in its
+org, at the replica's next listen session, or within the cache TTL. A change whose
+transaction failed after its pattern row was stored or tombstoned moves no generation: every
+other replica sees it within the cache TTL, memory writes included, or at the org's next
+blacklist change, which reads all of the org's patterns again. A retried add stores a second
+row and bumps, so every replica reads the org again; a retried remove finds no active
+pattern and answers `removed: false` with no bump, so other replicas can keep refusing by
+the removed pattern until the TTL.
 
 The **Never save** section of the dashboard's Settings (`<server>/settings?tab=memory`)
 manages patterns. The add form's

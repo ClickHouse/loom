@@ -32,7 +32,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import store_check as check
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
-from server.knowledge.domain.source_controls import Item
+from server.knowledge.domain.source_controls import Item, Thread
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import source_controls as store
 from server.knowledge.store import source_governance as gov_store
@@ -55,6 +55,7 @@ class World:
     controls: list[dict[str, Any]] = field(default_factory=list)  # every version written
     changes: list[dict[str, Any]] = field(default_factory=list)
     items: list[Item] = field(default_factory=list)
+    threads: list[Thread] = field(default_factory=list)  # a chat source's stored threads
     held: HeldSet | None = None  # None: unreadable
     fleet: bool = True
     change_no: int = 0
@@ -180,10 +181,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.sent("insert change")
         w.changes += rows
 
-    async def plan_items(org: str, ns: str, tag: str, **kw: Any) -> list[Item]:
+    async def plan_items(org: str, ns: str, tag: str, **kw: Any) -> tuple[list[Item], int]:
         w.sent("plan items")
         cutoff = kw["cutoff"]
-        return [i for i in w.items if i.item_time is None or i.item_time < cutoff]
+        past = [i for i in w.items if i.item_time is not None and i.item_time < cutoff]
+        return past, sum(i.item_time is None for i in w.items)
+
+    async def plan_threads(org: str, ns: str, tag: str, **kw: Any) -> list[Thread]:
+        w.sent("plan threads")
+        found = [
+            t
+            for t in w.threads
+            if t.first_at < kw["first_before"] and t.item_time >= kw["last_from"]
+        ]
+        return sorted(found, key=lambda t: t.uri)
 
     async def counts(*_: Any, **__: Any) -> gov_store.Counts:
         w.sent("counts")
@@ -280,6 +291,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         (store, "change_next_version", change_next_version),
         (store, "insert_changes", insert_changes),
         (gov_store, "plan_items", plan_items),
+        (gov_store, "plan_threads", plan_threads),
         (gov_store, "counts", counts),
         (gov_store, "update_state", update_state),
         (legal_holds, "held_set", held_set),
@@ -449,6 +461,93 @@ def test_a_slack_source_takes_retention(world: World) -> None:
     world.src = KnowledgeSource(org=ORG, namespace=NS, name=NAME, kind="slack", source_id=SID)
     assert call(retention_days=30, dry_run=True).retention_days == 0
     assert call(retention_days=30).retention_days == 30
+
+
+def _chat(w: World, *spans: tuple[float, float], tags: tuple[str, ...] = ()) -> None:
+    """A chat source with threads whose first and last messages are `spans` days old, each
+    tagged with `tags` beside its own source's tag."""
+    w.src = KnowledgeSource(org=ORG, namespace=NS, name=NAME, kind="slack", source_id=SID)
+    w.threads = [
+        Thread(
+            f"slack://T0123ABCD/C0123ABCD/17{n}",
+            NOW - timedelta(days=a),
+            NOW - timedelta(days=b),
+            (f"source:{NAME}", *tags),
+        )
+        for n, (a, b) in enumerate(spans)
+    ]
+
+
+def test_a_dry_run_counts_the_chat_threads_that_lose_older_messages(world: World) -> None:
+    _chat(world, (40, 2), (45, 1), (20, 1))
+    would = call(retention_days=30, dry_run=True).would_delete
+    assert (would.shortened, would.shortened_on_hold, would.documents) == (2, 0, 0)
+    # A held thread loses them once the hold ends: counted apart, not as deleted.
+    world.held = HeldSet({}, {world.threads[0].uri: (7,)})
+    would = call(retention_days=30, dry_run=True).would_delete
+    assert (would.shortened, would.shortened_on_hold, would.documents_on_hold) == (1, 1, 0)
+    # So is one tagged with another source a hold covers, as the governance pass tests it.
+    _chat(world, (40, 2), (45, 1), tags=("source:board-chat",))
+    world.held = HeldSet({"board-chat": (8,)}, {})
+    would = call(retention_days=30, dry_run=True).would_delete
+    assert (would.shortened, would.shortened_on_hold) == (0, 2)
+
+
+def test_a_change_that_only_shortens_threads_takes_the_confirm_and_the_pending_hour(
+    world: World,
+) -> None:
+    """Fails when a change that cuts messages for good, with every earlier version, is in
+    force at once, with no typed confirm and no hour in which Cancel stops it."""
+    _chat(world, (40, 2))
+    with pytest.raises(ValidationError) as e:
+        call(retention_days=30)
+    assert e.value.extra["code"] == "CONFIRM_REQUIRED"
+    assert "these messages" in str(e.value)
+    assert e.value.extra["would_delete"]["shortened"] == 1
+    assert world.writes() == 0
+    out = _confirmed(world)
+    change = out.pending_change
+    assert out.changed and change.id == "pc_1" and change.documents == 0
+    assert out.retention_days == 0  # the controls change when the hour is over
+    assert world.candidates == []  # no document is deleted: no candidate record
+    assert call(cancel_pending="pc_1").restored == "Retention goes back to none."
+
+
+def test_a_change_that_shortens_only_held_threads_takes_the_confirm(world: World) -> None:
+    """Fails when a cut that falls on held threads alone is in force at once, so the
+    threads lose their older messages at the hold's release with nobody having seen or
+    confirmed it."""
+    _chat(world, (40, 2), tags=("source:board-chat",))
+    world.held = HeldSet({"board-chat": (8,)}, {})
+    with pytest.raises(ValidationError) as e:
+        call(retention_days=30)
+    assert e.value.extra["code"] == "CONFIRM_REQUIRED"
+    assert e.value.extra["would_delete"]["shortened_on_hold"] == 1
+    out = _confirmed(world)
+    assert out.changed and out.pending_change.documents == 0
+
+
+def test_a_shorter_retention_counts_only_what_it_cuts_and_a_longer_none(world: World) -> None:
+    _chat(world, (25, 1))
+    assert call(retention_days=30).retention_days == 30  # cuts nothing: at once
+    _chat(world, (40, 2), (25, 1))
+    assert call(retention_days=20, dry_run=True).would_delete.shortened == 2
+    assert call(retention_days=365, dry_run=True).would_delete.shortened == 0
+
+
+def test_a_hash_from_before_a_thread_came_to_straddle_the_cut_off_is_stale(world: World) -> None:
+    _chat(world, (40, 2))
+    world.items = [
+        Item("slack://T0123ABCD/C0123ABCD/old", NOW - timedelta(days=40), "slack_thread")
+    ]
+    digest = call(retention_days=30, dry_run=True).would_delete.preview_sha256
+    _chat(world, (40, 2), (35, 1))
+    with pytest.raises(PreconditionFailedError) as e:
+        call(retention_days=30, confirm=NAME, preview_sha256=digest)
+    assert e.value.extra["reason"] == "preview_stale"
+    assert e.value.extra["would_delete"]["shortened"] == 2
+    fresh = call(retention_days=30, dry_run=True).would_delete.preview_sha256
+    assert call(retention_days=30, confirm=NAME, preview_sha256=fresh).changed
 
 
 def _unreadable(w: World) -> None:

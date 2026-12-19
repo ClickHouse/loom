@@ -21,15 +21,18 @@ A ClickHouse-only deployment has none of this.
 
 from __future__ import annotations
 
+import asyncio
 import base64
-from collections.abc import Mapping, Sequence
+import json
+import logging
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
-from uuid import UUID
+from typing import Any, Literal, NamedTuple
+from uuid import UUID, uuid4
 
 import numpy as np
 
-from server.core import jobs, pg
+from server.core import governance_journal, jobs, pg, pg_lease
 from server.core.ch import set_query_tag
 from server.core.ch_params import chunks, chunks_multi, pair_widths, rendered_width
 from server.core.ch_writes import (
@@ -38,21 +41,30 @@ from server.core.ch_writes import (
     partition_blocks,
 )
 from server.core.datetimes import to_naive_utc_second
+from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
 from server.core.repo_base import _CHClient
 from server.core.schema import table_rebuild
 from server.memory.domain.content_keys import SEALED, VALUE_LEN, key_sql, open_row
+from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.excerpt import build_excerpt
-from server.memory.domain.memory_types import is_searchable_type
+from server.memory.domain.memory_types import DEFINITION, is_searchable_type
 from server.memory.domain.promotion_source import parse_promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.store.pg_memory import bfloat16_floats
-from server.memory.store.rows import EMBEDDING_PERSISTED_COLS, build_embedding_row, created_month
-from server.memory.store.shared import SHARED_PERSISTED_COLS
+from server.memory.store.rows import (
+    EMBEDDING_PERSISTED_COLS,
+    SHARED_PERSISTED_COLS,
+    build_embedding_row,
+    created_month,
+)
 from server.memory.store.sql import _SEQUENTIAL
+from server.settings import settings
 
 KIND = "shared.publish"
+
+log = logging.getLogger(__name__)
 
 # loom.shared's time columns, kept as ISO text in a head's row and a job's payload.
 _ROW_TIMES = ("promoted_at", "reversible_until", "tombstoned_at")
@@ -208,12 +220,14 @@ def job_payload(
     *,
     sources: Mapping[str, UUID | str | None] | None = None,
     vector: Mapping[str, Any] | None = None,
+    carry: bool = True,
 ) -> dict[str, Any]:
     """The `shared.publish` payload of one version of the head `memory_id`: its loom.shared
     `row` and `vector` (part (i)) and, for each of the row's `promoted_from` entries with
-    a memory id in `sources`, that memory (part (ii))."""
+    a memory id in `sources`, that memory (part (ii)). Without `carry`, part (i) holds
+    nothing: a vector repair's job, whose run sends the vector itself."""
     entries = list(row.get("promoted_from") or [])
-    part: dict[str, Any] = {"row": encode_row(row)}
+    part: dict[str, Any] = {"row": encode_row(row)} if carry else {}
     if vector is not None:
         part["vector"] = encode_vector(vector)
     by_user: dict[str, dict[str, Any]] = {
@@ -340,6 +354,473 @@ async def redact(conn: Any, org: str, entry: str, content_sha256: str, value: st
     return await enqueue_head_jobs(conn, org, [(r["namespace"], r["memory_key"]) for r in copies])
 
 
+# --- A writer's head ---
+
+
+class WriterHead(NamedTuple):
+    """A key's head: its memory id, its version, its loom.shared row (empty only in a
+    writer's own placeholder, at version 0), the hash of the source content the row copies
+    ('' for none) and the class of that source."""
+
+    memory_id: UUID
+    version: int
+    row: dict[str, Any]
+    content_sha256: str = ""
+    source_class: str = ""
+
+
+_HEAD = (
+    "SELECT c.memory_id, c.version, c.row, c.content_sha256, c.source_class, "
+    f"{key_sql('c')} AS content_key FROM loom.shared_current c "
+    "WHERE c.org = $1 AND c.namespace = $2 AND c.memory_key = $3"
+)
+# A missing head inserted as a placeholder, or the stored one locked, in one statement:
+# `WHERE false` updates nothing but locks the conflicting row, and a head deleted while the
+# statement waited for it sends the statement back to the insert. Two first promotions of a
+# key so both find a row to lock, and the second builds on the first's head.
+_LOCK_HEAD = (
+    "INSERT INTO loom.shared_current (org, namespace, memory_key, memory_id, version, actor, "
+    "source_class, updated_at) VALUES ($1, $2, $3, $4, 0, $5, $6, now()) "
+    "ON CONFLICT (org, namespace, memory_key) DO UPDATE SET version = EXCLUDED.version "
+    "WHERE false"
+)
+_SET_HEAD = (
+    "UPDATE loom.shared_current SET version = $4, content_sha256 = $5, row = $6, actor = $7, "
+    "source_class = $8, updated_at = now() "
+    "WHERE org = $1 AND namespace = $2 AND memory_key = $3"
+)
+_SOURCES = (
+    "SELECT entry, source_id FROM loom.shared_sources "
+    "WHERE org = $1 AND namespace = $2 AND memory_key = $3"
+)
+_DROP_SOURCES = (
+    "DELETE FROM loom.shared_sources WHERE org = $1 AND namespace = $2 AND memory_key = $3"
+)
+_ADD_SOURCES = (
+    "INSERT INTO loom.shared_sources (org, user_id, namespace, memory_key, entry, source_id) "
+    "SELECT $1, s.user_id, $2, $3, s.entry, s.source_id "
+    "FROM unnest($4::text[], $5::text[], $6::uuid[]) AS s(user_id, entry, source_id) "
+    "ON CONFLICT DO NOTHING"
+)
+
+
+def _head(found: Any) -> WriterHead | None:
+    if found is None:
+        return None
+    stored = found["row"]
+    row = {} if stored is None else decode_row(open_row(stored, found["content_key"]))
+    return WriterHead(
+        UUID(str(found["memory_id"])),
+        int(found["version"]),
+        row,
+        str(found["content_sha256"] or ""),
+        str(found["source_class"] or ""),
+    )
+
+
+async def read_head(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    *,
+    conn: Any = None,
+    lock: Literal["UPDATE", "SHARE"] | None = None,
+) -> WriterHead | None:
+    """The key's head, None when it has none (a key Postgres cannot store has none); with
+    `lock`, locked in `conn`'s transaction."""
+    if pg.unstorable_key([org, namespace, memory_key]):
+        return None
+    sql = _HEAD + (f" FOR {lock} OF c" if lock else "")
+    found = await (pg if conn is None else conn).fetchrow(sql, org, namespace, memory_key)
+    head = _head(found)
+    return head if head is not None and head.row else None
+
+
+async def lock_head(
+    conn: Any, org: str, namespace: str, memory_key: str, *, actor: str, source_class: str
+) -> WriterHead:
+    """The key's head locked for a write in `conn`'s transaction: the stored one, or a
+    placeholder with a new memory id, which the write fills and an abort removes."""
+    await conn.execute(_LOCK_HEAD, org, namespace, memory_key, uuid4(), actor, source_class)
+    head = _head(await conn.fetchrow(_HEAD, org, namespace, memory_key))
+    if head is None:
+        raise RuntimeError("a locked shared head was not found")
+    return head
+
+
+async def head_sources(
+    conn: Any, org: str, namespace: str, memory_key: str
+) -> dict[str, UUID | None]:
+    """The source memory id of each `promoted_from` entry of the head's current row."""
+    rows = await conn.fetch(_SOURCES, org, namespace, memory_key)
+    return {r["entry"]: r["source_id"] for r in rows}
+
+
+async def commit(
+    conn: Any,
+    head: WriterHead,
+    row: Mapping[str, Any],
+    *,
+    content_sha256: str,
+    actor: str,
+    source_class: str,
+    sources: Mapping[str, UUID | str | None],
+    vector: Mapping[str, Any] | None = None,
+    lease_s: float,
+) -> jobs.Job:
+    """In `conn`'s transaction, once `head` is locked: `row` (a loom.shared version row, its
+    version drawn above the head's) becomes the head, keeping its memory id, its sources
+    become `row`'s `promoted_from` entries with their memory ids from `sources`, a demote's
+    governance record is written (`governance_journal.commit_pending`), and the version's
+    `shared.publish` job is enqueued, held by the caller for `lease_s`
+    (`jobs.enqueue_held`), which sends it after the commit."""
+    org, namespace, key = str(row["org"]), str(row["namespace"]), str(row["memory_key"])
+    await conn.execute(
+        _SET_HEAD,
+        org,
+        namespace,
+        key,
+        int(row["version"]),
+        content_sha256,
+        encode_row(row),
+        actor,
+        source_class,
+    )
+    with governance_journal.not_journalled("memory.promote"):
+        await conn.execute(_DROP_SOURCES, org, namespace, key)
+    entries = list(dict.fromkeys(row.get("promoted_from") or []))
+    if entries:
+        ids = [sources.get(e) for e in entries]
+        await conn.execute(
+            _ADD_SOURCES,
+            org,
+            namespace,
+            key,
+            [entry_user(e) for e in entries],
+            entries,
+            [None if i is None else UUID(str(i)) for i in ids],
+        )
+    await governance_journal.commit_pending(conn)
+    payload = job_payload(namespace, head.memory_id, row, sources=sources, vector=vector)
+    return await jobs.enqueue_held(
+        org, KIND, payload, namespace=namespace, lease_s=lease_s, conn=conn
+    )
+
+
+def version_only_row(row: Mapping[str, Any], *, version: int, when: datetime) -> dict[str, Any]:
+    """The head a demote leaves when it publishes no tombstone: `row`'s key, type and times
+    at `version`, tombstoned at `when`, with no text and no `promoted_from`
+    (`version_only`). It keeps the key's next promotion above every row ClickHouse held."""
+    return {
+        **row,
+        "value": "",
+        "promoted_from": [],
+        "promoted_from_candidate_id": None,
+        "promoted_by": "",
+        "rationale": "",
+        "superseded_by": None,
+        "tombstoned_at": when,
+        "version": int(version),
+    }
+
+
+async def enqueue_repair(
+    conn: Any, org: str, namespace: str, memory_key: str, head: WriterHead, *, lease_s: float
+) -> jobs.Job:
+    """A vector repair's held job of `head`, the key's, which carries no row: indexed under
+    the head and its sources, so an erasure, a redaction or a demote that commits after it
+    scrubs it and waits its lease out before the vectors are deleted or retired. The repair
+    sends the vector itself."""
+    sources = await head_sources(conn, org, namespace, memory_key)
+    payload = job_payload(namespace, head.memory_id, head.row, sources=sources, carry=False)
+    return await jobs.enqueue_held(
+        org, KIND, payload, namespace=namespace, lease_s=lease_s, conn=conn
+    )
+
+
+async def send_held(job: jobs.Job, send: Callable[[], Awaitable[None]]) -> None:
+    """`send`, a writer's send of the job its commit holds (`jobs.enqueue_held`), run under
+    the job's lease, then the job completed. A send that fails or outruns the lease releases
+    the job to the publish loop (`jobs.fail` with a retry, whose `fenced_until` an erasure
+    waits out) and raises: the commit stands. A job an erasure, a redaction or a demote took
+    while the send ran is left to them: its fence waited the send out."""
+    try:
+        with pg_lease.leased(job.deadline):
+            await send()
+    except Exception as e:  # released, then raised to the writer
+        await _release(job, e)
+        raise
+    try:
+        await jobs.complete(job)
+    except jobs.JobLost:
+        pass  # a fence took the job while the send ran, and waited the send out
+    except Exception as e:  # noqa: BLE001 — the rows landed; the loop's resend changes nothing
+        log.warning("shared.publish: job %s not completed: %s", job.id, error_summary(e))
+
+
+async def _release(job: jobs.Job, cause: BaseException) -> None:
+    try:
+        await jobs.fail(
+            job, error_summary(cause), retry_after_s=settings.pg_delivery_interval_seconds
+        )
+    except jobs.JobLost:
+        pass  # taken by a fence, which waits the send out
+    except Exception as e:  # noqa: BLE001 — the lease's end releases the job to the loop
+        log.warning("shared.publish: job %s not released: %s", job.id, error_summary(e))
+
+
+def _definition_names(value: Any) -> tuple[str, list[str]]:
+    """The `term` and `aliases` of a stored definition value, as ClickHouse reads them in
+    `shared.shared_definitions`: a term that is not a string reads as '', aliases that are
+    not an array as [], and an alias that is not a string as its JSON text."""
+    try:
+        parsed = json.loads(value) if isinstance(value, str) else value
+    except ValueError:
+        return "", []
+    if not isinstance(parsed, dict):
+        return "", []
+    term = parsed.get("term")
+    aliases = parsed.get("aliases")
+    return (
+        term if isinstance(term, str) else "",
+        [a if isinstance(a, str) else json.dumps(a) for a in aliases]
+        if isinstance(aliases, list)
+        else [],
+    )
+
+
+# The namespace's live definition heads, a `definition/` key range (COLLATE "C" orders by
+# bytes): `tombstoned_at` and `memory_type` are never sealed.
+_LIVE_DEFINITION = (
+    "c.org = $1 AND c.namespace = $2 AND c.memory_key >= $3 AND c.memory_key < $4 "
+    "AND c.row IS NOT NULL AND c.row->>'tombstoned_at' IS NULL AND c.row->>'memory_type' = $5"
+)
+_DEFINITIONS = (
+    f"SELECT c.row, {key_sql('c')} AS content_key FROM loom.shared_current c "
+    f"WHERE {_LIVE_DEFINITION}"
+)
+# Their names: a plain value's `term` and `aliases`, taken out here so that no other part
+# of it leaves the store. A sealed row comes whole, to be opened, and so does one whose
+# value Postgres does not read as JSON though `json.loads` does (NaN, `\u0000`). OFFSET 0
+# keeps the planner from copying the parse into each of the four uses of `v.value`.
+_DEFINITION_NAMES = (
+    "SELECT c.memory_key, c.row->'promoted_from' AS promoted_from, "
+    "c.row->>'promoted_at' AS promoted_at, c.row->>'promotion_event' AS promotion_event, "
+    "jsonb_build_object('term', v.value->'term', 'aliases', v.value->'aliases') AS names, "
+    "CASE WHEN v.value IS NULL THEN c.row END AS row, "
+    f"CASE WHEN v.value IS NULL THEN {key_sql('c')} END AS content_key "
+    "FROM loom.shared_current c CROSS JOIN LATERAL (SELECT CASE WHEN "
+    "pg_input_is_valid(c.row->>'value', 'jsonb') THEN (c.row->>'value')::jsonb END AS value "
+    f"OFFSET 0) v WHERE {_LIVE_DEFINITION}"
+)
+
+
+def _definition_args(org: str, namespace: str) -> tuple[str, ...]:
+    end = DEFINITION_KEY_PREFIX[:-1] + chr(ord(DEFINITION_KEY_PREFIX[-1]) + 1)
+    return org, namespace, DEFINITION_KEY_PREFIX, end, DEFINITION
+
+
+def _newest_first(rows: list[dict[str, Any]]) -> None:
+    """By `promoted_at`, then `promotion_event` as text, the most recent first."""
+    rows.sort(
+        key=lambda r: (r.get("promoted_at") or datetime.min, str(r.get("promotion_event"))),
+        reverse=True,
+    )
+
+
+async def definitions(
+    org: str, namespace: str, limit: int, *, conn: Any = None
+) -> list[dict[str, Any]]:
+    """`shared.shared_definitions` from the heads: the live shared definitions' keys with
+    their `term`, `aliases`, `promoted_from`, `promoted_at` and `promotion_event`, the most
+    recently promoted first, at most `limit`. A namespace holds at most its ceiling of live
+    definitions, which promotion keeps."""
+    found = await (pg if conn is None else conn).fetch(
+        _DEFINITION_NAMES, *_definition_args(org, namespace)
+    )
+    out = []
+    for r in found:
+        names = r["names"]
+        if r["row"] is not None:
+            # Opening decrypts and parses the whole value: a turn of the loop before each.
+            await asyncio.sleep(0)
+            names = open_row(r["row"], r["content_key"]).get("value")
+        term, aliases = _definition_names(names)
+        promoted_at = r["promoted_at"]
+        out.append(
+            {
+                "memory_key": r["memory_key"],
+                "term": term,
+                "aliases": aliases,
+                "promoted_from": list(r["promoted_from"] or []),
+                "promoted_at": datetime.fromisoformat(promoted_at) if promoted_at else None,
+                "promotion_event": r["promotion_event"],
+            }
+        )
+    _newest_first(out)
+    return out[:limit]
+
+
+async def definition_rows(org: str, namespace: str, ceiling: int) -> list[dict[str, Any]]:
+    """`shared.definition_rows` from the heads: the live shared definitions' key, `value`,
+    `promoted_from`, `promoted_at`, `promotion_event` and `total` (the count of every live
+    shared definition), the most recently promoted first, at most twice `ceiling`. Past
+    the first `ceiling` the value is ''."""
+    found = await pg.fetch(_DEFINITIONS, *_definition_args(org, namespace))
+    rows = [decode_row(open_row(r["row"], r["content_key"])) for r in found]
+    _newest_first(rows)
+    return [
+        {
+            "memory_key": row["memory_key"],
+            "value": row.get("value") if i < ceiling else "",
+            "promoted_from": list(row.get("promoted_from") or []),
+            "promoted_at": row.get("promoted_at"),
+            "promotion_event": row.get("promotion_event"),
+            "total": len(rows),
+        }
+        for i, row in enumerate(rows[: 2 * ceiling])
+    ]
+
+
+# --- Readers by key ---
+
+# The heads of one org's (namespace, memory_key) pairs ($2, $3), a tombstone included.
+_ROWS = (
+    f"SELECT c.namespace, c.memory_key, c.row, {key_sql('c')} AS content_key "
+    "FROM unnest($2::text[], $3::text[]) AS k(namespace, memory_key) "
+    "JOIN loom.shared_current c ON c.org = $1 AND c.namespace = k.namespace "
+    "AND c.memory_key = k.memory_key WHERE c.row IS NOT NULL"
+)
+# The keys among $3 whose head holds a live row: `tombstoned_at` is never sealed.
+_LIVE_KEYS = (
+    "SELECT memory_key FROM loom.shared_current WHERE org = $1 AND namespace = $2 "
+    "AND memory_key = ANY($3::text[]) AND row IS NOT NULL AND row->>'tombstoned_at' IS NULL"
+)
+
+
+async def head_rows(
+    org: str, keys: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """The loom.shared row each of `org`'s (namespace, memory_key) `keys` holds as its head,
+    a tombstone included, by key; a key with no head (one Postgres cannot store has none)
+    is left out."""
+    named = sorted({(ns, k) for ns, k in keys if not pg.unstorable_key([org, ns, k])})
+    if not named:
+        return {}
+    found = await pg.fetch(_ROWS, org, [ns for ns, _ in named], [k for _, k in named])
+    return {
+        (r["namespace"], r["memory_key"]): decode_row(open_row(r["row"], r["content_key"]))
+        for r in found
+    }
+
+
+async def live_keys(org: str, namespace: str, keys: Sequence[str]) -> set[str]:
+    """Those of `keys` whose head in `namespace` holds a live row."""
+    named = sorted({k for k in keys if not pg.unstorable_key([org, namespace, k])})
+    if not named:
+        return set()
+    found = await pg.fetch(_LIVE_KEYS, org, namespace, named)
+    return {r["memory_key"] for r in found}
+
+
+# --- The boot copy ---
+
+# The actor of a head the first boot copied from loom.shared: no principal wrote it.
+BOOT_ACTOR = "process:boot-copy"
+
+_COPY_HEADS = """
+INSERT INTO loom.shared_current (org, namespace, memory_key, memory_id, version,
+    content_sha256, row, actor, source_class, updated_at)
+SELECT h.org, h.namespace, h.memory_key, h.memory_id, h.version, h.sha, h.row::jsonb, $8,
+    'imported', now()
+FROM unnest($1::text[], $2::text[], $3::text[], $4::uuid[], $5::bigint[], $6::text[], $7::text[])
+    AS h(org, namespace, memory_key, memory_id, version, sha, row)
+ON CONFLICT DO NOTHING
+"""
+# Each source with the memory id of the memory head its entry names ($6-$9: the entry's
+# agent, user, session and key, NULL for an entry that does not parse), NULL when no head of
+# the row's org holds it.
+_COPY_SOURCES = """
+INSERT INTO loom.shared_sources (org, user_id, namespace, memory_key, entry, source_id)
+SELECT s.org, s.user_id, s.namespace, s.memory_key, s.entry, c.memory_id
+FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+    $7::text[], $8::text[], $9::text[])
+    AS s(org, user_id, namespace, memory_key, entry, agent, src_user, session_id, src_key)
+LEFT JOIN loom.memory_current c ON c.org = s.org AND c.namespace = s.namespace
+    AND c.agent = s.agent AND c.user_id = s.src_user AND c.session_id = s.session_id
+    AND c.memory_key = s.src_key
+ON CONFLICT DO NOTHING
+"""
+
+
+async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
+    """The first boot's heads of copied loom.shared rows, in `conn`'s transaction: each a
+    new memory id, its row and version as given, actor `BOOT_ACTOR` and class `imported`,
+    with a source per `promoted_from` entry. A head already stored is kept with its sources,
+    so a page copied again adds nothing. Every key and text is storable. Returns the heads
+    inserted."""
+    if not rows:
+        return 0
+    status = await conn.execute(
+        _COPY_HEADS,
+        [r["org"] for r in rows],
+        [r["namespace"] for r in rows],
+        [r["memory_key"] for r in rows],
+        [uuid4() for _ in rows],
+        [int(r["version"]) for r in rows],
+        [str(r.get("content_sha256") or "") for r in rows],
+        [json.dumps(encode_row(r["row"])) for r in rows],
+        BOOT_ACTOR,
+    )
+    sources = [
+        (r["org"], r["namespace"], r["memory_key"], entry)
+        for r in rows
+        for entry in dict.fromkeys(r["row"].get("promoted_from") or [])
+    ]
+    if sources:
+        named = [_named(org, ns, entry) for org, ns, _, entry in sources]
+        await conn.execute(
+            _COPY_SOURCES,
+            [org for org, _, _, _ in sources],
+            [entry_user(entry) for _, _, _, entry in sources],
+            [ns for _, ns, _, _ in sources],
+            [key for _, _, key, _ in sources],
+            [entry for _, _, _, entry in sources],
+            *([n[i] if n else None for n in named] for i in range(4)),
+        )
+    return int(status.split()[-1])
+
+
+def _named(org: str, namespace: str, entry: str) -> tuple[str, str, str, str] | None:
+    """The (agent, user_id, session_id, memory_key) a source entry of a row of `org` and
+    `namespace` names, None for an entry that does not parse or names another scope."""
+    parsed = parse_promotion_source(entry)
+    if parsed is None or (parsed["org"], parsed["namespace"]) != (org, namespace):
+        return None
+    return (parsed["agent"], parsed["user_id"], parsed["session_id"], parsed["memory_key"])
+
+
+# The `promoted_from` entries of the consolidated heads tagged with a key the user ($2)
+# holds in the same namespace, as `steps_pg._DEPENDENTS` finds a user page's summaries.
+_SUMMARY_ENTRIES = """
+WITH mine AS (
+    SELECT DISTINCT namespace, 'src:' || memory_key AS tag FROM loom.memory_current
+    WHERE org = $1 AND user_id = $2)
+SELECT DISTINCT $1 || '/' || c.namespace || '/' || c.agent || '/' || c.user_id || '/'
+    || c.session_id || '/' || c.memory_key AS entry
+FROM loom.memory_current c
+CROSS JOIN LATERAL jsonb_array_elements_text(c.row->'tags') AS t(tag)
+JOIN mine ON mine.namespace = c.namespace AND mine.tag = t.tag
+WHERE c.org = $1 AND c.consolidated AND c.namespace IN (SELECT namespace FROM mine)
+"""
+
+
+async def summary_entries(org: str, user_id: str) -> set[str]:
+    """The entries a promotion of a summary built from the user's memories names, from the
+    Postgres heads: a summary committed and not yet in ClickHouse included."""
+    return {r["entry"] for r in await pg.fetch(_SUMMARY_ENTRIES, org, user_id)}
+
+
 # --- A restore's walk ---
 
 # The boot step that copies loom.shared into the heads (`boot.MODE_STEPS`): until it has
@@ -407,7 +888,6 @@ async def insert_rows(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient) -> No
             raise ValueError(
                 f"loom.shared row ({row.get('memory_key', '?')!r}) is not a full version row"
             )
-    set_query_tag("memory.shared_publish")
     await ch.insert("loom.shared", [dict(r) for r in rows], settings=mirrored_insert_settings())
 
 
@@ -417,7 +897,6 @@ async def insert_vectors(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient) ->
     unless the rows span more months than an insert takes."""
     from server.memory.store import vector_index
 
-    set_query_tag("memory.shared_publish")
     built = [build_embedding_row(**dict(r)) for r in rows]
     targets = await vector_index.read_targets(built)
     await vector_index.write_index_rows(built, targets, ch=ch)
@@ -517,7 +996,6 @@ async def delete_below(org: str, namespace: str, pins: Mapping[str, int], *, ch:
     the history of shared copies, so a read at a past record time serves no copy whose
     source cannot be proved. One statement a table for the namespace's keys that fit one
     bound field."""
-    set_query_tag("memory.retire_orphan_shared")
     n = 0
     for part in chunks_multi(sorted(pins.items()), widths=pair_widths):
         params = {
@@ -526,8 +1004,9 @@ async def delete_below(org: str, namespace: str, pins: Mapping[str, int], *, ch:
             "keys": [k for k, _ in part],
             "versions": [int(v) for _, v in part],
         }
-        for table in ("loom.shared", "loom.shared_versions"):
-            n += await _delete_counted(table, _BELOW, params, ch)
+        with governance_journal.not_journalled("pg.delivery"):
+            for table in ("loom.shared", "loom.shared_versions"):
+                n += await _delete_counted(table, _BELOW, params, ch)
     return n
 
 
@@ -591,12 +1070,23 @@ async def _columns(table: str, ch: _CHClient) -> dict[str, tuple[Any, ...]]:
     }
 
 
-async def partitioned(ch: _CHClient) -> bool:
+async def _partition_key(ch: _CHClient) -> str:
     row = await ch.query_one(
         "SELECT partition_key FROM system.tables "
         "WHERE database = currentDatabase() AND name = 'shared'"
     )
-    return bool(row and str(row.get("partition_key") or ""))
+    return str((row or {}).get("partition_key") or "")
+
+
+async def partitioned(ch: _CHClient) -> bool:
+    return bool(await _partition_key(ch))
+
+
+async def partition_columns(ch: _CHClient) -> tuple[str, ...]:
+    """The columns loom.shared is partitioned by when they are (org, namespace), its key's
+    leading columns, by which a walk pages (`boot_copies.walk`); none otherwise."""
+    key = (await _partition_key(ch)).replace(" ", "").strip("()")
+    return ("org", "namespace") if key == "org,namespace" else ()
 
 
 async def unpartition_start(ch: _CHClient) -> None:
@@ -639,21 +1129,25 @@ async def unpartition_page(after: str | None, *, ch: _CHClient) -> str | None:
     return ids[-1]
 
 
-async def unpartition_finish(ch: _CHClient) -> None:
-    """Exchange the twin in, check that the history's view follows the name, then drop
-    the old partitioned table."""
+async def drop_twin(ch: _CHClient) -> None:
+    """Drop a rebuild's twin, once the history's view reads loom.shared: after the exchange
+    the twin is the old partitioned table, left in place while no view reads the new one."""
     set_query_tag("memory.shared_unpartition")
-    await ch.execute(f"EXCHANGE TABLES loom.shared AND loom.{TWIN}")
     row = await ch.query_one(
         "SELECT dependencies_table FROM system.tables "
         "WHERE database = currentDatabase() AND name = 'shared'"
     )
     if "shared_versions_mv" not in list((row or {}).get("dependencies_table") or []):
-        raise RuntimeError(
-            f"after the exchange no view reads loom.shared: loom.{TWIN} holds the old table, "
-            "left in place"
-        )
-    await ch.execute(f"DROP TABLE loom.{TWIN} SYNC")
+        raise RuntimeError(f"no view reads loom.shared: loom.{TWIN} is left in place")
+    await ch.execute(f"DROP TABLE IF EXISTS loom.{TWIN} SYNC")
+
+
+async def unpartition_finish(ch: _CHClient) -> None:
+    """Exchange the twin in, then drop the old partitioned table once the history's view
+    follows the name."""
+    set_query_tag("memory.shared_unpartition")
+    await ch.execute(f"EXCHANGE TABLES loom.shared AND loom.{TWIN}")
+    await drop_twin(ch)
 
 
 async def unpartition(ch: _CHClient) -> bool:
@@ -661,7 +1155,7 @@ async def unpartition(ch: _CHClient) -> bool:
     `loom reconcile --restored clickhouse` runs on a table restored from before the
     upgrade, with nothing serving. True when it rebuilt."""
     if not await partitioned(ch):
-        await ch.execute(f"DROP TABLE IF EXISTS loom.{TWIN} SYNC")
+        await drop_twin(ch)
         return False
     await unpartition_start(ch)
     after: str | None = None

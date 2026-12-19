@@ -96,7 +96,9 @@ import httpx
 
 from loom import _checkout, cli_output
 from loom.cli_declaration import agent_options
+from loom.cli_default_namespace import take_identity
 from loom.cli_output import print_notes
+from loom.credentials import SERVER_HELP
 from loom.errors import LoomError, NotAppliedError
 from loom.skills import FolderError, FolderFiles, read_folder
 
@@ -122,7 +124,8 @@ LIST_PAGE_ROWS = 200
 # The words `--scope` takes and the `namespace_scope` each sends.
 # tests/unit/test_sdk_skill_commands.py holds the values to the op's.
 SCOPES = {"this": "this", "all": "all_mine"}
-# How many of the namespaces a list left unread its text names; `--json` holds them all.
+# How many of the namespaces a list left unread its text names; `--json` holds every
+# name the answer's coverage holds.
 SKIPPED_NAMED = 20
 # The classes `--source-class` takes: the ones a caller may declare for text that is not
 # its own. tests/unit/test_sdk_skill_save_command.py holds them to the server's set.
@@ -435,7 +438,7 @@ def _caller_flags(p: Any) -> None:
     p.add_argument("--json", action="store_true", help="print the answer as JSON")
     p.add_argument(
         "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+        help=SERVER_HELP,
     )
     p.add_argument("--profile", help="credentials profile (default: LOOM_PROFILE or 'default')")
 
@@ -450,7 +453,9 @@ def add_parser(sub: Any) -> None:
     )
     actions = p.add_subparsers(dest="action", required=True)
     listing = _action(actions, "list", "list the skills the server holds", _LIST_HELP)
-    listing.add_argument("--namespace", help="namespace to list under (default: the token's first)")
+    listing.add_argument(
+        "--namespace", help="namespace to list under (default: your token's default)"
+    )
     listing.add_argument(
         "--scope",
         choices=tuple(SCOPES),
@@ -497,7 +502,9 @@ def add_parser(sub: Any) -> None:
     _caller_flags(show)
     check = _action(actions, "check", "check a folder and list the operations it names", _HELP)
     check.add_argument("dir", help="the skill folder: it holds SKILL.md")
-    check.add_argument("--namespace", help="namespace to check under (default: the token's first)")
+    check.add_argument(
+        "--namespace", help="namespace to check under (default: your token's default)"
+    )
     _caller_flags(check)
     save = _action(actions, "save", "save a folder as a namespace's next draft", _SAVE_HELP)
     save.add_argument("dir", nargs="?", help="the skill folder: it holds SKILL.md")
@@ -716,13 +723,17 @@ def render_list(answer: dict[str, Any], count: str = "", session: Sequence[str] 
             line += f"  [{skill.get('state')}{open_draft}]"
         lines.append(line)
     lines.append(count or _count_line(answer))
-    skipped = answer.get("namespaces_skipped") or []
-    if skipped:
+    skipped, unnamed = _not_read(answer)
+    if skipped or unnamed:
         # The count above is of the namespaces read: these qualify it.
-        more = len(skipped) - SKIPPED_NAMED
-        rest = f" and {more:,} more (--json names them all)" if more > 0 else ""
+        more = max(len(skipped) - SKIPPED_NAMED, 0) + unnamed
+        named = ", ".join(skipped[:SKIPPED_NAMED])
+        if not named:
+            named = f"{unnamed:,} namespaces"
+        elif more:
+            named += f" and {more:,} more" + ("" if unnamed else " (--json names them all)")
         lines += [
-            f"Not read: {', '.join(str(name) for name in skipped[:SKIPPED_NAMED])}{rest}",
+            f"Not read: {named}",
             "  A list reads the namespace addressed and a capped number of your others. "
             "To list one of these:",
             f"  loom skill list --namespace <namespace> --scope this{tail}",
@@ -735,6 +746,18 @@ def render_list(answer: dict[str, Any], count: str = "", session: Sequence[str] 
             f"  loom namespace take-up <namespace>{tail}",
         ]
     return "\n".join(_shown(line) for line in lines)
+
+
+def _not_read(answer: dict[str, Any]) -> tuple[list[str], int]:
+    """The namespaces a list left unread past the fan-out's cap that its coverage names,
+    and how many more it counts without naming them."""
+    legs = [
+        leg
+        for leg in (answer.get("coverage") or {}).get("legs") or []
+        if leg.get("reason") == "fanout_limit"
+    ]
+    names = [str(name) for leg in legs for name in leg.get("namespaces") or []]
+    return names, sum(int(leg.get("namespaces_more") or 0) for leg in legs)
 
 
 def _text(text: object) -> str:
@@ -795,8 +818,10 @@ _NO_PUBLISHER = {
     ),
     "no_other_admin": (
         "No other administrator of {namespace} holds a grant, so this draft may have "
-        "nobody to publish it. Grant the admin role to a second person; an administrator "
-        "whose token carries the role can publish it now."
+        "nobody to publish it. Grant the admin role to a second person; until then, an "
+        "org administrator, or a person whose token carries the admin role, can publish "
+        "it if they saved no part of it or the namespace does not require independent "
+        "review."
     ),
 }
 
@@ -920,11 +945,15 @@ async def _session(
         **agent_options(),
     )
     try:
-        # The identity, from the token unless given, as `loom call` reads it.
-        claims = agent.transport.token_claims()
-        agent.org = args.org or (claims.org if claims else None) or "dev"
-        agent.namespace = namespace or (
-            claims.namespaces[0] if claims and claims.namespaces else "local"
+        # The identity, from the token unless given. An action with no --namespace
+        # option (`show --builtin`) reads it quietly: what the namespace token stands
+        # for is printed with the skill.
+        await take_identity(
+            agent,
+            f"loom skill {args.action}",
+            org=args.org or "",
+            namespace=namespace or "",
+            quiet="namespace" not in vars(args),
         )
         yield agent
     finally:

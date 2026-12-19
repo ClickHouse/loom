@@ -125,7 +125,8 @@ when boot migrations are off. A server that does not migrate warns without `SELE
 `loom_telemetry.*`: `/v1/admin/schema.status` then reports the rollup missing, the view
 refresh gauges leave its refresh out, and `loom.sli.rollup_lag_s` and
 `loom.sli.rollup_missed_rows` are never reported, so `LoomSliRollupMissedRows` cannot fire.
-`loom doctor` reports the checks as `clickhouse_preflight`.
+`loom doctor` reports the checks as `clickhouse_preflight`, and the oldest replica's
+version against Loom's floor as `clickhouse_version`.
 
 ### Local stack from a clone
 
@@ -346,10 +347,14 @@ back.
   finish for every feed repository with a sealed credential before removing the previous
   root ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)). Each
   `loom secrets reseal` refuses while a model change is pending: let a rebuild finish, and
-  retry or discard a failed one in Admin › Models first. The keyring commands and
-  `loom mint-token` refuse to run with any other root secret than the one recorded;
-  `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and `loom doctor`
-  (`signing_keyring`) flag a process that holds another.
+  retry or discard a failed one in Admin › Models first. Under the Postgres authority it
+  also refuses, `--dry-run` and `--check` included, until the upgrade's first boot or
+  `loom migrate` has copied the signing keys, the sessions' refresh grants and the model
+  provider configurations into Postgres, so the upgrade that copies them publishes no root
+  change ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). The keyring
+  commands and `loom mint-token` refuse to run with any other root secret than the one
+  recorded; `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and
+  `loom doctor` (`signing_keyring`) flag a process that holds another.
 - **`LOOM_PLATFORM_ADMINS`.** Tokens and grants carry only `viewer`, `writer` or
   `admin` on namespaces. A login handle promotes that password account; an email
   promotes only an OIDC sign-in whose provider verified it (a self-signup email never
@@ -400,13 +405,13 @@ out of `.env`.
 Loom sets the table settings it relies on in `032_table_settings.sql`. By default,
 `loom ch-setup` creates the database and the reader user with SQL.
 
-| Requirement               | Why                                                                                                                                                                                                                                                                        | ClickHouse Cloud                                                                            | Self-managed                                                                                                                                                                                            |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Version 26.4 or later     | the oldest server that applies every migration (26.3 still gates `stem()`); boot refuses an older one                                                                                                                                                                      | the service's version; the oldest replica counts                                            | upgrade the server. CI tests the latest release and the release-dependent integration cases on this one (`dev/clickhouse_release.sh`); a release bundle names the one that was latest when it was built |
-| Grants                    | everything on `loom.*` and `loom_telemetry.*` (`GRANT ALL`, or `GRANT CURRENT GRANTS` on Cloud): the migrations create, alter and drop tables and views, and Loom rebuilds tables and refreshes views at runtime; `SELECT` on the system tables it reads; `READ ON REMOTE` | the user `ch-setup --print-sql` grants                                                      | an admin, or the same SQL                                                                                                                                                                               |
-| Keeper                    | required: it holds Loom's KeeperMap tables, the migration lock among them, and under ClickHouse-only the workers lease and every lease and claim ([leases](../architecture/storage-layout.md#leases)); Loom refuses to start without one                                   | present                                                                                     | the bundled stack runs an embedded Keeper (`deploy/clickhouse-config/keeper.xml`); for your own server, add that file to its `config.d/` (or a `<zookeeper>` section naming your Keeper) and restart it |
-| `Quantized` codec (26.8+) | codes-first vector search: a fresh install creates its vector columns coded when `LOOM_EMBEDDING_DIM` is a multiple of 8                                                                                                                                                   | with `enable_quantized_codec` on ([recommended settings](#recommended-clickhouse-settings)) | nothing to configure; an older server gets plain vectors and full-precision scans                                                                                                                       |
-| `aiEmbed` (26.7+)         | only `loom reembed --in-database`                                                                                                                                                                                                                                          | where the service version has it                                                            | needs a named collection (`named_collections.xml.template`)                                                                                                                                             |
+| Requirement                 | Why                                                                                                                                                                                                                                                                                                                                                 | ClickHouse Cloud                                                                                                              | Self-managed                                                                                                                                                                                                         |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Version 26.8.66.20 or later | the oldest release Loom runs on: the first 26.8 patch with verified per-shard vector plans; a later line is admitted from its first patch. Boot, `loom ch-setup` and `loom migrate` refuse an older one, `loom doctor` fails its `clickhouse_version` line, and `/v1/health/ready` turns `clickhouse_floor` unready while a replica below it serves | the service's version; the oldest replica counts. A service on line 26.8 below that patch is refused: move it to a later line | upgrade the server. CI tests the latest release and the release-dependent integration cases on the newest 26.8 patch (`dev/clickhouse_release.sh`); a release bundle names the one that was latest when it was built |
+| Grants                      | everything on `loom.*` and `loom_telemetry.*` (`GRANT ALL`, or `GRANT CURRENT GRANTS` on Cloud): the migrations create, alter and drop tables and views, and Loom rebuilds tables and refreshes views at runtime; `SELECT` on the system tables it reads; `READ ON REMOTE`                                                                          | the user `ch-setup --print-sql` grants                                                                                        | an admin, or the same SQL                                                                                                                                                                                            |
+| Keeper                      | required: it holds Loom's KeeperMap tables, the migration lock among them, and under ClickHouse-only the workers lease and every lease and claim ([leases](../architecture/storage-layout.md#leases)); Loom refuses to start without one                                                                                                            | present                                                                                                                       | the bundled stack runs an embedded Keeper (`deploy/clickhouse-config/keeper.xml`); for your own server, add that file to its `config.d/` (or a `<zookeeper>` section naming your Keeper) and restart it              |
+| `Quantized` codec           | codes-first vector search: a fresh install creates its vector columns coded when `LOOM_EMBEDDING_DIM` is a multiple of 8                                                                                                                                                                                                                            | with `enable_quantized_codec` on ([recommended settings](#recommended-clickhouse-settings))                                   | nothing to configure                                                                                                                                                                                                 |
+| `aiEmbed`                   | only `loom reembed --in-database`                                                                                                                                                                                                                                                                                                                   | present                                                                                                                       | needs a named collection (`named_collections.xml.template`)                                                                                                                                                          |
 
 - **Memory.** ClickHouse needs at least 4 GiB of memory, with or without the Postgres
   authority. A smaller server runs fewer merge threads (2 at 2 GiB, 3 at 3 GiB, 16 from
@@ -414,12 +419,13 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
   change through them, so below 4 GiB an erasure takes several times as long.
   [Loom Lite](../architecture/loom-lite.md#the-engine-directory) sets its engine's merge
   pool to a server's 16 and needs a machine with 4 GiB as well.
-- **Newer servers.** Features past the floor are probed where they are used: the
-  `Quantized` codec, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation where
-  it is off). Before 26.12 a read can return too few rows after another statement leaves
-  wrong entries in the query condition cache: a `JOIN`, or a filter above `LIMIT` or
-  `LIMIT BY` on a join side, and before 26.8 a vector read as well. Every Loom connection
-  to an older server turns the cache off when it connects.
+- **Newer servers.** Features a server may hold off are probed where they are used:
+  `enable_quantized_codec`, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation
+  where it is off). Before 26.12 a read can return too few rows after another statement
+  leaves wrong entries in the query condition cache: a `JOIN`, or a filter above `LIMIT`
+  or `LIMIT BY` on a join side. Every Loom connection to an older server turns the cache
+  off when it connects, and on every release a statement that decides access, erasure or
+  existence runs with it off ([decision statements](../architecture/clickhouse.md#decision-statements)).
 - **Run id claims.** A claim key lives only while a `run.begin` runs; one
   left by a begin that failed or died before writing its row stays until the same user
   and session re-begin and complete that id, or an erasure of its namespace or user.
@@ -498,10 +504,10 @@ user can have both on before the first `loom migrate` or the first server start 
 `LOOM_BOOT_MIGRATE` on (the default): a fresh install codes its vector columns only if the
 codec can be on at that moment.
 
-| Setting                   | Value | What it gives Loom                                                                                                                          |
-| ------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enable_quantized_codec`  | `1`   | Vector columns stored with the `Quantized` codec (26.8+), so searches scan compact codes first and rescore the best rows at full precision. |
-| `allow_suspicious_codecs` | `1`   | With `Quantized` on, `entity_vectors` keeps `LZ4` after it to compress repeated vector data.                                                |
+| Setting                   | Value | What it gives Loom                                                                                                                  |
+| ------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `enable_quantized_codec`  | `1`   | Vector columns stored with the `Quantized` codec, so searches scan compact codes first and rescore the best rows at full precision. |
+| `allow_suspicious_codecs` | `1`   | With `Quantized` on, `entity_vectors` keeps `LZ4` after it to compress repeated vector data.                                        |
 
 Check what Loom's user gets with:
 
@@ -513,11 +519,9 @@ WHERE name IN ('enable_quantized_codec', 'allow_suspicious_codecs')
 
 A setting is fine at `value = 1`, read-only or not, and blocked at `value = 0` when this
 user may not set it to 1 (the rules are in
-[gated settings](../architecture/clickhouse.md#gated-clickhouse-settings)). No row for
-`enable_quantized_codec` means the server is older than 26.8: migrations create plain
-tables there and `vector_codec_rebuild.py` refuses to run.
+[gated settings](../architecture/clickhouse.md#gated-clickhouse-settings)).
 
-- **Self-managed ClickHouse 26.8 or later.** Both settings are user-settable by default
+- **Self-managed ClickHouse.** Both settings are user-settable by default
   and Loom sends them with each `CREATE` that needs them, so a fresh install needs
   nothing. Check that no settings profile or constraint blocks them.
 - **ClickHouse Cloud.** A service holds both read-only at 0. `enable_quantized_codec` is
@@ -528,6 +532,13 @@ tables there and `vector_codec_rebuild.py` refuses to run.
 With `LOOM_VECTOR_CODEC_REQUIRED` on, `loom migrate` and the boot migration refuse while
 new vector tables would be created plain, so a deployment can require the coded layout
 ([vector codes on a multi-org deployment](clickhouse-cloud.md#vector-codes-on-a-multi-org-deployment)).
+
+Leave the query cache (`use_query_cache`) and the query condition cache
+(`use_query_condition_cache`) at their server defaults, in Loom's user profile and in
+`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`: the query cache can answer a read with a result
+stored before a write, and Loom turns the condition cache off itself where an answer
+decides access, erasure or existence
+([decision statements](../architecture/clickhouse.md#decision-statements)).
 
 If Loom was installed before the settings were on, or before the server ran 26.8, its
 vector tables are plain (or `entity_vectors` lacks its chain). Turning the settings on or
@@ -715,15 +726,15 @@ so a deployment that never does needs none of this. ClickHouse loads an index's 
 graph to search it, and builds graphs on its own thread pool. Both are server settings
 of ClickHouse (`config.xml`), not of Loom:
 
-| ClickHouse server setting                            | Default | What to give it                                                                                                                                                              |
-| ---------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vector_similarity_index_cache_size`                 | 5 GiB   | Room for every graph that is served. Loom fills at most 80% of it, refuses `hnsw` for a namespace whose graph would not fit, and stops serving an index that no longer fits. |
-| `max_build_vector_similarity_index_thread_pool_size` | 16      | The threads that build graphs during merges. More threads shorten a build and take CPU from queries while it runs.                                                           |
+| ClickHouse server setting                            | Default | What to give it                                                                                                                                                                                 |
+| ---------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector_similarity_index_cache_size`                 | 5 GiB   | Room for every graph that is served. The vector index memory budget is 80% of it unless set; Loom refuses `hnsw` for a namespace whose graph would not fit and holds a build that grew past it. |
+| `max_build_vector_similarity_index_thread_pool_size` | 16      | The threads that build graphs during merges. More threads shorten a build and take CPU from queries while it runs.                                                                              |
 
-`knowledge.vector_search_status` answers the bytes one namespace's graph takes
-(`memory_bytes`, and `estimate.memory_bytes` before it is built). The memory is the
-ClickHouse server's: size its memory limit for the cache beside what queries use. Read
-both with:
+`knowledge.vector_search_status` answers the bytes one namespace's graphs take loaded
+(`memory_bytes`, `observed` or from the block model, and `estimate.memory_bytes` before
+it is built). The memory is the ClickHouse server's: size its memory limit for the cache
+beside what queries use. Read both with:
 
 ```sql
 SELECT name, value FROM system.server_settings
@@ -731,13 +742,17 @@ WHERE name IN ('vector_similarity_index_cache_size',
                'max_build_vector_similarity_index_thread_pool_size')
 ```
 
-`LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` (4) caps the indexed namespaces of
-one org, and `0` turns the index off for the deployment: no server writes or reads an
-index and the index build drops every index's storage.
+`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` (unset: 80% of the cache) bounds the loaded bytes
+of every graph of the deployment, and `0` turns every index off: no server writes or
+reads an index and the index builds drop every index's storage.
+`LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` (1.0) bounds one org's share of it, and
+`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` (2) and `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`
+(1) the builds running at once ([the memory
+budget](../features/document-vector-search.md#the-vector-index-memory-budget)).
 `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
 its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
-and `hnsw` is refused while a replica runs a ClickHouse release older than 26.4, the
-oldest release Loom runs on.
+and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
+the oldest release Loom runs on.
 
 ### Check the vector indexes at cell scale
 
@@ -749,8 +764,8 @@ build `ready`) and run document searches over them that reach every replica: (c)
 misses of those searches on each replica that holds graph parts, so on a cell with no ready
 document index, or with such a replica that has no read since its start or in the window,
 the run exits 2, which says only that the cell cannot be measured yet. Run the whole check
-on a cell whose memory index is on, after a day of traffic, before setting
-`LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` above 0 on other cells. Like the recall
+on a cell whose memory index is on, after a day of traffic, before setting memory
+namespaces to `hnsw` on other cells. Like the recall
 tool above, it runs from a clone at the deployed version with the deployment's `LOOM_*`
 environment and sends only reads. It reads each system table on every replica of
 `LOOM_CH_CLUSTER`, and every replica must answer; a server that does not know the cluster is
@@ -761,12 +776,12 @@ uv run python -P -m scripts.gates.p1h_check --documents
 uv run python -P -m scripts.gates.p1h_check --prometheus <url> --prometheus-job <job>
 ```
 
-| Check                                      | What it reads                                                                                                                                                                                                                                                 | Pass line                                                                                                                           |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| (a) ready indexes a build pass covers      | the age of each `ready` build row in `loom.memory_vector_state`, leaving out the orgs the build refuses (suspended or deleting), and each `memory_vector_index` pass in `loom.worker_status`, beside the count of indexed namespaces                          | every ready stamp within 600 s, and no pass cut at the worker's 420 s deadline                                                      |
-| (b) merge cost                             | the CPU of each merge of `loom.memory_vectors` in `system.part_log`, beside each replica's `max_build_vector_similarity_index_thread_pool_size`; recorded with it, the new parts each writer's inserts made and the index inserts that failed                 | each merge into 51,100 rows or more within 25% of 19.64 CPU-s × (rows / 51,100) ^ 1.22-1.33, the cost measured on 3,072-dim vectors |
-| (c) cache fit                              | each replica's `vector_similarity_index_cache_size`, `VectorSimilarityIndexCacheBytes` and start (`uptime()`), the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's statements, and the builds failed with `cache_too_small` | no replica misses more than once per graph part since its start, and no `cache_too_small` build                                     |
-| (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request in the window to the ready row of the build that answered it, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU                          | none: recorded                                                                                                                      |
+| Check                                      | What it reads                                                                                                                                                                                                                                              | Pass line                                                                                                                           |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| (a) ready indexes a build pass covers      | the age of each `ready` build row in `loom.memory_vector_state`, leaving out the orgs the build refuses (suspended or deleting), and each `memory_vector_index` pass in `loom.worker_status`, beside the count of indexed namespaces                       | every ready stamp within 600 s, and no pass cut at the worker's 420 s deadline                                                      |
+| (b) merge cost                             | the CPU of each merge of `loom.memory_vectors` in `system.part_log`, beside each replica's `max_build_vector_similarity_index_thread_pool_size`; recorded with it, the new parts each writer's inserts made and the index inserts that failed              | each merge into 51,100 rows or more within 25% of 19.64 CPU-s × (rows / 51,100) ^ 1.22-1.33, the cost measured on 3,072-dim vectors |
+| (c) cache fit                              | each replica's `vector_similarity_index_cache_size`, `VectorSimilarityIndexCacheBytes` and start (`uptime()`), the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's statements, and the builds held for the memory budget | no replica misses more than once per graph part since its start, and no held build                                                  |
+| (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request in the window to the ready row of the build that answered it, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU                       | none: recorded                                                                                                                      |
 
 `--documents` runs (c) over `loom.chunk_vectors` alone. A replica that keeps its graphs
 misses once on each part whose graph it loads, so (c) bounds its misses by the graph parts
@@ -774,15 +789,15 @@ it holds plus the parts with a graph that the window's part events name; one who
 drops graphs misses again on every read. A start empties a replica's cache, so (c) counts
 each replica's reads from its start, and says so for one that started within the window; a
 replica that holds graph parts and has no read since its start or in the window leaves (c)
-not measured. The bytes each cache holds are printed, not judged: a loaded graph weighs more
-than its bytes on disk, and an outdated part's graph stays held until ClickHouse removes the
-part. The build's `cache_too_small` check counts the bytes on disk, so it can call ready a
-graph the cache cannot hold: (c) then fails on its misses, and the cell needs a larger
-`vector_similarity_index_cache_size`. Under the Postgres authority, each failed index insert
-in (b) left a delivery owed to the delivery worker. In (d), the build that answers an
-erasure begins within 900 s of it (two passes to the worker's deadline and an interval), and
-the one that answers a purge within an audit period more; when the newest build began later
-than that, the window's end is reported as unknown.
+not measured. The bytes each cache holds are printed, not judged: an outdated part's graph
+stays held until ClickHouse removes the part. The budget counts each graph at its loaded
+bytes; a cache shared with other indexes, or a budget set above the cache, can still drop
+graphs: (c) then fails on its misses, and the cell needs a larger
+`vector_similarity_index_cache_size` or a smaller budget. Under the Postgres authority,
+each failed index insert in (b) left a delivery owed to the delivery worker. In (d), the
+build that answers an erasure begins within 900 s of it (two passes to the worker's
+deadline and an interval), and the one that answers a purge within an audit period more;
+when the newest build began later than that, the window's end is reported as unknown.
 
 The logs are read over the last 24 hours (`--hours`). The tool exits 0 when every check
 passed or was recorded, 1 when one failed, and 2 when one could not be measured: nothing to
@@ -1636,7 +1651,7 @@ proxy (`docker compose -p loom-proxy -f dev/docker-compose.proxy.yml up -d`).
 
 | Step            | Do                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.4 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).                                                              |
+| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.8.66.20 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).                                                        |
 | Providers       | Real embedder and LLM with keys; `LOOM_REQUIRE_REAL_PROVIDERS=true`. Choose the embedder once. Only the LLM workers you want; check the cost cap.                                                                                                                                                                                                                             |
 | Identity        | `LOOM_AUTH_REQUIRED=true` and `LOOM_IDENTITY_PROVIDER` set explicitly. Platform admins named with `loom set-host`. Know `loom claim-release` before you need it.                                                                                                                                                                                                              |
 | Keys and tokens | A generated `LOOM_JWT_SECRET`, stored where a moved deployment can get it; a rotation plan (`loom signing-key rotate`). Service tokens minted with `--ttl-days` and a re-mint schedule; a token without `exp` is retired only by `loom revoke-token`.                                                                                                                         |

@@ -1300,6 +1300,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                         unmarked.add((rel, fn.name, "never"))
     never, cond = "never", "conditional"
     assert unmarked == {
+        # A live leg whose reach cannot be read is listed `unavailable: reach_unverified`
+        # in coverage, and the other legs answer.
+        ("server/live/app/reach.py", "_read", never),
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
         # ...whose grant, when it cannot be read, is named in `degraded` instead
@@ -1392,15 +1395,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/common.py", "_owner_check", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
-        # A copy rule run's audit row is served either way; this picks whether the
-        # counts of its source namespace are shown.
-        ("server/memory/app/copy_rule_audit.py", "readable_sources", never),
-        # A copy rule is listed either way; this picks whether the reason of its last
-        # run is shown.
-        ("server/memory/app/copy_rules.py", "_reason_readers", never),
-        # A requested run of a copy rule is made and answered either way; this picks
-        # whether the counts of its source namespace are shown.
-        ("server/memory/app/copy_rules.py", "_run_on_request", never),
         # A repository group is listed either way; this picks whether its maintainer
         # flag is set.
         ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),

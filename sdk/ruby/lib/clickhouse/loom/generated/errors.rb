@@ -30,6 +30,16 @@ module ClickHouse
       CODE = "ANALYSIS_UNAVAILABLE"
     end
 
+    # `ARCHIVE_KIND_UNSUPPORTED`: Server code
+    class ArchiveKindUnsupported < Error
+      CODE = "ARCHIVE_KIND_UNSUPPORTED"
+    end
+
+    # `ARCHIVE_TOO_LARGE`: Server code
+    class ArchiveTooLarge < Error
+      CODE = "ARCHIVE_TOO_LARGE"
+    end
+
     # `ASSISTANT_SELF_CALL`: HTTP 403. An assistant answer's own token, or a token delegated from one, asked the assistant: the assistant never calls itself (docs/architecture/assistant.md).
     class AssistantSelfCall < Error
       CODE = "ASSISTANT_SELF_CALL"
@@ -40,7 +50,7 @@ module ClickHouse
       CODE = "ASSISTANT_UNAVAILABLE"
     end
 
-    # `ASSISTANT_UPSTREAM_FAILED`: HTTP 503. The native assistant could not complete its answer: a model or tool failed, the model provider refused the request or could not be reached, or an answer budget was exhausted.
+    # `ASSISTANT_UPSTREAM_FAILED`: HTTP 503. The native assistant could not complete its answer, with `detail.reason`: an answer bound ran out (`step_budget`, `tool_budget`, `cost_ceiling`, `token_budget`, `context_bound`, `output_bound`…
     class AssistantUpstreamFailed < Error
       CODE = "ASSISTANT_UPSTREAM_FAILED"
     end
@@ -73,6 +83,11 @@ module ClickHouse
     # `BACKEND_UNAVAILABLE`: HTTP 503. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the router's directory or git failed, an `at_commit` read's mirror is not ready, or a session-protection proof was not read.
     class BackendUnavailable < Error
       CODE = "BACKEND_UNAVAILABLE"
+    end
+
+    # `BAD_AUDIENCE`: Server code
+    class BadAudience < Error
+      CODE = "BAD_AUDIENCE"
     end
 
     # `BAD_BRANCH`: Server code
@@ -440,6 +455,11 @@ module ClickHouse
       CODE = "DUPLICATE_FIELD"
     end
 
+    # `EGRESS_REFUSED`: HTTP 503. 503 — an outbound call named a host the outbound host allowlist does not list while `outbound_hosts_mode` is `enforce`; the message names the host, and nothing was sent to it.
+    class EgressRefused < Error
+      CODE = "EGRESS_REFUSED"
+    end
+
     # `EMAIL_IN_USE`: Server code
     class EmailInUse < Error
       CODE = "EMAIL_IN_USE"
@@ -540,7 +560,7 @@ module ClickHouse
       CODE = "HOST_REFUSED"
     end
 
-    # `IDEMPOTENT_CONFLICT`: Server code
+    # `IDEMPOTENT_CONFLICT`: HTTP 409. 409 — the idempotency key was sent before with another body: the write it keyed is already recorded.
     class IdempotentConflict < Error
       CODE = "IDEMPOTENT_CONFLICT"
     end
@@ -563,6 +583,11 @@ module ClickHouse
     # `IDENTITY_INDEX_OFF`: Server code
     class IdentityIndexOff < Error
       CODE = "IDENTITY_INDEX_OFF"
+    end
+
+    # `IMPORT_IN_PROGRESS`: HTTP 409. 409 — the document source already has an archive import job previewing, queued, running, cancelling, waiting to undo or undoing (`job_id`, `state`).
+    class ImportInProgress < Error
+      CODE = "IMPORT_IN_PROGRESS"
     end
 
     # `INDEXED_ELSEWHERE`: Server code
@@ -685,9 +710,24 @@ module ClickHouse
       CODE = "MODEL_CHANGE_IN_PROGRESS"
     end
 
+    # `MODEL_ENDPOINT_INSECURE`: HTTP 503. 503 — a model call for a restricted scope named a plain-HTTP or keyless endpoint whose host is neither loopback nor listed with a reason in `model_endpoint_insecure_allowed`; nothing was sent.
+    class ModelEndpointInsecure < Error
+      CODE = "MODEL_ENDPOINT_INSECURE"
+    end
+
     # `MODEL_VALIDATION_FAILED`: Server code
     class ModelValidationFailed < Error
       CODE = "MODEL_VALIDATION_FAILED"
+    end
+
+    # `MODES_CONFLICT`: Server code
+    class ModesConflict < Error
+      CODE = "MODES_CONFLICT"
+    end
+
+    # `MODE_REQUIRED`: Server code
+    class ModeRequired < Error
+      CODE = "MODE_REQUIRED"
     end
 
     # `NAMESPACE_CLAIMED`: Server code
@@ -728,6 +768,11 @@ module ClickHouse
     # `NOTHING_TO_SET`: Server code
     class NothingToSet < Error
       CODE = "NOTHING_TO_SET"
+    end
+
+    # `NOT_A_NAMESPACE`: Server code
+    class NotANamespace < Error
+      CODE = "NOT_A_NAMESPACE"
     end
 
     # `NOT_A_QUESTION_INBOX`: HTTP 422. 422 — `question.ask`'s `to` names an inbox (`inbox`) whose name does not start with `questions-`.
@@ -890,7 +935,7 @@ module ClickHouse
       CODE = "OVERLOADED"
     end
 
-    # `OVERRIDE_NOT_STORED`: HTTP 409. 409 — ClickHouse refused to store the override (a read-only user, for example), so no process changed; the server log has the reason.
+    # `OVERRIDE_NOT_STORED`: HTTP 409. 409 — the store refused the override (a read-only user, for example), so no process changed; the server log has the reason.
     class OverrideNotStored < Error
       CODE = "OVERRIDE_NOT_STORED"
     end
@@ -1005,7 +1050,7 @@ module ClickHouse
       CODE = "QUOTA_EXCEEDED"
     end
 
-    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans or knowledge.grep calls); `retry_after_s` is the hint the SDK's retry layer honours.
+    # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans or knowledge.grep calls), or the assistant's share of the namespace's daily model cost cap is…
     class RateLimited < Error
       CODE = "RATE_LIMITED"
     end
@@ -1075,6 +1120,11 @@ module ClickHouse
       CODE = "RESTRICTED_NOT_OPEN"
     end
 
+    # `RETRY_BUDGET_EXHAUSTED`: HTTP 503. 503 — this server's retries to a model or embedding provider are past their share of its first attempts, so no retry was sent.
+    class RetryBudgetExhausted < Error
+      CODE = "RETRY_BUDGET_EXHAUSTED"
+    end
+
     # `ROLE_CEILING`: Server code
     class RoleCeiling < Error
       CODE = "ROLE_CEILING"
@@ -1130,7 +1180,7 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
-    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a memory.search or memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows, or a `code.agent_use` or `code.agent_sessions` read past its budget.
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report or a source's retention preview would read past its bound.
     class ScopeTooLarge < Error
       CODE = "SCOPE_TOO_LARGE"
     end
@@ -1143,6 +1193,11 @@ module ClickHouse
     # `SECTION_NOT_STRING`: Server code
     class SectionNotString < Error
       CODE = "SECTION_NOT_STRING"
+    end
+
+    # `SELF_LINK`: HTTP 422. 422 — `memory.link` names one key at both ends of an edge, or as its own successor: a key never links to itself, and nothing was written.
+    class SelfLink < Error
+      CODE = "SELF_LINK"
     end
 
     # `SELF_SERVICE_OFF`: Server code
@@ -1250,7 +1305,7 @@ module ClickHouse
       CODE = "SOURCE_QUOTA"
     end
 
-    # `SOURCE_REPLACED`: HTTP 409. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation); act on the current one.
+    # `SOURCE_REPLACED`: HTTP 409. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation, an archive import); act on the current…
     class SourceReplaced < Error
       CODE = "SOURCE_REPLACED"
     end
@@ -1387,6 +1442,8 @@ module ClickHouse
       "ADMISSION_CONTENDED" => AdmissionContended,
       "AMBIGUOUS_KEY" => AmbiguousKey,
       "ANALYSIS_UNAVAILABLE" => AnalysisUnavailable,
+      "ARCHIVE_KIND_UNSUPPORTED" => ArchiveKindUnsupported,
+      "ARCHIVE_TOO_LARGE" => ArchiveTooLarge,
       "ASSISTANT_SELF_CALL" => AssistantSelfCall,
       "ASSISTANT_UNAVAILABLE" => AssistantUnavailable,
       "ASSISTANT_UPSTREAM_FAILED" => AssistantUpstreamFailed,
@@ -1396,6 +1453,7 @@ module ClickHouse
       "AUTH_UNAVAILABLE" => AuthUnavailable,
       "BACKEND_TIMEOUT" => BackendTimeout,
       "BACKEND_UNAVAILABLE" => BackendUnavailable,
+      "BAD_AUDIENCE" => BadAudience,
       "BAD_BRANCH" => BadBranch,
       "BAD_BRIEF_KEY" => BadBriefKey,
       "BAD_CLASSIFICATION" => BadClassification,
@@ -1469,6 +1527,7 @@ module ClickHouse
       "DRAFT_LIMIT" => DraftLimit,
       "DRAFT_OUTDATED" => DraftOutdated,
       "DUPLICATE_FIELD" => DuplicateField,
+      "EGRESS_REFUSED" => EgressRefused,
       "EMAIL_IN_USE" => EmailInUse,
       "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,
       "EMBED_TIMEOUT" => EmbedTimeout,
@@ -1494,6 +1553,7 @@ module ClickHouse
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
       "IDENTITY_INDEX_OFF" => IdentityIndexOff,
+      "IMPORT_IN_PROGRESS" => ImportInProgress,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
@@ -1518,7 +1578,10 @@ module ClickHouse
       "MODEL_CALL_REFUSED" => ModelCallRefused,
       "MODEL_CALL_UNATTRIBUTED" => ModelCallUnattributed,
       "MODEL_CHANGE_IN_PROGRESS" => ModelChangeInProgress,
+      "MODEL_ENDPOINT_INSECURE" => ModelEndpointInsecure,
       "MODEL_VALIDATION_FAILED" => ModelValidationFailed,
+      "MODES_CONFLICT" => ModesConflict,
+      "MODE_REQUIRED" => ModeRequired,
       "NAMESPACE_CLAIMED" => NamespaceClaimed,
       "NAMESPACE_HAS_ADMIN" => NamespaceHasAdmin,
       "NAMESPACE_HOLDS_ASSIGNED_SOURCE" => NamespaceHoldsAssignedSource,
@@ -1527,6 +1590,7 @@ module ClickHouse
       "NAMESPACE_NOT_FOUND" => NamespaceNotFound,
       "NAMESPACE_TAKEN" => NamespaceTaken,
       "NOTHING_TO_SET" => NothingToSet,
+      "NOT_A_NAMESPACE" => NotANamespace,
       "NOT_A_QUESTION_INBOX" => NotAQuestionInbox,
       "NOT_A_REPO" => NotARepo,
       "NOT_A_SOURCE" => NotASource,
@@ -1596,6 +1660,7 @@ module ClickHouse
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
+      "RETRY_BUDGET_EXHAUSTED" => RetryBudgetExhausted,
       "ROLE_CEILING" => RoleCeiling,
       "RULE_UNCHECKABLE" => RuleUncheckable,
       "RUN_CHECKS_LIMIT" => RunChecksLimit,
@@ -1610,6 +1675,7 @@ module ClickHouse
       "SCOPE_TOO_LARGE" => ScopeTooLarge,
       "SECTION_NOT_FOUND" => SectionNotFound,
       "SECTION_NOT_STRING" => SectionNotString,
+      "SELF_LINK" => SelfLink,
       "SELF_SERVICE_OFF" => SelfServiceOff,
       "SELF_SIGNUP_DISABLED" => SelfSignupDisabled,
       "SELF_SIGNUP_SSO" => SelfSignupSso,

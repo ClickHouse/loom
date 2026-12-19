@@ -7,6 +7,7 @@ The server is an `httpx.MockTransport` that answers `ops.capabilities` and recor
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 from datetime import date
@@ -200,6 +201,33 @@ def test_a_server_without_the_op_exits_2(monkeypatch, tmp_path, outside, capsys)
     assert not server.sent
 
 
+def test_a_signed_in_token_asks_no_default_namespace(
+    monkeypatch, tmp_path, outside, capsys
+) -> None:
+    """Fails when catch-up asks the server for the token's default namespace (the fake
+    serves no such route) or prints one: the read names the namespace it asks."""
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    claims = {"sub": "ada@example.test", "org": "acme", "namespaces": ["*"]}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{payload}.sig")
+    code, _, err = _catch_up(capsys, "src/", "--repo", "acme/api")
+    assert (code, err) == (0, "")
+    assert "namespace" not in server.sent[0]
+
+
+def test_a_star_token_reads_the_code_planes_org(monkeypatch, tmp_path, outside, capsys) -> None:
+    """Fails when a `*` token's catch-up asks the default route (the fake serves none) or
+    names org `*`: `code.catch_up` acts in the code plane's org, which the server takes
+    when the call names none."""
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    claims = {"sub": "ada@example.test", "org": "*", "namespaces": ["*"]}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{payload}.sig")
+    code, _, err = _catch_up(capsys, "src/", "--repo", "acme/api")
+    assert (code, err) == (0, "")
+    assert server.sent[0].get("org", "") == ""
+
+
 def test_a_refusal_exits_2(monkeypatch, tmp_path, outside, capsys) -> None:
     refusal = {"detail": {"code": "VALIDATION_FAILED", "message": "code.catch_up: pass a date"}}
     _wired(monkeypatch, tmp_path, _Server((422, refusal)))
@@ -372,8 +400,7 @@ def test_the_list_prints_each_module_and_its_prs_with_their_runs(
         (
             {"since_resolved": "default"},
             [],
-            "Since Dec 1, the last 30 days (no catch-up of yours here in the last 190 days), "
-            "folder src/",
+            "Since Dec 1, the last 30 days (no catch-up of yours is still saved here), folder src/",
         ),
         (
             {

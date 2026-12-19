@@ -324,8 +324,13 @@ async def test_the_store_reads_the_head_under_postgres(head: dict[str, Any]) -> 
     assert await repo.registry_rows() == []
     assert await repo.active_code_repo_count(ORG) == 0
     assert await repo.registered_repository_namespaces(ORG) == frozenset()
+    # Many orgs' counts in one grouped statement, 0 for an org with no row; none read for
+    # no org.
+    assert await repo.active_code_repo_counts([ORG, "other"]) == {ORG: 0, "other": 0}
+    assert await repo.active_code_repo_counts([]) == {}
     sql = [s for s, _ in head["reads"]]
     assert "WHERE (active OR row_kind = 'page') ORDER BY org, namespace" in sql[0]
+    assert sql[-1].endswith("GROUP BY org") and head["reads"][-1][1] == ([ORG, "other"],)
     assert all("FROM loom.code_repos" in s and "FINAL" not in s for s in sql)
 
 
@@ -344,7 +349,7 @@ async def test_clickhouse_only_never_reaches_the_head(monkeypatch: pytest.Monkey
     async def refuse(*a: Any, **k: Any) -> Any:
         raise AssertionError("no Postgres statement under ClickHouse-only")
 
-    for name in ("registry_rows", "active_count", "row", "is_registered", "put", "deactivate"):
+    for name in ("registry_rows", "active_counts", "row", "is_registered", "put", "deactivate"):
         monkeypatch.setattr(pg_code_repos, name, refuse)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     sent: list[str] = []
@@ -365,9 +370,10 @@ async def test_clickhouse_only_never_reaches_the_head(monkeypatch: pytest.Monkey
     await repo.registry_rows()
     await repo.code_repo_row(ORG, "n")
     await repo.is_registered_repository(ORG, "n")
+    assert await repo.active_code_repo_count(ORG) == 0
     await repo.insert_code_repo_row({"org": ORG, "namespace": "n"})
     assert not await repo.deactivate_code_repo(ORG, "n")
-    assert sum("FROM loom.code_repos FINAL" in s for s in sent) == 4
+    assert sum("FROM loom.code_repos FINAL" in s for s in sent) == 5
     assert "loom.code_repos" in sent
 
 
@@ -384,7 +390,7 @@ async def test_every_statement_refuses_until_the_step_has_passed(
     monkeypatch.setattr(mode_steps, "open_steps", open_steps)
     calls = (
         pg_code_repos.registry_rows(),
-        pg_code_repos.active_count(ORG),
+        pg_code_repos.active_counts([ORG]),
         pg_code_repos.row(ORG, "n"),
         pg_code_repos.is_registered(ORG, "n"),
         steps_pg.pg_holds_namespace(ORG, "n"),
@@ -675,7 +681,7 @@ async def test_the_name_in_use_check_reads_live_entries_from_the_head(
     assert pg_answered == {pg_code_repos.TABLE, *steps_pg.PG_IN_USE_FROZEN}
     assert not await namespace_census.in_use(ORG, "code-a", [], ch=ch, pg_answered=pg_answered)
     (statement,) = ch.sent
-    assert "loom.code_repos" not in statement and "loom.namespace_grants" in statement
+    assert "loom.code_repos" not in statement and "loom.memory_webhooks" in statement
 
 
 async def test_the_name_in_use_check_under_clickhouse_only_reads_the_table(

@@ -8,7 +8,8 @@
   loom worklist --namespace team --upstream runbooks/deploy
   loom worklist --namespace team --json
 
-`--namespace` defaults to the token's first namespace, as `loom call` reads it.
+`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the
+command says so on standard error.
 
 Without `--kind` the command prints each kind `namespace.worklist` read for you that has
 something waiting, in the server's fixed order, on three lines: its name, how many things
@@ -18,9 +19,10 @@ role and the operation that settle it; why its rows wait; and the command to run
 That is the command that reads one row of the kind (for `duplicate`, the listing that
 holds the ids its settling operation takes), or `loom call <operation>` on its settling
 operation where no command reads one, to which `--help` adds the operation's fields.
-Nothing is listed. The kinds with nothing waiting follow on one line,
-`nothing waiting:` and their names; `-v` prints them as the others, and `--kind` prints
-the kind it names either way.
+Nothing is listed. One line counts the kinds with nothing waiting, `nothing waiting in
+the other N kinds`, or, when nothing waits at all, `nothing waiting in the N kinds read
+in <namespace>`; `-v` prints them as the others, each with its reason, and `--kind`
+prints the kind it names either way.
 
 In a printed command `REF` stands for the first cell of a row as `--kind` lists it,
 `KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for
@@ -63,9 +65,15 @@ when their read failed. A run number is printed only when the server read it. Un
 that print grades, `grades:` says what a grade covers. `fallback steward:` names the
 account that acts for a steward who cannot, under rows of memories or documents.
 
-`--json` prints the operation's answer. Without it, what the answer says about itself is
-printed on standard error after the text: the fields the server did not apply and each
-part of the answer that is missing. With `--json` they are inside the answer.
+Last, one line counts the join requests of the org that wait for you to decide them
+(`grants.pending_for_me`), with the command that lists them, `loom namespace requests`.
+It is left out when none waits; when they could not be read, a line on standard error
+says so.
+
+`--json` prints the operation's answer, and reads no join request. Without it, what the
+answer says about itself is printed on standard error after the text: the fields the
+server did not apply and each part of the answer that is missing. With `--json` they are
+inside the answer.
 
 Exit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server
 does not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when
@@ -84,8 +92,10 @@ from typing import Any
 
 from loom import cli_output
 from loom.cli_curator import _line, _plural, _session, _session_options
+from loom.cli_namespace import REQUESTS_PAGE, pending_requests, request_rows
 from loom.cli_output import notes
 from loom.cli_proposals import _age
+from loom.errors import LoomError
 
 OP = "namespace.worklist"
 UPSTREAM = "upstream_changed"
@@ -148,9 +158,12 @@ def add_parser(sub: Any) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--namespace", help="the namespace to read (default: the token's first)")
+    p.add_argument("--namespace", help="the namespace to read (default: your token's default)")
     p.add_argument(
-        "-v", "--verbose", action="store_true", help="also print the kinds with nothing waiting"
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="also print the kinds with nothing waiting, each with its reason",
     )
     p.add_argument("--kind", metavar="K", help="also list this kind's rows")
     p.add_argument(
@@ -478,14 +491,19 @@ def render(
     verbose: bool = False,
 ) -> str:
     """The worklist as lines: every kind that was read with something waiting, `kind`
-    and with `verbose` the others too, then the names of the rest, the kinds that were not
-    read, then the rows of `kind` when one was named. `program`, `namespace` and `session`
+    and with `verbose` the others too, then one line that counts the rest, the kinds that
+    were not read, then the rows of `kind` when one was named. `program`, `namespace` and `session`
     are the words the printed commands start with, name and end with."""
     kinds = _mappings(answer.get("kinds"))
     shown = [k for k in kinds if verbose or k.get("total") or (kind and k.get("kind") == kind)]
     lines = [line for k in shown for line in _kind_lines(k, program, namespace, session)]
-    if idle := [_line(k.get("kind")) for k in kinds if k not in shown]:
-        lines.append(f"nothing waiting: {', '.join(idle)} (-v prints each)")
+    if idle := [k for k in kinds if k not in shown]:
+        one = len(idle) == 1
+        if shown:
+            where = "the other kind" if one else f"the other {len(idle)} kinds"
+        else:
+            where = f"the {_plural(len(idle), 'kind')} read in {_line(namespace)}"
+        lines.append(f"nothing waiting in {where} (-v prints {'it' if one else 'each'})")
     not_listed = _mappings(answer.get("not_listed"))
     if not_listed:
         lines += ["not listed", *(_not_listed_line(k) for k in not_listed)]
@@ -498,17 +516,33 @@ def render(
     return "\n".join(lines)
 
 
+def requests_line(answer: Mapping[str, Any], program: Sequence[str], session: Sequence[str]) -> str:
+    """How many join requests wait for the caller, with the command that lists them; ""
+    when none waits. A full page is a floor."""
+    rows = request_rows(answer)
+    if not rows:
+        return ""
+    floor = "at least " if len(rows) >= REQUESTS_PAGE else ""
+    listing = cli_output.printed_command([*program, "namespace", "requests"], session)
+    waits = "waits" if len(rows) == 1 else "wait"
+    return f"{floor}{_plural(len(rows), 'join request')} {waits} for you: {listing}"
+
+
 async def _call(
     args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
-) -> tuple[dict[str, Any], str]:
-    """The answer and the namespace it is of: `--namespace`, else the token's first."""
-    async with _session(args, base_url) as agent:
-        if not args.namespace:
-            # As `loom call` reads it.
-            claims = agent.transport.token_claims()
-            agent.namespace = claims.namespaces[0] if claims and claims.namespaces else "local"
+) -> tuple[dict[str, Any], str, dict[str, Any] | LoomError | None]:
+    """The answer, the namespace it is of (`--namespace`, else the token's default) and,
+    without `--json`, the join requests that wait for the caller, or the error that
+    refused their read."""
+    async with _session(args, base_url, defaults_namespace=True) as agent:
         answer: dict[str, Any] = await agent.call(OP, body)
-        return answer, agent.namespace
+        if args.json:
+            return answer, agent.namespace, None
+        try:
+            requests: dict[str, Any] | LoomError = await pending_requests(agent)
+        except LoomError as e:  # the worklist is printed without the line
+            requests = e
+        return answer, agent.namespace, requests
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
@@ -523,18 +557,26 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         body["limit"] = args.limit
     if args.window_days is not None:
         body["window_days"] = args.window_days
-    answer, namespace = asyncio.run(_call(args, base_url, body))
+    answer, namespace, requests = asyncio.run(_call(args, base_url, body))
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
         program = args.command.split()[:-1]
         session = cli_output.session_words(args)
         print(render(answer, kind, program, namespace, session, args.verbose))
+        if isinstance(requests, Mapping) and (line := requests_line(requests, program, session)):
+            print(line)
         # Standard output holds the worklist alone: what the answer says about itself
         # follows it on standard error. With `--json` the answer holds it.
         sys.stdout.flush()
         for note in notes(answer):
             print(note, file=sys.stderr)
+        if isinstance(requests, LoomError):
+            print(
+                "loom worklist: the join requests that wait for you could not be read "
+                f"({_line(requests)})",
+                file=sys.stderr,
+            )
     if kind and kind in (answer.get("unknown_kinds") or []):
         print(f"loom worklist: the server does not know the kind {kind!r}", file=sys.stderr)
         return 1

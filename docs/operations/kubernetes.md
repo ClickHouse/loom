@@ -30,6 +30,8 @@ cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
 | Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                                                                                                |
 | Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                                                                                                |
 | NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.                                                                           |
+| Optional `<release>-egress-<name>`    | The destinations `networkPolicy.components.<name>` lists, for the `web` or `workers` pods ([below](#per-component-egress)).                                                                                                        |
+| Optional `<release>-egress-any`       | With a component listed, the any-address egress rule for every other release pod ([below](#per-component-egress)).                                                                                                                 |
 | Optional `<release>-alerts`           | The PrometheusRule holding every alert group (`alerts.prometheusRule.enabled`, [below](#alert-rules)); the Postgres and delivery groups only with `postgres.host`.                                                                 |
 | Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                                                                                          |
 
@@ -251,9 +253,10 @@ ones start ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). It p
 nothing: leave `mustMatchChange.publish` and `LOOM_JWT_SECRET` as they are. Under the
 Postgres authority a pre-upgrade publish Job ([changing what cannot
 roll](#changing-what-cannot-roll)) that runs before the new build's `loom migrate` or first
-boot has copied the signing keys into Postgres fails: its `loom secrets reseal --dry-run`
-and `loom signing-key record-root` refuse until then. Publish a root change with a later
-upgrade, once the new build serves.
+boot has copied the signing keys, the sessions' refresh grants and the model provider
+configurations into Postgres fails: its `loom secrets reseal --dry-run` refuses until then,
+and `loom signing-key record-root` until the signing keys are copied. Publish a root change
+with a later upgrade, once the new build serves.
 
 A stopping pod answers not-ready and keeps serving for `shutdown.readyDelaySeconds`
 (15 s) while the Service and the balancer drop it. uvicorn then waits up to
@@ -679,6 +682,54 @@ A `helm upgrade --reuse-values` from a chart with a shorter `egressExcept` keeps
 list: set `networkPolicy.egressExcept` again, or upgrade with `--reset-then-reuse-values`
 (Helm 3.14 or later).
 
+## Per-component egress
+
+Needs `networkPolicy.enabled: true`. The full policy lets the Loom pods reach port 443,
+the ClickHouse port and the Postgres port on every address but `egressExcept`.
+`networkPolicy.components` replaces that rule, for the `web` or the `workers` pods, with
+the destinations you list, each on its own TCP port:
+
+```yaml
+networkPolicy:
+  enabled: true
+  components:
+    web:
+      httpsCidrs:
+        - { cidr: 203.0.113.0/24, port: 443 } # a model provider's published range
+        - { cidr: 192.0.2.10/32, port: 8443 } # ClickHouse
+      httpsPods:
+        - { namespace: egress, matchLabels: { app: egress-proxy }, port: 3128 }
+```
+
+- A component with either list set gets a policy of its own, `<release>-egress-<name>`,
+  and loses the any-address rule. DNS, the release's web pods, the extractor, the dev
+  ClickHouse, the Pod Identity agent and `extraEgress` stay open to it.
+- Every other release pod keeps the any-address rule through `<release>-egress-any`: an
+  unlisted component, the hook Jobs, the analytics export and `helm test`. With every
+  list empty, neither policy renders and the release's policy keeps the rule.
+- The ClickHouse and Postgres ports move with that rule, so list the database endpoints
+  too, or the component loses them. With `workers.enabled` off the web pods run the
+  workers, so list the workers' destinations under `web`: a `workers` list then fails
+  the render.
+- The rules match addresses, not names. A provider whose addresses change needs its
+  published range, or an egress proxy in the cluster that allows names, listed under
+  `httpsPods`.
+- A pod peer needs a namespace and nonempty `matchLabels`, since an empty selector admits
+  every pod. A CIDR that is not one IPv4 or IPv6 network, a `/0`, a range that shares an
+  address with an IPv4 or IPv6 `egressExcept` entry (so no list reaches the instance
+  metadata service), an entry without a port, and a key other than `web`, `workers`,
+  `httpsCidrs` and `httpsPods` fail the render.
+
+Before you list a component, collect what it reaches: the databases, the model and
+embedding providers, the IdP, git remotes and webhook targets. A destination left out
+fails at run time as a connection timeout from that component's pods.
+
+Helm applies the policies in the order the chart renders them, a component's own list
+first. An upgrade that sets the lists creates them before it takes the any-address rule
+out of the release's policy, and one that clears them puts the rule back before it
+deletes them, so for a moment the pods hold both, which allows more, never less. A
+`helm upgrade --reuse-values` from a release without `components` renders as before.
+
 ## TLS on the Loom port
 
 `tls.secretName` names a `kubernetes.io/tls` Secret in the release's namespace. Every web
@@ -907,7 +958,8 @@ The kubelet renews the file before it expires and Loom rereads it on each exchan
 so nothing restarts. The gateway trusts the cluster's OIDC issuer for this service
 account (`serviceAccount.name`); that trust is set up on the gateway's side. The
 NetworkPolicy's egress to port 443 already covers the gateway and the identity
-provider.
+provider, unless `networkPolicy.components` lists the component: then list them there
+([per-component egress](#per-component-egress)).
 
 A gateway that verifies the projected token itself takes it as the bearer: drop the
 token URL and set the bearer mode. Loom rereads the file at most once a minute, and at
@@ -960,7 +1012,9 @@ The kubelet renews the token file and Loom reads it again for every git job, so 
 restarts. A job presents the token it read at its start for as long as it runs (a fetch
 up to `LOOM_CODE_GIT_FETCH_TIMEOUT_S`, an hour by default), so the proxy must accept a
 token for that long after Loom read it. With `networkPolicy.enabled`, a proxy on a port
-other than 443 needs a `networkPolicy.extraEgress` rule.
+other than 443 needs a `networkPolicy.extraEgress` rule, and a component that
+`networkPolicy.components` lists reaches a proxy on 443 only if its list names it
+([per-component egress](#per-component-egress)).
 
 An `http://` proxy URL, as above, sends the identity and the token to the proxy in clear
 on every job: keep that path inside a network you trust, or give the proxy an `https://`

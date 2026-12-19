@@ -18,10 +18,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from server.auth import pg_machines, pg_revocation, pg_service_accounts
+from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts, pg_sso_links
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
-from server.core import pg, pg_code_repos, pg_registry
+from server.core import pg, pg_code_repos, pg_grants, pg_registry
 from server.core.ch import sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
@@ -34,6 +34,7 @@ from server.knowledge.store import pg_sources
 from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 from server.memory.domain.trust import subject_of
+from server.memory.store import pg_record_schemas
 
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
 _SCIM = SCIM_PREFIX.replace("\x00", "\\0")
@@ -52,7 +53,7 @@ _NAMING = (
     "FROM loom.namespaces FINAL WHERE lowerUTF8(contact_email) IN {emails:Array(String)}"
 )
 # The SCIM users among {ids} (`scim.user_id` of an email) it deactivated, deleted ones too,
-# as `scim.any_deactivated` reads them.
+# as `scim.any_deactivated` reads them, through `_deactivated`.
 _DEACTIVATED = "SELECT id FROM loom.scim_users FINAL WHERE id IN {ids:Array(String)} AND active = 0"
 PG_PAGE = 5000  # not a setting: rows per Postgres read; every size reads the same rows
 
@@ -208,8 +209,18 @@ async def _table(
     params: dict[str, Any],
     keep: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> None:
+    await _section(w, section, stream_rows(ch, sql, params), keep)
+
+
+async def _section(
+    w: BundleWriter,
+    section: str,
+    rows: AsyncIterator[Mapping[str, Any]],
+    keep: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> None:
+    """Each of `rows` that `keep` keeps (every one without it), written as `section`."""
     with w.section(section) as sink:
-        async for r in stream_rows(ch, sql, params):
+        async for r in rows:
             if keep is None or keep(r):
                 sink.write(r)
 
@@ -221,7 +232,7 @@ async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
     docs/operations/consolidation.md lists the cases. Every org is read: single sign-on
     may make the account in one the export cannot know (`jit._provision_jit`). The export
     carries the source's (`_revocation_keys`); the import reads the target's."""
-    from server.auth.scim import user_id
+    from server.auth import scim
     from server.cli.instance_plan import is_email
     from server.core.ch_params import chunks
 
@@ -245,10 +256,9 @@ async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
     revoked = await revoked_among(ch, sorted(set(keys) | reached))
     gone = {str(r["subject"]) for r in revoked}
     reasons: dict[str, str] = {}
-    by_id = {user_id(e): e for e in emails}
-    for part in chunks(sorted(by_id)):
-        for r in await ch.query_all(_DEACTIVATED, params={"ids": part}):
-            reasons[by_id[str(r["id"])]] = "deactivated by SCIM"
+    by_id = {scim.user_id(e): e for e in emails}
+    for uid in await _deactivated(ch, sorted(by_id)):
+        reasons[by_id[uid]] = "deactivated by SCIM"
     for email, rows in naming.items():
         # Two active rows naming one address: either one revoked refuses it.
         deciding = [s for active, s in rows if active] or [s for _, s in rows]
@@ -257,6 +267,24 @@ async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
     wanted = set(keys)
     return [r for r in revoked if r["subject"] in wanted] + [
         {"subject": e, "reason": reasons[e]} for e in sorted(reasons.keys() - gone)
+    ]
+
+
+async def _deactivated(ch: Any, ids: Sequence[str]) -> list[str]:
+    """`_DEACTIVATED` over `ids`, in parts one form field carries; from Postgres under the
+    Postgres authority, `PG_PAGE` ids a statement."""
+    from server.core.ch_params import chunks
+
+    if pg.enabled():
+        return [
+            uid
+            for start in range(0, len(ids), PG_PAGE)
+            for uid in await pg_scim.deactivated_among(ids[start : start + PG_PAGE])
+        ]
+    return [
+        str(r["id"])
+        for part in chunks(ids)
+        for r in await ch.query_all(_DEACTIVATED, params={"ids": part})
     ]
 
 
@@ -352,14 +380,17 @@ async def _identity_sections(
         {**p, "kinds": list(PERSON_KINDS)},
         written("actor", "revoked_by"),
     )
-    await _table(
-        w,
-        ch,
-        "sso_links",
-        f"SELECT * FROM loom.sso_links FINAL WHERE {in_orgs} AND linked = 1",
-        p,
-        with_row,
-    )
+    if pg.enabled():
+        await _section(w, "sso_links", pg_sso_links.export_rows(orgs), with_row)
+    else:
+        await _table(
+            w,
+            ch,
+            "sso_links",
+            f"SELECT * FROM loom.sso_links FINAL WHERE {in_orgs} AND linked = 1",
+            p,
+            with_row,
+        )
     # Listed for their owners to set up again: credentials the source issued or encrypted,
     # and trust it placed in an outside issuer, never move.
     if pg.enabled():
@@ -647,11 +678,19 @@ _LEFT_BEHIND = (
 )
 
 # The kinds of `_LEFT_BEHIND` whose live rows are Postgres's under the Postgres authority,
-# each with its Postgres table, which holds no tombstone.
+# each with its Postgres table.
 _PG_LEFT_BEHIND = {
     "working_memory": "loom.working_memory",
     "tasks": "loom.tasks",
     "conflict_allowlist": "loom.conflict_allowlist",
+    "shared": "loom.shared_current",
+    "memory_schemas": "loom.record_schemas",
+}
+# The live rows of a `_PG_LEFT_BEHIND` table that holds others: a demote leaves the key's
+# head as a tombstone, and a record schema's row stays once tombstoned.
+_PG_LIVE = {
+    "loom.shared_current": "row IS NOT NULL AND row->>'tombstoned_at' IS NULL",
+    "loom.record_schemas": pg_record_schemas.LIVE,
 }
 
 
@@ -721,12 +760,14 @@ def _left_behind_legs(scope: str, *, heads: bool) -> list[tuple[str, str, str]]:
 
 
 async def _pg_counts(table: str, orgs: list[str], keys: list[str] | None) -> list[dict[str, Any]]:
-    """The rows of the Postgres `table` per (org, namespace) of `orgs`, of the
+    """The live rows of the Postgres `table` per (org, namespace) of `orgs`, of the
     `org/namespace` pairs `keys` only when given."""
     from server.core import pg
 
     args: list[Any] = [[o for o in orgs if not pg.unstorable(o)]]
     where = "org = ANY($1::text[])"
+    if table in _PG_LIVE:
+        where += f" AND {_PG_LIVE[table]}"
     if keys is not None:
         args.append([k for k in keys if not pg.unstorable(k)])
         where += " AND org || '/' || namespace = ANY($2::text[])"
@@ -764,14 +805,21 @@ async def _export(
         rows = [
             r async for r in stream_rows(ch, f"SELECT * FROM loom.namespaces FINAL {in_orgs}", p)
         ]
-    grants = [
-        r
-        async for r in stream_rows(
-            ch,
-            f"SELECT * FROM loom.namespace_grants FINAL {in_orgs} AND {LIVE_GRANT}",
-            p,
+    if pg.enabled():
+        grants = await pg.fetch_rows(
+            f"SELECT {', '.join(pg_grants.NAMES)} FROM loom.namespace_grants"
+            f" WHERE org = ANY($1::text[]) AND {LIVE_GRANT}",
+            orgs,
         )
-    ]
+    else:
+        grants = [
+            r
+            async for r in stream_rows(
+                ch,
+                f"SELECT * FROM loom.namespace_grants FINAL {in_orgs} AND {LIVE_GRANT}",
+                p,
+            )
+        ]
     selected = select_namespaces(rows, grants, namespaces)
     # An account pulled in for the grants it holds brings its row, not its content.
     content = {

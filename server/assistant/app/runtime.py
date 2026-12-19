@@ -23,7 +23,7 @@ from typing import Any
 import httpx
 
 from server.assistant.api.models import AssistantCitation
-from server.assistant.app import agent, citations, evidence, service
+from server.assistant.app import agent, citations, evidence, outcomes, service
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.steps import steps_of
 from server.assistant.domain.support import UNCHECKED
@@ -49,6 +49,7 @@ from server.core.errors import (
     RateLimitedError,
     ValidationError,
     classified,
+    unverified_class,
 )
 from server.core.listed_names import quoted_name
 from server.identity.domain.read_scope import request_read_narrowed
@@ -88,6 +89,9 @@ class Ticket:
     # before the supplied history.
     asker: str
     mirrored: bool = False
+    # Whether its token reads the namespace's mirrors: a `mirrored` answer under the
+    # caller's session protection (`answer_token`).
+    reads_mirrors: bool = False
 
     def release(self) -> None:
         """Give the answer's slot back; a second call does nothing."""
@@ -131,9 +135,14 @@ def admitted_messages(messages: Any) -> list[dict[str, str]]:
                 if isinstance(p, dict) and p.get("type") == "text"
             )
         if isinstance(content, str) and content.strip():
-            if len(content) > MAX_MESSAGE_CHARS:
-                raise ValidationError(f"a message is at most {MAX_MESSAGE_CHARS} characters")
             kept.append({"role": str(m["role"]), "content": content})
+    over = [i for i, m in enumerate(kept) if len(m["content"]) > MAX_MESSAGE_CHARS]
+    if over and over[-1] == len(kept) - 1 and kept[-1]["role"] == "user":
+        raise ValidationError(
+            f"the question is at most {MAX_MESSAGE_CHARS} characters", reason="question_too_long"
+        )
+    if over:
+        raise ValidationError(f"a message is at most {MAX_MESSAGE_CHARS} characters")
     if not kept or kept[-1]["role"] != "user":
         raise ValidationError("send the question as the last message, with role user and some text")
     return kept
@@ -146,7 +155,9 @@ def caller(auth: AuthInfo | None, org: str = "") -> AuthInfo:
     if auth is not None:
         return auth
     if settings.auth_actually_required():
-        raise AuthInsufficientError("the assistant answers as its caller: present a token")
+        raise AuthInsufficientError(
+            "the assistant answers as its caller: present a token", reason="no_read"
+        )
     return AuthInfo(
         subject=auth_off_subject(),
         org=org or settings.self_signup_org,
@@ -221,9 +232,14 @@ async def authorize(auth: AuthInfo, org: str, namespace: str) -> None:
         if isinstance(e, LoomServerError):
             raise
         log.debug("assistant refused: %s", e)
-        raise AuthInsufficientError(
-            f"the caller cannot read {quoted_name(namespace)} in {quoted_name(org)}"
-        ) from e
+        message = f"the caller cannot read {quoted_name(namespace)} in {quoted_name(org)}"
+        if getattr(e, "unverified", False):
+            # A grant could not be read (`marks_unverified`): the caller may hold the read,
+            # so the refusal is the server's and worth asking again, never a missing grant.
+            raise AuthInsufficientError(
+                message, **unverified_class("AUTH_INSUFFICIENT", True)
+            ) from e
+        raise AuthInsufficientError(message, reason="no_read") from e
 
 
 async def asker_line(auth: AuthInfo, org: str, namespace: str) -> str:
@@ -312,14 +328,18 @@ async def _afford(org: str, namespace: str) -> None:
         over = await operation_over_share(org, namespace, operation=ASSISTANT_OP, share=share)
     except Exception as e:  # any failed read refuses: an unreadable spend is never under the cap
         log.warning("reading the assistant's spend in %s/%s failed: %s", org, namespace, e)
+        # Refused before anything is spent: asking again may succeed, on the op as well.
         raise BackendUnavailableError(
             f"the assistant's spend in {namespace!r} could not be read: ask again shortly",
             operation=ASSISTANT_OP,
+            reason="spend_unread",
+            retryable=True,
         ) from e
     if over:
         raise RateLimitedError(
             f"the assistant's share of {namespace!r}'s daily model cost cap is spent",
             retry_after_s=_CAP_RETRY_S,
+            reason="daily_cap",
         )
 
 
@@ -373,6 +393,7 @@ def _take_slot(org: str, namespace: str) -> int:
         raise OverloadedError(
             f"the assistant is already answering {len(held)} questions in {namespace!r}",
             retry_after_s=5,
+            reason="answer_slots",
         )
     slot = next(_slot_ids)
     held.add(slot)
@@ -388,16 +409,19 @@ async def open_answer(auth: AuthInfo, org: str, namespace: str) -> Ticket:
     # before any spend, never partway through the answer.
     tenant_slots.admit_vector_scans(org)
     mirrored = await _mirror_admission(org, namespace)
+    # Whether the answer's token reads the mirrors: minted from this, the token never
+    # reads more than the ticket says.
+    reads_mirrors = mirrored and protected_for(auth)
     with private_work() if mirrored else contextlib.nullcontext():
         await _afford(org, namespace)
         slot = _take_slot(org, namespace)
         try:
-            token = await answer_token(auth, org, namespace, mirrored=mirrored)
+            token = await answer_token(auth, org, namespace, mirrored=reads_mirrors)
             asker = await asker_line(auth, org, namespace)
         except BaseException:
             _give_back(org, namespace, slot)
             raise
-    return Ticket(org, namespace, token, slot, asker, mirrored)
+    return Ticket(org, namespace, token, slot, asker, mirrored, reads_mirrors)
 
 
 async def _mirror_admission(org: str, namespace: str) -> bool:
@@ -488,7 +512,15 @@ async def _stream(
     state = agent.State()
     answer.state, answer.run_id = state, state.run_id
     set_ledger_run(state.run_id)
-    source = agent.run(ticket.org, ticket.namespace, ticket.token, ticket.asker, messages, state)
+    source = agent.run(
+        ticket.org,
+        ticket.namespace,
+        ticket.token,
+        ticket.asker,
+        messages,
+        state,
+        reads_mirrors=ticket.reads_mirrors,
+    )
     try:
         async with asyncio.timeout(float(settings.assistant_answer_ttl_s)):
             async with contextlib.aclosing(source):
@@ -500,7 +532,9 @@ async def _stream(
                         if isinstance(text, str):
                             answer.text.append(text)
                     if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
-                        raise AssistantUpstreamError("the answer exceeded its output bound")
+                        raise AssistantUpstreamError(
+                            "the answer exceeded its output bound", reason="output_bound"
+                        )
                     answer.prompt_tokens, answer.completion_tokens = (
                         state.input_tokens,
                         state.output_tokens,
@@ -511,7 +545,9 @@ async def _stream(
                 async for chunk in ended:
                     yield chunk
     except TimeoutError as e:
-        raise AssistantUpstreamError("the answer exceeded its total deadline") from e
+        raise AssistantUpstreamError(
+            "the answer exceeded its total deadline", reason="deadline"
+        ) from e
     except httpx.HTTPStatusError as e:
         # The provider refused or failed the request: its status is what an operator acts on
         # (the HTTP route logs the field refused, `agent_http._log_refusal`). A 4xx but a
@@ -520,13 +556,16 @@ async def _stream(
         status = e.response.status_code
         refused = status < 500 and status not in (408, 429)
         raise AssistantUpstreamError(
-            f"the model provider answered HTTP {status}", configuration=refused
+            f"the model provider answered HTTP {status}",
+            reason="provider_refused" if refused else "model_failed",
         ) from e
     except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-        raise AssistantUpstreamError("the model provider could not be reached") from e
+        raise AssistantUpstreamError(
+            "the model provider could not be reached", reason="model_failed"
+        ) from e
     except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
         raise AssistantUpstreamError(
-            "the native assistant received an invalid provider response"
+            "the native assistant received an invalid provider response", reason="model_failed"
         ) from e
     finally:
         ticket.release()
@@ -575,9 +614,11 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
 
 def error_event(e: LoomServerError) -> bytes:
     """the native runtime's failure once the stream has begun, as the error event OpenAI's streams
-    send, with the `category` and `retryable` every coded error body carries and the HTTP
-    status it would have had, so a client maps it as it maps that response."""
-    detail = {**classified(e.to_detail(), e.status_code), "status": e.status_code}
+    send, with its reason, outcome and next step (`outcomes.with_outcome`), the `category`
+    and `retryable` every coded error body carries and the HTTP status it would have had,
+    so a client maps it as it maps that response."""
+    status = e.status_code
+    detail = {**classified(outcomes.with_outcome(e.to_detail(), status), status), "status": status}
     return f"data: {json.dumps({'error': detail})}\n\n".encode()
 
 

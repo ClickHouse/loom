@@ -38,9 +38,9 @@ import jwt
 
 from server.auth import pg_machines
 from server.auth.keyring import MIN_RSA_BITS
-from server.core import mode_steps, pg, pg_registry
+from server.core import mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
-from server.core.errors import GrantBusyError
+from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
 from server.core.versions import next_version
 
@@ -99,16 +99,37 @@ async def access_token_maximum_ready(ch: Any) -> bool:
     return await fleet_at(ch, ACCESS_TOKEN_MIGRATION)
 
 
+# The text of every refusal with reason `rollout_incomplete`: a write that waits for
+# `fleet_at`, retried after 30 seconds.
+ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in a minute"
+
+
 async def fleet_at(ch: Any, migration: int) -> bool:
-    """Every live replica, in every deployment, runs `migration` or later."""
+    """Every live replica, in every deployment, runs `migration` or later. An unread
+    fleet answers False, so what it gates refuses."""
+    return await fleet_state(ch, migration) is True
+
+
+async def fleet_state(ch: Any, migration: int) -> bool | None:
+    """Whether every live replica, in every deployment, runs `migration` or later; None
+    when the heartbeats cannot be read or name no live replica. For a caller that must
+    tell a fleet that cannot be read from one that is behind: one that decides what to
+    retire."""
     from server.core import instances
 
     try:
         live = await instances.read_live(ch, all_deployments=True)
-        return bool(live) and all(int(row["schema_version"] or 0) >= migration for row in live)
-    except Exception as e:  # noqa: BLE001 — an unread fleet refuses what it gates
+        return all(int(row["schema_version"] or 0) >= migration for row in live) if live else None
+    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
         log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
-        return False
+        return None
+
+
+async def require_fleet(ch: Any, migration: int) -> None:
+    """Refuse a write, 503 `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, until every
+    live replica runs `migration` (`fleet_at`); an unread fleet refuses."""
+    if not await fleet_at(ch, migration):
+        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
 
 
 class Refused(Exception):
@@ -474,15 +495,8 @@ def _meets(m: Machine, claims: dict[str, Any]) -> None:
     if int(claims["exp"]) - int(claims["iat"]) > m["max_token_s"]:
         raise Refused("invalid_grant", f"the subject token may live at most {m['max_token_s']} s")
     for claim, want in m["claims"].items():
-        if not matches(str(claims.get(claim, "")), want):
+        if not star_patterns.matches(want, str(claims.get(claim, ""))):
             raise Refused("invalid_grant", f"claim {claim!r} does not match the trust")
-
-
-def matches(value: str, want: str) -> bool:
-    """A trust's claim condition: exact, or a prefix when it ends in `*`."""
-    if want.endswith("*"):
-        return value.startswith(want[:-1])
-    return value == want
 
 
 class _Undiscovered(Exception):

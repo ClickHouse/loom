@@ -187,9 +187,9 @@ def test_replay_reads_no_location_of_a_redirect(monkeypatch: pytest.MonkeyPatch)
         location = "https://elsewhere.example:made-up-0005/v1/made-up-0003"
         return httpx.Response(302, headers={"Location": location})
 
-    real = httpx.AsyncClient
+    real = rx.new_client
     monkeypatch.setattr(
-        rx.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+        rx, "new_client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
     )
     sessions = sessions_from_rows([_row("a", 0, "x", datetime(2023, 5, 7))])
     rep = asyncio.run(
@@ -416,7 +416,7 @@ def test_reextract_ends_with_the_notes_of_its_answers_after_the_report(
             return sessions
 
         monkeypatch.setattr(rx, "load_sessions", _load)
-        monkeypatch.setattr(rx.httpx, "AsyncClient", lambda **kw: http)
+        monkeypatch.setattr(rx, "new_client", lambda **kw: http)
         rc = m._cmd_reextract(args)
         printed = capsys.readouterr()
         return rc, printed.out, printed.err, http.answered

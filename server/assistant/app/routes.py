@@ -16,16 +16,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import uuid
-from collections.abc import AsyncIterator
-from typing import Any
+from collections.abc import AsyncIterator, Mapping
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from server.assistant.app import runtime, service
-from server.auth.authz import check_acted_for
+from server.assistant.app import outcomes, runtime, service
+from server.auth.authz import ActedForRefused, check_acted_for
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth
@@ -45,6 +44,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.ratelimit import admit_route
+from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.caller_home import default_namespace
 from server.identity.app.restricted_access import note_restricted_access
 from server.identity.app.traffic_class_registry import classify, classify_cached
@@ -70,14 +70,58 @@ _CLIENT_CLOSED = "HTTP_499"
 
 def _refusal(e: BaseException) -> LoomServerError | HTTPException:
     """A refusal raised by a check the route shares with the op path, as Loom answers it
-    there: an access refusal is AUTH_INSUFFICIENT, an HTTP refusal stays as it is."""
+    there: an access refusal is AUTH_INSUFFICIENT, naming a refused acted-for subject as
+    every op does, and an HTTP refusal stays as it is."""
     if isinstance(e, LoomServerError | HTTPException):
         return e
     log.debug("assistant refused: %s", e)
-    return AuthInsufficientError("the caller may not ask the assistant here")
+    if isinstance(e, ActedForRefused):
+        return AuthInsufficientError(
+            "the person this request acts for is refused", reason=ActedForRefused.reason
+        )
+    return AuthInsufficientError("the caller may not ask the assistant here", reason="no_read")
+
+
+def _answered(refused: LoomServerError | HTTPException, request_id: str) -> HTTPException:
+    """The route's refusal as its client reads it: the detail with its reason, outcome
+    and next step (`outcomes.with_outcome`), the error's own headers (`Retry-After`) and
+    the request id."""
+    detail: Any
+    headers: Mapping[str, str] | None
+    if isinstance(refused, LoomServerError):
+        status, detail, headers = refused.status_code, refused.to_detail(), refused.headers()
+    else:
+        status, detail, headers = refused.status_code, refused.detail, refused.headers
+    if isinstance(detail, dict) and detail.get("code"):
+        detail = outcomes.with_outcome(detail, status)
+    return HTTPException(
+        status, detail=detail, headers={**(headers or {}), "X-Request-Id": request_id}
+    )
+
+
+def _raise_failure(e: BaseException, request_id: str) -> NoReturn:
+    """Raise what the route answers for `e` raised before its headers, from `e`: a
+    refusal with its fields (`_answered`); a cancellation, a client that left or a failed
+    required tail as it is, so their own handling runs; any other error as an internal
+    error naming only the request id."""
+    if isinstance(e, LoomServerError | HTTPException):
+        raise _answered(e, request_id) from e
+    if isinstance(e, ClientDisconnect | request_tail.RequiredTailError) or not isinstance(
+        e, Exception
+    ):
+        raise e
+    raise _answered(_internal(e, request_id), request_id) from e
+
+
+def _internal(e: Exception, request_id: str) -> LoomServerError:
+    """An error no check names, logged here, as the internal error its client reads: the
+    request id alone, never the error's own text."""
+    log.exception("assistant answer %s failed", request_id, exc_info=e)
+    return LoomServerError(f"internal error; request_id={request_id}")
 
 
 async def _bearer(request: Request) -> AuthInfo:
+    """The caller, or its refusal: a refused credential, or none where auth is required."""
     # `op`: the route's rows count as assistant.ask's in the request metrics.
     auth = await verify_bearer_header(
         request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
@@ -87,12 +131,24 @@ async def _bearer(request: Request) -> AuthInfo:
     return runtime.caller(auth)
 
 
+async def _identified(request: Request) -> tuple[AuthInfo, str]:
+    """The caller and the answer's request id: the caller's `X-Request-Id` when it is one
+    short token, else a fresh one, bound to the request's log lines and ClickHouse
+    statements before the credential is read, so a refused credential echoes it too."""
+    request_id = request_id_from(request.headers.get("X-Request-Id"))
+    bind_request(runtime.ASSISTANT_OP, request_id)
+    try:
+        return await _bearer(request), request_id
+    except (LoomServerError, HTTPException) as e:
+        raise _answered(e, request_id) from e
+
+
 class _Row:
     """The answer's one ledger row, written once, when it ends however it ends."""
 
-    def __init__(self, auth: AuthInfo, org: str, namespace: str) -> None:
+    def __init__(self, auth: AuthInfo, org: str, namespace: str, request_id: str) -> None:
         self.auth, self.org, self.namespace = auth, org, namespace
-        self.request_id = uuid.uuid4().hex
+        self.request_id = request_id
         self.started = request_work.request_began()
         self.written = False
         self.work = request_work.begin()
@@ -277,11 +333,12 @@ def _charge(
 async def chat_completions(request: Request) -> Any:
     """One answer from the Loom assistant. Body: OpenAI's chat request (`messages`,
     `stream`); any `model`, `conversation_id`, system message, tool or file is ignored.
-    The caller needs `viewer` on the namespace."""
-    bearer = await _bearer(request)
+    The caller needs `viewer` on the namespace. Every response echoes the answer's
+    request id, the caller's `X-Request-Id` when it is one short token."""
+    bearer, request_id = await _identified(request)
     # An org-wide token's `*` is no org a row can name, as the op transport keeps it out.
     org_seen = "-" if bearer.org == "*" else bearer.org
-    row = _Row(bearer, org_seen, request.headers.get("X-Loom-Namespace") or "")
+    row = _Row(bearer, org_seen, request.headers.get("X-Loom-Namespace") or "", request_id)
     slots = contextlib.ExitStack()
     try:
         try:
@@ -321,20 +378,20 @@ async def chat_completions(request: Request) -> Any:
         slots.close()
         refused = _refusal(e)
         row.write(refused)  # a refused answer leaves its row, as a refused op does
-        raise refused from e
-    except BaseException as e:
+        raise _answered(refused, row.request_id) from e
+    except BaseException as e:  # noqa: BLE001 — `_raise_failure` raises it, answered or as it is
         slots.close()
         # INTERNAL_ERROR as the op transport records it, or HTTP_499 for a cancellation.
         row.write(e)
-        raise
+        _raise_failure(e, row.request_id)
     held = _Held(ticket, row, slots)
     try:
         await note_restricted_access(
             auth, op=runtime.ASSISTANT_OP, org=org, namespace=namespace, transport="http"
         )
-    except BaseException as e:
+    except BaseException as e:  # noqa: BLE001 — `_raise_failure` raises it, answered or as it is
         held.close(e)
-        raise
+        _raise_failure(e, row.request_id)
     # Only a streamed answer sends its steps and the end of its text while it runs (a whole
     # one sends neither).
     if payload.get("stream"):
@@ -359,13 +416,17 @@ async def _streamed(chunks: AsyncIterator[bytes], held: _Held) -> AsyncIterator[
                 held.close(None)
                 await request_tail.publish_current()
             yield chunk
-    except LoomServerError as e:
-        # Headers are sent: the error event and the row carry the runtime failure.
+    except (ClientDisconnect, request_tail.RequiredTailError):
+        raise
+    except Exception as e:  # noqa: BLE001 — a failure after the headers is an event, never a cut
+        # Headers are sent: the error event and the row carry the failure, one no check
+        # names as an internal error.
+        failure = e if isinstance(e, LoomServerError) else _internal(e, held.row.request_id)
         await chunks.aclose()  # type: ignore[attr-defined]
         held.close(e)
         await request_tail.settle_current()
         held.finished = True
-        yield runtime.error_event(e)
+        yield runtime.error_event(failure)
         return
     finally:
         await chunks.aclose()  # type: ignore[attr-defined]
@@ -375,16 +436,19 @@ async def _streamed(chunks: AsyncIterator[bytes], held: _Held) -> AsyncIterator[
 async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
     answer = held.answer
     error: BaseException | None = None
-    with request_tail.publication_group() as publication:
-        try:
-            async for _ in chunks:
-                pass
-        except BaseException as e:
-            error = e
-            raise
-        finally:
-            held.close(error)
-        publication.commit()
+    try:
+        with request_tail.publication_group() as publication:
+            try:
+                async for _ in chunks:
+                    pass
+            except BaseException as e:
+                error = e
+                raise
+            finally:
+                held.close(error)
+            publication.commit()
+    except BaseException as e:  # noqa: BLE001 — `_raise_failure` raises it, answered or as it is
+        _raise_failure(e, held.row.request_id)
     return JSONResponse(
         {
             **({"mirrored": True} if answer.mirrored else {}),

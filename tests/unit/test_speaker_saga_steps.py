@@ -22,7 +22,7 @@ from server.core.datetimes import naive_utc_now
 from server.erasure.app import saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
-from server.erasure.store import speaker_items
+from server.erasure.store import census, speaker_items
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from tests.unit import speaker_world as sw
@@ -56,13 +56,116 @@ async def _all_steps(run: speaker_saga.SpeakerRun) -> None:
         await step(run)
 
 
-def test_the_steps_run_suppress_decisions_rewrite_then_purge() -> None:
+def test_the_steps_run_suppress_decisions_rewrite_receipts_then_purge() -> None:
     assert [n for n, _ in speaker_saga.SPEAKER_STEPS] == [
         "speaker.suppress",
         "speaker.decisions",
         "speaker.rewrite",
+        "speaker.receipts",
         "speaker.purge_versions",
     ]
+    assert speaker_saga.SPEAKER_STEP_NAMES == tuple(n for n, _ in speaker_saga.SPEAKER_STEPS)
+
+
+# ---- speaker.receipts ----
+
+SLACK_ID = "U0ACME42"
+
+
+async def test_receipts_bind_the_scope_and_every_mirror_it_had(world: World) -> None:
+    world.mirrors = {"m-7f3a": "eng", "m-01bc": "eng"}
+    world.receipt_values = [f"unmapped:{SLACK_ID}", "unmapped:U0OTHER"]
+    world.receipt_rows = {"loom.read_receipts_private": 2, "loom.agent_events": 1}
+    run = _run(world, slack_ids=[SLACK_ID], namespaces=[NS, "sales"])
+    assert await speaker_saga.step_receipts(run) == 3
+    # Deleted mirrors too: the registry is read with live_only False.
+    assert world.calls[0] == f"mirrors:{NS},sales:False"
+    assert world.receipt_scopes == [
+        ([NS, "sales", "m-7f3a", "m-01bc"], [f"unmapped:{SLACK_ID}".lower()])
+    ]
+    assert world.calls[-2:] == ["receipts", "events"]
+
+
+async def test_an_address_of_a_loom_principal_is_dropped_and_another_kept(world: World) -> None:
+    world.receipt_values = [sw.EMAIL, "user:Ana@Acme.com", "ben@acme.com", "user:dee@example.com"]
+    run = _run(world, emails=[sw.EMAIL, "dee@example.com"])
+    world.principals = {"dee@example.com"}
+    await speaker_saga.step_receipts(run)
+    # One check per distinct address the rows hold, every one before any statement.
+    held = [c for c in world.calls if c.startswith("held:")]
+    assert sorted(held) == ["held:ana@acme.com", "held:dee@example.com"]
+    assert world.calls.index("receipts") > max(world.calls.index(c) for c in held)
+    assert world.receipt_scopes[-1][1] == ["ana@acme.com"]
+
+
+async def test_the_census_reuses_the_steps_principal_checks(world: World) -> None:
+    """Each check may read the org's whole ledger: a run checks an address once, and the
+    census checks only an address the rows have named since the step."""
+    world.receipt_values = [sw.EMAIL]
+    run = _run(world, emails=[sw.EMAIL, "dee@example.com"])
+    await speaker_saga.step_receipts(run)
+    world.receipt_values = [sw.EMAIL, "user:dee@example.com"]
+    await speaker_saga.speaker_residue(run)
+    held = [c for c in world.calls if c.startswith("held:")]
+    assert held == ["held:ana@acme.com", "held:dee@example.com"]
+
+
+async def test_an_unreadable_principal_check_sends_no_statement(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unreadable(org: str, email: str, **kw: Any) -> bool:
+        raise RuntimeError("directory unreadable")
+
+    monkeypatch.setattr(speaker_saga.aliases, "held_by_loom_principal", unreadable)
+    world.receipt_values = [sw.EMAIL]
+    world.receipt_rows = {"loom.read_receipts": 1}
+    run = _run(world)
+    with pytest.raises(RuntimeError):
+        await speaker_saga.step_receipts(run)
+    assert "receipts" not in world.calls and "events" not in world.calls
+    assert world.receipt_rows == {"loom.read_receipts": 1}
+
+
+@pytest.mark.parametrize(
+    ("values", "principals"),
+    [
+        ([], set()),  # the rows name nobody of the person's
+        (["ben@acme.com", "unmapped:U0OTHER"], set()),  # only other people
+        ([sw.EMAIL], {sw.EMAIL}),  # only a Loom principal's address
+    ],
+)
+async def test_no_spelling_sends_no_statement(
+    world: World, values: list[str], principals: set[str]
+) -> None:
+    world.receipt_values = values
+    world.principals = principals
+    world.receipt_rows = {"loom.read_receipts": 1}
+    run = _run(world, names=["Ana Ruiz"])
+    assert await speaker_saga.step_receipts(run) == 0
+    assert "receipts" not in world.calls and "events" not in world.calls
+
+
+async def test_the_census_counts_receipts_and_ledger_rows_and_reopens_their_step(
+    world: World,
+) -> None:
+    world.receipt_values = [f"unmapped:{SLACK_ID}"]
+    world.receipt_rows = {
+        "loom.read_receipts": 1,
+        "loom.read_receipts_private": 2,
+        "loom.agent_events_private": 3,
+        "loom.agent_spend_hourly": 1,
+    }
+    run = _run(world, slack_ids=[SLACK_ID])
+    residue = await speaker_saga.speaker_residue(run)
+    assert residue == {
+        "loom.read_receipts": 1,
+        "loom.read_receipts_private": 2,
+        "events:loom.agent_events_private": 3,
+        "events:loom.agent_spend_hourly": 1,
+    }
+    assert census.steps_to_reopen(residue, "speaker") == {"speaker.receipts"}
+    await speaker_saga.step_receipts(run)
+    assert await speaker_saga.speaker_residue(run) == {}
 
 
 # ---- speaker.suppress ----

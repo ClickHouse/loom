@@ -45,7 +45,7 @@ from fastapi import HTTPException
 from server.auth import aliases, machines
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.core import ch, leases, org_registry, request_work
+from server.core import ch, governance_journal, leases, org_registry, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, parse_iso_dt, to_naive_utc, utc_now
 from server.core.errors import (
@@ -78,7 +78,7 @@ from server.memory.app.decision_trust import (
     row_facts,
     skipped,
 )
-from server.memory.app.id_namespace import live_head_by_id, namespace_for_id
+from server.memory.app.id_namespace import live_head_by_id, namespace_for_id, refuse_wildcard_row
 from server.memory.app.log_once import LogOnce
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
@@ -406,7 +406,8 @@ async def persist_adopted(
     )
     if again is None or (again == "user" and stored.actor == ERASED):
         return stored
-    await store.delete_by_review_ids(org, namespace, record.memory_id, [record.review_id])
+    with governance_journal.not_journalled("erasure.fence"):
+        await store.delete_by_review_ids(org, namespace, record.memory_id, [record.review_id])
     if again != "user":
         _refused(on_unread)
         return None
@@ -676,6 +677,7 @@ async def _reviewed_row(org: str, memory_id: str) -> MemoryRow:
     row = await live_head_by_id(org, ns, memory_id) if ns is not None else None
     if row is None:
         raise _not_found(memory_id)
+    refuse_wildcard_row(row.namespace)
     return row
 
 

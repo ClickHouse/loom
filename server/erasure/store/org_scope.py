@@ -54,6 +54,10 @@ ORG_KEPT: dict[str, str] = {
         "a speaker erasure's write-ahead lists, which a restore's replay of the kept requests "
         "reads; no content; aged out by its TTL."
     ),
+    "loom.governance_outbox": (
+        "the governance records of removals, the org's deletion among them, which a restore "
+        "replays to take the rows out again; no content; no delete reaches the table."
+    ),
 }
 
 # The tables an erasure step reaches, called once per org before the coalesced delete. The
@@ -190,6 +194,11 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     # quiet time by its lease left, so the ClickHouse delete comes after it can land.
     Batch("loom.mirror_deliveries", (("seq", "bigint"),), leased=True),
     Batch("loom.namespaces", (("namespace", "text"),)),
+    Batch("loom.namespace_grants", (("namespace", "text"), ("subject", "text"))),
+    # A group's member rows before the group.
+    Batch("loom.principal_group_members", (("group_id", "text"), ("member", "text"))),
+    Batch("loom.principal_groups", (("group_id", "text"),)),
+    Batch("loom.collections", (("namespace", "text"),)),
     Batch("loom.mcp_worker_enrollment_challenges", (("nonce", "uuid"),)),
     # Only the accounts no worker can be asked about are left: the job deleted each other
     # one once its worker confirmed the token gone (`org_delete._revoked`).
@@ -247,9 +256,17 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.oauth_state", (("record_type", "text"), ("id", "text"))),
     # The org's invitations: no link of a deleted org admits anyone.
     Batch("loom.namespace_invites", (("namespace", "text"), ("invite_id", "text"))),
+    # An org's SCIM users; the cell's are under org '', which no org deletion reaches.
+    Batch("loom.scim_users", (("id", "text"),)),
+    # The org's single sign-on links: a deleted org's account signs in nobody.
+    Batch("loom.sso_links", (("namespace", "text"), ("email", "text"))),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),
+    Batch(
+        "loom.upstream_budgets",
+        (("credential_id", "text"), ("upstream", "text"), ("method_class", "text")),
+    ),
     Batch("loom.budget_warning_claims", (("day", "date"), ("event_id", "uuid"))),
     Batch("loom.run_claims", (("namespace", "text"), ("run_id", "text"))),
     # The tasks before their counts: each delete of a task subtracts from its counter row.
@@ -340,10 +357,26 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.shared_sources",
         tuple((c, "text") for c in ("user_id", "namespace", "memory_key", "entry")),
     ),
-    # The document-source registry, with no ClickHouse mirror.
+    # The document-source registry, its retirement queue and exclusion lists, with no
+    # ClickHouse mirror.
     Batch("loom.knowledge_sources", (("namespace", "text"), ("name", "text"))),
     Batch("loom.knowledge_source_push", (("namespace", "text"), ("source_id", "text"))),
     Batch("loom.knowledge_mirrors", (("namespace", "text"), ("mirror", "text"))),
+    Batch("loom.knowledge_source_retirements", (("namespace", "text"), ("source_id", "text"))),
+    Batch("loom.knowledge_source_exclusions", (("namespace", "text"), ("name", "text"))),
+    Batch("loom.context_offloads", (("namespace", "text"), ("blob_key", "text"))),
+    # The record schemas, with no ClickHouse mirror.
+    Batch("loom.record_schemas", (("namespace", "text"), ("name", "text"))),
+    # The record heads; a head's field rows go with it (ON DELETE CASCADE).
+    Batch(
+        "loom.records",
+        tuple((c, "text") for c in ("namespace", "schema_name", "memory_key")),
+    ),
+    Batch(
+        "loom.record_fields",
+        (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
+    ),
+    Batch("loom.org_model_calls", ()),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
@@ -368,6 +401,10 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.code_repos_changes": (
         "the repository registry's last change number per org, no content; kept so a "
         "process that reads after the deletion still drops the org's entries."
+    ),
+    "loom.governance_outbox": (
+        "the governance records of removals, the org's deletion among them, which a restore "
+        "replays to take the rows out again; no content."
     ),
 }
 
@@ -465,19 +502,26 @@ def bucket_prefix(org: str) -> str:
 
 def _owned(org: str) -> Any:
     def owned(key: str) -> bool:
-        scope = object_store.scope_of(key)
+        scope = object_store.scope_of(key) or object_store.offload_scope_of(key)
         return scope is not None and scope[0] == org
 
     return owned
 
 
+def _prefixes(org: str) -> list[str]:
+    """The prefixes `org`'s objects sit under: its originals', and under the Postgres
+    authority its context offloads' (`object_store.offload_prefix`)."""
+    if pg.enabled():
+        return [bucket_prefix(org), object_store.offload_prefix(org)]
+    return [bucket_prefix(org)]
+
+
 async def delete_objects(org: str) -> None:
-    """Every original of `org` in the document bucket and, under the Postgres authority,
-    every part of its compiler-tier uploads there; none with no bucket."""
+    """The originals of `org` in the document bucket and, under the Postgres authority, its
+    context offloads there (`_prefixes`) and every part of its compiler-tier uploads; none
+    with no bucket."""
     if settings.document_s3_bucket:
-        await object_store.delete_under(
-            settings.document_s3_bucket, [bucket_prefix(org)], _owned(org)
-        )
+        await object_store.delete_under(settings.document_s3_bucket, _prefixes(org), _owned(org))
     if bucket := object_store.scip_bucket():
         await object_store.delete_under(
             bucket,
@@ -486,13 +530,18 @@ async def delete_objects(org: str) -> None:
         )
 
 
-async def object_residue(org: str) -> int:
-    """The originals of `org` on the first listing page under its prefix."""
+async def object_residue(org: str) -> dict[str, int]:
+    """The objects of `org` on the first listing page under each of its prefixes, by
+    prefix; a prefix with none is left out."""
     bucket = settings.document_s3_bucket
     if not bucket:
-        return 0
-    page = await object_store.list_page(bucket, bucket_prefix(org))
-    return sum(1 for o in page.objects if _owned(org)(o.key))
+        return {}
+    left = {}
+    for prefix in _prefixes(org):
+        page = await object_store.list_page(bucket, prefix)
+        if n := sum(1 for o in page.objects if _owned(org)(o.key)):
+            left[prefix] = n
+    return left
 
 
 async def part_residue(org: str) -> int:

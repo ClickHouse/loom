@@ -61,6 +61,7 @@ type Error struct {
 	// RequestID is the server's X-Request-Id; quote it in a bug report.
 	RequestID      string
 	cause          error
+	notApplied     *notAppliedDetail
 	retryHint      *time.Duration
 	retryableNamed bool
 	redirected     bool
@@ -177,6 +178,10 @@ func networkError(op, requestID string, cause error) *Error {
 }
 
 func (e *Error) Error() string {
+	if e.notApplied != nil {
+		// The message names the op, and the answer was a success.
+		return e.Message
+	}
 	if e.Code == "" {
 		return fmt.Sprintf("%s: HTTP %d: %s", e.Op, e.Status, e.Message)
 	}
@@ -244,15 +249,15 @@ func errorFromResponse(op string, status int, body []byte, requestID, retryAfter
 
 func permanentErrorCategory(code string) (Category, bool) {
 	switch code {
-	case "ANALYSIS_UNAVAILABLE", "ASSISTANT_UNAVAILABLE", "CODED_WIDTH_MISMATCH",
+	case "ANALYSIS_UNAVAILABLE", "ASSISTANT_UNAVAILABLE", "CODED_WIDTH_MISMATCH", "EGRESS_REFUSED",
 		"GATEWAY_REQUIRED", "TENANCY_REFUSED", "SCHEMA_PENDING", "SESSION_PROTECTION_REQUIRED",
 		"OVERRIDE_NOT_STORED", "INTEGRATION_NOT_CONFIGURED", "MODEL_CALLS_DISABLED",
 		"NO_SIGNING_KEY", "NO_CELL", "NO_OPERATOR_CREDENTIAL", "ADMINISTRATION_UNPROVISIONED",
-		"CELL_NOT_READY":
+		"CELL_NOT_READY", "MODEL_ENDPOINT_INSECURE":
 		return CategoryConfiguration, true
 	case "MODEL_CALL_UNATTRIBUTED":
 		return CategoryInternal, true
-	case "PUBLICATION_PENDING":
+	case "PUBLICATION_PENDING", "RETRY_BUDGET_EXHAUSTED":
 		return CategoryDependency, true
 	}
 	return "", false

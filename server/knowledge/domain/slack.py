@@ -9,22 +9,27 @@ unthreaded messages (`slack://<team>/<channel>/day/<YYYY-MM-DD>`). A Slack messa
 (`ts`, `"1733234567.000100"`) is parsed exactly, never through a float.
 
 A rendered document has one section per UTC day (`# 3 Dec 2026 UTC`) and one paragraph
-per message, `<label> (HH:MM UTC): <text>`. No title, heading or section path holds
-message text, and no line of a message can start a heading, a fence or an HTML block:
-the section path reaches every chunk, citation and parse.
+per message, `<label> (HH:MM UTC): <text>`. A message's paragraph holds its text, then
+each attachment that is not a link preview, then, when the text is empty, its blocks, at
+most `MAX_MESSAGE_CHARS` of it. No title, heading or section path holds message text,
+and no line of a message can start a heading, a fence or an HTML block: the section
+path reaches every chunk, citation and parse.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
-from server.knowledge.domain.discussion import ItemMeta, Participant, Turn, TurnMap
+from server.core.datetimes import parse_iso_aware
+from server.core.hashing import sha256_text
+from server.knowledge.domain.discussion import AuthorKind, ItemMeta, Participant, Turn, TurnMap
 from server.memory.domain.lineage import item_time_of
 
 if TYPE_CHECKING:  # source_rules imports this module
@@ -72,6 +77,15 @@ ENTRY_DEFAULTS = {
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _MAX_LABEL = 80  # not a setting: a speaker label fits one line
 _FIRST_LINE = 200  # not a setting: ItemMeta.first_line's bound
+MAX_MESSAGE_CHARS = 40_000  # not a setting: one message's share of a document's chunk window
+_CUT_LINE = f"[message cut at {MAX_MESSAGE_CHARS:,} characters]"
+# Keys of an attachment that previews a linked page: its words are the page's, not the
+# message's, so it renders nothing.
+_PREVIEW_KEYS = ("from_url", "original_url", "is_app_unfurl")
+# The block types that render lines; any other is counted, by type, as skipped.
+_RENDERED_BLOCKS = frozenset({"section", "header", "context", "rich_text"})
+_TYPE_CHARS = 40  # not a setting: a skipped block type's name is kept to this many characters
+_INDENTS = 8  # not a setting: the deepest list level rendered; a deeper one renders at it
 
 # The scopes a participant rule's identifier needs, by its key's prefix (`speaker_key`).
 RULE_SCOPES: dict[str, tuple[str, ...]] = {
@@ -299,15 +313,6 @@ def channel_prefix(team_id: str, channel_id: str) -> str:
     return f"{ADDRESS_PREFIX}{team_id}/{channel_id}/"
 
 
-def aware(stored: Any) -> datetime | None:
-    """A stored ISO time with its offset, in UTC; None for anything else."""
-    try:
-        at = datetime.fromisoformat(str(stored or ""))
-    except ValueError:
-        return None
-    return at.astimezone(UTC) if at.tzinfo is not None else None
-
-
 def iso_second(at: datetime) -> str:
     """A time as the Slack items and sync state store it: ISO UTC to the second."""
     return at.astimezone(UTC).replace(microsecond=0).isoformat()
@@ -350,6 +355,8 @@ class Person:
     # The display name; the id when the name is unknown.
     name: str
     email: str = ""
+    # A bot, app, integration or webhook account, never a person.
+    non_human: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,6 +373,13 @@ class Rendered:
     message_ts: tuple[str, ...]
     # The newest `edited.ts` of a written message.
     newest_edit: datetime | None
+    # The written messages whose attachments or blocks add a line to their text.
+    rich_messages: int
+    # Each block type a written message holds that renders nothing, and how many.
+    skipped_block_types: dict[str, int]
+    # A thread's starter, the writer of its parent message, by display name or a bot's
+    # own; '' for a channel-day and for a starter only an id names.
+    author: str = ""
 
 
 def ts_key(ts: str) -> tuple[int, int]:
@@ -391,7 +405,6 @@ def readable(message: Mapping[str, Any]) -> bool:
 
 
 MEMBER_RE = re.compile(r"[UW][A-Z0-9]{6,20}")  # a workspace member's id
-_MENTION_RE = re.compile(r"<@([UW][A-Z0-9]{6,20})(?:\|[^>]*)?>")
 _TOKEN_RE = re.compile(r"<([^<>\n]*)>")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _BLOCK_START = ("#", "<", "=", "-", ">", "```", "~~~")
@@ -402,14 +415,79 @@ def _written(messages: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
 
 
 def mentioned(messages: Sequence[Mapping[str, Any]]) -> set[str]:
-    """The members whose names the written messages show: authors and `<@U…>` mentions."""
+    """The members whose names the written messages show: their authors and the members
+    each one names (`_named`)."""
     found: set[str] = set()
     for m in _written(messages):
         user = str(m.get("user") or "")
         if MEMBER_RE.fullmatch(user):
             found.add(user)
-        found.update(_MENTION_RE.findall(str(m.get("text") or "")))
+        found |= _named(m)
     return found
+
+
+class _Asked(Mapping[str, Person]):
+    """A directory that knows no one and keeps each id a lookup asks it for: `in`, `[]`
+    and `.get` all read a name through `__getitem__`."""
+
+    def __init__(self) -> None:
+        self.ids: set[str] = set()
+
+    def __getitem__(self, key: str) -> Person:
+        self.ids.add(key)
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(())
+
+    def __len__(self) -> int:
+        return 0
+
+
+def _named(message: Mapping[str, Any]) -> set[str]:
+    """The members a message's paragraph names: the ids its render (`_parts`) looks up, so
+    a mention the render prints as it is (a `plain_text` object, a button) or never shows
+    (a block under a text, the fallback of an attachment that shows more) is not one."""
+    asked = _Asked()
+    _parts(message, asked)
+    return {m for m in asked.ids if MEMBER_RE.fullmatch(m)}
+
+
+def _text(obj: Mapping[str, Any], key: str) -> str:
+    value = obj.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _mappings(value: Any) -> list[Mapping[str, Any]]:
+    """The objects of a list Slack sent; anything else in it, or no list, is none."""
+    return [v for v in value if isinstance(v, Mapping)] if isinstance(value, list) else []
+
+
+def _attachments(message: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """A message's attachments that are not link previews: the ones it renders."""
+    found = _mappings(message.get("attachments"))
+    return [a for a in found if not any(a.get(k) for k in _PREVIEW_KEYS)]
+
+
+def _shown_blocks(container: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The blocks a message or an attachment renders: all of them under an empty text,
+    else none. A client's message repeats its text as a block, which is never rendered."""
+    if str(container.get("text") or "").strip():
+        return []
+    return _mappings(container.get("blocks"))
+
+
+def _rendered_blocks(message: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The message's shown blocks and those of each attachment it renders."""
+    return [
+        *_shown_blocks(message),
+        *(b for a in _attachments(message) for b in _shown_blocks(a)),
+    ]
+
+
+def _machine_authored(message: Mapping[str, Any], who: Person) -> bool:
+    """Whether a bot, app, integration or webhook wrote the message, not a person."""
+    return bool(message.get("bot_id")) or message.get("subtype") == "bot_message" or who.non_human
 
 
 def _clean_label(value: str) -> str:
@@ -422,24 +500,36 @@ def _bot_label(message: Mapping[str, Any]) -> str:
     return _clean_label(str(name or message.get("username") or ""))
 
 
+def _author(message: Mapping[str, Any], people: Mapping[str, Person]) -> str:
+    """Who wrote a message by name: the member as `people` names them or a bot by its own
+    name; '' when only an id, or nothing, names them (`people` holds a member it could not
+    read under their id)."""
+    user = str(message.get("user") or "")
+    if user not in people:
+        return _bot_label(message)
+    name = _clean_label(people[user].name)
+    return "" if name == user else name
+
+
 def people_label(message: Mapping[str, Any], people: Mapping[str, Person]) -> Person:
     """Who wrote a message: the member as `people` names them, a bot by its own name, the
     member id when no name is known, or `bot` for a webhook."""
     user = str(message.get("user") or "")
     if user in people:
         known = people[user]
-        return Person(known.store_id, _clean_label(known.name) or user, known.email)
+        label = _clean_label(known.name) or user
+        return Person(known.store_id, label, known.email, known.non_human)
     if bot := _bot_label(message):
-        return Person(str(message.get("bot_id") or ""), bot)
+        return Person(str(message.get("bot_id") or ""), bot, non_human=True)
     if user:
         return Person(user, _clean_label(user))
-    return Person(str(message.get("bot_id") or ""), "bot")
+    return Person(str(message.get("bot_id") or ""), "bot", non_human=True)
 
 
 def _neutral(line: str) -> str:
     """A line that starts no heading, fence or HTML block: a backslash before the first
-    character that would."""
-    body = line.lstrip(" ")
+    character that would; a preformatted line keeps its indentation before it."""
+    body = line.lstrip(" \t")
     if body.startswith(_BLOCK_START):
         return line[: len(line) - len(body)] + "\\" + body
     return line
@@ -462,16 +552,175 @@ def _token(inner: str, people: Mapping[str, Person]) -> str:
     return f"{label} ({target})" if label else target
 
 
-def _body(message: Mapping[str, Any], people: Mapping[str, Person]) -> list[str]:
-    """A message's text as lines: mentions and links in words, entities read, one
-    ` [file: name]` per file, `[no text]` when empty, blank lines dropped."""
-    text = _TOKEN_RE.sub(lambda m: _token(m.group(1), people), str(message.get("text") or ""))
-    text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+class _Line(NamedTuple):
+    text: str
+    # A line of preformatted code: its leading whitespace kept, and never dropped as a
+    # repeat, since code repeats lines. A blank line of code is not kept: it would end
+    # the message's paragraph.
+    verbatim: bool = False
+
+
+def _words(text: str, people: Mapping[str, Person]) -> str:
+    """Slack markup as words: mentions and links as `_token` reads them, entities read."""
+    text = _TOKEN_RE.sub(lambda m: _token(m.group(1), people), text)
+    return text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+
+
+def _lines(text: str) -> list[_Line]:
+    """A text's lines, the text trimmed, each line's end trimmed, blank lines dropped."""
+    return [_Line(line.rstrip()) for line in text.strip().splitlines() if line.strip()]
+
+
+def _text_object(obj: Any, people: Mapping[str, Person]) -> str:
+    """A block's text object as words: `mrkdwn` read as markup, `plain_text` as it is."""
+    if not isinstance(obj, Mapping):
+        return ""
+    text = _text(obj, "text")
+    return _words(text, people) if obj.get("type") == "mrkdwn" else text
+
+
+def _inline(elements: Iterable[Mapping[str, Any]], people: Mapping[str, Person]) -> str:
+    """Rich text elements as words: style marks dropped, a link as `_token` reads one."""
+    out: list[str] = []
+    for e in elements:
+        kind = e.get("type")
+        if kind == "link":
+            url, label = _text(e, "url"), _text(e, "text")
+            out.append(f"{label} ({url})" if label else url)
+        elif kind == "user":
+            member = _text(e, "user_id")
+            out.append("@" + (people[member].name if member in people else member))
+        elif kind == "usergroup":
+            out.append("@group")
+        elif kind == "channel":
+            out.append("#" + _text(e, "channel_id"))
+        elif kind == "emoji":
+            out.append(f":{_text(e, 'name')}:")
+        elif kind == "broadcast":
+            out.append("@" + _text(e, "range"))
+        elif kind == "date":
+            out.append(_text(e, "fallback"))
+        else:
+            out.append(_text(e, "text"))
+    return "".join(out)
+
+
+def _rich_text_lines(element: Mapping[str, Any], people: Mapping[str, Person]) -> list[_Line]:
+    """One element of a `rich_text` block as lines: a list's items marked `• ` or `1. `
+    and indented by level, a quote's lines after `> `, preformatted code verbatim but for
+    its blank lines, which would end the message's paragraph."""
+    kind = element.get("type")
+    inner = _mappings(element.get("elements"))
+    if kind == "rich_text_preformatted":
+        code = _inline(inner, people).split("\n")
+        return [_Line(line.rstrip(), verbatim=True) for line in code if line.strip()]
+    if kind == "rich_text_quote":
+        return [_Line("> " + line.text) for line in _lines(_inline(inner, people))]
+    if kind != "rich_text_list":
+        return _lines(_inline(inner, people))
+    indent = element.get("indent")
+    pad = "  " * min(indent if isinstance(indent, int) and indent > 0 else 0, _INDENTS)
+    offset = element.get("offset")
+    first = (offset if isinstance(offset, int) and offset > 0 else 0) + 1
+    out: list[_Line] = []
+    for n, item in enumerate(inner, start=first):
+        mark = f"{n}. " if element.get("style") == "ordered" else "• "
+        for i, line in enumerate(_lines(_inline(_mappings(item.get("elements")), people))):
+            out.append(_Line(pad + (mark if i == 0 else " " * len(mark)) + line.text))
+    return out
+
+
+def _block_lines(block: Mapping[str, Any], people: Mapping[str, Person]) -> list[_Line]:
+    """One block as lines; a type outside `_RENDERED_BLOCKS` renders none."""
+    kind = block.get("type")
+    if kind == "section":
+        objects = [block.get("text"), *_mappings(block.get("fields"))]
+        return [line for o in objects for line in _lines(_text_object(o, people))]
+    if kind == "header":
+        return _lines(_text_object(block.get("text"), people))
+    if kind == "context":
+        texts = (_text_object(e, people) for e in _mappings(block.get("elements")))
+        return _lines("  ".join(t for t in texts if t))
+    if kind == "rich_text":
+        elements = _mappings(block.get("elements"))
+        return [line for e in elements for line in _rich_text_lines(e, people)]
+    return []
+
+
+def _attachment_lines(a: Mapping[str, Any], people: Mapping[str, Person]) -> list[_Line]:
+    """An attachment as lines: its pretext, its title (with its link), its text, each field
+    as `title: value` and its footer; its blocks when its text is empty. Its fallback is
+    not among them: it renders only when they are none (`_parts`)."""
+    title, link = _words(_text(a, "title"), people), _text(a, "title_link")
+    lines = [
+        *_lines(_words(_text(a, "pretext"), people)),
+        *_lines(f"{title} ({link})" if title and link else title),
+        *_lines(_words(_text(a, "text"), people)),
+    ]
+    for f in _mappings(a.get("fields")):
+        named = (_words(_text(f, "title"), people), _words(_text(f, "value"), people))
+        lines += _lines(": ".join(w for w in named if w))
+    lines += _lines(_words(_text(a, "footer"), people))
+    lines += [line for b in _shown_blocks(a) for line in _block_lines(b, people)]
+    return lines
+
+
+def _distinct(parts: Iterable[list[_Line]]) -> list[_Line]:
+    """The parts' lines in order, less each line an earlier part already shows (an
+    attachment's fallback that repeats the text). A part's own lines all stay, as written,
+    and so does every line of code."""
+    kept: list[_Line] = []
+    shown: set[str] = set()
+    for part in parts:
+        kept += [line for line in part if line.verbatim or line.text.strip() not in shown]
+        shown.update(line.text.strip() for line in part if not line.verbatim)
+    return kept
+
+
+def _bounded(lines: list[_Line]) -> list[str]:
+    """The lines up to `MAX_MESSAGE_CHARS`, each counted with its line break; past it the
+    line that does not fit is cut and `_CUT_LINE` follows. `[no text]` stands for none."""
+    out: list[str] = []
+    room = MAX_MESSAGE_CHARS
+    for line in lines:
+        if len(line.text) + 1 > room:
+            head = line.text[: max(room - 1, 0)].rstrip()
+            return [*out, head, _CUT_LINE] if head.strip() else [*out, _CUT_LINE]
+        out.append(line.text)
+        room -= len(line.text) + 1
+    return out or ["[no text]"]
+
+
+def _parts(message: Mapping[str, Any], people: Mapping[str, Person]) -> list[list[_Line]]:
+    """A message's parts as lines: its text (mentions and links in words, entities read,
+    one ` [file: name]` per file), then each attachment that is not a link preview (its
+    fallback when it renders nothing else), then, when the text is empty, each of its
+    blocks."""
+    text = _words(str(message.get("text") or ""), people)
     for f in message.get("files") or []:
         name = (f.get("name") or f.get("title")) if isinstance(f, Mapping) else ""
         text += f" [file: {name}]" if name else " [file]"
-    lines = [line.rstrip() for line in text.strip().splitlines() if line.strip()]
-    return lines or ["[no text]"]
+    parts = [_lines(text)]
+    for a in _attachments(message):
+        parts.append(_attachment_lines(a, people) or _lines(_words(_text(a, "fallback"), people)))
+    return parts + [_block_lines(b, people) for b in _shown_blocks(message)]
+
+
+def _body(message: Mapping[str, Any], people: Mapping[str, Person]) -> list[str]:
+    """A message as lines: its parts (`_parts`), less each line an earlier part shows (code
+    never), bounded by `MAX_MESSAGE_CHARS`."""
+    return _bounded(_distinct(_parts(message, people)))
+
+
+def _rich_lines(message: Mapping[str, Any]) -> list[_Line]:
+    """The lines a message's attachments and blocks add to its text, each member named by
+    id, so no name is looked up; none for a message that renders only its text. A line
+    that repeats an earlier one only once names are read (a pretext that spells out the
+    name a mention in the text shows) counts as added here, and is not in the render."""
+    if not (_attachments(message) or _shown_blocks(message)):
+        return []
+    text, *rest = _parts(message, {})
+    return _distinct([text, *rest])[len(text) :]
 
 
 def paragraph_prefix(label: str, said_at: datetime) -> str:
@@ -521,9 +770,13 @@ def render(
     thread_ts: str,
     people: Mapping[str, Person],
     drop: Callable[[Mapping[str, Any]], bool] | None = None,
+    starter: Mapping[str, Any] | None = None,
 ) -> Rendered | None:
     """A thread (`thread_ts` its parent's) or a channel-day as a document and its turn
-    map; None when no message is written. Messages `drop` refuses are left out."""
+    map; None when no message is written. Messages `drop` refuses are left out. Each turn
+    of a message a bot, app, integration or webhook wrote has author kind `bot`, any
+    other `person`. `starter`: a thread's parent message, whether `messages` still hold
+    it or retention cut it, whose writer is the thread's author."""
     written = [m for m in _written(messages) if drop is None or not drop(m)]
     if not written:
         return None
@@ -531,6 +784,8 @@ def render(
     participants: list[Participant] = []
     index: dict[tuple[str, str], int] = {}
     day: date | None = None
+    first_line = ""
+    rich_messages = 0
     for n, m in enumerate(written, start=1):
         ts = _ts(m)
         said_at = parse_ts(ts) or datetime.min.replace(tzinfo=UTC)  # readable() parsed it
@@ -541,14 +796,43 @@ def render(
         key = (who.store_id, who.name if not who.store_id else "")
         if key not in index:
             index[key] = len(participants)
-            participants.append(Participant(who.name, who.email, who.store_id))
-        lines = _body(m, people)
+            participants.append(
+                Participant(who.name, who.email, who.store_id, non_human=who.non_human)
+            )
+        parts = _parts(m, people)
+        kept = _distinct(parts)
+        # Every line of the text stays, so any more were added by attachments or blocks.
+        rich_messages += len(kept) > len(parts[0])
+        lines = _bounded(kept)
+        if n == 1:
+            first_line = lines[0][:_FIRST_LINE]
         lines[0] = paragraph_prefix(who.name, said_at) + lines[0]
         start, end = doc.add("\n".join(_neutral(line) for line in lines))
         link = permalink(team_url, channel_id, ts, thread_ts)
-        turns.append(Turn(n, who.name, index[key], None, None, said_at, start, end, link, None))
+        author: AuthorKind = "bot" if _machine_authored(m, who) else "person"
+        turns.append(
+            Turn(
+                n,
+                who.name,
+                index[key],
+                None,
+                None,
+                said_at,
+                start,
+                end,
+                link,
+                None,
+                author_kind=author,
+            )
+        )
     times = [t.said_at for t in turns if t.said_at is not None]
     edits = [e for m in written if (e := _edited_at(m)) is not None]
+    skipped = Counter(
+        kind[:_TYPE_CHARS]
+        for m in written
+        for b in _rendered_blocks(m)
+        if isinstance(kind := b.get("type"), str) and kind not in _RENDERED_BLOCKS
+    )
     turn_map = TurnMap(
         "chat",
         item_type,
@@ -565,12 +849,15 @@ def render(
     return Rendered(
         text="".join(doc.parts),
         turn_map=turn_map,
-        first_line=_body(written[0], people)[0][:_FIRST_LINE],
+        first_line=first_line,
         message_count=len(written),
         first_at=times[0],
         last_at=times[-1],
         message_ts=tuple(_ts(m) for m in written),
         newest_edit=max(edits, default=None),
+        rich_messages=rich_messages,
+        skipped_block_types=dict(skipped),
+        author=_author(starter, people) if starter is not None else "",
     )
 
 
@@ -583,8 +870,11 @@ def shape(messages: Sequence[Mapping[str, Any]]) -> tuple[tuple[str, ...], datet
 
 def listing_sha256(title: str, messages: Sequence[Mapping[str, Any]]) -> str:
     """A channel-day's listing key: over its title and each written message's ts, author
-    id, bot name, raw text and file names, each length-prefixed. No display name, edit
-    mark or reaction, so an equal key needs no name lookup and no render."""
+    id, bot name, raw text and file names, and the lines its attachments and blocks add
+    (`_rich_lines`), each length-prefixed; a message whose attachments and blocks add no
+    line adds nothing more, so neither does a field that renders nothing (a colour, a
+    button). No display name, edit mark or reaction, so an equal key needs no name lookup
+    and no render."""
     digest = hashlib.sha256()
 
     def put(value: str) -> None:
@@ -598,7 +888,32 @@ def listing_sha256(title: str, messages: Sequence[Mapping[str, Any]]) -> str:
         for value in (_ts(m), str(m.get("user") or ""), _bot_label(m), str(m.get("text") or "")):
             put(value)
         put("\x1f".join(names))
+        if added := _rich_lines(m):
+            put("\x1e" + "\n".join(line.text for line in added))
     return digest.hexdigest()
+
+
+def text_sha256(title: str, text: str) -> str:
+    """A written item's `text_sha256`, over its title and text: an equal one is not
+    written again."""
+    return sha256_text(f"{title}\n{text}")
+
+
+def kept_metadata(
+    metadata: Mapping[str, Any], title: str, text: str, turn_map: TurnMap
+) -> dict[str, Any]:
+    """A stored thread's metadata once retention cut its older messages from its text
+    and map: its first kept message's time, the kept count and the new text's key, as a
+    write of the kept messages stores them. The sync then rewrites it only when it
+    changes, and retention selects it again only once another message passes."""
+    times = [t.said_at for t in turn_map.turns if t.said_at is not None]
+    first = min(times).isoformat() if times else metadata.get("source_first_message_at")
+    return {
+        **metadata,
+        "source_first_message_at": first,
+        "source_message_count": len(turn_map.turns),
+        "text_sha256": text_sha256(title, text),
+    }
 
 
 def lost_content(
@@ -613,7 +928,7 @@ def lost_content(
     """Whether a rewrite lost what the stored version held: true unless it only
     appended. A stored message now a thread parent (`moved`) counts as kept: its text
     lives on in its thread. Unknown stored figures answer true, the side that purges."""
-    last, read = parse_ts(prior_last_ts), aware(prior_read_at)
+    last, read = parse_ts(prior_last_ts), parse_iso_aware(prior_read_at)
     if last is None or read is None:
         return True
     kept = sum(1 for ts in message_ts if (at := parse_ts(ts)) is not None and at <= last)
@@ -640,7 +955,7 @@ def stored_ts(turn_map: TurnMap) -> frozenset[str] | None:
 def quiet_enough(revision: str, now: datetime) -> bool:
     """Whether a document's last message (its revision stamp) is QUIET_S old: mined only
     then. A stamp that does not parse does not wait."""
-    at = aware(revision)
+    at = parse_iso_aware(revision)
     return at is None or (now - at).total_seconds() >= QUIET_S
 
 
@@ -743,10 +1058,8 @@ def rule_scopes(rules: Iterable[Rule]) -> tuple[str, ...]:
 
 def listed_ids(parent: Mapping[str, Any]) -> set[str]:
     """The members a thread parent's listing names: its author, its repliers and the
-    members its text mentions."""
-    ids = {u for u in _repliers(parent)}
-    ids.update(_MENTION_RE.findall(str(parent.get("text") or "")))
-    return ids
+    members its paragraph names (`_named`)."""
+    return {*_repliers(parent), *_named(parent)}
 
 
 def _repliers(parent: Mapping[str, Any]) -> list[str]:
@@ -864,7 +1177,7 @@ def recheck_meta(copy: Mapping[str, str], *, channel_name: str) -> ItemMeta:
         item_id=str(copy.get("file_id") or ""),
         address=uri,
         item_type="slack_thread",
-        item_time=aware(copy.get("source_revision")),
+        item_time=parse_iso_aware(copy.get("source_revision")),
         title=thread_title(channel_name, started) if started is not None else "",
         topic=f"#{channel_name}",
         channel_id=a.channel_id if a is not None else "",
@@ -917,7 +1230,7 @@ def stored_item_meta(
         item_id=item_id,
         address=uri,
         item_type=str(metadata.get("source_item_type") or "slack_thread"),
-        item_time=when or aware(metadata.get("source_revision")),
+        item_time=when or parse_iso_aware(metadata.get("source_revision")),
         title=title,
         topic=f"#{channel_name}",
         first_line=_first_line(content, turns[0]) if turns else "",
@@ -980,6 +1293,7 @@ __all__ = [
     "ADDRESS_PREFIX",
     "CHANNEL_STATUSES",
     "ENTRY_DEFAULTS",
+    "MAX_MESSAGE_CHARS",
     "QUIET_S",
     "RELIST_S",
     "REMOVAL_CAUSE",
@@ -991,7 +1305,6 @@ __all__ = [
     "Rendered",
     "SlackAddress",
     "SlackLink",
-    "aware",
     "channel_entry",
     "channel_prefix",
     "channel_status",

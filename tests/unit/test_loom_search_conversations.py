@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 import server.memory.app.loom_search.fanout as fanout
+from server.core.read_envelope import Coverage, HeldBack
 from server.knowledge.api.models_conversations import (
     ConversationSearchInput,
     ConversationSearchOutput,
@@ -31,8 +32,10 @@ from server.knowledge.domain.session_refs import (
     TOKEN_NOTE,
 )
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+from server.memory.app.loom_search.sections import SearchPlan
 from server.transport.mcp_runs import caller_session
 from server.transport.mcp_tools import search_answer
+from tests.unit._search_plan import NO_DEADLINE, answered, search_plan, turns_found
 from tests.unit.test_session_search import World, _stats, world  # noqa: F401 — fixture reuse
 
 HOME = "alice"
@@ -97,11 +100,11 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def conversations(inp: ConversationSearchInput, **_: Any) -> ConversationSearchOutput:
         legs["asked"].append(inp)
-        return ConversationSearchOutput(hits=[_turn(1), _turn(2), _turn(3)])
+        return turns_found([_turn(1), _turn(2), _turn(3)])
 
     monkeypatch.setattr(knowledge_search, "resolve_search", resolve)
     monkeypatch.setattr(knowledge_search, "run_checked_search", knowledge)
-    monkeypatch.setattr(fanout, "prepare", prepare)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.prepare", prepare)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "search_profile", profile)
@@ -114,28 +117,24 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return legs
 
 
+def _searched(**kw: Any) -> tuple[dict[str, Any], Coverage]:
+    async def run() -> tuple[dict[str, Any], Coverage]:
+        fields = {
+            "org": "acme",
+            "namespace": HOME,
+            "agent": "claude-code",
+            "query": "deploy failure",
+            "top_k": 5,
+            "namespace_scope": "this",
+            **kw,
+        }
+        return await fanout.search_sections(await search_plan(**fields), NO_DEADLINE)
+
+    return asyncio.run(run())
+
+
 def _sections(**kw: Any) -> dict[str, Any]:
-    return asyncio.run(
-        fanout.search_sections(
-            **{
-                "org": "acme",
-                "namespace": HOME,
-                "agent": "claude-code",
-                "query": "deploy failure",
-                "top_k": 5,
-                "tags": [],
-                "kinds_first": [],
-                "namespace_scope": "this",
-                "recipe": "",
-                "bodies": "excerpt",
-                "page": "",
-                "explain": False,
-                "repo_namespace": "",
-                "tracker_plan": None,
-                **kw,
-            }
-        )
-    )
+    return _searched(**kw)[0]
 
 
 def test_phrase_passes_to_the_leg_alone(legs: dict[str, Any]) -> None:
@@ -194,13 +193,11 @@ def test_a_phrase_finds_turns_without_query_words(legs: dict[str, Any]) -> None:
 def test_a_leading_home_fact_keeps_two_turns(legs: dict[str, Any]) -> None:
     # Fails when the lead withholds every turn (the reason why the fact holds) or none.
     legs["memory"] = [_home_fact()]
-    payload = _sections()
+    payload, cov = _searched()
     assert [h["thread_id"] for h in payload["conversations"]["results"]] == ["s-1", "s-2"]
-    assert payload["withheld"] == {
-        "conversations": 1,
-        "reason": "home_fact_leads",
-        "lead": "deploy_rule",
-    }
+    held = {leg.leg: leg.held_back for leg in cov.legs if leg.held_back}
+    assert held == {"conversations": HeldBack(count=1, reason="home_fact_leads")}
+    assert payload["memory"]["results"][0]["memory_key"] == "deploy_rule"
 
 
 @pytest.mark.parametrize(("phrase", "recipe"), [("ECONNRESET", ""), (None, "verbatim")])
@@ -208,9 +205,9 @@ def test_exact_text_keeps_every_turn_beside_a_lead(
     legs: dict[str, Any], phrase: str | None, recipe: str
 ) -> None:
     legs["memory"] = [_home_fact()]
-    payload = _sections(phrase=phrase, recipe=recipe)
+    payload, cov = _searched(phrase=phrase, recipe=recipe)
     assert len(payload["conversations"]["results"]) == 3
-    assert "withheld" not in payload
+    assert not any(leg.held_back for leg in cov.legs)
 
 
 def _answer(conversations: ConversationSearchOutput, arguments: dict[str, Any]) -> list[str]:
@@ -275,16 +272,18 @@ def test_loom_search_with_a_phrase_answers_with_the_turns(
     call, _ = _make_harness(monkeypatch)
     asked: list[dict[str, Any]] = []
 
-    async def sections(**kw: Any) -> dict[str, Any]:
-        asked.append(kw)
-        return {
-            "memory": {"results": []},
-            "knowledge": {"results": []},
-            "profile": {"results": []},
-            "conversations": fanout._conversations_section(
-                ConversationSearchOutput(hits=[_turn(1)])
-            ),
-        }
+    async def sections(plan: SearchPlan, deadline: Any) -> tuple[dict[str, Any], Coverage]:
+        asked.append({"phrase": plan.input.phrase})
+        return answered(
+            {
+                "memory": {"results": []},
+                "knowledge": {"results": []},
+                "profile": {"results": []},
+                "conversations": fanout._conversations_section(
+                    ConversationSearchOutput(hits=[_turn(1)])
+                ),
+            }
+        )
 
     monkeypatch.setattr(handler, "search_sections", sections)
     result = call("s1", {"query": "deploy failure", "phrase": "ECONNRESET"}, "unused")

@@ -33,7 +33,6 @@ _LOGGERS = frozenset({"log", "logger", "_log", "logging"})
 BASELINE = {
     # the model provider's HTTP status code, an integer: none of the response's text
     "server/assistant/app/runtime.py": 1,
-    "server/auth/bearer.py": 2,
     "server/auth/jwt.py": 6,
     "server/auth/login.py": 1,
     "server/auth/machines.py": 3,
@@ -120,7 +119,12 @@ BASELINE = {
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,
+    # TranscriptInvalid's text: Loom-written, a field's path and what it must be, never its value
+    "server/knowledge/domain/media.py": 2,
     "server/knowledge/domain/query.py": 1,
+    # compile_caller_regex's refusal of the rule's own pattern, Loom-written around RE2's
+    # fragment of that pattern
+    "server/knowledge/domain/reference_rules.py": 1,
     "server/knowledge/domain/transcript_upload.py": 3,
     "server/memory/app/apply.py": 1,
     "server/memory/app/blacklist.py": 1,

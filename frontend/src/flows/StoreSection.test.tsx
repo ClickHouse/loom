@@ -262,12 +262,37 @@ describe("StoreSection: turning it on", () => {
     expect(onPending).toHaveBeenCalledWith(pending);
   });
 
-  it("says the server does not check Zoom when it ignored the field", async () => {
-    const { user } = open();
+  it("says a check the server ignored was not applied", async () => {
+    const { user, onChanged } = open();
     vi.mocked(setSourceRetention).mockResolvedValueOnce({ ...answer(), ignored_args: ["start_store_check"] });
     await user.click(toggle());
     await user.click(screen.getByRole("button", { name: STORE_WORDS.checkNow }));
-    expect(await screen.findByText(STORE_WORDS.unsupported)).toBeInTheDocument();
+    expect(
+      await screen.findByText("Not applied by this server: the Zoom check. Try again after the upgrade."),
+    ).toBeInTheDocument();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  // Fails when a confirmed switch an older server ignored reads as turned on, or closes the
+  // confirm step and drops the name typed.
+  it("keeps the confirm step open when the server ignored the switch", async () => {
+    const done = check("done");
+    const { user, onChanged } = open(detail({ store_check: done }));
+    vi.mocked(setSourceRetention)
+      .mockResolvedValueOnce(answer({ store_check: done, would_delete: { ...would(), store_check: done } }))
+      .mockResolvedValueOnce(answer({ store_check: done, ignored_args: ["follow_store", "confirm"] }));
+    await user.click(screen.getByRole("button", { name: STORE_WORDS.review }));
+    await user.type(await screen.findByRole("textbox"), NAME);
+    await user.click(screen.getByRole("button", { name: "Delete and save" }));
+    expect(
+      await screen.findByText(
+        "Not applied by this server: Delete transcripts Zoom has deleted. Try again after the upgrade.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toHaveValue(NAME);
+    expect(screen.getByRole("button", { name: "Delete and save" })).toBeInTheDocument();
+    expect(toast).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
   });
 });
 

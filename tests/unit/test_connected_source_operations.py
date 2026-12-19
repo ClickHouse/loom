@@ -47,6 +47,8 @@ from tests.unit.test_connected_source_authority import (
     _World as _AuthorityWorld,
 )
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 _SOURCE_ID = "11111111-2222-4333-8444-555555555555"
 _FILE = "owned-file-0001"
 _ADDED = "added-file-0002"
@@ -376,8 +378,9 @@ async def _local_operation(operation: str):
             KnowledgeSourceSyncNowInput(**_SCOPE, full=True)
         )
     assert operation == "remove"
+    # A mirrored source's copies are queued whatever the call asks.
     return await sources.handle_knowledge_source_remove(
-        KnowledgeSourceRemoveInput(**_SCOPE, confirm="documents", delete_documents=True)
+        KnowledgeSourceRemoveInput(**_SCOPE, confirm="documents")
     )
 
 

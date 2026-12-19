@@ -21,6 +21,8 @@ import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
 /** A reader of the place: no standing on any source. */
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+/** An administrator of the place: the manager of a source added with a shared credential. */
+const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
 
 const DETAIL: KnowledgeSourceDetail = {
   name: "design-docs",
@@ -162,7 +164,7 @@ describe("SourceDetailsDialog", () => {
         namespace="legal"
         name="design-docs"
         noun="namespace"
-        caller={READER}
+        caller={ADMIN}
         onChanged={() => {}}
         onClose={() => {}}
       />,
@@ -186,7 +188,7 @@ describe("SourceDetailsDialog", () => {
         namespace="legal"
         name="design-docs"
         noun="namespace"
-        caller={READER}
+        caller={ADMIN}
         onChanged={() => {}}
         onClose={() => {}}
       />,
@@ -440,9 +442,10 @@ describe("SourceDetailsDialog", () => {
   const OWNER_LIVE = "As its owner you also get live results from the provider in your own searches.";
   /** The texts of the row under `label`, one per line it shows. */
   function rowLines(label: string): string[] {
-    const value = screen.getByText(label).nextElementSibling;
+    const value = screen.getByText(label, { selector: "dt" }).nextElementSibling;
     return [...(value?.children ?? [])].map((line) => line.textContent ?? "");
   }
+  // The rule's lines are in Access, which the place's administrator sees.
   const collection = () =>
     render(
       <SourceDetailsDialog
@@ -450,13 +453,13 @@ describe("SourceDetailsDialog", () => {
         namespace="col-team"
         name="design-docs"
         noun="collection"
-        caller={READER}
+        caller={ADMIN}
         onChanged={() => {}}
         onClose={() => {}}
       />,
     );
 
-  it("words the Access row from the server's rule", async () => {
+  it("words the Who reads row from the server's rule", async () => {
     // The stored `access` disagrees with the rule: the row follows the rule.
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
@@ -474,7 +477,7 @@ describe("SourceDetailsDialog", () => {
     });
     collection();
     await screen.findByText("Runbook");
-    expect(rowLines("Access")).toEqual([
+    expect(rowLines("Who reads")).toEqual([
       "Someone reads a copy only if they can see this collection and the provider's permissions, as Loom last listed them, also admit them.",
       "A file shared only with a group is shown to no one through that group.",
       "A file shared only by link is shown to no one through the link.",
@@ -506,13 +509,13 @@ describe("SourceDetailsDialog", () => {
         namespace="code-x"
         name="design-docs"
         noun="repository"
-        caller={READER}
+        caller={ADMIN}
         onChanged={() => {}}
         onClose={() => {}}
       />,
     );
     await screen.findByText("Runbook");
-    expect(rowLines("Access")).toEqual([
+    expect(rowLines("Who reads")).toEqual([
       "Everyone who can see this repository can read the copies. The provider's permissions are not checked.",
     ]);
     expect(rowLines("Copies")).toEqual([
@@ -538,7 +541,7 @@ describe("SourceDetailsDialog", () => {
     });
     collection();
     await screen.findByText("The documents are not available to you.");
-    expect(rowLines("Access")).toEqual([
+    expect(rowLines("Who reads")).toEqual([
       "Only the source's owner reads the copies, whoever can see this collection.",
       TOKEN,
     ]);
@@ -565,7 +568,7 @@ describe("SourceDetailsDialog", () => {
     });
     collection();
     await screen.findByText("Runbook");
-    expect(rowLines("Access")).toEqual([
+    expect(rowLines("Who reads")).toEqual([
       "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
     ]);
     expect(rowLines("Copies")).toEqual([
@@ -589,7 +592,7 @@ describe("SourceDetailsDialog", () => {
       });
       collection();
       await screen.findByText("Runbook");
-      expect(rowLines("Access")).toEqual(["This server does not say who can read the copies."]);
+      expect(rowLines("Who reads")).toEqual(["This server does not say who can read the copies."]);
       // No fact about the copies was answered, so the row is left out.
       expect(screen.queryByText("Copies")).toBeNull();
       expect(screen.queryByText(OWNER_LIVE)).toBeNull();
@@ -604,7 +607,7 @@ describe("SourceDetailsDialog", () => {
     });
     collection();
     await screen.findByText("Runbook");
-    expect(rowLines("Access")).toEqual(["This server states a rule this dashboard does not know."]);
+    expect(rowLines("Who reads")).toEqual(["This server states a rule this dashboard does not know."]);
     expect(rowLines("Copies")).toEqual(["Loom keeps a copy of each document."]);
   });
 
@@ -636,7 +639,7 @@ describe("SourceDetailsDialog", () => {
       later_matches: false,
       limits: [],
     });
-    expect(rowLines("Access")).toEqual([
+    expect(rowLines("Who reads")).toEqual([
       "The source's owner reads it, and each member of this collection who links their own account reads it through that account.",
     ]);
     expect(rowLines("Copies")).toEqual(["Read from the provider when asked; no copy is kept.", SELECTED]);
@@ -646,7 +649,7 @@ describe("SourceDetailsDialog", () => {
     await workerRule({ reader_policy: "owner_only", reason: "", stores_copy: false, later_matches: false, limits: [] });
     // No copy exists, so the sentence names none, and no token line: a worker source
     // has no permission listing.
-    expect(rowLines("Access")).toEqual(["Only the source's owner reads it, whoever can see this collection."]);
+    expect(rowLines("Who reads")).toEqual(["Only the source's owner reads it, whoever can see this collection."]);
     expect(rowLines("Copies")).toEqual(["Read from the provider when asked; no copy is kept.", SELECTED]);
     expect(screen.queryByText(TOKEN)).toBeNull();
     expect(screen.queryByText(OWNER_LIVE)).toBeNull();
@@ -656,7 +659,9 @@ describe("SourceDetailsDialog", () => {
       { reader_policy: "owner_only", reason: "", stores_copy: true, later_matches: false, limits: [] },
       { mode: "snapshot", interval_seconds: null, resource_count: 2 },
     );
-    expect(rowLines("Access")).toEqual(["Only the source's owner reads the copies, whoever can see this collection."]);
+    expect(rowLines("Who reads")).toEqual([
+      "Only the source's owner reads the copies, whoever can see this collection.",
+    ]);
     expect(rowLines("Copies")).toEqual(["Loom keeps a copy of each document.", SELECTED]);
   });
 
@@ -671,7 +676,7 @@ describe("SourceDetailsDialog", () => {
       },
       { mode: "snapshot", interval_seconds: null, resource_count: 2 },
     );
-    expect(rowLines("Access")).toEqual([
+    expect(rowLines("Who reads")).toEqual([
       "Nobody can read this source: an operator of this deployment has stored copies of worker sources turned off.",
     ]);
     // A copy written earlier may still be stored, so the row claims neither state.
@@ -686,11 +691,11 @@ describe("SourceDetailsDialog", () => {
       later_matches: false,
       limits: [],
     });
-    expect(rowLines("Access")).toEqual(["Nobody can read this source while it is paused."]);
+    expect(rowLines("Who reads")).toEqual(["Nobody can read this source while it is paused."]);
     cleanup();
     // A registration the server cannot read states no rule, and no fact about a copy.
     await workerRule({ reader_policy: "not_stated", reason: "", stores_copy: null, later_matches: null, limits: [] });
-    expect(rowLines("Access")).toEqual(["This server does not say who can read the copies."]);
+    expect(rowLines("Who reads")).toEqual(["This server does not say who can read the copies."]);
     expect(screen.queryByText("Copies")).toBeNull();
   });
 
@@ -730,8 +735,8 @@ describe("SourceDetailsDialog", () => {
       collection();
       await screen.findByText("Runbook");
       expect(rowLines("Permissions")).toEqual(lines);
-      // The row sits under Access, and the field's wire name is never printed.
-      expect(screen.getByText("Access").nextElementSibling?.nextElementSibling?.textContent).toBe("Permissions");
+      // The row sits in Overview, and the field's wire name is never printed.
+      expect(within(screen.getByRole("region", { name: "Overview" })).getByText("Permissions")).toBeInTheDocument();
       expect(document.body.textContent).not.toContain("permission_evidence");
       cleanup();
     }
@@ -903,7 +908,8 @@ describe("the files a required suite holds", () => {
     content_sha256,
   });
   const HEADING = "Held by a required regression suite";
-  const open = (caller: SourceCaller = READER) =>
+  // The held files are in Content, which the place's administrator sees.
+  const open = (caller: SourceCaller = ADMIN) =>
     render(
       <SourceDetailsDialog
         org="acme"
@@ -1052,12 +1058,13 @@ describe("the files a required suite holds", () => {
   });
 
   // Fails if the cases are offered to a role the server refuses the read.
-  it("a reader who does not administer the place has no button", async () => {
+  it("a reader who does not administer the place sees no Content section", async () => {
     answer({ checks_held: [file("drive/refunds.md", SHA_A)], checks_held_total: 1 });
     open({ ...READER, writer: true });
-    const section = (await screen.findByRole("heading", { name: new RegExp(HEADING) })).closest("section")!;
-    expect(within(section).getByRole("button", { name: "Copy hash of drive/refunds.md" })).toBeInTheDocument();
-    expect(within(section).queryByRole("button", { name: /^Show the cases/ })).toBeNull();
+    await screen.findByText("Runbook");
+    expect(screen.queryByRole("heading", { name: "Content" })).toBeNull();
+    expect(screen.queryByText(HEADING)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Copy hash|^Show the cases/ })).toBeNull();
     expect(readSuiteResults).not.toHaveBeenCalled();
   });
 
@@ -1152,8 +1159,6 @@ describe("a held retirement", () => {
 });
 
 describe("a source's exclusion list", () => {
-  /** An administrator of the place: the manager of a source added with a shared credential. */
-  const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
   const doc = (source_uri: string, title: string) => ({
     source_uri,
     title,
@@ -1288,9 +1293,12 @@ describe("a source's exclusion list", () => {
     await press(user, "Exclude Runbook", excludeAsk("Runbook"));
     await waitFor(() => expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook"));
     expect(api.excludeFromSource).toHaveBeenCalledTimes(1);
-    expect(api.excludeFromSource).toHaveBeenCalledWith({ org: "acme", namespace: "docs" }, "decks", {
-      add: ["drive/a.md"],
-    });
+    expect(api.excludeFromSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "decks",
+      { add: ["drive/a.md"] },
+      null,
+    );
     expect(within(excluded).getByRole("listitem")).toHaveTextContent("id:drive/a.md");
     expect(within(documents).queryByText("Runbook")).toBeNull();
     expect(documents).toHaveTextContent("2 documents");
@@ -1320,9 +1328,12 @@ describe("a source's exclusion list", () => {
       answer: "Let back in",
     });
     await waitFor(() => expect(within(excluded).getAllByRole("listitem")).toHaveLength(1));
-    expect(api.excludeFromSource).toHaveBeenCalledWith({ org: "acme", namespace: "docs" }, "decks", {
-      remove: ["drive/old-1.md"],
-    });
+    expect(api.excludeFromSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "decks",
+      { remove: ["drive/old-1.md"] },
+      null,
+    );
     expect(excluded).not.toHaveTextContent("Old 1");
     expect(excluded).toHaveTextContent("1 excluded");
     expect(await section("Documents")).toHaveTextContent("3 documents");
@@ -1375,19 +1386,16 @@ describe("a source's exclusion list", () => {
     expect(await section("Documents")).toHaveTextContent("3 documents");
   });
 
-  // Fails when a caller the server refuses gets a working button, a hidden one, or one
-  // that does not say who can change the list; or when an ended session sends a call.
-  it("a caller who cannot change the list sees why", async () => {
-    const { user } = open({ ...SHARED, exclusions: [entry(1)] }, { caller: { ...READER, writer: true } });
-    await section("Excluded");
-    const reason = "Only an administrator of this namespace can change what its sources exclude.";
-    for (const name of ["Exclude Runbook", "Let back in: Old 1"]) {
-      const button = screen.getByRole("button", { name });
-      expect(button).toHaveAttribute("aria-disabled", "true");
-      expect(button).toHaveAccessibleDescription(reason);
-      await user.click(button);
-    }
-    expect(screen.queryByRole("dialog", { name: /Exclude this document|back in\?/ })).toBeNull();
+  // Fails when a reader is shown an exclusion control, when an administrator the server
+  // refuses gets a working button or one that does not say who can change the list, or
+  // when an ended session sends a call.
+  it("a reader sees no exclusion control, and an administrator who may not use one sees why", async () => {
+    // A reader who does not administer the place: Access is not drawn, and no row of
+    // Overview offers Exclude.
+    open({ ...SHARED, exclusions: [entry(1)] }, { caller: { ...READER, writer: true } });
+    await screen.findByText("Runbook");
+    expect(screen.queryByRole("heading", { name: "Excluded" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Exclude|^Let back in/ })).toBeNull();
     cleanup();
     // An assigned source, to an administrator who did not assign it.
     open(ASSIGNED);
@@ -1404,6 +1412,30 @@ describe("a source's exclusion list", () => {
     await ended.user.click(button);
     expect(screen.queryByRole("dialog", { name: /Exclude this document/ })).toBeNull();
     expect(api.excludeFromSource).not.toHaveBeenCalled();
+  });
+
+  // Fails when a caller the server lets change an assigned source's list without
+  // administering the place (a platform admin with a viewer's role, the subject that
+  // assigned it) loses the Excluded list or its Let back in.
+  it("an assigned source's list is shown to whoever may change it", async () => {
+    const callers: SourceCaller[] = [
+      { ...READER, platformAdmin: true },
+      { ...READER, subject: "sa:host-control" },
+    ];
+    for (const caller of callers) {
+      const { user } = open(ASSIGNED, { caller });
+      const excluded = await section("Excluded");
+      const letIn = within(excluded).getByRole("button", { name: "Let back in: Old 1" });
+      expect(letIn).not.toHaveAttribute("aria-disabled");
+      expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+        "Overview",
+        "Coverage",
+        "Access",
+      ]);
+      await user.click(letIn);
+      expect(await screen.findByRole("dialog", { name: /Let .* back in/ })).toBeInTheDocument();
+      cleanup();
+    }
   });
 
   // Fails when a source the server keeps no list for is offered a control the server
@@ -1538,7 +1570,7 @@ describe("a source's exclusion list", () => {
     expect(row("Assigned by")).toHaveTextContent("sa:host-control");
     expect(row("Address prefix")).toHaveTextContent("source-doc:11111111-2222-4333-8444-000000000005:");
     const labels = [...baseElement.querySelectorAll("dt")].map((dt) => dt.textContent);
-    expect(labels.slice(labels.indexOf("Assigned to"))).toEqual([
+    expect(labels.slice(labels.indexOf("Assigned to"), labels.indexOf("Last sync") + 1)).toEqual([
       "Assigned to",
       "Reader",
       "Reads",
@@ -1605,7 +1637,6 @@ describe("a source's exclusion list", () => {
 });
 
 describe("Excluded: exclusion rules beside the restorable exclusions", () => {
-  const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
   const RULE = (over: Partial<RuleOut>): RuleOut => ({
     rule_id: "r_14",
     kind: "title_contains",
@@ -1731,16 +1762,21 @@ describe("Excluded: exclusion rules beside the restorable exclusions", () => {
     await waitFor(() => expect(remove).toHaveFocus());
   });
 
-  // Fails when a reader who is not an admin is shown a rule's value, note or Open the rule,
-  // or is not told how many rules there are, document rules included.
-  it("a viewer sees the restorable entry and the number of rules, no rule text", async () => {
-    open({ ...GOVERNED, rules: null }, READER);
+  // Fails when a server that sends no rule text leaves the admin without the number of
+  // rules, or when a reader who is not an admin is shown the Excluded list at all.
+  it("an admin sent no rule text reads the number of rules, and a viewer sees no Excluded list", async () => {
+    open({ ...GOVERNED, rules: null });
     const list = await excluded();
     expect(list).toHaveTextContent("Board prep");
     expect(list).toHaveTextContent("3 exclusion rules");
     expect(list).not.toHaveTextContent("[privileged]");
     expect(list).not.toHaveTextContent("Old call");
     expect(within(list).queryByRole("button", { name: /^Open the rule/ })).toBeNull();
+    cleanup();
+    open({ ...GOVERNED, rules: null }, READER);
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(screen.queryByRole("heading", { name: "Excluded" })).toBeNull();
+    expect(document.body).not.toHaveTextContent("Board prep");
   });
 
   // Fails when a source with neither exclusions nor rules does not say none is excluded,
@@ -1758,7 +1794,6 @@ describe("Excluded: exclusion rules beside the restorable exclusions", () => {
 });
 
 describe("Excluded: a Slack source's opt-out reaction", () => {
-  const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
   const SLACK: KnowledgeSourceDetail = {
     ...DETAIL,
     name: "eng-chat",
@@ -1790,8 +1825,12 @@ describe("Excluded: a Slack source's opt-out reaction", () => {
   const excluded = async () =>
     (await screen.findByRole("heading", { name: "Excluded" })).closest("section") as HTMLElement;
 
-  // Fails when the reaction is missing from Excluded, counted as nothing, offered to a
-  // viewer as a setting, or shown anywhere else in Source details.
+  const OPTOUT_LINE =
+    "To leave out your messages, add the :no_entry_sign: reaction to a message, or to the first message of its thread.";
+
+  // Fails when the reaction is missing from Excluded, counted as nothing, or offered to a
+  // viewer as a setting, or when the line that tells every reader how to leave out their
+  // messages is missing.
   it("lists the reaction last, with Open the setting for an admin only", async () => {
     open(SLACK);
     const list = await excluded();
@@ -1800,18 +1839,22 @@ describe("Excluded: a Slack source's opt-out reaction", () => {
     expect(list).toHaveTextContent("1 excluded");
     expect(list).not.toHaveTextContent("No document is excluded.");
     expect(screen.queryByText(/Opt-out reaction/)).toBeNull();
+    expect(screen.getByText(OPTOUT_LINE)).toBeInTheDocument();
     cleanup();
 
+    // A viewer sees no Excluded list, and reads the reaction in Overview.
     open({ ...SLACK, rules: null }, READER);
-    const viewer = await excluded();
-    expect(viewer).toHaveTextContent("Threads with the :no_entry_sign: reaction");
-    expect(within(viewer).queryByRole("button", { name: /^Open the setting/ })).toBeNull();
+    const overview = (await screen.findByRole("heading", { name: "Overview" })).closest("section") as HTMLElement;
+    expect(overview).toHaveTextContent(OPTOUT_LINE);
+    expect(screen.queryByRole("heading", { name: "Excluded" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Open the setting/ })).toBeNull();
     cleanup();
 
     open({ ...SLACK, optout_reaction: "" });
     const none = await excluded();
     expect(none).toHaveTextContent("No document is excluded.");
     expect(none).not.toHaveTextContent("reaction");
+    expect(screen.queryByText(/To leave out your messages/)).toBeNull();
   });
 
   // Fails when Open the setting opens anything but Privacy and retention… with the
@@ -1837,7 +1880,6 @@ describe("Excluded: a Slack source's opt-out reaction", () => {
 });
 
 describe("SourceDetailsDialog: Privacy and retention", () => {
-  const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
   const PENDING = {
     id: "pc_31",
     cause: "retention",
@@ -1864,8 +1906,8 @@ describe("SourceDetailsDialog: Privacy and retention", () => {
   afterEach(() => vi.useRealTimers());
 
   // Fails when the summary leaves out the retention, a pending deletion's count and time,
-  // the effective retention or the cascade, or offers a viewer the dialog.
-  it("summarises the retention for an admin and a viewer", async () => {
+  // the effective retention or the cascade, or is shown to a viewer.
+  it("summarises the retention for an admin, and shows a viewer none", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-13T13:02:00Z") });
     const governed = {
       retention_days: 30,
@@ -1883,12 +1925,10 @@ describe("SourceDetailsDialog: Privacy and retention", () => {
     expect(within(s).getByRole("button", { name: "Privacy and retention…" })).toBeInTheDocument();
     cleanup();
 
-    open(READER, { ...governed, retention_days: 0, pending_changes: [], cascade: { retired: 0, deleted: 0, kept: 0 } });
-    const viewed = await summary();
-    expect(viewed).toHaveTextContent("No retention: kept while Drive has them");
-    expect(viewed).toHaveTextContent("Only a namespace admin can change these.");
-    expect(viewed).not.toHaveTextContent("Decisions after removals");
-    expect(within(viewed).queryByRole("button", { name: "Privacy and retention…" })).toBeNull();
+    open(READER, governed);
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(screen.queryByRole("heading", { name: "Privacy and retention" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Privacy and retention…" })).toBeNull();
   });
 
   // Fails when values Loom could not read are shown as saved, or a source whose copies live
@@ -1912,5 +1952,58 @@ describe("SourceDetailsDialog: Privacy and retention", () => {
     expect(await screen.findByRole("dialog", { name: "Privacy and retention" })).toBeInTheDocument();
     // The details stay open under it.
     expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(2);
+  });
+});
+
+describe("the details' sections by role", () => {
+  const open = (caller: SourceCaller, over: Partial<KnowledgeSourceDetail> = {}) => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({ ...DETAIL, ...over });
+    return render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="docs"
+        name="design-docs"
+        noun="namespace"
+        caller={caller}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+  };
+  const sectionHeadings = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent ?? "");
+
+  // Fails when a viewer is shown a section kept for the place's administrator, or a
+  // Coverage control.
+  it("a viewer sees Overview and Coverage, with the progress line alone", async () => {
+    const { baseElement } = open(READER);
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(sectionHeadings()).toEqual(["Overview", "Coverage"]);
+    for (const name of ["Overview", "Coverage"]) expect(screen.getByRole("region", { name })).toBeInTheDocument();
+    const coverage = screen.getByRole("region", { name: "Coverage" });
+    // A server without the field sends no progress.
+    expect(within(coverage).getByText("Progress", { selector: "dt" }).nextElementSibling).toHaveTextContent("—");
+    expect(within(coverage).queryByRole("button")).toBeNull();
+    // The documents stay in Overview.
+    expect(within(screen.getByRole("region", { name: "Overview" })).getByText("Runbook")).toBeInTheDocument();
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when a section leaves its place in the order, or an empty section says nothing.
+  it("an admin sees every section in order, each saying when it has nothing yet", async () => {
+    const { baseElement } = open(ADMIN, { progress: { summary: "1,200 of 3,000 files read" } });
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(sectionHeadings()).toEqual(["Overview", "Coverage", "Contract", "Access", "Content", "Jobs"]);
+    expect(screen.getByRole("region", { name: "Coverage" })).toHaveTextContent("1,200 of 3,000 files read");
+    expect(screen.getByRole("region", { name: "Contract" })).toHaveTextContent(
+      "No contract details for this source yet.",
+    );
+    expect(screen.getByRole("region", { name: "Content" })).toHaveTextContent(
+      "No file of this source waits for a regression suite.",
+    );
+    expect(screen.getByRole("region", { name: "Jobs" })).toHaveTextContent(
+      "No imports or retries for this source yet.",
+    );
+    expect(screen.getByRole("region", { name: "Access" })).toHaveTextContent("Who reads");
+    expect(await axeViolations(baseElement)).toEqual([]);
   });
 });

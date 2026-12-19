@@ -23,7 +23,7 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
-from server.core import llm_free, ratelimit, request_work, tenant_slots
+from server.core import idempotency, llm_free, ratelimit, request_work, tenant_slots
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -39,8 +39,10 @@ from server.core.listed_names import quoted_name, shown_name
 from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
+from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import home_namespace, search_home
+from server.identity.app.namespace_autoregister import NewNameRefused
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import (
@@ -64,7 +66,6 @@ from server.transport import gates
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
     begin_call,
-    bind_request,
     errors_more,
     ledger_arguments,
     ledger_identity,
@@ -72,7 +73,11 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.arg_check import asks_namespace, named_argument_error, served_cut
+from server.transport.arg_check import (
+    asks_namespace,
+    named_argument_error,
+    served_cut,
+)
 from server.transport.arg_feedback import (
     feedback,
     filled_identity_keys,
@@ -81,6 +86,7 @@ from server.transport.arg_feedback import (
 )
 from server.transport.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.transport.lean_results import (
+    fit_for_assistant,
     keep_coverage,
     lean_result,
     search_reply_is_places,
@@ -175,7 +181,10 @@ MCP_TASK_LIST_FIELDS: tuple[str, ...] = (
 def _scope_arguments(
     op_name: str, arguments: dict[str, Any], defaults: dict[str, Any] | None, explicit_agent: bool
 ) -> None:
-    """The two identity adjustments after the defaults fill. memory.update
+    """The identity adjustments after the defaults fill. A call that names no agent, or
+    the connection's own, is recorded under the connection's agent whatever the op
+    (`request_work.note_connection_agent`): noted here, before the rewrites below and
+    the read across agents change what the handler receives. memory.update
     resolves its key namespace-wide unless `agent` narrows it; the client
     slug filled in above would narrow every update to the client's own rows,
     so a key a read returned from another writer would answer not_found —
@@ -183,6 +192,9 @@ def _scope_arguments(
     The connection may name the checkout's code namespace
     (X-Loom-Code-Scope, from the plugin's headers helper); a code.* call that
     names none is scoped to it, explicit values win, authz runs on it."""
+    connection_agent = (defaults or {}).get("agent")
+    if connection_agent and (not explicit_agent or arguments.get("agent") == connection_agent):
+        request_work.note_connection_agent(connection_agent)
     if defaults and op_name == "memory.update" and not explicit_agent:
         arguments["agent"] = ""
     # An MCP context.pack is a mid-session call; the agent's
@@ -353,8 +365,10 @@ async def forbidden_result(
     unknown name) has no op to name: the gate's words alone."""
     from server.auth import authz
 
+    # A refused subject names its reason on every tool, as on HTTP.
+    subject = {"reason": err.reason} if isinstance(err, authz.ActedForRefused) else {}
     if op is None:
-        said = {"error": str(err), "code": gates.ROLE_REFUSAL_CODE}
+        said = {"error": str(err), "code": gates.ROLE_REFUSAL_CODE, **subject}
         return {
             "content": [{"type": "text", "text": said["error"]}],
             "isError": True,
@@ -374,7 +388,10 @@ async def forbidden_result(
         "error": msg,
         "code": gates.ROLE_REFUSAL_CODE,
         "required_role": op.required_role.name,
-        **unverified_class(gates.ROLE_REFUSAL_CODE, bool(getattr(err, "unverified", False))),
+        **(
+            subject
+            or unverified_class(gates.ROLE_REFUSAL_CODE, bool(getattr(err, "unverified", False)))
+        ),
     }
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
@@ -1042,10 +1059,10 @@ def _fill_identity_defaults(
     auth: Any,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
-    place): the org `filled_org` names; on every op but code.* the default namespace
-    where the call takes it, and the agent, user and session."""
+    place): the org `filled_org` names; on every op but code.* the default namespace where
+    the call takes it, and the agent, user and session."""
     # A blank or "-" org names none, as the gates read it.
-    if not present(arguments.get("org")) and (org := filled_org(op, auth)):
+    if not present(arguments.get("org")) and (org := filled_org(op, arguments, auth)):
         arguments["org"] = org
     if op.name.startswith("code."):
         return
@@ -1057,13 +1074,11 @@ def _fill_identity_defaults(
 
 
 def _pop_idempotency_key(op: Operation, arguments: dict[str, Any]) -> str:
-    """The client's idempotency key for an idempotent op, "" when absent.
-    MCP has no Idempotency-Key header, so it rides as a hidden
+    """The client's idempotency key, "" when absent; the replay gate ignores it on an op
+    that keeps no replay. MCP has no Idempotency-Key header, so it rides as a hidden
     `_idempotency_key` / `idempotency_key` argument, popped before Pydantic
     validation so input models stay unchanged. An input model that declares
     `idempotency_key` itself (task.create's durable dedupe) keeps it."""
-    if not op.idempotent:
-        return ""
     for name in ("_idempotency_key", "idempotency_key"):
         if nests_past(arguments.get(name), MAX_NESTING):
             return ""  # left in the arguments: the check before validation refuses it by name
@@ -1081,20 +1096,37 @@ async def _idempotency_gate(
 ) -> tuple[dict[str, Any] | None, Scope | None, str | None]:
     """The replay decision (`gates.idempotency_check`) for the call's key,
     rendered: a response ends the call (IDEMPOTENT_CONFLICT or
-    IDEMPOTENT_IN_PROGRESS, or the cached
-    result replayed); otherwise the scope and hash ride to the post-handler
+    IDEMPOTENT_IN_PROGRESS, a store that cannot answer as a handler's failure, or the
+    cached result replayed); otherwise the scope and hash ride to the post-handler
     rows. The validated input is hashed as HTTP hashes it; a run the session
     stamped is not part of what the caller asked."""
     req_id, op, arguments, request_id = call.req_id, call.op, call.arguments, call.request_id
-    replay = await gates.idempotency_check(
-        op,
-        call.auth,
-        call.target,
-        client_key,
-        call.input_obj,
-        transport="mcp",
-        unset=("run_id",) if call.stamped_run else (),
-    )
+    try:
+        replay = await gates.idempotency_check(
+            op,
+            call.auth,
+            call.target,
+            client_key,
+            call.input_obj,
+            transport="mcp",
+            unset=("run_id",) if call.stamped_run else (),
+        )
+    except LoomServerError as e:
+        failed = _handler_failed(
+            e,
+            req_id,
+            name,
+            op,
+            arguments,
+            call.input_obj,
+            call.auth,
+            request_id,
+            call.mcp_session_id,
+            rl_ns=call.rl_ns,
+            rl_org=call.rl_org,
+            elapsed_ms=request_work.ms_since(request_work.request_began()),
+        )
+        return failed, None, None
     if replay.conflict:
         if replay.in_progress:
             msg = gates.IN_PROGRESS_MESSAGE
@@ -1105,7 +1137,7 @@ async def _idempotency_gate(
                 "retry_after_s": 1,
             }
         else:
-            msg = "Idempotency key reused with different tool arguments."
+            msg = idempotency.CONFLICT_MESSAGE
             body = {"error": msg, "code": "IDEMPOTENT_CONFLICT"}
         # After the rate limiter, which bounds these rows: one per entry.
         _emit_mcp_event(
@@ -1126,10 +1158,13 @@ async def _idempotency_gate(
     if replay.hit is not None:
         stored = replay.hit.body
         # A cut answer is replayed as it was served, not trimmed (`_success_response`).
-        cached = keep_coverage(
-            op.output_model,
-            stored,
-            stored if served_cut(stored) else lean_result(stored, arguments),
+        cached = fit_for_assistant(
+            op.name,
+            keep_coverage(
+                op.output_model,
+                stored,
+                stored if served_cut(stored) else lean_result(stored, arguments),
+            ),
         )
         # Timed from the request's start, as a handler's run is.
         elapsed_ms = request_work.ms_since(request_work.request_began())
@@ -1269,7 +1304,8 @@ async def _authorize_call(
     target, or the refusal
     response: AUTH_INSUFFICIENT (a code/tracker index says how to get in),
     IDENTITY_INCOMPLETE, WRONG_CELL, ORG_SUSPENDED or ORG_NOT_FOUND, and for an admitted
-    caller OP_NOT_ON_MCP when the call gives a field only a person may give
+    caller VALIDATION_FAILED for a write to `*` (`gates.wildcard_refusal`) and
+    OP_NOT_ON_MCP when the call gives a field only a person may give
     (`_person_field_refusal`). Any other error propagates, a LoomServerError ledgered
     first."""
     from server.core.errors import IdentityIncompleteError
@@ -1298,6 +1334,10 @@ async def _authorize_call(
         # against the server, then answered as raised.
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
         raise
+    if (wildcard := gates.wildcard_refusal(op, target)) is not None:
+        # HTTP's 422, as a tool result in the batch.
+        _emit_refused(op.name, arguments, error_code=wildcard.code, request_id=request_id)
+        return _ok(req_id, refusal_result(wildcard))
     return _person_field_refusal(req_id, op, input_obj, arguments, request_id) or target
 
 
@@ -1393,7 +1433,12 @@ async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
     if refused is not None:
         return refused
     # A call the namespace tier refused leaves no audit row and registers nothing.
-    await gates.admitted(op, auth, target, transport="mcp")
+    try:
+        await gates.admitted(op, auth, target, transport="mcp")
+    except NewNameRefused as e:
+        # A first write into a new name of another alphabet: HTTP's 422, in the batch.
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
+        return _ok(req_id, refusal_result(e))
 
     # Read scope first, as HTTP: the policy never evaluates a rule for a user the
     # token is not pinned to, and it sees the pinned input.

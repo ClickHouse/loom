@@ -16,7 +16,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from server import boot
-from server.auth import machines, service_accounts
+from server.auth import machines, oauth_store, revocation, service_accounts
 from server.core import cell, ch_names, mode_steps, namespace_write_marks, pg, provider_process
 from server.core import ch as ch_core
 from server.erasure.domain.scopes import Unfinished
@@ -144,7 +144,8 @@ async def _create_bot(env, name, public_key):
 async def test_two_public_key_bots_bootstrap_without_tenancy_and_retire(
     cell_clickhouse_databases, monkeypatch, tmp_path
 ):
-    async with own_database() as dsn:
+    # A database no server has booted: no copy is recorded as ended.
+    async with own_database(threads_copied=False, saved_copied=False) as dsn:
         await _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn)
 
 
@@ -217,7 +218,7 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         # server's boot, up to the one-time steps a bot command waits for.
         await boot.start_postgres(ch)
         await boot.require_storage_authority(ch)
-        for step in (service_accounts.STEP, machines.STEP):
+        for step in (service_accounts.STEP, machines.STEP, revocation.STEP, oauth_store.STEP):
             await mode_steps.run_once(step, boot.MODE_STEPS[step](ch, Unfinished()))
         fixed = await _fixed_records(ch, conn)
         assert len(fixed["ch_authority"]) == len(fixed["pg_authority"]) == 1

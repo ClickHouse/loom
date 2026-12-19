@@ -360,7 +360,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     monkeypatch.setattr(blacklist_app.blacklist_repo, "tombstone_pattern", reaches("write"))
     monkeypatch.setattr(blacklist_app, "_bump_version", reaches("version marker"))
     monkeypatch.setattr(blacklist_app.blacklist_repo, "insert_row", reaches("write"))
-    monkeypatch.setattr(blacklist_app, "invalidate_cache", lambda: None)
+    monkeypatch.setattr(blacklist_app, "invalidate_cache", lambda org: None)
     monkeypatch.setattr("server.memory.app.blacklist_sweep.sweep_pattern", _swept)
     # A served `blacklist.add` or `blacklist.sweep` writes its op audit row.
     monkeypatch.setattr("server.observability.audit.emit_unawaited", _nothing)
@@ -937,16 +937,18 @@ def test_the_kept_call_ends_with_the_call(
         assert _TEXT not in call_printed and _MID not in call_printed
 
 
-def test_each_entry_of_an_mcp_batch_ends_its_own_kept_call(
-    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when an entry of an MCP batch leaves the call the gate kept for it on its
-    bag once the entry is answered, or when two entries share one bag."""
-    kept = _kept_calls(monkeypatch)
-    rules.stored[("o", "n")] = [_rule(_NEVER)]
-    op, body = _by_id(served, monkeypatch, "memory.update_by_id")
-    params = {"name": tool(OPERATIONS_BY_NAME[op]), "arguments": body}
-    batch = [{"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": params} for n in (1, 2)]
+def _batch(served: _Served, op: str, bodies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The answers of one MCP batch that calls `op` once with each of `bodies`."""
+    name = tool(OPERATIONS_BY_NAME[op])
+    batch = [
+        {
+            "jsonrpc": "2.0",
+            "id": n,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": body},
+        }
+        for n, body in enumerate(bodies, start=1)
+    ]
 
     async def _post() -> httpx.Response:
         transport = httpx.ASGITransport(app=served.wired.app)
@@ -957,12 +959,38 @@ def test_each_entry_of_an_mcp_batch_ends_its_own_kept_call(
                 headers={"Content-Type": "application/json"},
             )
 
-    answered = asyncio.run(_post()).json()
+    answered: list[dict[str, Any]] = asyncio.run(_post()).json()
+    return answered
+
+
+def test_each_entry_of_an_mcp_batch_ends_its_own_kept_call(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry of an MCP batch leaves the call the gate kept for it on its
+    bag once the entry is answered, or when two entries share one bag."""
+    kept = _kept_calls(monkeypatch)
+    rules.stored[("o", "n")] = [_rule(_NEVER)]
+    op, body = _by_id(served, monkeypatch, "memory.update_by_id")
+    answered = _batch(served, op, [body, body])
     assert [entry["result"]["isError"] for entry in answered] == [False, False]
     assert served.reached == ["write", "write"]
     first, second = kept.bags
     assert first is not second
     assert (first.policy_call, second.policy_call) == (None, None)
+
+
+def test_each_entry_of_an_mcp_batch_is_recorded_under_its_own_agent(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the agent of the connection, noted for an entry of an MCP batch that
+    names no agent, labels the row of a later entry that names another: on a connection
+    that has defaults the first row carries the connection's agent and the second the
+    agent its call names."""
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _client_defaults)
+    rules.stored[("o", "n")] = [_rule(_NEVER)]
+    answered = _batch(served, "blacklist.add", [_ADD, {**_ADD, "agent": "planner"}])
+    assert [entry["result"]["isError"] for entry in answered] == [False, False]
+    assert [row.agent for row in served.rows] == ["client", "planner"]
 
 
 def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
@@ -1225,28 +1253,192 @@ def test_a_cap_by_agent_counts_the_calls_recorded_under_that_agent(
     ]
 
 
-def test_an_update_over_mcp_that_names_no_agent_is_judged_with_the_empty_agent_of_its_row(
+async def _client_defaults(*_a: Any, **_k: Any) -> dict[str, Any]:
+    """The defaults of an MCP connection whose client name gives the agent `client`."""
+    return {"org": "o", "namespace": "n", "agent": "client"}
+
+
+def test_an_update_over_mcp_that_names_no_agent_is_judged_with_the_agent_of_its_connection(
     served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the leaf of a rule read for `memory.update`, sent over MCP naming no
     agent on a connection that has defaults, is bound to another agent than the one its
-    ledger row is filed under, which is the empty one; or when the decision row carries
-    another agent, user or session than that row."""
-
-    async def _defaults(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {"org": "o", "namespace": "n", "agent": "client"}
-
-    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    ledger row is filed under, which is the connection's, while its handler receives an
+    empty one; or when the decision row carries another agent, user or session than that
+    row."""
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _client_defaults)
     op = "memory.update"
     _is_refusal(served.send("mcp", op, {"memory_key": "k", "value": _TEXT}), op, "mcp")
     assert served.reached == []
     (pin,) = rules.pins()
     (decision,) = rules.decisions
     row = served.row()
-    assert (row.org, row.namespace, row.agent) == ("o", "n", "")
+    assert (row.org, row.namespace, row.agent) == ("o", "n", "client")
     assert (pin["p_org"], pin["p_ns"], pin["p_agent"]) == (row.org, row.namespace, row.agent)
     filed = (row.agent, row.user_id, row.session_id)
     assert tuple(decision[k] for k in _LABELS) == filed
+
+
+# One op of each family the agent default of an MCP connection reaches differently, with
+# a call that names no agent, and the agent its validated input then holds: an input
+# that declares `agent`, which the default fills; a read across agents, whose handler
+# receives `*`; an input that declares no `agent`; and a code op, which takes no default.
+_FAMILIES: dict[str, tuple[dict[str, Any], str]] = {
+    "memory.get": ({"memory_key": "k"}, "client"),
+    "memory.list": ({}, "*"),
+    "knowledge.search": ({"query": "q"}, "-"),
+    "code.callers": ({"name": "A::f"}, "-"),
+}
+# Both leaves hold, so the gate reads each and the rule denies: one over the event trace
+# and a `breadth_within` leaf, each keyed by agent.
+_BY_AGENT = {
+    "op": "all",
+    "of": [
+        _ALWAYS,
+        {"op": "breadth_within", "within": "1h", "cmp": "gte", "value": 0, "key": "agent"},
+    ],
+}
+
+
+@dataclasses.dataclass
+class _Families:
+    """The ops of `_FAMILIES` with stand-in handlers and `policy.check` with its own,
+    behind both transports; the MCP connection has the defaults of `_client_defaults`."""
+
+    wired: Transports
+    rows: list[Any]  # the ledger rows the transports filed
+    ops: dict[str, Any]
+
+    def send(self, transport: str, name: str, body: dict[str, Any]) -> bool:
+        """Whether the call was served. The MCP transport fills the arguments it is
+        handed in place, so it gets a copy."""
+        if transport == "http":
+            return bool(self.wired.post(self.ops[name], body).status_code == 200)
+        return not self.wired.call(self.ops[name], dict(body))["isError"]
+
+    def row(self) -> Any:
+        """The one ledger row the last call left."""
+        (row,) = self.rows
+        self.rows.clear()
+        return row
+
+
+def _event_agents(rules: _Rules) -> list[str]:
+    """The agent each leaf over the event trace the gate read is bound to."""
+    return [pin["p_agent"] for pin in rules.pins() if "p_recorded" not in pin]
+
+
+@pytest.fixture
+def families(monkeypatch: pytest.MonkeyPatch, rules: _Rules) -> _Families:
+    """`(o, n)` is the code namespace too, and its one rule is `_BY_AGENT` on every op."""
+
+    def stand_in(name: str) -> Any:
+        op = OPERATIONS_BY_NAME[name]
+
+        async def _answers(_input: Any) -> Any:
+            return op.output_model.model_construct()
+
+        return dataclasses.replace(op, handler=_answers)
+
+    ops = {name: stand_in(name) for name in _FAMILIES}
+    ops["policy.check"] = OPERATIONS_BY_NAME["policy.check"]
+    rows: list[Any] = []
+    wired = wire(monkeypatch, list(ops.values()), rows)
+    register_exception_handler(wired.app)
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _client_defaults)
+    monkeypatch.setattr(settings, "code_org", "o")
+    monkeypatch.setattr(settings, "code_namespace", "n")
+    monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_k: None)
+    rules.stored[("o", "n")] = [_rule(_BY_AGENT)]
+    return _Families(wired, rows, ops)
+
+
+@pytest.mark.parametrize("name", sorted(_FAMILIES))
+def test_an_mcp_call_that_names_no_agent_is_judged_under_the_agent_of_its_connection(
+    families: _Families, rules: _Rules, name: str
+) -> None:
+    """Fails when a call sent over MCP naming no agent, on a connection that has
+    defaults, is recorded or judged under another agent than the connection's, whatever
+    the op: its ledger row, its decision row and the leaf over the event trace carry that
+    agent, and the `breadth_within` leaf keyed by agent reads the marked calls recorded
+    under it beside the label the exposure rows carry. Fails also when that leaf counts
+    under another label than the validated input's agent, or when the row or the decision
+    row carries a user or a session, which no default fills."""
+    body, exposed = _FAMILIES[name]
+    assert not families.send("mcp", name, body)
+    row = families.row()
+    (decision,) = rules.decisions
+    assert (row.operation, row.org, row.namespace) == (name, "o", "n")
+    assert (row.success, row.error_code) == (False, "POLICY_FORBIDDEN")
+    filed = (row.agent, row.user_id, row.session_id)
+    assert tuple(decision[k] for k in _LABELS) == filed == ("client", "-", "-")
+    assert _event_agents(rules) == ["client"]
+    (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
+    assert (breadth["p_agent"], breadth["p_recorded"]) == (exposed, sorted({exposed, "client"}))
+
+
+def test_an_mcp_call_judged_in_its_handler_counts_and_reads_under_the_agent_of_its_connection(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `memory.get_by_id`, whose input declares no agent and whose handler
+    asks the rules of the row's namespace (`gate_row`), sent over MCP naming no agent on
+    a connection that has defaults, is recorded or judged under another agent than the
+    connection's. A handler's ask carries the labels of the call's ledger row and none of
+    a validated input, so the `breadth_within` leaf keyed by agent counts the exposure
+    rows and reads the marked calls under that one label."""
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _client_defaults)
+    rules.stored[("o", "n")] = [_rule(_BY_AGENT)]
+    op, body = _by_id(served, monkeypatch, "memory.get_by_id")
+    _is_refusal(served.send("mcp", op, body), op, "mcp")
+    assert served.reached == []
+    (decision,) = rules.decisions
+    row = served.row()
+    filed = (row.agent, row.user_id, row.session_id)
+    assert tuple(decision[k] for k in _LABELS) == filed == ("client", "-", "-")
+    assert _event_agents(rules) == ["client"]
+    (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
+    assert (breadth["p_agent"], breadth["p_recorded"]) == ("client", ["client"])
+
+
+@pytest.mark.parametrize("name", sorted(_FAMILIES))
+def test_an_http_call_and_an_mcp_call_that_names_another_agent_keep_the_label_they_send(
+    families: _Families, rules: _Rules, name: str
+) -> None:
+    """Fails when a call sent over HTTP with no agent is recorded or judged under
+    another agent than `-`, or when a call sent over MCP naming another agent than its
+    connection's is recorded or judged under another than the one it names: the
+    connection's agent labels only an MCP call that names none, or the connection's."""
+    body = {"org": "o", "namespace": "n", **_FAMILIES[name][0]}
+    families.send("http", name, body)  # `memory.list` requires an agent: not validated
+    assert families.row().agent == "-"
+    judged = set() if name == "memory.list" else {"-"}
+    assert {decision["agent"] for decision in rules.decisions} == judged
+    assert set(_event_agents(rules)) == judged
+    rules.decisions.clear()
+    rules.leaves.clear()
+
+    assert not families.send("mcp", name, {**_FAMILIES[name][0], "agent": "planner"})
+    (decision,) = rules.decisions
+    assert families.row().agent == decision["agent"] == "planner"
+    assert _event_agents(rules) == ["planner"]
+    (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
+    assert "client" not in breadth["p_recorded"]
+
+
+@pytest.mark.parametrize("name", sorted(_FAMILIES))
+def test_a_dry_run_over_mcp_binds_the_agent_a_call_of_the_operation_is_judged_under(
+    families: _Families, rules: _Rules, name: str
+) -> None:
+    """Fails when `policy.check` sent over MCP naming no agent, on a connection that has
+    defaults, binds the leaf over the event trace to another agent for `operation` than
+    the gate binds it to for a call of that operation sent over the same connection
+    naming no agent: the dry run of a call then reads another history than the call."""
+    assert not families.send("mcp", name, _FAMILIES[name][0])
+    (judged,) = _event_agents(rules)
+    rules.leaves.clear()
+    assert families.send("mcp", "policy.check", {"operation": name})
+    (dry_run,) = _event_agents(rules)
+    assert dry_run == judged == "client"
 
 
 @pytest.mark.parametrize("actions", [["blacklist.sweep"], ["blacklist.*"], ["*"]], ids=str)

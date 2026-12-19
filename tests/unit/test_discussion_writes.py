@@ -16,7 +16,6 @@ from server.knowledge.app import discussion_writes, private_sync, source_sync
 from server.knowledge.domain import access_list
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap
 from server.knowledge.domain.sources import KnowledgeSource
-from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 
 WHEN = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
@@ -71,7 +70,8 @@ async def test_write_item_hands_the_item_and_its_map_to_write_document(
 ) -> None:
     assert await discussion_writes.write_item(SRC, F, _item(), ingested_format="transcript")
     (call,) = written
-    assert call["f"] == {**F, "name": "Weekly sync"}
+    stamps = {"createdTime": "", "author": "", "item_type": "meeting_transcript"}
+    assert call["f"] == {**F, "name": "Weekly sync", **stamps}
     assert call["f"]["modifiedTime"] == F["modifiedTime"]  # the revision key, byte for byte
     assert (call["uri"], call["content"]) == ("zoom://m/1", "Ana: hi")
     assert call["turn_map"] == _map()
@@ -81,6 +81,20 @@ async def test_write_item_hands_the_item_and_its_map_to_write_document(
     assert call["ingested_format"] == "transcript"
     # The write-time rule recheck judges what the item said of itself.
     assert call["item_meta"] == _item().meta
+
+
+async def test_a_meeting_is_created_at_its_start_unless_the_listing_says(
+    written: list[dict[str, Any]],
+) -> None:
+    starts = datetime(2026, 11, 3, 13, 0, tzinfo=UTC)
+    meta = ItemMeta("rec1", "zoom://m/1", "meeting_transcript", WHEN, "Weekly", starts_at=starts)
+    item = DiscussionItem(meta, "Weekly sync", "Ana: hi", _map(), {})
+    await discussion_writes.write_item(SRC, F, item, ingested_format="transcript")
+    listed = {**F, "createdTime": "2026-11-03T12:59:00Z"}
+    await discussion_writes.write_item(SRC, listed, item, ingested_format="transcript")
+    first, second = written
+    assert first["f"]["createdTime"] == starts.isoformat()
+    assert second["f"]["createdTime"] == "2026-11-03T12:59:00Z"
 
 
 async def test_write_item_without_an_item_time_keeps_the_listing_date(
@@ -209,17 +223,12 @@ def stored_maps(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
     return reads
 
 
-def _insert(head: DocumentRow, **over: Any) -> documents_repo.DocumentInsertRow:
-    row = documents_repo.build_document_row(
-        head, namespace=head.namespace, version=head.version + 1
-    )
-    return {**row, **over}  # type: ignore[typeddict-item]
+TRANSCRIPT = {"ingested_format": "transcript"}
 
 
 async def test_the_heads_map_is_carried_over_its_own_text(stored_maps: list[list[Any]]) -> None:
     head = _doc()
-    same = _insert(head, revision=4)
-    assert await discussion_writes.carried_maps([(head, same)]) == {
+    assert await discussion_writes.carried_maps([(head, "Ana: hi", TRANSCRIPT)]) == {
         "zoom://m/1": _map("zoom://m/1")
     }
     assert stored_maps == [[("meetings", "zoom://m/1", 3)]]
@@ -229,21 +238,36 @@ async def test_nothing_is_carried_over_other_text_kind_or_document(
     stored_maps: list[list[Any]],
 ) -> None:
     head = _doc()
-    changed = _insert(head, content="Ana: hi!")
-    chat = _insert(head, metadata=json.dumps({"source_kind": "slack"}))
     plain = _doc(metadata="{}")
-    writes = [(head, changed), (head, chat), (plain, _insert(plain)), (None, _insert(head))]
+    writes = [
+        (head, "Ana: hi!", TRANSCRIPT),  # changed
+        (head, "Ana: hi", {"source_kind": "slack"}),  # a chat over a meeting
+        (plain, "Ana: hi", {}),  # no discussion
+        (None, "Ana: hi", TRANSCRIPT),  # a new address
+    ]
     assert await discussion_writes.carried_maps(writes) == {}
     assert stored_maps == []
     no_map = _doc(source_uri="zoom://no-map")
-    assert await discussion_writes.carried_maps([(no_map, _insert(no_map))]) == {}
+    assert await discussion_writes.carried_maps([(no_map, "Ana: hi", TRANSCRIPT)]) == {}
 
 
 async def test_one_read_carries_several_maps(stored_maps: list[list[Any]]) -> None:
     heads = [_doc(source_uri=f"zoom://m/{i}") for i in range(3)]
-    carried = await discussion_writes.carried_maps([(h, _insert(h)) for h in heads])
+    carried = await discussion_writes.carried_maps([(h, h.content, TRANSCRIPT) for h in heads])
     assert sorted(carried) == ["zoom://m/0", "zoom://m/1", "zoom://m/2"]
     assert len(stored_maps) == 1 and len(stored_maps[0]) == 3
+
+
+async def test_one_write_carries_its_heads_map_and_reads_only_for_its_own_text_and_kind(
+    stored_maps: list[list[Any]],
+) -> None:
+    head = _doc()
+    assert await discussion_writes.carried_map(head, "Ana: hi", TRANSCRIPT) == _map("zoom://m/1")
+    assert stored_maps == [[("meetings", "zoom://m/1", 3)]]
+    assert await discussion_writes.carried_map(head, "Ana: hi!", TRANSCRIPT) is None
+    assert await discussion_writes.carried_map(head, "Ana: hi", {}) is None
+    assert await discussion_writes.carried_map(None, "Ana: hi", TRANSCRIPT) is None
+    assert len(stored_maps) == 1
 
 
 # ---- the speaker suppression a sync write applies ----
@@ -253,15 +277,25 @@ class Suppressed:
     """One entry keeping Ana out of `sw.NS`, and what a write did with it: the text it
     stored, the hold reads, the audit rows and the wait rows."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, holds: tuple[int, ...] = ()) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        holds: tuple[int, ...] = (),
+        sources: dict[str, tuple[int, ...]] | None = None,
+    ) -> None:
         from server.erasure.app import hold_waits, speaker_entries
         from server.knowledge.app import legal_holds
+        from server.knowledge.domain.legal_holds import HeldSet
         from server.observability import audit
         from tests.unit import speaker_world as sw
 
         self.entry = sw.entry_of(sw.stored(sw.request()))
         self.stored: list[str] = []
+        self.authors: list[str] = []  # each write's `author`, after the suppression
+        self.held_sets: list[str] = []
         self.hold_reads: list[str] = []
+        self.hold_namespaces: list[str] = []
         self.audits: list[tuple[str, list[dict[str, Any]]]] = []
         self.waits: list[tuple[str, dict[str, Any]]] = []
         self.entry_reads = 0
@@ -272,12 +306,18 @@ class Suppressed:
 
         async def write_document(src: Any, f: Any, uri: str, content: str, **kw: Any) -> bool:
             self.stored.append(content)
+            self.authors.append(str(f.get("author") or ""))
             return True
+
+        async def held_set(org: str, ns: str) -> HeldSet:
+            self.held_sets.append(ns)
+            return HeldSet(sources or {}, {})
 
         async def held_documents(
             org: str, ns: str, uris: list[str], *, held: Any = None
         ) -> dict[str, tuple[int, ...]]:
             self.hold_reads.extend(uris)
+            self.hold_namespaces.append(ns)
             return {u: holds for u in uris} if holds else {}
 
         async def emit_many(event: str, *, namespace: str, subjects: Any, **kw: Any) -> None:
@@ -289,6 +329,7 @@ class Suppressed:
 
         monkeypatch.setattr(speaker_entries, "active_entries", active_entries)
         monkeypatch.setattr(source_sync, "write_document", write_document)
+        monkeypatch.setattr(legal_holds, "held_set", held_set)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)
         monkeypatch.setattr(audit, "emit_many", emit_many)
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
@@ -340,26 +381,28 @@ async def test_an_ungated_write_drops_the_persons_turns_and_audits_them(
 
     s = Suppressed(monkeypatch)
     assert await discussion_writes.write_item(
-        SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+        SPEAKER_SRC, {**F, "author": "Ana Ruiz"}, _ana_item(), ingested_format="transcript"
     )
     [text] = s.stored
     assert sw.SHIP not in text and sw.DEMO in text
+    # The person the suppression took out of the text leaves the author too.
+    assert s.authors == [""]
     [(namespace, [subject])] = s.audits
     assert namespace == "eng" and subject["entry_id"] == s.entry.entry_id
     assert subject["turns"] == 1
-    assert s.hold_reads == [] and s.waits == []
+    assert s.held_sets == ["eng"] and s.hold_reads == [] and s.waits == []
 
 
-async def test_an_ungated_pass_reads_each_sources_suppressor_once(
+async def test_an_ungated_pass_reads_each_sources_suppressor_and_holds_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     s = Suppressed(monkeypatch)
-    with discussion_writes.pass_suppressors({}):
+    with discussion_writes.pass_reads({}, {}):
         for _ in range(3):
             await discussion_writes.write_item(
                 SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
             )
-    assert s.entry_reads == 1 and len(s.stored) == 3
+    assert s.entry_reads == 1 and s.held_sets == ["eng"] and len(s.stored) == 3
 
 
 async def test_a_gated_write_uses_the_turns_suppressor_and_reads_no_hold_without_one(
@@ -387,9 +430,10 @@ async def test_a_held_write_stores_the_persons_turns_and_writes_a_wait_row(
     s = Suppressed(monkeypatch, holds=(4,))
     with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {"other://doc": (9,)})):
         await discussion_writes.write_item(
-            SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+            SPEAKER_SRC, {**F, "author": "Ana Ruiz"}, _ana_item(), ingested_format="transcript"
         )
     assert sw.SHIP in s.stored[0]  # a hold wins
+    assert s.authors == ["Ana Ruiz"]
     assert s.hold_reads == ["zoom://m/1"]
     [(namespace, wait)] = s.waits
     assert namespace == "eng" and wait["suppression_entry"] == s.entry.entry_id
@@ -397,20 +441,50 @@ async def test_a_held_write_stores_the_persons_turns_and_writes_a_wait_row(
     assert s.audits == []  # nothing dropped
 
 
-async def test_a_mirrored_write_is_suppressed_unheld_and_audited_under_its_mirror(
+async def test_a_mirrored_write_under_its_sources_hold_keeps_the_turns_and_waits_in_the_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A mirrored source's document lives in its mirror, which no hold of the namespace
-    covers: no hold is read, and the audit row lands where the document is stored."""
-    from server.knowledge.app import source_gate
+    """A mirrored source's turn opens no gate, and its document lives in its mirror,
+    whose held set is its namespace's source targets: a hold on the source keeps the
+    person's turns, and the wait row lands where the document is stored."""
     from tests.unit import speaker_world as sw
 
-    s = Suppressed(monkeypatch, holds=(4,))
-    with source_gate.bound(_gate(MIRRORED_SRC, s.entry, {"zoom://m/1": (4,)})):
+    s = Suppressed(monkeypatch, sources={"calls": (4,)})
+    await discussion_writes.write_item(MIRRORED_SRC, F, _ana_item(), ingested_format="transcript")
+    assert sw.SHIP in s.stored[0]  # the hold on its source wins
+    assert s.held_sets == ["m-ana"] and s.hold_namespaces == ["m-ana"]
+    [(namespace, wait)] = s.waits
+    assert namespace == "m-ana" and wait["turns"] == {"zoom://m/1": 1}
+    assert s.audits == []
+
+
+async def test_a_mirrored_write_no_hold_covers_is_suppressed_and_audited_under_its_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.unit import speaker_world as sw
+
+    s = Suppressed(monkeypatch, sources={"other": (9,)})
+    await discussion_writes.write_item(MIRRORED_SRC, F, _ana_item(), ingested_format="transcript")
+    assert sw.SHIP not in s.stored[0]
+    assert s.held_sets == ["m-ana"] and s.waits == []
+    [(namespace, _subjects)] = s.audits
+    assert namespace == "m-ana"
+
+
+async def test_unread_holds_fail_a_mirrored_write_that_drops_a_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import legal_holds
+    from server.knowledge.domain.legal_holds import HoldsUnreadable
+
+    s = Suppressed(monkeypatch)
+
+    async def unread(org: str, ns: str) -> Any:
+        raise HoldsUnreadable("down")
+
+    monkeypatch.setattr(legal_holds, "held_set", unread)
+    with pytest.raises(HoldsUnreadable):
         await discussion_writes.write_item(
             MIRRORED_SRC, F, _ana_item(), ingested_format="transcript"
         )
-    assert sw.SHIP not in s.stored[0]
-    assert s.hold_reads == [] and s.waits == []
-    [(namespace, _subjects)] = s.audits
-    assert namespace == "m-ana"
+    assert s.stored == [] and s.audits == []

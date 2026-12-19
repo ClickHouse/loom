@@ -15,13 +15,13 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from server.auth import authz, machines, sharing
+from server.auth import authz, machines, pg_service_accounts, sharing
 from server.auth import context as auth_context
 from server.auth.directory import ClassificationUnavailable, repositories_read_once
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.code.app.groups import listed_members
-from server.core import ch, pg
+from server.core import ch, mode_steps, pg
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import (
@@ -35,7 +35,7 @@ from server.core.errors import (
 )
 from server.core.hashing import valid_unicode
 from server.core.listed_names import quoted_name
-from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.core.naming import RESERVED_REFUSED
 from server.core.principals import COLLECTION_PREFIX, personal_name
 from server.erasure.api.erasure import (
     ErasureExportInput,
@@ -49,6 +49,7 @@ from server.erasure.api.erasure import (
     ErasureStatus,
     ErasureStatusInput,
     ErasureStatusOutput,
+    MemoriesWrittenLeft,
     SourceWithoutReader,
     WaitingOnHold,
 )
@@ -60,6 +61,7 @@ from server.erasure.app.saga import (
     run_saga,
     saga_session,
 )
+from server.erasure.app.saga_steps import folded_spellings
 from server.erasure.app.speaker_authz import saga_visible
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.person_hash import person_hash
@@ -73,17 +75,20 @@ from server.erasure.domain.scopes import (
     parse_namespace_list,
     parse_session_scope,
     parse_speaker_scope,
+    scope_namespaces,
     shown_scope,
     speaker_summary_of,
 )
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
+from server.erasure.store import writes_left
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
-from server.memory.app.copy_rule_audit import readable_sources
+from server.memory.app import read_receipts
+from server.memory.app.copy_rule_audit import readable_sources, scoped_ledger_row
 from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import reads_high
 from server.observability import audit, degradations
@@ -113,17 +118,6 @@ async def _admin_of_scope_namespace(input: ErasureRequestInput) -> bool:
     return False
 
 
-def _named_namespaces(input: ErasureRequestInput) -> list[str]:
-    """The namespaces a namespace, session or namespace_list scope names; none for another."""
-    if input.scope_type == "namespace":
-        return [input.scope_value]
-    if input.scope_type == "session":
-        return [parse_session_scope(input.scope_value).namespace]
-    if input.scope_type == "namespace_list":
-        return parse_namespace_list(input.scope_value)
-    return []
-
-
 async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -> None:
     """An org admin's org-wide view erases a namespace, a session or a namespace list only
     where an org-wide read shows every namespace it names
@@ -140,7 +134,7 @@ async def _refuse_hidden_namespace(input: ErasureRequestInput, auth: AuthInfo) -
     and the repository registry or a repository's cached grant map that could not be read
     the gate's 503. A user erasure reaches every namespace, and a collection is erased
     though not read."""
-    names = _named_namespaces(input)
+    names = scope_namespaces(input.scope_type, input.scope_value)
     gate = authz.CachedGate(auth, input.org)
     unverified = False
     # A store that could not be read: raised once no name is refused for sure, and after
@@ -188,13 +182,12 @@ async def require_session_rollout() -> None:
 async def require_speaker_rollout() -> None:
     """A `speaker` scope is written only once every live replica runs the migration that
     knows it (rolling-upgrade rule): a build before it reads no speaker scope and would
-    rewrite the row without its counts. Until then a retryable 503."""
-    if not await machines.fleet_at(ch.get_client(), SPEAKER_ERASURE_MIGRATION):
-        raise OverloadedError(
-            "Speaker erasure is not available until every Loom replica runs the same "
-            "version; retry in a minute.",
-            retry_after_s=30,
-        )
+    rewrite the row without its counts. It also waits for the migration of the read
+    receipts' person columns and private store: a build before it would resume the saga
+    without `speaker.receipts`, and its census would pass with the receipts left. Until
+    then a retryable 503."""
+    gate = max(SPEAKER_ERASURE_MIGRATION, read_receipts.MIGRATION_V2)
+    await machines.require_fleet(ch.get_client(), gate)
 
 
 async def require_reference_rollout() -> None:
@@ -258,11 +251,10 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             await _refuse_hidden_namespace(input, auth)
             allowed = True
         if not allowed:
-            target = (
-                f"admin on the target {quoted_name(_named_namespaces(input)[0])}, "
-                if input.scope_type in ("namespace", "session")
-                else ""
-            )
+            target = ""
+            if input.scope_type in ("namespace", "session"):
+                named = scope_namespaces(input.scope_type, input.scope_value)[0]
+                target = f"admin on the target {quoted_name(named)}, "
             raise AuthInsufficientError(
                 authz.unwielded_note(
                     f"erasure on scope_type={input.scope_type!r} requires {target}an org admin "
@@ -289,11 +281,20 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             previously_completed=set(),
         )
     out.ignored_args = ignored
-    return (
-        ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
-        if row.get("mirror_marked")
-        else out
-    )
+    if input.scope_type == "user_id":
+        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+            "erasure.request", input.org, input.scope_value
+        )
+    if row.get("mirror_marked"):
+        return ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
+    # Sequential: the saga wrote its hold rows moments ago, perhaps on another replica.
+    with ch.sequential_reads():
+        held = await _hold_fields(
+            "erasure.request", input.org, [(erasure_id, input.scope_type, input.scope_value)]
+        )
+    if (fields := held.get(erasure_id)) is not None:
+        _set_hold_fields(out, fields)
+    return out
 
 
 async def _request_speaker(
@@ -475,7 +476,7 @@ async def _audit_high_rows(
 async def _export_knowledge(
     org: str, scope_type: str, scope_value: str, *, limit: int, shown: erasure_exports.Shown
 ) -> tuple[list[dict[str, object]], int, bool]:
-    """The chunks of one namespace, or every chunk one user wrote."""
+    """The chunks of the scope's namespaces, or every chunk one user wrote."""
     # person-only: an erasure export returns the stored text whole
     rows = await erasure_exports.export_knowledge(
         org, scope_type, scope_value, limit=limit + 1, shown=shown
@@ -499,50 +500,71 @@ async def _export_agent_events(
     return _page(rows, limit)
 
 
+def _recorded_scope(scope_type: str, scope_value: str) -> str:
+    """The scope an export's record keeps: a namespace list as the names the export read,
+    `{"namespaces": [...]}`, as a saga's record keeps it. The audit filter reads the names
+    with ClickHouse JSON functions, which neither strip a name nor take a repeated key's
+    last value as Python does, so the list as sent could name a namespace other than one
+    the export read."""
+    if scope_type != "namespace_list":
+        return scope_value
+    return json.dumps({"namespaces": scope_namespaces(scope_type, scope_value)})
+
+
 async def _export_audit_log(
     org: str, scope_type: str, scope_value: str, *, limit: int, shown: erasure_exports.Shown
 ) -> tuple[list[dict[str, object]], int, bool]:
-    """Audit rows about this subject. namespace scope filters by tag; user_id
-    scope filters by substring over the JSON `subject` blob (no native user_id
-    column) — coarse but adequate for an export."""
-    if scope_type == "namespace":
-        rows = await erasure_exports.export_audit_namespace(
-            org, scope_value, limit=limit + 1, shown=shown
+    """Audit rows about this subject. A namespace scope filters by tag, each name of a
+    list's; user_id scope filters by substring over the JSON `subject` blob (no native
+    user_id column) — coarse but adequate for an export."""
+    if scope_type != "user_id":
+        rows = await erasure_exports.export_audit_namespaces(
+            org,
+            scope_namespaces(scope_type, scope_value),
+            limit=limit + 1,
+            shown=shown,
         )
     else:
         rows = await erasure_exports.export_audit_by_subject_substring(
             org, scope_value, limit=limit + 1, shown=shown
         )
-    # An erasure failure an older build wrote with the driver's text is cut here too, a
-    # copy rule run's source counts go only to a caller who reads that source, and a
-    # repository group's members only to one `code.repos` lists them to.
-    events = [(str(r.get("event_type")), str(r.get("subject"))) for r in rows]
-    readable = await readable_sources(org, events, op="erasure.export")
+    return _page(rows, limit)
+
+
+async def _as_the_caller_reads(
+    org: str, evt_rows: list[dict[str, object]], aud_rows: list[dict[str, object]]
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """The ledger and audit sections as the caller reads them: an erasure failure an
+    older build wrote with the driver's text is cut, a copy's source is named only to a
+    caller who reads it, with one check per source of both sections, and a repository
+    group's members only to one `code.repos` lists them to."""
+    events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
+    readable = await readable_sources(org, events, op="erasure.export", ledger_rows=evt_rows)
     listed = await listed_members(org, events)
-    rows = [
+    ledger = [scoped_ledger_row(r, readable) for r in evt_rows]
+    audited = [
         {
             **r,
             "subject": caller_audit_subject(
                 event, subject, readable_sources=readable, listed_members=listed
             ),
         }
-        for r, (event, subject) in zip(rows, events, strict=True)
+        for r, (event, subject) in zip(aud_rows, events, strict=True)
     ]
-    return _page(rows, limit)
+    return ledger, audited
 
 
 async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutput:
     now = datetime.now(UTC).replace(tzinfo=None)
-    # The export reads every scope but a user id as one namespace's name.
-    if input.scope_type != "user_id" and is_reserved_name(input.scope_value):
+    if names_reserved(input.scope_type, input.scope_value):
         raise AuthInsufficientError(f"{RESERVED_REFUSED}: no export names one")
 
     # The input carries no `namespace`, so the transport bound an org-only check. A
     # namespace export is authorized against the namespace itself (a restricted one needs
-    # the two-factor ADMIN check); a subject export spans every namespace of the org and
-    # needs the org-wide view, less the restricted namespaces, the repositories its reach
-    # does not cover and the collections this caller may not read (an org admin may erase
-    # what it may not read).
+    # the two-factor ADMIN check). A user export spans every namespace of the org, and a
+    # namespace-list export names several: both need the org-wide view, and read less the
+    # restricted namespaces, the repositories its reach does not cover and the collections
+    # this caller may not read (an org admin may erase what it may not read).
     auth = auth_context.current_auth()
     hidden: set[str] = set()
     # The collections the export may show; None: every one (no auth, a platform admin).
@@ -651,6 +673,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         limit=input.section_limit,
         shown=shown,
     )
+    evt_rows, aud_rows = await _as_the_caller_reads(input.org, evt_rows, aud_rows)
     await _audit_high_rows(input.org, mem_rows)
     await _audit_high_rows(input.org, conv_rows, _CONVERSATION_SUBJECT)
     await _audit_high_rows(input.org, thread_rows, _THREAD_SUBJECT)
@@ -670,7 +693,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         actor=writer_actor(input.requester) or "-",
         subject={
             "scope_type": input.scope_type,
-            "scope_value": input.scope_value,
+            "scope_value": _recorded_scope(input.scope_type, input.scope_value),
             "requester": input.requester,
             "counts": counts,
         },
@@ -717,11 +740,12 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     which only a platform admin's token reads.
     """
     auth = auth_context.current_auth()
-    if only_reserved(str(row["scope_type"]), str(row["scope_value"])):
+    scope_type = str(row["scope_type"])
+    if only_reserved(scope_type, str(row["scope_value"])):
         return authz.is_platform_admin(auth)
     row_org = str(row["org"])
-    if str(row["scope_type"]) in ("namespace", "session"):
-        if str(row["scope_type"]) == "namespace":
+    if scope_type in ("namespace", "session"):
+        if scope_type == "namespace":
             namespace, role = str(row["scope_value"]), Role.VIEWER
             # An org admin may erase a collection its grants do not open (a deleted
             # one's documents go no other way), so it sees that erasure's status.
@@ -744,7 +768,7 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
             return False
     if auth is None:
         return True
-    if str(row["scope_type"]) == "speaker":
+    if scope_type == "speaker":
         try:
             namespaces: list[str] | None = sorted(
                 parse_speaker_scope(str(row["scope_value"])).namespaces
@@ -757,7 +781,7 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
             # Refused as the server's, never a 503 or 504 that would tell the id exists.
             note_answered_unverified()
             return False
-    if str(row["scope_type"]) == "user_id":
+    if scope_type == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
     # namespaces — org membership is a flat token's gate, never a scoped one's. One that
@@ -829,13 +853,18 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
         )
+        out.memories_written_left, out.memories_written_left_truncated = await _written_left(
+            "erasure.status", str(row["org"]), str(row["scope_value"])
+        )
     # `codes_only` keeps the sources: they are the organization's present collections,
     # name no mirror or code store, and are no part of the receipt.
     if row.get("mirror_marked") and not authz.is_platform_admin(auth):
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
     fields = (
         await _hold_fields(
-            str(row["org"]), [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))]
+            "erasure.status",
+            str(row["org"]),
+            [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))],
         )
     ).get(out.erasure_id)
     if fields is not None:
@@ -844,10 +873,10 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
 
 
 async def _hold_fields(
-    org: str, erasures: list[tuple[str, str, str]]
+    op: str, org: str, erasures: list[tuple[str, str, str]]
 ) -> dict[str, hold_waits.HoldFields]:
     """The legal-hold fields of the erasures for the caller; none, noted in `degraded`,
-    when they cannot be read: a status read never fails on holds."""
+    when they cannot be read: an answer never fails on holds."""
     erasures = [
         e for e in erasures if e[1] in ("user_id", "namespace", "namespace_list", "speaker")
     ]
@@ -855,14 +884,15 @@ async def _hold_fields(
         return {}
     try:
         return await hold_waits.hold_fields(org, erasures)
-    except Exception as e:  # noqa: BLE001 — a status read never fails on holds
-        log.warning("erasure hold fields unread: %s", type(e).__name__)
-        degradations.partial("erasure.status", "hold_fields_unread", e)
+    except Exception as e:  # noqa: BLE001 — an answer never fails on holds
+        log.warning("%s: erasure hold fields unread: %s", op, type(e).__name__)
+        degradations.partial(op, "hold_fields_unread", e)
         return {}
 
 
 def _set_hold_fields(
-    out: ErasureStatusOutput | ErasureListRow, fields: hold_waits.HoldFields
+    out: ErasureRequestOutput | ErasureStatusOutput | ErasureListRow,
+    fields: hold_waits.HoldFields,
 ) -> None:
     out.held_skipped = fields.held_skipped
     out.waiting_on_holds = (
@@ -884,6 +914,41 @@ async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, boo
         return None, False
     listed = [SourceWithoutReader(namespace=ns, name=name, kind=kind) for ns, name, kind in sources]
     return listed, truncated
+
+
+async def _written_left(
+    op: str, org: str, user_id: str
+) -> tuple[list[MemoriesWrittenLeft] | None, bool]:
+    """The memories the user wrote under their own account, deleted ones included, which a
+    user erasure's scope (the rows filed under the user id) does not reach, in the
+    namespaces an org-wide read shows the caller, and whether more namespaces hold one than
+    are listed. Their writers are the user's spellings and every token the person made,
+    directly or below a token of theirs, revoked or expired ones included
+    (`writes_left.memories_written_left`). `(None, False)` when a read failed: never a
+    partial list or "none"."""
+    try:
+        shown = erasure_exports.Shown()
+        if auth_context.current_auth() is not None:
+            hidden = set(await auth_context.org_wide_read_hidden(org))
+            if "*" in hidden:
+                raise BackendUnavailableError("the namespaces this caller may read are unread")
+            collections = await auth_context.readable_collections(org)
+            shown = erasure_exports.Shown(
+                hidden=tuple(sorted(hidden)),
+                collections=None if collections is None else tuple(sorted(set(collections))),
+            )
+        if pg.enabled():
+            await mode_steps.ready(pg_service_accounts.STEP)  # the statement reads its tokens
+        counts, truncated = await writes_left.memories_written_left(
+            org, user_id, await folded_spellings(org, user_id), shown=shown
+        )
+    except Exception as e:  # noqa: BLE001 — the answer goes out without the counts
+        log.warning(
+            "%s: memories written under the user's own account unread (%s)", op, type(e).__name__
+        )
+        degradations.partial(op, "memories_written_left_unread")
+        return None, False
+    return [MemoriesWrittenLeft(namespace=ns, memories=n) for ns, n in counts], truncated
 
 
 _SPEAKER_COUNTS = (
@@ -1139,6 +1204,7 @@ async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:
         rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
     # One read of the page's wait rows; a withheld mirror receipt carries no hold field.
     fields = await _hold_fields(
+        "erasure.list",
         input.org,
         [
             (str(r["id"]), str(r["scope_type"]), str(r["scope_value"]))

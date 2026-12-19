@@ -38,6 +38,7 @@ DOMAINS = frozenset(
         "insights",
         "assistant",
         "help",
+        "live",
     }
 )
 LAYERS = ("api", "app", "domain", "store", "workers")
@@ -69,10 +70,14 @@ CORE_IO = (
     "server.core.hosts",
     "server.core.webhooks",
     "server.core.leases",
+    "server.core.governance_journal",
+    "server.core.store",
     "server.core.object_store",
     "server.core.vectors.index.state",
     "server.core.vectors.index.pg_state",
     "server.core.vectors.index.build",
+    "server.core.vectors.index.budget",
+    "server.core.vectors.index.methods",
 )
 
 
@@ -230,6 +235,8 @@ def test_classify_reads_the_layout() -> None:
     assert allowed("server.memory.app.fanout", "server.knowledge.api.models_knowledge")
     assert not allowed("server.memory.app.fanout", "server.knowledge.api.ops_knowledge")
     assert not allowed("server.memory.domain.x", "server.knowledge.api.models_knowledge")
+    # One plane's pure logic may build on another's: the tracker feed's shared composer.
+    assert allowed("server.tracker.domain.github_feed", "server.knowledge.domain.kinds.issues")
 
 
 def _all_imports(path: Path) -> set[str]:

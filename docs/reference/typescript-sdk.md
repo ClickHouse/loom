@@ -47,8 +47,10 @@ session is used only for the server it signed in to.
 the session in the file the Python SDK and the CLI share; `logout(profile?)`
 revokes it and `whoami(profile?)` asks the server who the credential a client
 sends is, in the same order, at `LOOM_BASE_URL`, else the server `loom login` signed
-in to, else `http://localhost:7777`, as `loom call` picks it; with `profile` named, who
-that session is. A session is asked at its own server, however the address writes it.
+in to, else `http://localhost:7777`, as the Python `loom.whoami()` picks it; with `profile`
+named, who that session is. An answer of `authenticated: false`, from a token the server
+cannot verify, such as a revoked one, is returned as it is, where the Python SDK raises
+`AuthInvalid`. A session is asked at its own server, however the address writes it.
 The answer names a session in `profile`, and any other credential in `credential`
 (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with no `profile`. A refused
 session names the `loom login` to run. A refused key or bot says to replace or unset
@@ -227,7 +229,7 @@ if (then.verdict === "value") console.log(then.value, then.since);
 if (!then.coverage?.complete) console.log(then.coverage?.summary);
 ```
 
-An answer to a request with a time field that carries no `coverage` throws
+An answer to a request with a time field whose `coverage` has no `clock` throws
 `PastTimeNotAnswered` (`fields` names the time fields sent, `code` is
 `PAST_TIME_NOT_ANSWERED`): the server that answered did not read the time field and
 served today's state, as an older build does during a rolling upgrade. The error is
@@ -325,7 +327,7 @@ namespace has conversation logging off, the session warns once, sets
 `transcriptStored = false` and keeps extracting.
 
 `bot.tools(scope)` gives a model six Loom verbs (`loom_remember`,
-`loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note`) as
+`loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`, `loom_note`) as
 `definitions("openai" | "anthropic" | "generic")`, and
 one `execute(name, args)` dispatcher that returns the string the model reads,
 validates required arguments, and truncates past `maxResultChars` (`loom_recall` leaves
@@ -356,6 +358,49 @@ const blob = await session.offload(buildLog, { summary: "pytest run 812" });
 await session.note(blob.pointer);
 await session.close();
 ```
+
+## Publications
+
+`bot.publication(publicationId, { namespace, markerUri, retry })` writes a set of
+documents, or other writes, that readers see whole or not at all: the parts first, then
+one marker document that lists them. It works as the Python SDK's helper does, and the
+[Python SDK reference](python-sdk.md#publications) has the rules: the id, the keys, the
+manifest, retries and the 24-hour replay window.
+
+```ts
+const pub = bot.publication("handbook-v3");
+await pub.add("handbook/intro", introText, { title: "Introduction" });
+await pub.add("handbook/setup", setupText);
+await pub.write("memory.set", { memory_key: "handbook/version", value: "v3" }, { part: "version" });
+await pub.complete();
+
+const published = await bot.publication("handbook-v3").read(); // a PublicationSet, or null
+const reply = await bot.call("knowledge.search", { query: "install" });
+const hits = await bot.publishedOnly(reply.results);
+```
+
+- `pub.add(sourceUri, content, { part, title, tags, metadata, ...fields })` and
+  `pub.write(op, body, { part })` resolve to a `PartResult` (`part`, `op`, `sha256`,
+  `sourceUri`, `docId`, `revision`, `replayed`). Each part is sent with the
+  `Idempotency-Key` `pub:<id>:<32 hex>`, so sending it again is stored once. Two parts
+  cannot write one address, and no part writes the marker's address.
+- `pub.complete()` writes the marker and resolves to a `PublicationSet`. There is no
+  block form: call `complete()` once every part resolved. It rejects with a
+  `LoomError` of category `input` with no part written or a write in flight, and with
+  `PublicationError` (`part`, `outcome`) when a part's last write failed or a
+  document part was held as a draft or refused. Only a `failed` part is written
+  again: a `draft` or `conflict` answer replays for 24 hours, so that set takes a
+  new id.
+- `pub.read()` resolves to the set, or `null` unless the marker exists and every
+  document part is live at its manifest revision; it fetches each document part's
+  whole text to compare revisions. `bot.publishedOnly(hits, { namespace })`
+  drops each hit tagged `publication:<id>` whose set has no marker or whose revision is
+  not the manifest's.
+- `CallResult.replayed` is true when the server answered from its replay of an
+  earlier send of the key.
+
+The keys and digests are computed with Web Crypto (`globalThis.crypto.subtle`), and
+the two SDKs compute the same keys (`sdk/testdata/publication_vectors.json`).
 
 ## Pagination
 
@@ -438,9 +483,11 @@ floor, unless `honourAbstain: false`. See
 Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`),
 `message`, `requestId`, `detail` and `op`, plus `category` (an `ErrorCategory`) and
 `retryable` from the server's `detail`
-([the error envelope](./errors.md#the-error-envelope-over-http)). For an error whose body
-has neither, or one the SDK raised itself, the SDK's own class answers (`detail` stays what
-the server sent):
+([the error envelope](./errors.md#the-error-envelope-over-http)); an assistant error's
+`detail` carries `reason`, `next_step` and `outcome`
+([failures and next steps](../architecture/assistant.md#failures-and-next-steps)). For an
+error whose body has no `category` or `retryable`, or one the SDK raised itself, the SDK's
+own class answers (`detail` stays what the server sent):
 
 - an op request whose connection the server never saw (code `NETWORK`) is `dependency`
   and retryable. The fetch must name a connect error: `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`,
@@ -456,7 +503,10 @@ the server sent):
 - a 2xx whose body is not JSON (`INVALID_RESPONSE`) is `internal`;
 - a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
   `dependency`, retryable only when the call stored nothing: another replica may know the
-  field, but a write was already made without it;
+  field, but a write was already made without it. The fields checked are the op's
+  `appliedFields`. For an op whose `appliedFields` names `audience`, an answer that does
+  not echo the audience the request sent, in the body or in an `X-Loom-Audience` header of
+  the transport's `headers` option, is not applied either;
 - a `baseUrl` that is not an http(s) URL, or that holds a `user:password@`, a query, a
   fragment or an `@` in its path (written `%40`), is refused when the transport is built,
   with an `input` `LoomError`, not retryable, whose message holds no part of it;
@@ -518,8 +568,9 @@ the server sent):
   the call may have run;
 - a code the SDK never retries is `configuration` (a 503 an operator must fix, as the
   [errors reference](./errors.md) classes it), `internal` (`MODEL_CALL_UNATTRIBUTED`) or
-  `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow), not
-  retryable;
+  `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow;
+  `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
+  and a resend adds to that load), not retryable;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
   the server, which also keeps a refusal it makes before dispatch retryable
@@ -574,8 +625,8 @@ HTTP date, honoured up to 60 s) for up to `ratelimitMaxWaitS` per call, and
 the `X-RateLimit-*` headers are read so a client at the floor waits for the
 refill instead of taking a 429. A per-call timeout is retried only for
 idempotent ops that are not read-only (`retryTimeouts: "idempotent"`), since
-the server may still be processing it and deduplicates only their
-`Idempotency-Key`. An op of kind `idempotent, no replay` in the
+the server may still be processing it and the SDK sends its own
+`Idempotency-Key` only with those. An op of kind `idempotent, no replay` in the
 [operations reference](./operations.md#reading-the-table) is resent by the same
 rules and runs again, since the server stores no answer of it.
 

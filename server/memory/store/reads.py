@@ -66,6 +66,14 @@ from server.memory.store.sql import (
 )
 from server.observability import degradations
 
+# A row a read serves: undeleted, and `active` or `conflicted`.
+SERVED_ROWS = f"tombstoned_at IS NULL AND {served_status_sql()}"
+
+# The order a read under the wildcard agent picks a key's row by (`get_by_key`,
+# `get_many_by_keys`; Postgres: `pg_memory.WILDCARD_KEY_ORDER`): a served row before
+# any other, then the newest.
+WILDCARD_KEY_ORDER = f"({SERVED_ROWS}) DESC, version DESC, created_at DESC"
+
 # The key columns a bulk read locates its heads by before fetching the rows
 # without FINAL.
 _LOCATE_COLUMNS = "memory_id, version, agent, user_id, session_id, memory_key"
@@ -126,6 +134,11 @@ async def get_by_key(
 ) -> MemoryRow | None:
     """Return the active memory at this identity + key, or None.
 
+    Under the wildcard agent several agents may hold the key: a live served row
+    (`active`, `conflicted`) answers before a retired, proposed, duplicate or deleted
+    one, the newest first within each, so an op that names a key and no agent acts on
+    the row a read serves, not on a namesake a resolve retired after it.
+
     `include_expired=False` hides a row whose `expires_at` has passed, the
     way search does; the default keeps expired rows visible because most
     callers are write paths that must carry the row's columns
@@ -171,9 +184,9 @@ async def get_by_key(
         "sid": identity.session_id,
         "key": memory_key,
     }
-    # Wildcard agent ⇒ the key under any agent, the most recently written row
-    # answering. A named user or session still filters, as `get_many_by_keys`
-    # reads them; '-' and '*' open the axis.
+    # Wildcard agent ⇒ the key under any agent: a served row first, then the most
+    # recently written (`WILDCARD_KEY_ORDER`). A named user or session still filters,
+    # as `get_many_by_keys` reads them; '-' and '*' open the axis.
     if identity.agent == "*":
         identity_clause = "".join(
             f" AND {column} = {{{param}:String}}"
@@ -183,7 +196,7 @@ async def get_by_key(
             )
             if named(value, wildcard=True)
         )
-        order_clause = "ORDER BY version DESC, created_at DESC"
+        order_clause = f"ORDER BY {WILDCARD_KEY_ORDER}"
     else:
         identity_clause = (
             "AND agent = {agent:String} AND user_id = {uid:String} AND session_id = {sid:String}"
@@ -1419,6 +1432,90 @@ async def get_many_by_keys(
         )
         return _hydrate_bulk(list(heads.values()), max_value_chars)
     ch = ch or _default_client()
+    # Locate the heads (key columns only) under
+    # FINAL, then fetch the rows by their exact (memory_id, version) without
+    # FINAL — 19 MB → about 1 MB for twenty keys on a namespace of 5 KB values.
+    body, params = _keys_locate(
+        identity,
+        memory_keys,
+        scope=scope,
+        strong=strong,
+        exclude_high_sensitivity=exclude_high_sensitivity,
+        columns=f"{_LOCATE_COLUMNS}, created_at",
+    )
+    rows = await _located(ch, body, params, memory_keys, strong=strong)
+    if not rows or all(_is_full_row(r) for r in rows):
+        return _hydrate_bulk(rows, max_value_chars)
+    # `strong`: the heads feed a write — memory.touch writes
+    # a version row from each — so the fetch takes whole rows (every column
+    # the builder carries forward), never bulk_get's subset: a missing column
+    # is zeroed or refused. Same pairs, no FINAL.
+    whole = _BULK_FETCH_WHOLE_SQL + (
+        f"\n        {_SEQUENTIAL}" if read_your_writes_enabled() else ""
+    )
+    fetch_sql = whole if strong else _BULK_FETCH_SQL
+
+    async def fetch(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        pairs = [(str(r["memory_id"]), int(r["version"])) for r in heads]
+        return await ch.query_all(
+            fetch_sql, params={"org": identity.org, "ns": identity.namespace, "pairs": pairs}
+        )
+
+    async def relocate(keys: list[str]) -> list[dict[str, Any]]:
+        # The locate itself, for the keys the fetch left out, sequentially consistent as
+        # for any miss of this read: a replica that trails names no head for a live key.
+        sql = _sequential(body) if read_your_writes_enabled() else body
+        return await ch.query_all(sql, params=params | {"keys": keys})
+
+    # A key written again between the two statements is fetched at its newer head.
+    fetched = await fetch_located(rows, fetch=fetch, relocate=relocate)
+    order = {r["memory_key"]: i for i, r in enumerate(rows)}
+    fetched.sort(key=lambda r: order.get(r["memory_key"], len(order)))
+    return _hydrate_bulk(fetched, max_value_chars)
+
+
+async def head_versions_by_keys(
+    identity: Identity,
+    memory_keys: list[str],
+    *,
+    scope: ReadFilters,
+    exclude_high_sensitivity: bool = False,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]] | None:
+    """The head `get_many_by_keys` answers for each of `memory_keys` under ClickHouse, by
+    its key columns alone: `memory_key`, `version`, `redacted` (whether a redaction
+    rewrote it at that version) and `status`. A version row changes in place only by a
+    redaction, so a head at a version read before, and not redacted, holds the value it
+    held then. None under the Postgres authority, whose heads a ClickHouse copy can
+    trail: the caller reads them whole with `get_many_by_keys`."""
+    if pg.enabled():
+        return None
+    if not memory_keys:
+        return []
+    ch = ch or _default_client()
+    body, params = _keys_locate(
+        identity,
+        memory_keys,
+        scope=scope,
+        strong=False,
+        exclude_high_sensitivity=exclude_high_sensitivity,
+        columns="memory_key, version, redacted_at IS NOT NULL AS redacted, status",
+    )
+    return await _located(ch, body, params, memory_keys, strong=False)
+
+
+def _keys_locate(
+    identity: Identity,
+    memory_keys: list[str],
+    *,
+    scope: ReadFilters,
+    strong: bool,
+    exclude_high_sensitivity: bool,
+    columns: str,
+) -> tuple[str, dict[str, Any]]:
+    """The statement that locates the head `get_many_by_keys` answers for each of
+    `memory_keys`, selecting `columns`, and its parameters. Every read that must pick the
+    row that read serves builds from it, so the two cannot pick apart."""
     # agent="*" is the documented wildcard — fan out across agents (mirrors
     # search_sql.py); procedure.match relies on it. The "-" sentinel stays a
     # literal match (it's a real stored agent value, not a wildcard).
@@ -1450,11 +1547,11 @@ async def get_many_by_keys(
     if identity.session_id != "*" and not (wildcard_agent and identity.session_id == "-"):
         session_clause = "AND session_id = {sid:String}"
         params["sid"] = identity.session_id
-    # With any axis open, several identities may hold the same key: the
-    # newest row per key answers, the way `get_by_key`'s wildcard read orders
-    # (version DESC, created_at DESC) and takes one.
+    # With any axis open, several identities may hold the same key: one row per
+    # key answers, picked as `get_by_key`'s wildcard read picks it
+    # (`WILDCARD_KEY_ORDER`), so memory.bulk_get answers each key as memory.get does.
     one_per_key = (
-        "ORDER BY memory_key ASC, version DESC, created_at DESC LIMIT 1 BY memory_key"
+        f"ORDER BY memory_key ASC, {WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key"
         if not (agent_clause and user_clause and session_clause)
         else ""
     )
@@ -1469,11 +1566,8 @@ async def get_many_by_keys(
         session_clause += (
             " AND NOT (sensitivity = 'high' AND expires_at IS NOT NULL AND expires_at <= now())"
         )
-    # Locate the heads (key columns only) under
-    # FINAL, then fetch the rows by their exact (memory_id, version) without
-    # FINAL — 19 MB → about 1 MB for twenty keys on a namespace of 5 KB values.
     body = f"""
-        SELECT {_LOCATE_COLUMNS}, created_at
+        SELECT {columns}
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -1484,9 +1578,20 @@ async def get_many_by_keys(
           {session_clause}
         {one_per_key}
     """
-    # `strong`: the heads feed a write, so locate them with
-    # sequential consistency first, as `_point_lookup` does for one key.
-    sequential_sql = f"{body}\n            {_SEQUENTIAL}"
+    return body, params
+
+
+async def _located(
+    ch: _CHClient,
+    body: str,
+    params: dict[str, Any],
+    memory_keys: list[str],
+    *,
+    strong: bool,
+) -> list[dict[str, Any]]:
+    """The rows the locate `body` answers. `strong`: the heads feed a write, so locate
+    them with sequential consistency first, as `_point_lookup` does for one key."""
+    sequential_sql = _sequential(body)
     locate_sql = sequential_sql if strong and read_your_writes_enabled() else body
     rows = await ch.query_all(locate_sql, params=params)
     # A bulk read that follows bulk writes (the OKF exporter, set_from_messages
@@ -1501,34 +1606,12 @@ async def get_many_by_keys(
         # A consistent read can only add rows; never let it shrink the answer.
         if len(again) >= len(rows):
             rows = again
-    if not rows or all(_is_full_row(r) for r in rows):
-        return _hydrate_bulk(rows, max_value_chars)
-    # `strong`: the heads feed a write — memory.touch writes
-    # a version row from each — so the fetch takes whole rows (every column
-    # the builder carries forward), never bulk_get's subset: a missing column
-    # is zeroed or refused. Same pairs, no FINAL.
-    whole = _BULK_FETCH_WHOLE_SQL + (
-        f"\n        {_SEQUENTIAL}" if read_your_writes_enabled() else ""
-    )
-    fetch_sql = whole if strong else _BULK_FETCH_SQL
+    return rows
 
-    async def fetch(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        pairs = [(str(r["memory_id"]), int(r["version"])) for r in heads]
-        return await ch.query_all(
-            fetch_sql, params={"org": identity.org, "ns": identity.namespace, "pairs": pairs}
-        )
 
-    async def relocate(keys: list[str]) -> list[dict[str, Any]]:
-        # The locate itself, for the keys the fetch left out, sequentially consistent as
-        # for any miss of this read: a replica that trails names no head for a live key.
-        sql = sequential_sql if read_your_writes_enabled() else body
-        return await ch.query_all(sql, params=params | {"keys": keys})
-
-    # A key written again between the two statements is fetched at its newer head.
-    fetched = await fetch_located(rows, fetch=fetch, relocate=relocate)
-    order = {r["memory_key"]: i for i, r in enumerate(rows)}
-    fetched.sort(key=lambda r: order.get(r["memory_key"], len(order)))
-    return _hydrate_bulk(fetched, max_value_chars)
+def _sequential(locate: str) -> str:
+    """The locate `locate` read with sequential consistency."""
+    return f"{locate}\n            {_SEQUENTIAL}"
 
 
 def _hydrate_bulk(rows: list[dict[str, Any]], max_value_chars: int | None) -> list[MemoryRow]:
@@ -2402,19 +2485,16 @@ async def usage_totals_by_id(
 # (`served_status_sql`, as the search legs read it: not a duplicate, superseded,
 # proposed or rejected row). Expiry and validity follow `memory.list` and `memory.get`:
 # a row past `expires_at` or `valid_to` is served until the sweep, so it counts.
-_SERVED_ROWS = f"tombstoned_at IS NULL AND {served_status_sql()}"
-
-
 async def live_tally(
     org: str, namespace: str, *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
-    """The namespace's memory rows inside `scope` (`_SERVED_ROWS`), and the newest write
+    """The namespace's memory rows inside `scope` (`SERVED_ROWS`), and the newest write
     among them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_SERVED_ROWS}"
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {SERVED_ROWS}"
         + scope_and(scope, params),
         params,
     )
@@ -2459,7 +2539,7 @@ async def identity_tally(
     rows = await ch.query_all(
         f"SELECT {column} AS name, count() AS n, count() OVER () AS total "
         "FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_SERVED_ROWS} "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {SERVED_ROWS} "
         f"AND {_NAMED[column]}{scope_and(scope, params)} "
         f"GROUP BY {column} ORDER BY n DESC, name LIMIT {{lim:UInt32}}",
         params,

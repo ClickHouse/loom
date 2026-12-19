@@ -312,6 +312,7 @@ async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str,
         f"""
         SELECT instance_id,
                argMax(host, heartbeat_at) AS host,
+               argMax(pid, heartbeat_at) AS pid,
                argMax(label, heartbeat_at) AS label,
                argMax(build_commit, heartbeat_at) AS build_commit,
                argMax(schema_version, heartbeat_at) AS schema_version,

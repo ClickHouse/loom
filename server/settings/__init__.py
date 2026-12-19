@@ -37,6 +37,7 @@ from server.settings.catalog import (
     ErasureSettings,
     ExtractionSettings,
     KnowledgeSettings,
+    LiveSettings,
     McpSettings,
     MemoryAskSettings,
     MemorySearchSettings,
@@ -74,6 +75,55 @@ DOCUMENT_UPLOAD_BUDGET_S = 300  # not a setting: a bound the min-age floor relie
 COPY_MAX_AGE_SETTING = "knowledge_source_worker_copy_max_age_seconds"
 COPY_WITHHOLD_SETTING = "knowledge_source_worker_copy_withhold_seconds"
 FULL_SYNC_INTERVAL_SETTING = "knowledge_source_sync_full_interval_seconds"
+# The name of a source's document bound, whose override above what an older build reads
+# waits for the fleet (`server.insights.app.setting_gates`).
+MAX_DOCUMENTS_SETTING = "knowledge_source_max_documents"
+
+# The setting whose `enforce` waits for every live process to run the outbound host check
+# (`server.insights.app.setting_gates`).
+OUTBOUND_HOSTS_MODE_SETTING = "outbound_hosts_mode"
+
+# The settings that name a destination a checked sender calls: the outbound host check
+# lists the host of every URL in them (`server.core.hosts.configured_hosts`). A URL in
+# any other setting (a browser origin or redirect, Loom's own address, a span filter)
+# lists nothing, so it never widens the operator's list.
+ENDPOINT_SETTINGS = frozenset(
+    {
+        # model, embedding and rerank providers, and the gateway's token endpoint
+        "anthropic_base_url",
+        "embedding_base_url",
+        "inference_token_url",
+        "local_llm_base_url",
+        "openai_base_url",
+        "rerank_endpoints_json",
+        # the document extractors and object store
+        "document_extractor_url",
+        "document_extractors_json",
+        "document_s3_endpoint_url",
+        # identity providers
+        "jwt_end_user_issuers_json",
+        "oidc_backchannel_base_url",
+        "oidc_issuer",
+        # the cell router and the deployment behind the shared host
+        "cell_router_url",
+        "router_upstream_probe_url",
+        "router_upstream_url",
+        # repositories, the coverage source and Langfuse
+        "code_coverage_source_url",
+        "code_git_remote",
+        "code_repos_json",
+        "langfuse_url",
+    }
+)
+
+# The names of the settings that hold or queue a vector index build or bound its parts,
+# as `server.core.vectors.index.budget` answers with them: a `build` row's `limit`, the
+# status's `budget_limit`.
+VECTOR_BUDGET_SETTING = "vector_index_memory_budget_bytes"
+VECTOR_ORG_SHARE_SETTING = "vector_index_memory_org_share_max"
+VECTOR_BUILDS_SETTING = "vector_index_builds_in_flight"
+VECTOR_ORG_BUILDS_SETTING = "vector_index_builds_in_flight_per_org"
+VECTOR_PART_BUDGET_SETTING = "vector_index_part_budget"
 
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
@@ -135,6 +185,7 @@ class Settings(
     ObservabilitySettings,
     MemorySettings,
     KnowledgeSettings,
+    LiveSettings,
     TaskSettings,
     NamespaceSettings,
     ErasureSettings,
@@ -440,9 +491,17 @@ __all__ = [
     "COPY_WITHHOLD_SETTING",
     "DEV_JWT_SECRET",
     "DOCUMENT_UPLOAD_BUDGET_S",
+    "ENDPOINT_SETTINGS",
     "EndUserIssuer",
     "FULL_SYNC_INTERVAL_SETTING",
+    "MAX_DOCUMENTS_SETTING",
+    "OUTBOUND_HOSTS_MODE_SETTING",
     "Settings",
+    "VECTOR_BUDGET_SETTING",
+    "VECTOR_BUILDS_SETTING",
+    "VECTOR_ORG_BUILDS_SETTING",
+    "VECTOR_ORG_SHARE_SETTING",
+    "VECTOR_PART_BUDGET_SETTING",
     "is_builtin_cohere",
     "log_unknown_env_keys",
     "settings",

@@ -222,10 +222,13 @@ export interface TuneApply {
   guard: string;
 }
 
-/** A document sample cut at one chunk size and stride (server: ChunkStats). */
+/** A document sample's content class cut at one window and stride share, in the
+ *  embedder's tokens (server: ChunkStats). */
 export interface ChunkStats {
-  size: number;
-  stride: number;
+  /** The class, window and stride share are absent from a server a release behind. */
+  content_class?: string;
+  window_tokens?: number;
+  stride_share?: number;
   chunks: number;
   min_chars: number;
   median_chars: number;
@@ -234,12 +237,12 @@ export interface ChunkStats {
   sections: number;
   sections_cut: number;
   max_input_tokens: number;
-  /** null when the embedder's input limit is not known. */
-  over_input_limit?: number | null;
 }
 
-/** The namespace's documents re-chunked in process at the current values (server:
- *  ChunkingSample): no model, nothing written, no text returned. */
+/** The namespace's documents read and classed in process, those of the class with the
+ *  most re-chunked at its current window (server: ChunkingSample): no model, nothing
+ *  written, no text returned. `current` measures that class; `classes` counts the sampled
+ *  documents of each. */
 export interface ChunkingSample {
   cap: number;
   population: number | null;
@@ -248,6 +251,8 @@ export interface ChunkingSample {
   load_cap: number;
   embedder_model: string;
   input_token_limit?: number | null;
+  /** Absent from a server a release behind. */
+  classes?: Record<string, number>;
   current: ChunkStats;
 }
 

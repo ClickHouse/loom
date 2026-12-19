@@ -270,16 +270,30 @@ async def test_the_prefix_count_leaves_the_probe_out(monkeypatch) -> None:
     monkeypatch.setattr(settings, "document_s3_bucket", "docs")
     monkeypatch.setattr(settings, "document_s3_prefix", "eu-2")
     listed: list[tuple[str, str, int]] = []
-    keys = ["eu-2/_cell_probe", "eu-2/acme/ns/doc"]
+    keys = [
+        "eu-2/_cell_probe",
+        "eu-2/acme/ns/doc",
+        "eu-2-scip/acme/ns/" + "0" * 32 + "/1-" + "1" * 32,
+        "eu-2-offloads/acme/ns/u/" + "0" * 32,
+        # Another cell's probe under this cell's roots counts: only its own is left out.
+        "eu-2-offloads/_cell_probe",
+    ]
 
     async def _page(bucket: str, prefix: str, *, max_keys: int = 1000) -> Any:
         listed.append((bucket, prefix, max_keys))
         now = datetime.now(UTC)
-        return object_store.Page([object_store.Listed(k, now) for k in keys], False, now)
+        under = [k for k in keys if k.startswith(prefix)]
+        return object_store.Page([object_store.Listed(k, now) for k in under], False, now)
 
     monkeypatch.setattr(object_store, "list_page", _page)
-    assert await cell_prepare._prefix_objects() == 1
-    assert listed == [("docs", "eu-2/", 2)]
+    assert await cell_prepare._prefix_objects() == 4
+    # Every root the cell writes under is counted: the originals', the compiler-tier parts'
+    # and the context offloads'.
+    assert listed == [
+        ("docs", "eu-2/", 2),
+        ("docs", "eu-2-scip/", 2),
+        ("docs", "eu-2-offloads/", 2),
+    ]
     keys[:] = ["eu-2/_cell_probe"]
     assert await cell_prepare._prefix_objects() == 0
     monkeypatch.setattr(settings, "document_s3_bucket", "")

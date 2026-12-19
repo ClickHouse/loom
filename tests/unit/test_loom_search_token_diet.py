@@ -73,7 +73,7 @@ def test_the_tool_drops_sub_floor_padding(monkeypatch: pytest.MonkeyPatch) -> No
     assert loom_search_fanout.floor_mode() == "drop", "an unknown value falls back to drop"
     monkeypatch.setattr(settings, "mcp_loom_search_floor_mode", "ids_only")
     assert loom_search_fanout.floor_mode() == "ids_only"
-    assert "floor_mode=floor_mode()," in inspect.getsource(loom_search_fanout.search_sections)
+    assert "floor_mode=floor_mode()," in inspect.getsource(loom_search_fanout._memory_input)
     src = inspect.getsource(mcp_tools.search_answer)
     assert "instructions=_due" in src and "_instructions_due(session)" in src
     MemorySearchInput(org="o", namespace="n", agent="*", query="q", floor_mode="drop")

@@ -156,6 +156,71 @@ describe("LibraryCollections", () => {
     expect(screen.queryByRole("menuitem", { name: "Delete collection" })).not.toBeInTheDocument();
   });
 
+  it("tells a scoped token the role it acts as on the collection, its role there", async () => {
+    const before = useStore.getState().whoami;
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "acme", roles: [], ns_roles: { "col-plans": "viewer" } },
+    });
+    render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[0]} onPick={() => undefined} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
+    const line =
+      "Needs admin on col-plans. This token acts as viewer there: its own role, and any grant it acts within there, limit it.";
+    for (const name of ["Settings…", "Budget…", "Regression suites"])
+      expect(await screen.findByRole("menuitem", { name })).toHaveAccessibleDescription(line);
+    useStore.setState({ whoami: before });
+  });
+
+  // Fails when a collection's settings are offered to a member who cannot change them,
+  // withheld from its admin or a platform admin, or open on anything but the four tabs.
+  describe("the Settings… item", () => {
+    afterEach(() => useStore.setState({ whoami: null }));
+    const settings = async (current: CollectionEntry) => {
+      render(
+        <Picker org="acme" namespace="team" collections={read(ROWS)} current={current} onPick={() => undefined} />,
+      );
+      await userEvent.click(screen.getByRole("button", { name: `Actions for ${current.namespace}` }));
+      return screen.findByRole("menuitem", { name: "Settings…" });
+    };
+
+    it("is listed before Budget… and disabled with the reason for a viewer", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "v@example.com", org: "acme", roles: ["viewer"] } });
+      const item = await settings(ROWS[0]!);
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveAccessibleDescription("Needs admin on col-plans. An admin of it can grant that.");
+      const names = screen.getAllByRole("menuitem").map((m) => m.textContent);
+      expect(names.indexOf("Budget…")).toBe(names.indexOf("Settings…") + 1);
+    });
+
+    it("is enabled for a platform admin who only reads the collection", async () => {
+      useStore.setState({
+        whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["platform_admin"] },
+      });
+      expect(await settings(ROWS[0]!)).not.toHaveAttribute("aria-disabled");
+    });
+
+    it("opens the collection's settings on four tabs for its admin, reading nothing", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "a@example.com", org: "acme", roles: ["writer"] } });
+      const reads = api.listCollections.mock.calls.length;
+      await userEvent.click(await settings(ROWS[1]!));
+      const dialog = await screen.findByRole("dialog", { name: "Settings · col-q3" });
+      expect(
+        within(dialog)
+          .getAllByRole("tab")
+          .map((t) => t.textContent),
+      ).toEqual(["General", "Answers", "Governance", "Vector search"]);
+      expect(within(dialog).getByRole("tabpanel", { name: "General" })).toHaveTextContent("Nothing to set here yet.");
+      fireEvent.mouseDown(within(dialog).getByRole("tab", { name: "Vector search" }));
+      expect(within(dialog).getByRole("tabpanel", { name: "Vector search" })).toHaveTextContent(
+        "Nothing to set here yet.",
+      );
+      expect(api.listCollections.mock.calls.length).toBe(reads);
+      expect(await axeViolations(dialog)).toEqual([]);
+      // The footer's Close, after the title bar's.
+      await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
+      expect(screen.queryByRole("dialog", { name: "Settings · col-q3" })).toBeNull();
+    });
+  });
+
   describe("the Regression suites item", () => {
     const before = useStore.getState();
     const pick = (namespace: string) => {

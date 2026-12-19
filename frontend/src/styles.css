@@ -1033,9 +1033,11 @@ textarea[aria-invalid="true"]:focus-visible {
     font-weight: 500;
   }
   /* ---- the inbox rail */
-  /* An inbox in the rail: a sidebar navigation item (Click UI's --click-sidebar-* tokens). */
+  /* An inbox in the rail: a sidebar navigation item (Click UI's --click-sidebar-* tokens).
+     A count that does not fit beside the name goes under it, so the name keeps its width. */
   .tq-inbox {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
     width: 100%;
@@ -1067,7 +1069,6 @@ textarea[aria-invalid="true"]:focus-visible {
     font-size: var(--text-xs);
     font-weight: 400;
     color: var(--color-text-muted);
-    white-space: nowrap;
   }
   .tq-inbox .cnt b {
     color: var(--color-text);

@@ -5,6 +5,7 @@ something run, and a refusal's exit."""
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import shlex
 import sys
@@ -351,6 +352,59 @@ def test_list_every_namespace_says_when_some_were_left_out(
     code, out, _ = _run(capsys, "list", "--namespace", "legal", "--all-namespaces")
     assert code == 0 and out.splitlines()[-1] == cli_holds._PARTIAL
     assert wire.calls[0][1]["namespaces"] == ["*"]
+
+
+def _signed_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, default: str) -> _Wire:
+    """A token of org acme whose default namespace the server names as `default` ("" for
+    none), and a server that answers one listing."""
+    listing = (200, {"holds": [HOLD], "next_cursor": None, "placement": "open"})
+    wire = _Wire(listing)
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/me/default-namespace":
+            return httpx.Response(200, json={"org": "acme", "namespace": default, "readable": []})
+        return wire(request)
+
+    _wired(monkeypatch, tmp_path, server)
+    claims = base64.urlsafe_b64encode(json.dumps({"org": "acme"}).encode()).decode()
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{claims.rstrip('=')}.sig")
+    return wire
+
+
+def test_list_every_namespace_needs_no_namespace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `list --all-namespaces` needs `--namespace`, sends no namespace for the
+    server's admin check, or says it read one namespace."""
+    wire = _signed_in(monkeypatch, tmp_path, "legal")
+    code, out, err = _run(capsys, "list", "--all-namespaces")
+    assert (code, err) == (0, "") and "H-7" in out
+    [(op, body)] = wire.calls
+    assert (op, body["namespace"], body["namespaces"]) == (
+        "knowledge.legal_hold.list",
+        "legal",
+        ["*"],
+    )
+
+
+def test_list_every_namespace_with_no_default_namespace_asks_for_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _signed_in(monkeypatch, tmp_path, "")
+    assert _run(capsys, "list", "--all-namespaces") == (
+        2,
+        "",
+        f"loom holds: {cli_holds._NO_DEFAULT}\n",
+    )
+    assert wire.calls == []
+
+
+def test_list_of_one_namespace_still_takes_it(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired()
+    assert _run(capsys, "list") == (2, "", f"loom holds: {cli_holds._NAMESPACE_OR_ALL}\n")
+    assert wire.calls == []
 
 
 def test_list_pages_by_cursor_and_prints_the_next_page(
@@ -744,3 +798,109 @@ def test_a_hold_warns_of_what_it_keeps_past_retention_or_matched_by_a_rule(
     else:
         (line,) = lines
         assert line.startswith(said) and "until it is released" in line
+
+
+# ---- repository document sets and mirrored copies ----
+
+REMOTE = "https://git.example/acme/handbook.git"
+RID = "9dc8f06881"
+HELD_ELSEWHERE = {
+    **HOLD,
+    "targets": [
+        {"kind": "source", "value": "drive", "source_state": "live", "title": ""},
+        {"kind": "repository", "value": RID, "title": ""},
+    ],
+    "coverage": [
+        {"target": "source:drive", "documents": 0, "mirrored": True},
+        {"target": f"repository:{RID}", "documents": 12, "mirrored": False},
+    ],
+    "documents": 12,
+}
+
+
+def test_place_a_repository_sends_its_kind_and_prints_its_count(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired((200, {"placed": False, "hold": HELD_ELSEWHERE}))
+    argv = ["place", "--namespace", "legal", "--reason", "Matter 2026-14"]
+    code, out, _ = _run(capsys, *argv, "--source", "drive", "--repository", REMOTE, "--dry-run")
+    assert code == 0
+    _, body = wire.calls[0]
+    assert body["dry_run"] is True
+    assert body["targets"] == [
+        {"kind": "source", "value": "drive"},
+        {"kind": "repository", "value": REMOTE},
+    ]
+    lines = out.splitlines()
+    assert lines[0] == (
+        "Would cover 12 documents: source drive 0 (copies in the mirror are kept, not counted); "
+        f"repository {RID} 12"
+    )
+    assert lines[-1].strip() == (
+        "loom holds place --namespace legal --reason 'Matter 2026-14' --source drive "
+        f"--repository {REMOTE}"
+    )
+
+
+def test_show_words_a_repository_target_and_a_mirrored_source(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired((200, {"hold": HELD_ELSEWHERE, "documents": [], "next_cursor": None}))
+    _, out, _ = _run(capsys, "show", "H-7", "--namespace", "legal")
+    assert out.splitlines()[1] == (
+        "Targets: source drive (live) · 0 documents (copies in the mirror are kept, not "
+        f"counted); repository {RID} · 12 documents"
+    )
+
+
+def test_update_adds_and_removes_a_repository(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired(
+        (200, {"changed": True, "would_run": NOTHING, "hold": HOLD}),
+        (200, {"changed": False, "would_run": WAITING, "hold": HOLD}),
+    )
+    _run(capsys, "update", "H-7", "--namespace", "legal", "--add-repository", f"repo:{RID}")
+    assert wire.calls[0][1]["add_targets"] == [{"kind": "repository", "value": f"repo:{RID}"}]
+    argv = ["update", "H-7", "--namespace", "legal", "--remove-repository", RID, "--dry-run"]
+    _, out, _ = _run(capsys, *argv)
+    assert wire.calls[1][1]["remove_targets"] == [{"kind": "repository", "value": RID}]
+    lines = out.splitlines()
+    assert lines[0].startswith(f"Removing repository {RID} from H-7 stops preserving")
+    assert (
+        "List them with: loom holds show H-7 --namespace legal --documents --waiting "
+        f"--if-removed-repository {RID}"
+    ) in lines
+
+
+def test_removing_a_repository_with_nothing_waiting_says_what_it_let_go(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired((200, {"changed": True, "would_run": NOTHING, "hold": HOLD}))
+    _, out, _ = _run(capsys, "update", "H-7", "--namespace", "legal", "--remove-repository", RID)
+    assert out.strip() == (
+        "Changed H-7 in legal. It no longer preserves 32 documents. Nothing waited on it."
+    )
+
+
+def test_show_if_removed_repository_sends_the_target(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired((200, {"hold": HOLD, "documents": [], "next_cursor": None}))
+    _run(capsys, "show", "H-7", "--namespace", "legal", "--if-removed-repository", REMOTE)
+    _, body = wire.calls[0]
+    assert body["documents"] is True
+    assert body["if_removed"] == [{"kind": "repository", "value": REMOTE}]
+
+
+@pytest.mark.parametrize(
+    ("command", "flags"),
+    [("place", ["--repository"]), ("update", ["--add-repository", "--remove-repository"])],
+)
+def test_the_help_names_the_repository_flags(
+    capsys: pytest.CaptureFixture[str], command: str, flags: list[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["holds", command, "--help"])
+    out = capsys.readouterr().out
+    assert all(flag in out for flag in flags) and "repository's document set" in out

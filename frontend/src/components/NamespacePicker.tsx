@@ -87,6 +87,10 @@ export function NamespacePicker() {
           }
         });
     }
+    // An org namespace no row of the person's names opens as a link through the reach does.
+    const { orgNamespaces, addReachedNamespace } = useStore.getState();
+    const orgRow = orgNamespaces.find((r) => r.namespace === ns);
+    if (orgRow && !picked) addReachedNamespace(orgRow);
     setIdentity({ ...identity, namespace: ns });
     savePick(ns);
     setOpen(false);

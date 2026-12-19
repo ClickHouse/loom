@@ -244,7 +244,7 @@ class AdminRoutes:
         )
 
     async def settings_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live."""
+        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; and the oldest ClickHouse replica's version against Loom's floor."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/settings.list", json=body or {}
         )
@@ -283,6 +283,12 @@ class AdminRoutes:
         """`POST /v1/admin/tenant_inflight.set` (platform_admin). Set or clear an org's own in-flight request cap on every server process."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/tenant_inflight.set", json=body or {}
+        )
+
+    async def tenant_quota_list(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/tenant_quota.list` (platform_admin). Each named org's limits beside what it holds, of the orgs the caller may read (docs/architecture/org-quotas.md)."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/tenant_quota.list", json=body or {}
         )
 
     async def tenant_quota_set(self, body: dict[str, Any] | None = None) -> Any:

@@ -50,7 +50,7 @@ COMPUTED_TARGETS = {
         "included, comes from the source row"
     ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
-    ("server/core/chdb.py", "_command_with"): "the embedded client under ch.insert",
+    ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",
     ("server/core/instances.py", "<module>"): "the Postgres cell heartbeat upsert",
     ("server/core/leases.py", "<module>"): "the lease table",
@@ -60,6 +60,7 @@ COMPUTED_TARGETS = {
     ("server/core/schema/table_rebuild.py", "copy_sql"): (
         "a table rebuild's copy into its twin and back: every row keeps its scope and stamps"
     ),
+    ("server/core/store/governance_outbox.py", "<module>"): "the Postgres governance outbox",
     ("server/core/unconfirmed.py", "<module>"): "the Postgres unconfirmed markers",
     ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
@@ -92,8 +93,20 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/pg_schema_checks.py", "<module>"): (
         "the Postgres schema check definitions"
     ),
+    ("server/knowledge/store/pg_source_exclusions.py", "write"): (
+        "the Postgres source exclusion lists"
+    ),
+    ("server/knowledge/store/pg_source_exclusions.py", "copy"): (
+        "the Postgres source exclusion lists"
+    ),
     ("server/knowledge/store/pg_source_push.py", "put"): "the Postgres source push setups",
     ("server/knowledge/store/pg_source_push.py", "copy"): "the Postgres source push setups",
+    ("server/knowledge/store/pg_source_retirements.py", "<module>"): (
+        "the Postgres source retirement queue"
+    ),
+    ("server/knowledge/store/pg_source_retirements.py", "copy"): (
+        "the Postgres source retirement queue"
+    ),
     ("server/knowledge/store/pg_sources.py", "<module>"): "the Postgres source registry",
     ("server/knowledge/store/pg_sources.py", "copy"): "the Postgres source registry",
     ("server/knowledge/store/pg_suites.py", "_insert_sql"): "the Postgres suite tables",

@@ -67,6 +67,16 @@
       "ops",
       "fields"
     ],
+    "publication": [
+      "publication_id",
+      "namespace",
+      "marker_uri",
+      "retry"
+    ],
+    "published_only": [
+      "hits",
+      "namespace"
+    ],
     "run_scope": [
       "begin_kwargs"
     ],
@@ -135,6 +145,7 @@
           "ttl_days",
           "saves_to"
         ],
+        "default_namespace": [],
         "revoke_token": [
           "name"
         ],
@@ -1298,6 +1309,10 @@
               "options"
             ],
             "source_exclude": [
+              "body",
+              "options"
+            ],
+            "source_import_archive": [
               "body",
               "options"
             ],
@@ -2622,6 +2637,10 @@
               "body",
               "options"
             ],
+            "source_set_audience": [
+              "body",
+              "options"
+            ],
             "source_set_mapping": [
               "body",
               "options"
@@ -3153,7 +3172,8 @@
           "group_by",
           "namespace",
           "agent",
-          "operation"
+          "operation",
+          "measures"
         ]
       }
     },
@@ -3398,6 +3418,9 @@
               "body"
             ],
             "tenant_inflight_set": [
+              "body"
+            ],
+            "tenant_quota_list": [
               "body"
             ],
             "tenant_quota_set": [
@@ -3716,6 +3739,7 @@
           "cursor",
           "match",
           "contains",
+          "contains_whole",
           "include_hidden",
           "include_turns",
           "extra"
@@ -3733,6 +3757,7 @@
           "cursor",
           "match",
           "contains",
+          "contains_whole",
           "include_hidden",
           "include_turns",
           "extra"
@@ -5127,8 +5152,12 @@
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "PartResult",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "Publication",
+    "PublicationError",
+    "PublicationSet",
     "Question",
     "ROLE_RANK",
     "RateLimit",

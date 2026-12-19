@@ -153,6 +153,12 @@ def issuer(request: Request) -> str:
     return org_host.origin(org) if org else own_issuer(request)
 
 
+def idp_return_issuer() -> str:
+    """`issuer()` for an identity provider's callback page, which has no request in hand."""
+    org = org_host.current()
+    return org_host.origin(org) if org else settings.oauth_issuer.rstrip("/")
+
+
 async def host_connection() -> org_connections.Connection | None:
     """The org's own sign-in connection a sign-in on this host goes through: on an org
     host whose org has one serving; None elsewhere."""
@@ -206,6 +212,7 @@ def authorization_server_metadata(issuer: str) -> dict[str, Any]:
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", *meta["grant_types_supported"]],
             "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": True,
         }
     return meta
 
@@ -226,20 +233,51 @@ _PAGE_HEADERS = {
 }
 
 
+# The dashboard's dark theme (Click UI's tokens) and its mark, inline: the pages' CSP admits
+# inline styles and markup, and no stylesheet, script or image.
+_PAGE_STYLE = """:root{color-scheme:dark}
+body{margin:0;background:#151515;color:#fff;font:14px/1.5 Inter,"SF Pro Display",-apple-system,
+BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:26rem;margin:4rem auto;padding:1.5rem;background:#1f1f1c;border:1px solid #323232;
+border-radius:.25rem}
+header{display:flex;align-items:center;gap:.6rem;margin-bottom:1.25rem;font-size:1.25rem;
+font-weight:600}
+h1,h2{font-size:1.125rem;font-weight:600;margin:0 0 .75rem}
+a{color:#faff69}
+input,select{display:block;width:100%;padding:.5rem .75rem;margin:.4rem 0;box-sizing:border-box;
+background:#2d2d2d;color:#e6e7e9;border:1px solid #3c3c3c;border-radius:.25rem;font:inherit}
+input::placeholder{color:#808080}
+button{width:100%;padding:.5rem 1rem;margin:.3rem 0;background:#faff69;color:#1f1f1c;
+border:1px solid #faff69;border-radius:.25rem;font:inherit;font-weight:600;cursor:pointer}
+button.secondary{background:#1f1f1c;color:#fff;border-color:#414141}
+:focus-visible{outline:1px solid #faff69;outline-offset:1px}
+code{font-family:Inconsolata,Consolas,"SF Mono",ui-monospace,monospace;font-size:1.4rem;
+letter-spacing:.15rem}
+.error{color:#ffbaba}"""
+# frontend/public/favicon.svg: the ClickHouse bars the dashboard's rail draws.
+_MARK = (
+    '<svg aria-hidden="true" width="28" height="28" viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="14" fill="#1d1d1d"/>'
+    '<g transform="translate(12 12) scale(0.625)" fill="#fff">'
+    '<rect x="5" y="5" width="6" height="54" rx="1.46"/>'
+    '<rect x="17" y="5" width="6" height="54" rx="1.46"/>'
+    '<rect x="29" y="5" width="6" height="54" rx="1.46"/>'
+    '<rect x="41" y="5" width="6" height="54" rx="1.46"/>'
+    '<rect x="53" y="26" width="6" height="12" rx="1.46"/></g></svg>'
+)
+
+
 def html_page(
     title: str, body: str, status_code: int = 200, headers: dict[str, str] | None = None
 ) -> HTMLResponse:
     """One of the server-rendered sign-in pages. `body` is trusted HTML: every
     value in it must already be escaped."""
     return HTMLResponse(
-        f"""<!doctype html><html><head><meta charset="utf-8"><title>{html.escape(title)}</title>
+        f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>{html.escape(title)}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<style>body{{font-family:system-ui;max-width:26rem;margin:4rem auto;padding:0 1rem}}
-input{{display:block;width:100%;padding:.6rem;margin:.4rem 0;box-sizing:border-box}}
-button{{padding:.6rem 1rem;width:100%;margin:.3rem 0;background:#111;color:#fff;border:0;
-border-radius:6px}} button.secondary{{background:#eee;color:#111}}
-code{{font-size:1.4rem;letter-spacing:.15rem}} .error{{color:#b00020}}
-</style></head><body>{body}</body></html>""",
+<style>{_PAGE_STYLE}</style></head>
+<body><main><header>{_MARK}Loom</header>{body}</main></body></html>""",
         status_code=status_code,
         headers={**_PAGE_HEADERS, **(headers or {})},
     )
@@ -282,12 +320,17 @@ def _destination(redirect_uri: str) -> str:
     return urlsplit(redirect_uri).netloc or redirect_uri.split(":", 1)[0]
 
 
-def back_to_client(redirect_uri: str, params: dict[str, str], state: str) -> RedirectResponse:
-    """Send the browser back to the MCP client with `params` (and its state)."""
+def back_to_client(
+    redirect_uri: str, params: dict[str, str], state: str, *, iss: str
+) -> RedirectResponse:
+    """Send the browser back to the MCP client with `params`, its state and `iss`: the
+    issuer this host's discovery names, on a code and on an error alike (RFC 9207), so a
+    client talking to several servers can tell which one answered."""
     if state:
         params = {**params, "state": state}
+    query = urlencode({**params, "iss": iss})
     sep = "&" if "?" in redirect_uri else "?"
-    return RedirectResponse(url=f"{redirect_uri}{sep}{urlencode(params)}", status_code=302)
+    return RedirectResponse(url=f"{redirect_uri}{sep}{query}", status_code=302)
 
 
 def valid_redirect_uri(uri: str) -> bool:
@@ -504,6 +547,7 @@ async def authorize_submit(request: Request) -> Response:
         upstream_refresh="",
         state=state,
         since=issued_at,
+        iss=issuer(request),
     )
 
 
@@ -514,13 +558,14 @@ async def _redirect_with_code(
     upstream_refresh: str,
     state: str,
     since: int,
+    iss: str,
     verified_email: str = "",
     via: org_connections.Via = org_connections.DEPLOYMENT_IDP,
 ) -> RedirectResponse:
     """Mint the MCP client's single-use code for a signed-in user and send the
     browser back to the client with it. `since` is when the identity was
-    resolved: a subject revoked after it gets no tokens for the code. `via`: the IdP the
-    sign-in came through."""
+    resolved: a subject revoked after it gets no tokens for the code. `iss`: the issuer
+    the client discovered (`back_to_client`). `via`: the IdP the sign-in came through."""
     subject, org, namespaces, roles = identity
     if await scim.refuses_subject(subject, org=org, verified_email=verified_email):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
@@ -544,7 +589,7 @@ async def _redirect_with_code(
             "connection_issuer": via.issuer,
         },
     )
-    return back_to_client(client["redirect_uri"], {"code": code}, state)
+    return back_to_client(client["redirect_uri"], {"code": code}, state, iss=iss)
 
 
 # --------------------------------------------------------------------------
@@ -1548,7 +1593,8 @@ async def connect_approve(request: Request) -> Response:
 
     f = await form_body(request)
     try:
-        return await _decide_connect(f)
+        # The consent page posts to the host that served it, whose issuer the client discovered.
+        return await _decide_connect(f, iss=issuer(request))
     except SignInUnavailable:
         return html_page(
             "Connect Loom",
@@ -1564,7 +1610,7 @@ async def connect_approve(request: Request) -> Response:
         )
 
 
-async def _decide_connect(f: dict[str, str]) -> Response:
+async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     ticket = token_id(f.get("ticket", ""))
     expired = html_page("Connect Loom", "<h2>This approval has expired</h2>", 400)
     pending = await store.pending(ticket)
@@ -1594,6 +1640,7 @@ async def _decide_connect(f: dict[str, str]) -> Response:
             upstream_refresh=unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]),
             state=pending["mcp_state"],
             since=pending["since"],
+            iss=iss,
             verified_email=pending.get("verified_email", ""),
             via=via,
         )
@@ -1613,7 +1660,9 @@ async def _decide_connect(f: dict[str, str]) -> Response:
     if answer is not None:
         return answer
     await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
-    return back_to_client(client["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"])
+    return back_to_client(
+        client["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"], iss=iss
+    )
 
 
 async def _dashboard_signed_in(

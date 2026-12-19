@@ -9,25 +9,29 @@ of a stored object, sends a null or a `tag_registry` the operation would not sto
 printed, sends a prefix change from a shell with no terminal, or exits 0 for a field the
 server did not apply; when `tune` sends a draft's text, a draft the operation does not
 apply or the drafts of another namespace; when `join` asks for another role than the one
-named, viewer by default, or prints a waiting request as a role held; and when `--json`
-prints anything but what the server answered.
+named, viewer by default, or prints a waiting request as a role held; when `requests`
+prints a first join as a role held, hides a namespace with no admin or names no command
+that decides a request; when `approve` or `deny` sends another decision, subject or role
+than the one named, or exits 0 when no request waited; and when `--json` prints anything
+but what the server answered.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import shlex
 import stat
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_namespace
+from loom import cli, cli_namespace, cli_proposals
 from loom.cli_apply import APPLY_HINT
 from pydantic import BaseModel, ValidationError
 
@@ -37,13 +41,23 @@ from server.identity.api.models import (
     NamespaceGetOutput,
     NamespaceJoinInput,
     NamespaceJoinOutput,
+    NamespaceListInput,
     NamespaceListMineInput,
     NamespaceListMineOutput,
+    NamespaceListOutput,
     NamespaceMarkSeenInput,
     NamespaceMarkSeenOutput,
     NamespaceRegisterInput,
     NamespaceRegisterOutput,
     _MineEntry,
+    _NamespaceEntry,
+)
+from server.identity.api.models_grants import (
+    GrantsApproveInput,
+    GrantsApproveOutput,
+    GrantsPendingForMeInput,
+    GrantsPendingForMeOutput,
+    _PendingForMeEntry,
 )
 from server.identity.api.models_namespace_tune import (
     NamespaceTuneApplyInput,
@@ -53,6 +67,7 @@ from server.identity.api.models_namespace_tune import (
     TuneProposal,
 )
 from tests.unit import cli_commands
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
 # The header over rows whose widest role and kind are `viewer` and `memory`.
@@ -68,6 +83,7 @@ GET, REGISTER = cli_namespace.GET_OP, cli_namespace.REGISTER_OP
 TUNE, TUNE_APPLY = cli_namespace.TUNE_OP, cli_namespace.TUNE_APPLY_OP
 MARK_SEEN, LIST = cli_namespace.MARK_SEEN_OP, cli_namespace.OP
 JOIN = cli_namespace.JOIN_OP
+PENDING, DECIDE = cli_namespace.PENDING_OP, cli_namespace.DECIDE_OP
 MANUAL = {"mode": "manual", "min_passes": 2, "max_fails": 0, "reject_after_fails": 0}
 # A registered namespace, as the fields of the `namespace.get` answer.
 STORED: dict[str, Any] = {
@@ -184,17 +200,18 @@ def _row(namespace: str, in_sessions: bool | None, **more: Any) -> dict[str, Any
 
 
 class _Wire:
-    """A server that answers every `namespace.list_mine` with `rows` and keeps the bodies
-    it was sent."""
+    """A server that answers every `namespace.list_mine` with `rows` and the fields in
+    `more`, and keeps the bodies it was sent."""
 
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
+    def __init__(self, rows: list[dict[str, Any]], **more: Any) -> None:
         self.rows = rows
+        self.more = more
         self.bodies: list[dict[str, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "POST" and request.url.path == "/v1/namespace.list_mine"
         self.bodies.append(json.loads(request.content))
-        return httpx.Response(200, json={"rows": self.rows})
+        return httpx.Response(200, json={"rows": self.rows, **self.more})
 
 
 class _Server:
@@ -215,6 +232,9 @@ class _Server:
         self.results: list[dict[str, Any]] = []
         self.rows: list[dict[str, Any]] = []
         self.joined: dict[str, Any] = {"joined": True, "status": "active"}
+        self.pending: list[dict[str, Any]] = []
+        # The role a decided request has; None when no request of the subject waits.
+        self.decided: str | None = "writer"
         self.refusals: dict[str, tuple[int, dict[str, Any]]] = {}
         self.extra: dict[str, dict[str, Any]] = {}
         self.without: dict[str, tuple[str, ...]] = {}
@@ -251,6 +271,20 @@ class _Server:
             asked = NamespaceJoinInput.model_validate(body)
             fields = {"role": asked.role, **self.joined}
             return NamespaceJoinOutput(namespace=asked.namespace, joined_at=SEEN_AT, **fields)
+        if op == PENDING:
+            listed = GrantsPendingForMeInput.model_validate(body)
+            rows = [_PendingForMeEntry(**row) for row in self.pending[: listed.limit]]
+            return GrantsPendingForMeOutput(rows=rows)
+        if op == DECIDE:
+            decided = GrantsApproveInput.model_validate(body)
+            role = (decided.role or self.decided) if self.decided else None
+            return GrantsApproveOutput(
+                subject=decided.subject,
+                namespace=decided.namespace,
+                decision=decided.decision,
+                role=role,
+                decided_at=SEEN_AT,
+            )
         assert op == LIST, op
         NamespaceListMineInput.model_validate(body)
         return NamespaceListMineOutput(rows=self.rows)
@@ -324,12 +358,16 @@ def test_the_command_is_in_both_command_lists() -> None:
         "tune support",
         "take-up support",
         "join support",
+        "requests",
+        "approve support bob@example.com",
+        "deny support bob@example.com",
     ):
         parsed = parser.parse_args(["namespace", *action.split()])
         assert parsed.action == action.split()[0]
     said = SDK_COMMANDS["namespace"]
     assert len(said) <= 200
-    assert all(part in said for part in ("settings", "tune drafts", "take a namespace up"))
+    parts = ("settings", "tune drafts", "take a namespace up", "join requests")
+    assert all(part in said for part in parts)
 
 
 def test_list_prints_the_column_from_the_served_field(
@@ -493,6 +531,228 @@ def test_a_claim_only_row_prints_the_role_the_token_holds(
         "ops        token           memory  yes",
         "",
     ]
+
+
+def test_a_grant_row_prints_the_lower_role_the_token_holds(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A scoped or delegated token can hold less than the grant: the server names the
+    token's role there and the cell prints it beside the grant's, so an admin op the token
+    is refused does not read as held. The same role, or none named, prints the grant's."""
+    server.rows = [
+        _row("personal-gina", True, role="admin", token_role="writer"),
+        _row("team", True, role="writer", token_role="writer"),
+        _row("notes", True),
+    ]
+    code, out, err = _list(capsys)
+    assert (code, err) == (0, "")
+    held = "admin (token: writer)"
+    assert out == [
+        f"NAMESPACE      {'ROLE'.ljust(len(held))}  KIND    IN YOUR SESSIONS",
+        f"personal-gina  {held}  memory  yes",
+        f"team           {'writer'.ljust(len(held))}  memory  yes",
+        f"notes          {'viewer'.ljust(len(held))}  memory  yes",
+        "",
+    ]
+
+
+def _token(**claims: Any) -> str:
+    """An unsigned token with `claims`: the CLI reads them and verifies nothing."""
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"e30.{payload}.sig"
+
+
+@pytest.mark.parametrize(
+    ("claims", "said"),
+    [
+        (
+            {"org": "acme", "namespaces": ["*"], "roles": ["admin"]},
+            "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
+            "of acme lists them all.",
+        ),
+        (
+            {"org": "*", "namespaces": ["*"], "roles": ["org_admin"]},
+            "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
+            "of acme lists them all.",
+        ),
+        (
+            {"org": "acme", "namespaces": ["*"], "roles": ["org_admin"]},
+            "`loom namespace list --all --org acme` lists every namespace of the org.",
+        ),
+        (
+            {"org": "*", "namespaces": ["*"], "roles": ["platform_admin"]},
+            "`loom namespace list --all --org acme` lists every namespace of the org.",
+        ),
+        (
+            # A third-party client's session: the server counts the role as writer.
+            {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin"], "sid": "s1"},
+            "`loom namespace show NAMESPACE --org acme` reads one by name, and an org admin "
+            "of acme lists them all.",
+        ),
+    ],
+    ids=[
+        "star-admin",
+        "star-org-org-admin",
+        "tenant-org-admin",
+        "platform-admin",
+        "platform-admin-held-in-a-session",
+    ],
+)
+def test_a_star_token_is_told_its_list_leaves_namespaces_out_and_what_it_can_run(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    claims: dict[str, Any],
+    said: str,
+) -> None:
+    """Fails when the list of a token that names `*`, which holds grants on only some of
+    the namespaces it reaches, reads as all of them, when the line names `--all` to a
+    token `namespace.list` refuses (a namespace admin, or an org admin of `*`), when it
+    lands on standard output, or when a token that names no `*` is told so."""
+    head = "Your token names `*`, so it reaches namespaces this list leaves out; "
+    _wired(monkeypatch, tmp_path, _Wire([_row("personal-ada", True, role="admin")]))
+    monkeypatch.setenv("LOOM_API_KEY", _token(**claims))
+    for json_flag in ((), ("--json",)):
+        code, out, err = _list(capsys, *json_flag)
+        assert code == 0 and err == f"{head}{said}\n"
+        assert not any("Your token" in line for line in out)
+    monkeypatch.setenv("LOOM_API_KEY", _token(org="acme", namespaces=["personal-ada"]))
+    assert _list(capsys)[2] == ""
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"creator": "ada@acme.test"},
+        {"ns_roles": {"*": "writer", "personal-ada": "admin"}},
+    ],
+    ids=["delegated", "scoped"],
+)
+def test_a_delegated_or_scoped_star_token_is_told_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    claims: dict[str, Any],
+) -> None:
+    """Fails when the `*` note is printed for a token whose `*` the gate does not take as
+    the whole org: a delegated token (the one `loom token create` and Settings → Tokens
+    mint) reaches only where its creator holds a grant, and a scoped token only its role
+    map, which list_mine already lists."""
+    _wired(monkeypatch, tmp_path, _Wire([_row("personal-ada", True, role="admin")]))
+    star = {"org": "acme", "namespaces": ["*"], "roles": ["platform_admin"]}
+    monkeypatch.setenv("LOOM_API_KEY", _token(**star, **claims))
+    assert _list(capsys)[2] == ""
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [{"creator": "ada@acme.test"}, {"ns_roles": {"personal-ada": "writer"}}],
+    ids=["delegated", "scoped"],
+)
+def test_a_grant_row_where_a_scoped_or_delegated_token_holds_no_role_says_none(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    claims: dict[str, Any],
+) -> None:
+    """Fails when a grant the token cannot use reads as held: list_mine answers a scoped
+    or delegated token's own role on each active row, and a null there is no role once the
+    answer says it read the roles. A flat token's null is a role nobody asked about, and
+    an answer that did not read them (an older server's, or an unread gate) says nothing."""
+    rows = [
+        _row("personal-ada", True, role="admin", token_role="writer"),
+        _row("ops", True, role="admin"),
+        _row("billing", None, role="viewer", status="pending"),
+    ]
+    wire = _wired(monkeypatch, tmp_path, _Wire(rows, token_roles_read=True))
+    monkeypatch.setenv("LOOM_API_KEY", _token(org="acme", namespaces=["personal-ada"], **claims))
+    code, out, err = _list(capsys)
+    assert (code, err) == (0, "")
+    role_at, kind_at = out[0].index("ROLE"), out[0].index("KIND")
+    cells = {line[:role_at].strip(): line[role_at:kind_at].strip() for line in out[1:4]}
+    assert cells == {
+        "personal-ada": "admin (token: writer)",
+        "ops": "admin (token: none)",
+        "billing": "viewer requested, waiting",
+    }
+    monkeypatch.setenv("LOOM_API_KEY", _token(org="acme", namespaces=["personal-ada"]))
+    assert _list(capsys)[1][2].split()[:2] == ["ops", "admin"]
+    monkeypatch.setenv("LOOM_API_KEY", _token(org="acme", namespaces=["ops"], **claims))
+    wire.rows, wire.more = [_row("ops", True, role="admin")], {}
+    assert _list(capsys)[1][1].split() == ["ops", "admin", "memory", "yes"]
+    unread = ["namespace.list_mine: token_roles_unread (registry unreadable)"]
+    wire.more = {"token_roles_read": False, "degraded": unread}
+    code, out, err = _list(capsys)
+    assert out[1].split() == ["ops", "admin", "memory", "yes"]
+    assert err == f"degraded: {unread[0]}\n"
+
+
+def _paged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pages: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """`namespace.list` answering `pages` in turn; each body, as its input model reads it."""
+    bodies: list[dict[str, Any]] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/namespace.list"
+        bodies.append(NamespaceListInput.model_validate(json.loads(request.content)).model_dump())
+        return httpx.Response(200, json=pages[len(bodies) - 1])
+
+    _wired(monkeypatch, tmp_path, server)
+    return bodies
+
+
+def test_all_lists_every_namespace_of_the_org_page_by_page(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--all` reads the caller's memberships instead of `namespace.list`,
+    stops after its first page, leaves out a row's kind, visibility or owner, or drops
+    what an earlier page could not read (a restricted namespace left out unread)."""
+    pages = [
+        {
+            "rows": [_entry("agt-o11y", owner_email="pat@acme.test")],
+            "next_cursor": "c1",
+            "degraded": ["identity: restricted_unverified"],
+        },
+        {"rows": [_entry("team", kind="bench", visibility="public")], "next_cursor": None},
+    ]
+    bodies = _paged(monkeypatch, tmp_path, pages)
+    code, out, err = _list(capsys, "--all")
+    assert (code, err) == (0, "degraded: identity: restricted_unverified\n")
+    assert [(b["cursor"], b["limit"]) for b in bodies] == [(None, 2000), ("c1", 2000)]
+    assert out == [
+        "NAMESPACE  KIND    VISIBILITY  OWNER",
+        "agt-o11y   memory  private     pat@acme.test",
+        "team       bench   public      -",
+        "",
+    ]
+    bodies.clear()
+    code, out, err = _list(capsys, "--all", "--json")
+    assert (code, err) == (0, "degraded: identity: restricted_unverified\n")
+    assert [row["namespace"] for row in json.loads("\n".join(out))] == ["agt-o11y", "team"]
+
+
+def test_all_refused_exits_1_with_one_line_and_no_output(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a token `namespace.list` refuses gets a traceback, a partial table, or
+    an exit that reads as success."""
+    server.refusals["namespace.list"] = (
+        403,
+        {"code": "AUTH_INSUFFICIENT", "message": "namespace.list needs an org admin"},
+    )
+    code, out, err = _list(capsys, "--all")
+    assert (code, out) == (1, [""])
+    assert len(err.splitlines()) == 1 and "namespace.list needs an org admin" in err
+
+
+def _entry(namespace: str, **more: Any) -> dict[str, Any]:
+    """A `namespace.list` row as the server's output model serves it."""
+    fields: dict[str, Any] = {"owner_email": "", "description": "", "tags": [], "active": True}
+    fields |= {"created_at": READ_AT, "updated_at": READ_AT}
+    row = _NamespaceEntry(namespace=namespace, **{**fields, **more})
+    served: dict[str, Any] = NamespaceListOutput(rows=[row]).model_dump(mode="json")
+    return served["rows"][0]  # type: ignore[no-any-return]
 
 
 def test_list_notes_go_to_standard_error(
@@ -764,6 +1024,42 @@ def test_set_names_assist_and_points_at_the_curator_help(
     code, out, err = _run(capsys, "set", "support", "curator_mode=findings")
     assert (code, err) == (0, "")
     assert out.split("\n")[1:] == ["  curator_mode  off -> findings", APPLY_HINT, ""]
+
+
+AUTO_NOTE = (
+    "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
+    "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
+    "No mode accepts a proposal: a person who administers the namespace does, with "
+    "`loom proposals accept`."
+)
+
+
+def test_set_says_when_an_automatic_proposal_policy_rejects_nothing(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`mode=auto` only rejects, at `reject_after_fails` failed graded runs: over the
+    default count of 0 it changes nothing, which the dry run and the applied change say."""
+    auto = json.dumps({**MANUAL, "mode": "auto"})
+    code, out, err = _run(capsys, "set", "support", "proposal_policy.mode=auto")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[1:] == [
+        f"  proposal_policy  {json.dumps(MANUAL)} -> {auto}",
+        AUTO_NOTE,
+        APPLY_HINT,
+        "",
+    ]
+    code, out, err = _run(capsys, "set", "support", "proposal_policy.mode=auto", "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[2:] == [AUTO_NOTE, ""]
+    # A count to reject at gives the mode its effect.
+    code, out, err = _run(
+        capsys,
+        "set",
+        "support",
+        "proposal_policy.mode=auto",
+        "proposal_policy.reject_after_fails=3",
+    )
+    assert (code, err) == (0, "") and AUTO_NOTE not in out
 
 
 def test_set_exits_1_when_the_server_did_not_apply_a_field(
@@ -1183,6 +1479,117 @@ def test_a_refused_join_exits_1(server: _Server, capsys: pytest.CaptureFixture[s
     code, out, err = _run(capsys, "join", "support")
     assert (code, out) == (1, "")
     assert err == "loom namespace: [AUTH_INSUFFICIENT] support takes no join\n"
+
+
+# Two requests as `grants.pending_for_me` serves them, newest first: a member's request
+# for more, and a first join on a namespace with no admin, whose row carries the role
+# asked for as its current role.
+WAITING_SINCE = "2027-01-15T10:00:00"
+REQUESTS = [
+    {
+        "namespace": "support",
+        "subject": "bob@example.com",
+        "current_role": "viewer",
+        "requested_role": "writer",
+        "pending_since": WAITING_SINCE,
+    },
+    {
+        "namespace": "agt-team2",
+        "subject": "sa:coder2",
+        "current_role": "viewer",
+        "requested_role": "viewer",
+        "pending_since": "2027-01-12T12:00:00",
+        "has_admin": False,
+    },
+]
+
+
+def test_requests_lists_what_waits_for_you_and_how_to_decide_one(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `requests` prints a first join as a role held, leaves out a namespace with
+    no admin, names no command that decides the first request, or prints with `--json`
+    anything but the answer."""
+    now = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(now).time)
+    server.pending = REQUESTS
+    code = cli.main(["namespace", "requests", "--org", "acme"])
+    printed = capsys.readouterr()
+    assert (code, printed.err) == (0, "")
+    assert printed.out.split("\n") == [
+        "NAMESPACE  SUBJECT          ASKS FOR  HOLDS   WAITING",
+        "support    bob@example.com  writer    viewer  2h",
+        "agt-team2  sa:coder2        viewer    none    3d",
+        "agt-team2 has no admin: its requests wait on the org's admins.",
+        "Approve one: loom namespace approve support bob@example.com --org acme",
+        "Deny one: loom namespace deny support bob@example.com --org acme",
+        "",
+    ]
+    assert server.calls == [(PENDING, {"org": "acme", "limit": 500})]
+    code = cli.main(["namespace", "requests", "--org", "acme", "--json"])
+    assert code == 0 and json.loads(capsys.readouterr().out) == server.answers[-1]
+    server.pending = []
+    code = cli.main(["namespace", "requests", "--org", "acme"])
+    assert (code, capsys.readouterr().out) == (0, "No join request waits for you in acme.\n")
+
+
+def test_the_commands_requests_prints_decide_the_first_request(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a printed command does not parse to the namespace and the subject of the
+    first request, in the run's org."""
+    server.pending = REQUESTS
+    cli.main(["namespace", "requests", "--org", "acme"])
+    lines = capsys.readouterr().out.split("\n")
+    for verb in ("approve", "deny"):
+        printed = next(line for line in lines if line.startswith(f"{verb.capitalize()} one: "))
+        parsed = cli_commands.parsed(printed.partition(": ")[2])
+        assert (parsed.action, parsed.namespace, parsed.subject) == (
+            verb,
+            "support",
+            "bob@example.com",
+        )
+        assert parsed.org == "acme"
+
+
+def test_approve_and_deny_send_the_decision_on_the_named_request(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `approve` or `deny` sends another decision, subject or role than the one
+    named, or says another outcome than the answer's."""
+    code, out, err = _run(capsys, "approve", "support", "bob@example.com")
+    assert (code, out, err) == (0, "Approved: bob@example.com holds writer on support.\n", "")
+    code, out, _ = _run(capsys, "approve", "support", "bob@example.com", "--role", "viewer")
+    assert (code, out) == (0, "Approved: bob@example.com holds viewer on support.\n")
+    code, out, _ = _run(capsys, "deny", "support", "bob@example.com")
+    assert (code, out) == (0, "Denied bob@example.com's request for writer on support.\n")
+    code, out, _ = _run(capsys, "deny", "support", "bob@example.com", "--json")
+    assert code == 0 and json.loads(out) == server.answers[-1]
+    asked = {**SUPPORT, "subject": "bob@example.com"}
+    assert server.calls == [
+        (DECIDE, {**asked, "decision": "approve"}),
+        (DECIDE, {**asked, "decision": "approve", "role": "viewer"}),
+        (DECIDE, {**asked, "decision": "reject"}),
+        (DECIDE, {**asked, "decision": "reject"}),
+    ]
+    with pytest.raises(SystemExit):
+        cli.build_parser("loom").parse_args(["namespace", "deny", "support", "bob", "--role", "x"])
+
+
+def test_a_decision_with_no_request_waiting_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a decision on a subject with no request waiting exits 0 or names no way to
+    list the requests that wait."""
+    server.decided = None
+    code, out, err = _run(capsys, "approve", "support", "bob@example.com")
+    assert (code, out) == (1, "")
+    assert err == (
+        "loom namespace approve: no request of bob@example.com waits on support; nothing "
+        "changed (`loom namespace requests --org acme` lists the requests)\n"
+    )
+    code, out, _ = _run(capsys, "deny", "support", "bob@example.com", "--json")
+    assert code == 1 and json.loads(out)["role"] is None
 
 
 def test_the_commands_the_output_prints_parse(

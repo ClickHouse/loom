@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from server.auth import identity_index
-from server.core import org_admins, pg, pg_mirrors
+from server.core import org_admins, pg, pg_grants
 from server.core.ch import get_client
 from server.core.grant_sql import LIVE_GRANT, VERIFIED_EMAIL_SQL
 
@@ -45,6 +46,12 @@ _ACCOUNTS = f"""
       AND namespace > {{after:String}}
     ORDER BY namespace LIMIT {{page:UInt32}}
 """
+_PG_ACCOUNTS = f"""
+    SELECT n.namespace, n.owner_email, n.contact_email, {pg_grants.VERIFIED_EMAIL} AS verified
+    FROM loom.namespaces AS n
+    WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND n.namespace > $2
+    ORDER BY n.namespace LIMIT $3
+"""
 _INVITED = f"""
     SELECT DISTINCT lower(subject) AS email FROM loom.namespace_grants FINAL
     WHERE org = {{org:String}} AND {LIVE_GRANT} AND position(subject, '@') > 0
@@ -54,16 +61,33 @@ _INVITED = f"""
           WHERE org = {{org:String}} AND active = 1 AND contact_email != '')
     ORDER BY email LIMIT {{page:UInt32}}
 """
+_PG_INVITED = f"""
+    SELECT DISTINCT lower(subject) AS email FROM loom.namespace_grants AS g
+    WHERE org = $1 AND {LIVE_GRANT} AND strpos(subject, '@') > 0 AND lower(subject) > $2
+      AND NOT EXISTS (
+          SELECT 1 FROM loom.namespaces AS n
+          WHERE n.org = $1 AND n.active AND n.contact_email COLLATE "C" = lower(g.subject))
+    ORDER BY email LIMIT $3
+"""
 
 
-async def _pages(sql: str, org: str, key: str) -> AsyncIterator[list[dict[str, Any]]]:
-    """Each page of `sql`'s rows for `org`, keyed on column `key`."""
+# One page of rows: those past the key it is given.
+PageRead = Callable[[str], Awaitable[list[dict[str, Any]]]]
+
+
+async def _clickhouse_page(sql: str, org: str, after: str) -> list[dict[str, Any]]:
+    return await get_client().query_all(sql, params={"org": org, "after": after, "page": PAGE})
+
+
+async def _postgres_page(sql: str, org: str, after: str) -> list[dict[str, Any]]:
+    return await pg.fetch_rows(sql, org, after, PAGE)
+
+
+async def _pages(read: PageRead, key: str) -> AsyncIterator[list[dict[str, Any]]]:
+    """Each page `read` reads, keyed on column `key`."""
     after = ""
     while True:
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            rows = await get_client().query_all(
-                sql, params={"org": org, "after": after, "page": PAGE}
-            )
+        rows = await read(after)
         if rows:
             yield rows
         if len(rows) < PAGE:
@@ -91,7 +115,11 @@ async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> in
     deleted."""
     t0 = await identity_index.reconcile_begin(org, client)
     admins = await org_admins.admins(org)
-    async for rows in _pages(_ACCOUNTS, org, "namespace"):
+    if pg.enabled():
+        accounts = partial(_postgres_page, _PG_ACCOUNTS, org)
+    else:
+        accounts = partial(_clickhouse_page, _ACCOUNTS, org)
+    async for rows in _pages(accounts, "namespace"):
         page = [
             {
                 "email": str(r["contact_email"]),
@@ -103,7 +131,11 @@ async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> in
         ]
         for post in _posts(page):
             await identity_index.add_page(post, t0, org, client)
-    async for rows in _pages(_INVITED, org, "email"):
+    if pg.enabled():
+        invited = partial(_postgres_page, _PG_INVITED, org)
+    else:
+        invited = partial(_clickhouse_page, _INVITED, org)
+    async for rows in _pages(invited, "email"):
         page = [
             {"email": str(r["email"]), "org": org, "role": "invited", "verified": False}
             for r in rows

@@ -1,7 +1,14 @@
 // How the dashboard words a row's kind and state: the twins of the server's
 // `record_kinds` (`REASON_WORDS`, `pursuit`) and `served_label` (`set_aside_words`,
-// `kind_label`), so a badge reads as the label every other read prints.
+// `kind_label`), so a badge reads as the label every other read prints; and the note lines
+// and confirms of a refuted or set-aside upstream.
+import { useEffect, useState } from "react";
+import { getMemoryById } from "../api";
 import type { Kind, KindState } from "../api/kinds";
+import type { UpstreamChange } from "../api/upstream";
+import { formatValue } from "./format";
+import { sharedTurn } from "./inTurn";
+import { shared } from "./sharedReads";
 import { dayOf } from "./upstream";
 
 export const KINDS: readonly Kind[] = ["requirement", "hypothesis", "experiment", "decision"];
@@ -79,3 +86,89 @@ export function kindLabel(state?: KindState | null): string {
   const words = setAsideWords(state);
   return words ? `(${words})` : "";
 }
+
+// ===== Upstream notes on a refuted or set-aside row =====
+
+// The changes whose note line quotes the upstream's text.
+const NOTED = new Set(["refuted", "set_aside"]);
+// The longest excerpt a note line quotes.
+const EXCERPT_CHARS = 80;
+
+const excerptId = (org: string, memoryId: string) => `excerpt:${org}:${memoryId}`;
+// A tab of 100 groups asks for up to 100 excerpts: a few reads out at once.
+const excerptTurn = sharedTurn(4);
+
+/** The upstream's text as a note line quotes it, or null when it cannot be read or comes
+ *  without its value (a high row): one read per row for 30 s, whoever asks. */
+const readExcerpt = (org: string, memoryId: string): Promise<string | null> =>
+  shared(excerptId(org, memoryId), 30_000, () =>
+    excerptTurn(() => getMemoryById(org, memoryId, { omit_high_value: true })),
+  )
+    .then((r) => (r.found && r.value != null ? firstWords(formatValue(r.value), EXCERPT_CHARS) : null))
+    .catch(() => null);
+
+/** The excerpts of the refuted and set-aside upstreams of `changes`, by upstream
+ *  `memory_id`; an id still reading is absent. */
+export function useExcerpts(org: string, changes: UpstreamChange[]): Map<string, string | null> {
+  const ids = [...new Set(changes.filter((c) => NOTED.has(c.change)).map((c) => c.memory_id))];
+  const wanted = ids.join("\n");
+  // Every answer so far, by `excerptId`, so a new org never shows another's.
+  const [read, setRead] = useState<ReadonlyMap<string, string | null>>(new Map());
+  useEffect(() => {
+    let live = true;
+    for (const id of wanted ? wanted.split("\n") : [])
+      void readExcerpt(org, id).then((text) => {
+        if (live) setRead((prev) => new Map(prev).set(excerptId(org, id), text));
+      });
+    return () => {
+      live = false;
+    };
+  }, [org, wanted]);
+  return new Map(
+    ids.flatMap((id) => (read.has(excerptId(org, id)) ? [[id, read.get(excerptId(org, id)) ?? null]] : [])),
+  );
+}
+
+/** Whether a note line waits for `c`'s excerpt: its change quotes one not read yet. */
+export const excerptPending = (c: UpstreamChange, excerpts: Map<string, string | null>) =>
+  NOTED.has(c.change) && !excerpts.has(c.memory_id);
+
+/** The note under a refuted or set-aside upstream, quoting `excerpt` (the key when it is
+ *  null); null under every other change. */
+export function noteLine(c: UpstreamChange, excerpt: string | null): string | null {
+  const up = excerpt === null ? c.key : `"${excerpt}"`;
+  const day = dayOf(c.changed_at);
+  if (c.change === "refuted")
+    return `Rests on ${up}, refuted by ${c.cause?.experiment_key || "its writer"} on ${day}. Does this still hold?`;
+  if (c.change !== "set_aside") return null;
+  const reason = c.cause?.reason;
+  const words =
+    reason === "other"
+      ? firstWords(labelText(c.cause?.note ?? ""), NOTE_WORDS_CHARS)
+      : (REASON_WORDS[reason ?? ""] ?? "");
+  return `Rests on ${up}, set aside on ${day}${words && ` (${words})`}, though it may still be right. Is this still needed?`;
+}
+
+type Confirm = { title: string; message: string; confirmLabel: string };
+
+/** The confirm before Set this aside too sets `row`, or these `k` rows, aside. */
+export const asideConfirm = (row: string, k: number): Confirm =>
+  k === 1
+    ? {
+        title: `Set ${row} aside because ${REASON_WORDS.premise}?`,
+        message: "It stays findable, labelled set aside, and the memories that rest on it get a note.",
+        confirmLabel: "Set aside",
+      }
+    : {
+        title: `Set these ${k.toLocaleString()} aside because ${REASON_WORDS.premise}?`,
+        message: "They stay findable, labelled set aside, and the memories that rest on them get a note.",
+        confirmLabel: "Set aside",
+      };
+
+/** The confirm before Restore brings the set-aside `row` back. */
+export const restoreConfirm = (row: string): Confirm => ({
+  title: `Bring ${row} back?`,
+  message:
+    "It is no longer labelled set aside. The notes its set-aside raised clear, and the notes it settled show again.",
+  confirmLabel: "Restore",
+});

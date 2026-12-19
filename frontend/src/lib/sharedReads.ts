@@ -11,18 +11,13 @@
 // forgotten at once so the next asker retries. Writers call
 // `invalidateShared` after they change what a read returns.
 import {
-  codeIndexStatus,
-  countReview,
   listCodeRepos,
   listMine,
-  type CodeIndexStatus,
   type CodeRepoSummary,
   type Identity,
-  type MyNamespaceEntry,
-  getTaxonomy,
+  type MineRows,
   getBudgetStatus,
   type BudgetStatus,
-  type ReviewCounts,
   boundedSignal,
   authHeader,
   ownsToken,
@@ -52,31 +47,20 @@ export function invalidateShared(prefix = ""): void {
   for (const k of Array.from(cache.keys())) if (k.startsWith(prefix)) cache.delete(k);
 }
 
+/** Forgets the one answer held under `key`. */
+export function forgetShared(key: string): void {
+  cache.delete(key);
+}
+
 /** The caller's memberships: the store's copy when present, else one
  *  list_mine per org per 30 s shared by every asker. */
-export function sharedMine(org: string): Promise<MyNamespaceEntry[]> {
+export function sharedMine(org: string): Promise<MineRows> {
   return shared(`mine:${org}`, 30_000, () => listMine(org));
 }
 
 /** The org's repositories (name, branch, classification, standing). */
 export function sharedCodeRepos(org: string): Promise<CodeRepoSummary[]> {
   return shared(`repos:${org}`, 120_000, () => listCodeRepos(org));
-}
-
-/** One repository's index status, shared between the Health and Access tabs. */
-export function sharedIndexStatus(id: Pick<Identity, "org" | "namespace">): Promise<CodeIndexStatus> {
-  return shared(`index_status:${id.org}/${id.namespace}`, 60_000, () => codeIndexStatus(id));
-}
-
-/** The namespace's tag vocabulary for autocomplete, once per namespace per
- * five minutes: the taxonomy's tag list, which the server remembers per namespace version
- *  — not a memory.list of 500 rows (previews and all, ~1 MB) read to collect their tags.
- *  */
-export function sharedTagVocabulary(id: Identity): Promise<string[]> {
-  return shared(`tags:${id.org}/${id.namespace}`, 300_000, async () => {
-    const t = await getTaxonomy(id, { top_n_tags: 500, top_n_entities: 1, top_n_communities: 0 });
-    return (t.tags || []).map((e) => e.value).sort();
-  });
 }
 
 /** `/v1/health` once per minute for every asker — the problems banner and
@@ -108,9 +92,9 @@ export function sharedBudgetStatus(id: Pick<Identity, "org" | "namespace">): Pro
   );
 }
 
-// The namespaces whose counts were read since the last decision; null before any. The next
-// read of any other namespace asks `fresh`, so one that fails, or one of another namespace,
-// leaves it asked.
+// The Review queue counts read since the last decision, by name; null before any. The next
+// read of any other asks `fresh`, so one that fails, or one of another namespace, leaves it
+// asked.
 let readSinceDecision: Set<string> | null = null;
 
 /** Forgets the Review queue's counts after a decision (`reviewDecided`): the next asker
@@ -132,26 +116,19 @@ export function resetReviewWork(): void {
  *  from the sidebar's timer (staleChunk.ts), with nobody clicking. */
 export function sharedReviewWork(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
   const scope = `${id.org}/${id.namespace}`;
-  return shared(`review_work:${scope}`, 25_000, async () => {
-    // A decision made while this read runs leaves the next read fresh.
-    const since = readSinceDecision;
-    const work = await readReviewWork(
-      { org: id.org, namespace: id.namespace },
-      { fresh: !!since && !since.has(scope) },
-    );
-    since?.add(scope);
-    return work;
-  });
+  return shared(`review_work:${scope}`, 25_000, () =>
+    readAfterDecision(scope, (fresh) => readReviewWork({ org: id.org, namespace: id.namespace }, { fresh })),
+  );
 }
 
-/** The namespace's conflict counts (`countReview`), once per 25 s for every asker: the
- *  Conflicts tab reads them, and reads them again after each decision. `fresh` counts
- *  now instead of answering from the replica's cache, and drops the answer held; an asker
- *  that does not ask fresh takes the newest answer held, fresh or not. */
-export function sharedReviewCount(id: Pick<Identity, "org" | "namespace">, fresh = false): Promise<ReviewCounts> {
-  const key = `review_count:${id.org}/${id.namespace}`;
-  if (fresh) cache.delete(key);
-  return shared(key, 25_000, () => countReview({ org: id.org, namespace: id.namespace }, { fresh }));
+/** Reads the Review queue count `name` with `read`, asking `fresh` (sequential consistency)
+ *  when it is the first read of `name` since the last decision. A decision made while it
+ *  runs leaves the next read fresh. */
+export async function readAfterDecision<T>(name: string, read: (fresh: boolean) => Promise<T>): Promise<T> {
+  const since = readSinceDecision;
+  const out = await read(!!since && !since.has(name));
+  since?.add(name);
+  return out;
 }
 
 // Whether each namespace may hold an edge that raises upstream notes, as the last probe

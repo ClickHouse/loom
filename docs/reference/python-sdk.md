@@ -34,13 +34,20 @@ hour, or the bot's shorter maximum, that it renews itself), then the session
 `loom.login()` / `loom login` stored in `~/.loom/credentials` for that server
 (profile `LOOM_PROFILE`, default `default`; it refreshes itself), and finally
 the first line of `~/.loom/token`, the file `loom mint-token --save` writes. A
-stored session is used only for the server it signed in to. `loom.whoami()` asks
+stored session is used only for the server it signed in to. A call that sent no
+credential and is refused for it (401) says, in place of the server's line, where one
+comes from. The `loom` commands
+also read the file `LOOM_API_KEY_FILE` names and `~/.loom/config.json`
+([the order](../guides/without-the-dashboard.md#sign-in)). `loom.whoami()` asks
 who that credential is, in the same order, at `server=`, else `LOOM_BASE_URL`,
-else the server `loom login` signed in to, else localhost, as `loom call` picks
-it; with `profile` named, who that session is. A session is asked at its own server,
-however the address writes it. The answer names a session in `profile`, and any other
+else the server `loom login` signed in to, else localhost, as `loom call` picks it,
+which also reads `url` in `~/.loom/config.json` after a session, as `loom whoami`
+does; with `profile` named, who that session is. A session is asked at its own server,
+however an address the transport takes writes it. The answer names a session in `profile`, and any other
 credential in `credential` (`LOOM_API_KEY`, `LOOM_CLIENT_ID` or `~/.loom/token`) with
-no `profile`. A refused session names the `loom login` to run. A refused key or bot
+no `profile`. A credential the server refuses, or answers that it verifies no one with
+(`authenticated: false`, as for a revoked token), raises `AuthInvalid`. A refused session
+names the `loom login` to run. A refused key or bot
 says to replace or unset it, since a call sends it before any sign-in; a refused
 `~/.loom/token` says to replace or delete it, or names the `loom login` that a call
 then sends instead. While the default profile holds a session for another server, no
@@ -75,7 +82,17 @@ an error message, the lines `loom.login()` prints and the `server` of
 `loom.login()` takes the server's address alone, an `@` in its path written
 `%40`, and refuses any other before it sends a request: the refusal names the
 address to give where it can tell one, and otherwise says how to write the
-address.
+address. A bot login (`loom.machine.MachineLogin`) is refused when it is built
+for a server address the transport refuses, with the transport's `input`
+`LoomError` under the subject `MachineLogin: server`;
+`loom.credentials.org_server()` builds no sign-in client for such an address and
+raises the same error under the subject `server`, and so does `loom.login()` for
+an address that passes its own refusal and is no http(s) URL with a host. A
+session stored under an address the transport refuses
+is sent nothing: reading its token, renewing it, `loom.whoami()`, a call
+through it, `Agent(profile=...)` and a `loom` command that takes it raise an
+`AuthInvalid` that names the `loom login` to run, and `loom.logout()` forgets it
+here, asks the server nothing and returns `False`.
 
 ## Quick example
 
@@ -110,6 +127,12 @@ caller's namespaces the search did not read (address one by name to search it), 
 `taken_up_results`, apart from the list, each with its `namespace` and `author`. With the
 stock stack's fake providers this runs end to end; `memory.ask` synthesizes an answer only
 with a real LLM provider configured.
+
+Where an `agent.memory` method returns the op's answer as a dict, the dict is typed with
+the op's output `TypedDict` from `loom.ops`: `memory.get` returns `MemoryGetOutput`, or
+None for a missing key; `memory.list` returns `MemoryListOutput`; and `memory.set`
+returns `MemorySetResult`, which is `MemorySetOutput` plus `coalesced`. A type checker
+then refuses a key the op never sends, and reading `got["value"]` works as before.
 
 ## Construction
 
@@ -282,7 +305,7 @@ process.
   `cursor=`. With a time field `get` and `get_by_id`
   return the whole answer, never `None`: read `verdict` and `coverage`
   ([past-time reads](../features/memory/past-time-reads.md)). An answer to such a
-  request that carries no `coverage` raises `PastTimeNotAnswered` (`.fields` names
+  request whose `coverage` has no `clock` raises `PastTimeNotAnswered` (`.fields` names
   the time fields sent): the server that answered did not read the time field and
   served today's state, as an older build does during a rolling upgrade. The error
   is retryable; `Agent.call` and `Transport.post` raise it too. `knowledge.get` takes
@@ -306,8 +329,7 @@ process.
   `derived_from_changes` ([built from](../features/living-documents.md#built-from)).
 - **Proposals and review.** `memory.set` and `memory.pin` take `proposed=True` and
   `citations=[...]`: a citation's `ref` takes a knowledge hit's `source_uri` as `key` and
-  its `revision` as `version`, read from `page.raw["results"][i]["revision"]` of
-  `knowledge.search_page` or from `knowledge.get`
+  its revision as `version`, read from `hit.revision` or from `knowledge.get`
   ([citing a document on a proposal](../features/memory/writing.md#citing-a-document-on-a-proposal)).
   `conflicts.resolve` takes `"confirm"` and, for it and for an allow of two definitions,
   `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
@@ -330,7 +352,7 @@ its `agent` reads every agent's rows by default), `OpName` (a
 `Required[...]` on the fields the server requires. A `…Body` type is the input
 with the identity keys optional, which is what you write when `call` stamps the
 identity. The SDK stays dict-in, dict-out; the types are for editors and type
-checkers:
+checkers, and `agent.memory` methods return the output types:
 
 ```python
 from loom.ops import OPS, MemorySearchBody
@@ -376,7 +398,7 @@ What an agent framework holds between turns:
 - `bot.tools(user_id=..., session_id=...)` hands a model six Loom verbs as tool
   definitions, `.definitions("openai" | "anthropic" | "generic")`, with one
   `await execute(name, arguments)` that returns the string the model reads:
-  `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`,
+  `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`,
   `loom_note`. The schemas match the TypeScript SDK's.
   An explicit `code_namespace` offers `loom_code_lookup` first; `only=["loom_code_lookup"]`
   selects just that read-only tool. The application fixes the code scope separately
@@ -504,6 +526,77 @@ it never uses, with the counts behind each hint) and logs up to three hints.
 `await bot.guide()` returns how to use Loom as Markdown (`mentor.guide`), for the
 system prompt of an agent with no plugin; `part="reference"` lists every plane.
 
+## Publications
+
+`bot.publication(publication_id)` writes a set of documents, or other writes, that
+readers see whole or not at all. The parts go first. Once every part has landed, one
+marker document lists them, and a reader treats a set without its marker as absent
+([publishing a set of documents](../features/knowledge.md#publishing-a-set-of-documents)).
+
+```python
+async with bot.publication("handbook-v3") as pub:
+    await pub.add("handbook/intro", intro_text, title="Introduction")
+    await pub.add("handbook/setup", setup_text)
+    await pub.write("memory.set", {"memory_key": "handbook/version", "value": "v3"}, part="version")
+
+published = await bot.publication("handbook-v3").read()  # a PublicationSet, or None
+hits = await bot.published_only(await bot.knowledge.search("install"))
+```
+
+- A publication id is 1 to 100 lower-case letters, digits, `.`, `_` or `-`, starting
+  with a letter or digit. `namespace` defaults to the Agent's, `marker_uri` to
+  `publication/<id>` and `retry` to the Agent's policy.
+- `pub.add(source_uri, content, part=..., title=..., tags=..., metadata=..., **fields)`
+  writes a document part with `knowledge.add`, tagged `publication:<id>`. The part's
+  name defaults to its address. `pub.write(op, body, part=...)` writes a part through
+  any idempotent op that is not read-only, and a `knowledge.add` or `knowledge.upsert`
+  body gets the tag too. Each returns a `PartResult`: the part's name, op and digest,
+  for a document its address, `doc_id` and `revision`, and `replayed`. Two parts
+  cannot write one address, and no part writes the marker's address: such a write
+  raises `ValueError` and sends nothing.
+- Each part is sent with the `Idempotency-Key` `pub:<id>:` followed by 32 hex
+  characters of a hash of the namespace and the part's name, so a part sent again
+  after a timeout, a crash or a re-run is stored once and answers what it answered
+  the first time ([idempotency](http-api.md#idempotency)). Writing the same part again
+  is how you retry it. The same part with another body raises `IdempotentConflict`.
+- `await pub.complete()` writes the marker at `marker_uri`: a document tagged
+  `publication:<id>` whose metadata holds the manifest, each part's name, op and
+  SHA-256 and, for a document, its address, `doc_id` and revision. It returns a
+  `PublicationSet`. A clean exit from the `async with` block completes the set; an
+  exception leaves it without a marker. `complete()` raises `ValueError` with no part
+  written or a write in flight, and `PublicationError` (`.part`, `.outcome`) when a
+  part's last write raised (`failed`) or a document part was held as a `draft` or
+  refused as a `conflict`. Write a `failed` part again, then complete. The server
+  replays a `draft` or `conflict` answer to the part's key for 24 hours, so that set
+  takes a new publication id.
+- `await pub.read()` returns the set, or None unless the marker exists and every
+  document part is live at the revision the manifest names. It reads each document
+  part with `knowledge.get`, which answers the part's whole text. A refused or failed
+  read raises: None always means the set is absent.
+- `await bot.published_only(hits, namespace=...)` returns the hits less each one
+  tagged `publication:<id>` whose set has no marker at `publication/<id>`, or whose
+  revision is not the manifest's. Untagged hits pass, and a hit may be a `SearchHit`
+  or a mapping. It reads one marker per namespace and id; a set with its own
+  `marker_uri` is read with `bot.publication(id, marker_uri=...).read()`.
+- `CallResult.replayed` is True when the server answered from its replay of an
+  earlier send of the key, and `SearchHit.revision` is the document revision a hit's
+  chunk was written as.
+
+The bodies must be the same on every retry. The server compares the whole request,
+the Agent's identity included, so re-run a publication from the session that started
+it, and build no part from a clock or a random value. Inside a run (`bot.run.scope(...)`
+or `auto_run`), the Agent writes the run's id into a memory-plane write such as
+`memory.set`, and a re-run under another run would send another body: `pub.write()`
+raises `ValueError` for such a part unless its body names a `run_id` the re-run sends
+too. A document part carries no run. A replay lasts 24 hours: a part
+sent after that runs again. A changed set takes a new publication id. An op of kind
+`idempotent, no replay` in the [operations reference](operations.md#reading-the-table)
+does not replay its answer and is not a part. Parts written without a marker stay in
+the namespace: plain search returns them, and only `read()` and `published_only()`
+hide them. A digest of a body with non-integer numbers can differ from the TypeScript
+SDK's, which writes such numbers differently. The blocking twin is
+`SyncAgent.publication(...)`, whose `with` block completes the set on a clean exit.
+
 ## Framework adapters
 
 - `loom.integrations.langchain.LoomKnowledgeRetriever(agent=...)` and
@@ -591,7 +684,9 @@ The LangGraph and Strands adapters import without their framework installed. See
 Every error subclasses `loom.errors.LoomError` and carries `.code` (the
 server's `detail.code`), `.status`, `.request_id` and `.detail` (the server's
 whole `detail` object: a 422's `errors`, a `SCHEMA_PENDING`'s `table` and
-`migration`). The class follows `detail.code`, else the HTTP status when the
+`migration`, an assistant error's `reason`, `next_step` and `outcome`
+([failures and next steps](../architecture/assistant.md#failures-and-next-steps))). The
+class follows `detail.code`, else the HTTP status when the
 body has no code (`loom.errors.from_response`); a 429 is always `RateLimited`
 and a 5xx always a `BackendUnavailable`.
 
@@ -607,7 +702,10 @@ whose body has neither, or one the SDK raised itself:
 - a 2xx whose body is not a JSON object (`INVALID_RESPONSE`) is `internal`;
 - a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
   `dependency`, retryable only when the call stored nothing: another replica may know the
-  field, but a write was already made without it;
+  field, but a write was already made without it. The fields checked are the op's row of
+  `loom.ops.APPLIED_FIELDS`. For an op whose row names `audience`, an answer that does not
+  echo the audience the request sent, in the body or in an `X-Loom-Audience` header the
+  request carried (from `extra_headers` or the `before_post` hook), is not applied either;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
   built, with an `input` `LoomError`, not retryable. So is one that holds an `@`, or
   `%40` in its host part, where it would read as an `@`, with the message
@@ -615,7 +713,9 @@ whose body has neither, or one the SDK raised itself:
   `; an @ in its path is written %40` when what stands before the `@` cannot be told
   from a path, and for a `%40` in the host part: the client sends nothing to an address
   that holds a `user:password@`. Such a `base_url` given with a `profile` that holds a
-  session is refused the same way. The client sends no credential to a proxy in front of
+  session is refused the same way, and one given without a profile is refused before a
+  bot login is built, a stored session is looked up or `~/.loom/token` is read. The
+  client sends no credential to a proxy in front of
   the server, so such a proxy has to let the Loom token through; a forward proxy is named
   by the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` variables, which the
   client reads;
@@ -661,13 +761,16 @@ whose body has neither, or one the SDK raised itself:
   `capacity`), `auth` when the caller is not signed in, else `input`;
 - a code the SDK never retries is `configuration` (a 503 an operator must fix, as the
   [errors reference](./errors.md) classes it), `internal` (`MODEL_CALL_UNATTRIBUTED`) or
-  `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow), not
-  retryable;
+  `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow;
+  `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
+  and a resend adds to that load), not retryable;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
-  unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
-  the server, which also keeps a refusal it makes before dispatch retryable
-  (`CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS`, an `OVERLOADED` from the auth gate): a body
-  without the fields does not say where it came from;
+  unless its code proves the handler never ran (`AUTH_UNAVAILABLE`, or `BACKEND_UNAVAILABLE`
+  with `reason: "idempotency_unavailable"`, the refusal of a keyed call whose idempotency
+  store did not answer). This is stricter than the server, which also keeps a refusal it
+  makes before dispatch retryable (`CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS`, an
+  `OVERLOADED` from the auth gate): a body without the fields does not say where it came
+  from;
 - any other code is classed by its HTTP status alone, so one the server lists with its own
   class (the [error codes](./errors.md#error-codes) say which) can read differently there.
 
@@ -730,14 +833,15 @@ The retry policy is one frozen dataclass, `RetryPolicy`, set on the Agent and
 overridable per call with a `RetryPolicy` or a dict of its fields; every field
 is validated and named when wrong. Defaults: 3 attempts; 0.1 s backoff doubling
 to 5 s with jitter; 408 and 5xx retried for registry-idempotent ops (any other
-op only on a 408 or a 503 `AUTH_UNAVAILABLE`, which the server answers before
-running it), except an answer the server classes `configuration`, which only an
-operator's fix ends; connection errors retried; a call that may have run (timed
-out, cut off or broken off) retried only for idempotent ops that are not
-read-only (`retry_timeouts="idempotent"`), since the server deduplicates their
-`Idempotency-Key` (a timed-out `memory.ask` is not run twice); a `Retry-After`
-on a retried status honoured up to 60 s. A 429 is paced, not retried. An op of
-kind `idempotent, no replay` in the
+op only on a 408, a 503 `AUTH_UNAVAILABLE` or a 503 `BACKEND_UNAVAILABLE` with
+reason `idempotency_unavailable`, which the server answers before running it; the
+resend carries the same `Idempotency-Key`), except an answer the server classes
+`configuration`, which only an operator's fix ends; connection errors retried; a
+call that may have run (timed out, cut off or broken off) retried only for
+idempotent ops that are not read-only (`retry_timeouts="idempotent"`), since the
+server deduplicates their `Idempotency-Key` (a timed-out `memory.ask` is not run
+twice); a `Retry-After` on a retried status honoured up to 60 s. A 429 is paced,
+not retried. An op of kind `idempotent, no replay` in the
 [operations reference](./operations.md#reading-the-table) is resent by the same
 rules and runs again, since the server stores no answer of it.
 

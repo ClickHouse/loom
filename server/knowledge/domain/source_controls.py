@@ -37,7 +37,9 @@ RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack"}
 REACTION_KINDS = frozenset({"slack"})
 # What a change's `next` sets; any other key (a later build's) is not a control.
 APPLIED_FIELDS = ("retention_days", "retention_scope", "follow_store")
-CHANGE_CAUSES = ("retention", "rule", "store_check")
+# `source_removed`: a source removed with its documents, written applied; it deletes
+# nothing itself and records who asked (`reason`, `requester`).
+CHANGE_CAUSES = ("retention", "rule", "store_check", "source_removed")
 CHANGE_STATES = ("pending", "cancelled", "applied")
 RETENTION_CAUSES = frozenset({"retention", "store_check"})  # "the" retention entry of a source
 ACTING_STATES = ("pending", "applied")  # the change rows a sync turn or a pass acts on
@@ -109,6 +111,11 @@ class Controls:
         if self.retention_scope == "all" or kind in ALL_DISCUSSIONS:
             return True
         return item_type in DISCUSSION_TYPES
+
+    def rewrites_threads(self, kind: str) -> bool:
+        """Whether retention removes the messages past it from a thread it keeps: Slack's
+        alone, whose threads (`slack_thread`) carry each message's time in their maps."""
+        return kind == "slack" and self.retention_days > 0
 
     def retention_values(self) -> dict[str, Any]:
         """A pending change's `previous` and `next`."""
@@ -219,6 +226,8 @@ class Change:
     confirmed_by: str
     created_at: datetime
     changed_at: datetime
+    reason: str = ""  # a source removal's: REASONS
+    requester: str = ""  # a source removal's: an email address or a principal
 
     def wire_cause(self, *, admin: bool) -> str:
         """retention, store_check, or rule:<id> (`rule` alone for a non-admin)."""
@@ -266,6 +275,7 @@ def decode_change(row: Mapping[str, Any]) -> Change:
         times = (_time(row["deletes_at"]), _time(row["created_at"]), _time(row["changed_at"]))
         change_id, source_id = str(row["change_id"]), str(row["source_id"])
         rule_id, confirmed_by = str(row.get("rule_id") or ""), str(row.get("confirmed_by") or "")
+        reason, requester = str(row.get("reason") or ""), str(row.get("requester") or "")
     except (KeyError, TypeError, ValueError):
         raise ControlsUnreadable("a column is missing or not its type") from None
     if cause not in CHANGE_CAUSES or state not in CHANGE_STATES:
@@ -291,6 +301,40 @@ def decode_change(row: Mapping[str, Any]) -> Change:
         confirmed_by=confirmed_by,
         created_at=times[1],
         changed_at=times[2],
+        reason=reason,
+        requester=requester,
+    )
+
+
+def removal_change(
+    source_id: str,
+    change_id: str,
+    *,
+    documents: int,
+    reason: str,
+    requester: str,
+    confirmed_by: str,
+    now: datetime,
+) -> Change:
+    """The applied change a removal with its documents records: how many copies it found,
+    why, for whom and who confirmed it. It deletes nothing itself: the retirement reads it
+    to remove every copy for good."""
+    return Change(
+        change_id=change_id,
+        source_id=source_id,
+        cause="source_removed",
+        rule_id="",
+        state="applied",
+        deletes_at=now,
+        documents=documents,
+        by_type={},
+        previous={},
+        next={},
+        confirmed_by=confirmed_by,
+        created_at=now,
+        changed_at=now,
+        reason=reason,
+        requester=requester,
     )
 
 
@@ -397,6 +441,30 @@ def newly_eligible(item: Item, kind: str, before: Controls, after: Controls, at:
     )
 
 
+class Thread(NamedTuple):
+    """A stored chat thread: its first and last messages' times (its item time), and the
+    tags a hold's coverage tests when the read gives them."""
+
+    uri: str
+    first_at: datetime
+    item_time: datetime
+    tags: tuple[str, ...] = ()
+
+
+def shortened(
+    threads: Iterable[Thread], kind: str, before: Controls, after: Controls, at: datetime
+) -> list[Thread]:
+    """The threads the change from `before` to `after` removes messages from at `at`:
+    each whose first message is past `after`'s retention and whose last is within it;
+    none when `before` rewrote threads at a cut-off as late or later. In input order."""
+    after_cut, before_cut = after.cutoff(at), before.cutoff(at)
+    if after_cut is None or not after.rewrites_threads(kind):
+        return []
+    if before_cut is not None and before.rewrites_threads(kind) and after_cut <= before_cut:
+        return []
+    return [t for t in threads if t.first_at < after_cut <= t.item_time]
+
+
 def would_delete(
     items: Iterable[Item], kind: str, before: Controls, after: Controls, at: datetime
 ) -> list[Item]:
@@ -443,6 +511,12 @@ class StateDelta:
     cursor_drop: tuple[str, ...] = ()
     rule_removed_add: Mapping[str, int] = field(default_factory=dict)  # added to stored counts
     retention_after: Mapping[str, Any] | None = None  # replaces when given; {} drops
+    thread_after: Mapping[str, Any] | None = None  # the same, for the thread leg
+    # Thread purges owed, address -> the revision below which its versions go: an address
+    # keeps the higher of the stored and the added one, and leaves once a purge at or
+    # above its stored one is dropped.
+    owed_add: Mapping[str, int] = field(default_factory=dict)
+    owed_drop: Mapping[str, int] = field(default_factory=dict)
     reset: bool = False  # a source's removal: every field but `unsettled` emptied
 
     def __post_init__(self) -> None:
@@ -457,6 +531,25 @@ def _strings(raw: Any) -> list[str]:
 
 def unsettled_of(detail: Mapping[str, Any]) -> list[str]:
     return _strings(detail.get("unsettled"))
+
+
+def swept_of(detail: Mapping[str, Any]) -> list[str]:
+    """The rules whose stored matches a sweep removed (`swept_rules`)."""
+    return _strings(detail.get("swept_rules"))
+
+
+def purge_owed(detail: Mapping[str, Any]) -> dict[str, int]:
+    """The purges thread rewrites still owe (`purge_owed`): address -> the revision below
+    which its versions go. An entry that does not read is left out, and the row's next
+    write drops it."""
+    raw = detail.get("purge_owed")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        uri: rev
+        for uri, rev in raw.items()
+        if uri and isinstance(rev, int) and not isinstance(rev, bool) and rev > 0
+    }
 
 
 def apply_state_delta(
@@ -495,10 +588,23 @@ def apply_state_delta(
         for rule, n in delta.rule_removed_add.items():
             counted[rule] = counted.get(rule, 0) + n
         out["rule_removed"] = counted
-    if delta.retention_after is not None:
-        out.pop("retention_after", None)
-        if delta.retention_after:
-            out["retention_after"] = dict(delta.retention_after)
+    for key, after in (
+        ("retention_after", delta.retention_after),
+        ("thread_after", delta.thread_after),
+    ):
+        if after is not None:
+            out.pop(key, None)
+            if after:
+                out[key] = dict(after)
+    owed = purge_owed(out)  # an entry that does not read leaves at any write
+    for uri, rev in delta.owed_add.items():
+        owed[uri] = max(rev, owed.get(uri, 0))
+    for uri, rev in delta.owed_drop.items():
+        if owed.get(uri, rev + 1) <= rev:
+            del owed[uri]
+    out.pop("purge_owed", None)
+    if owed:
+        out["purge_owed"] = owed
     return {"v": 1, **out, "unsettled": unsettled}
 
 
@@ -515,7 +621,15 @@ def counts_of(detail: Mapping[str, Any]) -> dict[str, int]:
 def retention_after_of(detail: Mapping[str, Any], version: int) -> tuple[datetime, str] | None:
     """Where the retention leg stopped, when it read under the controls `version`; None
     when the row holds none, or one of other controls."""
-    raw = detail.get("retention_after")
+    return _after_of(detail.get("retention_after"), version)
+
+
+def thread_after_of(detail: Mapping[str, Any], version: int) -> tuple[datetime, str] | None:
+    """Where the thread leg stopped, as `retention_after_of` reads the retention leg's."""
+    return _after_of(detail.get("thread_after"), version)
+
+
+def _after_of(raw: Any, version: int) -> tuple[datetime, str] | None:
     if not isinstance(raw, dict) or raw.get("version") != version:
         return None
     try:
@@ -527,7 +641,7 @@ def retention_after_of(detail: Mapping[str, Any], version: int) -> tuple[datetim
 
 
 def after_value(after: tuple[datetime, str], version: int) -> dict[str, Any]:
-    """`retention_after` as a governance row stores it."""
+    """A leg's keyset (`retention_after`, `thread_after`) as a governance row stores it."""
     return {"time": utc_instant(after[0]).isoformat(), "uri": after[1], "version": version}
 
 

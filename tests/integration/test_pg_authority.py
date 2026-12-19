@@ -8156,6 +8156,51 @@ async def test_a_stored_answer_by_id_records_the_namespace_that_holds_the_row(
     assert again.json() == missing.json()
 
 
+async def test_a_committed_update_by_id_whose_answer_was_lost_is_replayed_once(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """Fails when a resend of a keyed `memory.update_by_id` whose answer was lost after its
+    revision committed writes another revision, or is not answered as a replay of the one
+    it committed: that answer records the namespace that holds the row, and the caller
+    holds the op's role there."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    written = await call("memory.set", _set(ns, "k", "a fact to update"))
+    assert written.status_code == 200, written.text
+    body = {"memory_id": written.json()["memory_id"], "value": "the fact, updated"}
+    keyed = {"Idempotency-Key": uuid.uuid4().hex}
+    first = await call("memory.update_by_id", body, **keyed)
+    assert first.status_code == 200 and first.json()["updated"], first.text
+    seq = await pg_conn.fetchval(
+        "SELECT seq FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND version = $3",
+        org,
+        ns,
+        first.json()["new_version"],
+    )
+    # The answer never reached the caller: the commit stands, the stored answer does not.
+    lost = await pg_conn.execute(
+        "UPDATE loom.idempotency SET state = 'committed', response_body = NULL, "
+        "row_namespace = NULL, lease_until = NULL, revisions = $2 "
+        "WHERE org = $1 AND operation = 'memory.update_by_id'",
+        org,
+        [[org, ns, seq]],
+    )
+    assert lost == "UPDATE 1"
+    again = await call("memory.update_by_id", body, **keyed)
+    assert again.status_code == 200, again.text
+    assert again.headers.get("X-Idempotent-Replay") == "true", again.text
+    assert again.headers.get("X-Loom-Idempotent-Replay") == "committed"
+    out = again.json()
+    assert out["idempotent_replay"] == "committed"
+    assert (out["new_version"], out["content_sha256"]) == (
+        first.json()["new_version"],
+        first.json()["content_sha256"],
+    )
+    revisions = await pg_conn.fetchval(
+        "SELECT count(*) FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, ns
+    )
+    assert revisions == 2  # the write and the one update
+
+
 async def test_a_stored_answer_records_the_namespaces_its_handler_checked(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -9211,7 +9256,7 @@ async def test_list_and_bulk_get_serve_what_the_authority_holds(
     a redacted head both stores hold is. memory.bulk_get answers the authority's heads, a
     rewrite not yet published included and a 'high' head past its window left out."""
     from server.core import pg
-    from server.memory.store import inserts, rows
+    from server.memory.store import inserts, pg_publish, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     for key in ("kept", "gone", "redacted", "deleted", "rewritten", "scrubbed"):
@@ -9242,18 +9287,21 @@ async def test_list_and_bulk_get_serve_what_the_authority_holds(
         await pg.close_pool()
     # The lanes publish it to ClickHouse first.
     await _published(pg_conn, org, ns)
+    # Committed under the writer's lease, which no lane takes before it is parked: a plain
+    # commit is due within 50 ms, and a lane could publish it first.
     try:
-        await inserts.insert_memory_versions([rewrite], publish_now=False)
+        await pg_publish.commit([rewrite], follow_ups=True)
     finally:
         await pg.close_pool()
     # Parked, so no barrier publishes it: ClickHouse keeps the older row.
-    await pg_conn.execute(
+    parked = await pg_conn.execute(
         "UPDATE loom.memory_deliveries SET lease_until = 'infinity', fenced_until = now() "
-        "WHERE org = $1 AND namespace = $2 AND seq = (SELECT max(seq) FROM "
+        "WHERE org = $1 AND namespace = $2 AND NOT settled AND seq = (SELECT max(seq) FROM "
         "loom.memory_journal WHERE org = $1 AND namespace = $2 AND memory_key = 'rewritten')",
         org,
         ns,
     )
+    assert parked == "UPDATE 1", parked
     await asyncio.sleep(1.5)  # past the 'high' row's retention window
     for key in ("deleted", "scrubbed"):
         r = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": key})
@@ -9576,7 +9624,8 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
     """While the authority's sessions are ended every 100 ms, each of the six reports
-    answers 200 or a 503 that names the authority (never a 500, never another code). A
+    answers 200 or a 503 that names the authority, or the grant map's refusal of grants
+    it could not read there (never a 500, never another code). A
     200 either equals the answer from before the cut or names something it could not
     read that the answer before the cut read, and an audit or a validation that names
     one does not report complete coverage. Once the cut ends, every report answers as
@@ -10316,12 +10365,11 @@ async def test_a_refusal_step_does_not_wait_for_a_delivery_send_and_the_next_cap
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A publication lane's send of the user's memory row or search document, held inside
-    its insert, does not hold up the refusal step: a delivery's send takes no fence for its
-    drain to wait out. The send lands after the step, `memory.refusals.delivered` records
-    it once `pg_memory.delete` has run, and a commit of its text is refused. The lane runs
-    in this process over a database of the test's own (`own_pg`), so no server lane sends
-    the revision first; the server writes another user's memory, for a vector of its
-    model."""
+    its insert, does not hold up the refusal step: a delivery's send takes no fence, and the
+    step drains none. The send lands after the step, `memory.refusals.delivered` records it
+    once `pg_memory.delete` has run, and a commit of its text is refused. The lane runs in
+    this process over a database of the test's own (`own_pg`), so no server lane sends the
+    revision first; the server writes another user's memory, for a vector of its model."""
     from server.core import ch, pg
     from server.core.errors import ValidationError
     from server.erasure.app.saga_steps import USER_STEPS, authority_steps
@@ -10368,7 +10416,7 @@ async def test_a_refusal_step_does_not_wait_for_a_delivery_send_and_the_next_cap
     sending = asyncio.create_task(pg_delivery.publish_claims(claims, refused=[], worker=False))
     try:
         await asyncio.wait_for(held.entered.wait(), timeout=30)
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         assert await asyncio.wait_for(steps["memory.refusals"](org, user), timeout=20) == 0
         assert not sending.done()
         held.release.set()
@@ -10427,11 +10475,11 @@ async def test_a_refusal_step_does_not_wait_for_a_digest_send_and_the_next_captu
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
     """A verified session digest of the user's memories, held inside its insert, does not
-    hold up the refusal step: its checks committed a delivery row, and it takes no fence for
-    the step's drain to wait out. While it is held, the reads of the user's digest sends and
-    of its namespace's find its lease, and those of another user or namespace find none.
-    Once it has landed, `memory.refusals.delivered` pages it beside the user's memory rows
-    and search documents: its text and each of its two facts. Its text is refused."""
+    hold up the refusal step: its checks committed a delivery row, it takes no fence, and
+    the step drains none. While it is held, the reads of the user's digest sends and of its
+    namespace's find its lease, and those of another user or namespace find none. Once it
+    has landed, `memory.refusals.delivered` pages it beside the user's memory rows and
+    search documents: its text and each of its two facts. Its text is refused."""
     from server.core import pg
     from server.core.ch import get_client
     from server.erasure.app.saga_steps import USER_STEPS, authority_steps
@@ -10460,7 +10508,7 @@ async def test_a_refusal_step_does_not_wait_for_a_digest_send_and_the_next_captu
             assert 0 < left_s <= settings.pg_publish_lease_seconds
         assert await steps_pg._summary_sends(pg_conn, org, [], "someone-else") == []
         assert await steps_pg._summary_sends(pg_conn, org, [f"{ns}-other"], None) == []
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         await asyncio.wait_for(steps["memory.refusals"](org, user), timeout=20)
         assert not sending.done()
         held.release.set()
@@ -10527,7 +10575,7 @@ async def test_a_refusal_step_does_not_wait_for_a_content_send_and_the_erasure_w
     try:
         await asyncio.wait_for(held.entered.wait(), timeout=30)
         assert await pg_conn.fetchval(rows_of, org) == 1
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         assert await asyncio.wait_for(steps["memory.refusals"](org, user), timeout=20) == 0
         assert not sending.done()
         sending.cancel()
@@ -10628,7 +10676,7 @@ async def test_a_refusal_step_does_not_wait_for_a_vector_send_and_the_erasure_wa
     try:
         await asyncio.wait_for(held.entered.wait(), timeout=30)
         assert await pg_conn.fetchval(rows_of, org) == 1
-        # Well inside the write limit a drain waits on a held fence.
+        # Well inside the write limit, which a drain of a held fence would wait out.
         await asyncio.wait_for(steps["memory.refusals"](org, ns), timeout=20)
         assert not sending.done()
         sending.cancel()

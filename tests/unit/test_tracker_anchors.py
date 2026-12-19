@@ -24,8 +24,13 @@ from server.settings import settings
 from server.tracker.api.models import TrackerAnswerInput
 from server.tracker.app import source as tsrc
 from server.tracker.domain import catalogue as cat
+from server.tracker.domain import contract as rc
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.store.source import contract_reports as reports
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
+from tests.unit.test_tracker_sources import _full_schema
+
+pytestmark = pytest.mark.usefixtures("seed_relations")
 
 ORG, PUB, PRIV = "clickhouse", "tracker-clickhouse", "tracker-example-private"
 REPO, PREPO = "ClickHouse/ClickHouse", "ClickHouse/example-private"
@@ -107,7 +112,11 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json(f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}', restricted=PRIV),
+        tracker_sources_json(
+            f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}',
+            restricted=PRIV,
+            audience={"containers": [PREPO], "values": ["acme"]},
+        ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
     monkeypatch.setattr(settings, "tracker_live_serve", True)
@@ -119,6 +128,7 @@ def _cfg(monkeypatch):
     yield
     qi.reset_for_tests()
     src.reset_cache_for_tests()
+    reports.reset_for_tests()
 
 
 class _Upstream:
@@ -150,11 +160,15 @@ async def test_new_restricted_readers_refuse_standard_and_keep_their_shapes(monk
     assert cred == "qa" and sorted(params["ids"]) == sorted(
         [qn.doc_id("github_issue", f"{REPO}#12345"), qn.doc_id("github_pr", f"{REPO}#12345")]
     )
-    assert (
-        "rel_type IN ('duplicate_of', 'related_to', 'reproduces')" in sql
-        and "is_private = 0" in sql
-    )
-    assert "from_id IN {ids:Array(UUID)}" in sql and "id IN (SELECT other_id FROM linked)" in sql
+    assert "rel_type IN {spellings:Array(String)}" in sql and "is_private = 0" in sql
+    # the seed's spellings of the two relations, each answered by its name
+    assert params["spellings"] == ["duplicate_of", "references", "related_to"]
+    assert params["names"] == ["duplicate_of", "references", "references"]
+    # the side of an edge is the one the scope reached, never a derived id alone
+    assert "from_id IN (SELECT id FROM" in sql and "if(from_reached, 'out', 'in')" in sql
+    assert "id IN (SELECT other_id FROM linked)" in sql
+    # a source whose restricted tables carry the audience column
+    reports.mark_for_tests("qa", rc.diff("qa", "qa_intelligence", _full_schema()))
     r = src.TrackerSource(ORG, PRIV)
     await r.slack_threads_matching(
         ORG, PRIV, term="S3Queue memory leak", channel="incident", days=30
@@ -173,6 +187,7 @@ async def test_new_restricted_readers_refuse_standard_and_keep_their_shapes(monk
     sqls = [c[0] for c in up.calls[-3:]]
     # instances carry the minor itself ("26.4"), not X.Y.Z.W
     assert all("clickhouse_version = {v:String}" in q for q in sqls)
+    assert all("audience IN {scope_values:Array(String)}" in q for q in sqls)
     assert up.calls[-1][1]["v"] == "26.3" and out["version"] == "26.3" and out["instances"] == 0
     await r.version_limits(ORG, PRIV, version="26.2")
     sql, params, _ = up.calls[-1]
@@ -187,6 +202,9 @@ async def test_new_restricted_readers_refuse_standard_and_keep_their_shapes(monk
 class _Src:
     def __init__(self, restricted: bool) -> None:
         self.cfg = type("C", (), {"restricted": restricted})()
+
+    async def lacking(self, needs, *, any_of=()):
+        return []  # the fake provides every input
 
     async def version_exposure(self, org, ns, *, version, limit=20):
         return {

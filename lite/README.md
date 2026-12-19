@@ -9,14 +9,27 @@ Docker, no database to run, and no API key needed to start.
 
 ## Run it
 
-It installs once the chdb-core release it pins is on PyPI; Loom publishes this package
-only then.
+Both the Python and npm commands install the embedded engine (`chdb-core`)
+automatically. Loom publishes both packages once the required engine release
+is on PyPI.
+
+With Node.js 22.15 or later in the 22 series, or 23.11 or later, run
+
+```bash
+npx @clickhouse/loom-lite
+```
+
+The first run uses the system `tar` to unpack uv and installs Python 3.13 and
+the matching Lite package under `~/.loom/runtimes`. Each release has its own
+executable. Later runs reuse it.
+
+With uv, run
 
 ```bash
 uvx --python 3.13 clickhouse-loom-lite
 ```
 
-or install it once and run it whenever you need it:
+With pipx, install it once and run it whenever you need it.
 
 ```bash
 pipx install --python 3.13 clickhouse-loom-lite
@@ -38,6 +51,46 @@ Connect Claude Code:
 ```bash
 claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
 ```
+
+## Start at login
+
+For a solo coding agent that needs Loom across sessions, install the user service
+on Windows x86_64, macOS or Linux with `systemd --user`. Stop any foreground Lite
+on the same directory first. Run the commands as your own user. On Windows,
+use a normal PowerShell window.
+
+```bash
+npx @clickhouse/loom-lite service install
+npx @clickhouse/loom-lite service status
+npx @clickhouse/loom-lite service logs --follow
+```
+
+To upgrade the service, run `npx @clickhouse/loom-lite@latest service install`
+with the same path and port. With a persistent Python installation such as
+pipx, use the same commands with `clickhouse-loom-lite`.
+
+```bash
+clickhouse-loom-lite service install
+clickhouse-loom-lite service status
+clickhouse-loom-lite service logs --follow
+```
+
+Install waits for readiness and prints the loopback URL and where to find the logs.
+Use `service install --path DIR --port PORT` to change the directory or port.
+Save settings and keys in `loom.env` in that directory and run
+`service restart` to read them. The service definition does not copy your shell
+environment.
+
+Use `service stop` and `service start` for a temporary stop.
+`service uninstall` stops the service and removes its login entry. Your data,
+settings and key stay in place. Prefix each command with
+`npx @clickhouse/loom-lite` or `clickhouse-loom-lite`, as above.
+
+On Windows, install starts Lite immediately and adds a shortcut to your
+Startup folder. It runs without a console at sign-in and writes to
+`logs/lite.log` in the data directory. Keep the Python environment that you
+used to install the service. Run `service install` again after switching
+environments. To run Lite in a terminal, omit `service` altogether.
 
 ## Models
 

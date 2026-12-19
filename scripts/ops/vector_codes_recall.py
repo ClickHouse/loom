@@ -24,9 +24,8 @@ environment, then the stored setting overrides, as every server process does.
 Without `--cache-model` it lists the cache's labels: the cache keys a local,
 compatible or Bedrock embedder by its own label, not the rows' `embedding_model`.
 
-Every statement goes through a raw client with its codes setting stated: `CHClient`
-retries a statement without the codes flag when a replica rejects it, which would
-measure an exact read twice. A replica that rejects the flag stops the run.
+Every statement goes through a raw client with its codes setting stated, so each read
+is measured exactly as it is named, whatever the deployment's codes switch says.
 
 Exit codes: 0 every read with a read set passed, 1 a read failed, 2 the run could not
 measure: not enough probes, a refused precondition, an error, or no read with a read
@@ -226,10 +225,11 @@ CODED_READS: tuple[Read, ...] = (
         function="_peer_candidates_sql",
         table="loom.memory_embeddings",
         final=True,
-        limit=32,
+        limit=50,
         multiplier=_MULTIPLIER,
         read_filter=(
-            "org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL"
+            "org = {org:String} AND namespace = {ns:String} AND scope = 'private'"
+            " AND tombstoned_at IS NULL"
             " AND embedding_dim = {dim:UInt16} AND embedding.size0 = {dim:UInt16}"
         ),
         self_excluded="memory_key != {self_key:String}",
@@ -436,6 +436,13 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         "(`{matched_n:UInt32}`)",
     ),
     Unprobed(
+        name="memory_lexical_cut",
+        file="server/memory/store/lexical_pool.py",
+        function="level_nearest",
+        table="loom.memory_embeddings",
+        reason="ranks only the rows whose lexical score is the page cut's (`{level:Float64}`)",
+    ),
+    Unprobed(
         name="knowledge_postings_tie_group",
         file="server/knowledge/store/chunk_terms.py",
         function="group_nearest",
@@ -614,11 +621,6 @@ class Probe:
             row = settings_overrides.row(name)
             self.say(f"served {name} = {row['value']!r} ({row['source']})")
 
-    def every_replica_knows_codes(self) -> bool:
-        from server.core.vectors import quantized_setting
-
-        return asyncio.run(quantized_setting.probe_vector_search_settings(_Reader(self.ch)))
-
     # -- preconditions ---------------------------------------------------------------
     def check_labels(self) -> None:
         from server.embedding.embedder import served_model_label
@@ -686,6 +688,12 @@ class Probe:
         force. A renamed entry raises a KeyError here instead of losing its step."""
         reads = {r.name: [r] for r in CODED_READS}
         reads["knowledge_scan"] = [self.knowledge_limit(reads["knowledge_scan"][0])]
+        reads["memory_set_peer_scan"] = [
+            dataclasses.replace(
+                reads["memory_set_peer_scan"][0],
+                limit=int(settings.memory_conflict_candidates_max),
+            )
+        ]
         reads["code_chunks"] += self.alias_reads(reads["code_chunks"][0])
         return [r for name, rs in reads.items() if self.args.read in ("", name) for r in rs]
 
@@ -882,8 +890,6 @@ class Probe:
 
     def run(self) -> int:
         self.adopt_served_settings()
-        if not self.every_replica_knows_codes():
-            raise Refused("a replica does not know vector_search_use_quantized_codes")
         self.check_labels()
         self.read_codecs()
         self.check_second_labels()

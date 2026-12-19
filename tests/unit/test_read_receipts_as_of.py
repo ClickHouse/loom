@@ -18,12 +18,12 @@ import pytest
 
 from server.core import instances
 from server.core.past_time import (
-    Coverage,
     Instants,
     build_coverage,
     kind_coverage,
     record_bound_ns,
 )
+from server.core.read_envelope import Coverage
 from server.memory.app import after_write, read_batch
 from server.memory.app import read_receipts as rr
 from server.memory.store import read_receipts as store
@@ -59,8 +59,9 @@ def _block(at: datetime = ASKED, *, defaulted: bool = False) -> Coverage:
             record_bound_ns(ASKED),
         ),
         (SimpleNamespace(coverage={"pages": 3}, history_coverage=None), 0),
-        # a read with no time field carries no block
+        # a read with no time field carries no block, or a block of the present
         (SimpleNamespace(coverage=None), 0),
+        (SimpleNamespace(coverage=Coverage(complete=True, summary="")), 0),
         (SimpleNamespace(results=[]), 0),
         (None, 0),
     ],
@@ -68,7 +69,7 @@ def _block(at: datetime = ASKED, *, defaulted: bool = False) -> Coverage:
 def test_as_of_ns_from_the_answers_coverage(out: Any, expected: int) -> None:
     """Fails when a read with a time field is stored as a read of today's state, when
     the extraction report of a document is read as the block, or when a read with no
-    time field writes a non-zero value."""
+    time field, or with a block of the present, writes a non-zero value or raises."""
     assert rr.as_of_ns(out) == expected
 
 
@@ -83,7 +84,7 @@ def sender(monkeypatch: pytest.MonkeyPatch) -> Any:
         state.batches.append(rows)
 
     monkeypatch.setattr(rr.RECEIPTS, "insert", _insert)
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION}])
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
     monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0)  # the sender sends at its next turn
     rr._reset_for_tests()

@@ -13,6 +13,8 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any
 
+from clickhouse_connect.driver.external import ExternalData
+
 from server.core import ch_names, pg, pg_mirrors
 from server.core.ch_errors import error_code
 from server.core.repo_base import _CHClient
@@ -21,7 +23,7 @@ from server.insights.domain import usage_cost
 from server.observability import usage_meter
 from server.settings import settings
 
-_CPU = "ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']"
+CPU_SQL = "ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']"
 
 # One hour of every replica's statements, grouped by the quota key's org, by kind (a
 # publication lane's statement carries no org; a worker pass's names `worker.<name>`)
@@ -40,7 +42,7 @@ SELECT splitByChar(':', quota_key)[1] AS org,
        multiIf(org = '' AND startsWith(log_comment, {{lane:String}}), '{usage_cost.LANE}',
                startsWith(log_comment, 'worker.'), '{usage_cost.WORKER}', '') AS kind,
        if(wrote AND has(tables, named), named, '') AS target,
-       toInt64(sum({_CPU})) AS cpu_us,
+       toInt64(sum({CPU_SQL})) AS cpu_us,
        toInt64(sumIf(read_bytes, query_kind = 'Select')) AS read_bytes,
        toInt64(countIf(query_kind = 'Select')) AS reads,
        toInt64(countIf(query_kind = 'Insert')) AS inserts,
@@ -57,7 +59,7 @@ _INSERT_INTO = r"^\s*(?i:INSERT\s+INTO)\s+(?i:TABLE\s+)?([^\s(]+)"
 
 # One hour of every replica's merges in the schema's database, by table.
 _MERGES_SQL = f"""
-SELECT concat(database, '.', table) AS target, toInt64(sum({_CPU})) AS cpu_us
+SELECT concat(database, '.', table) AS target, toInt64(sum({CPU_SQL})) AS cpu_us
 FROM {{source}}
 WHERE event_date >= toDate(toDateTime({{lo:UInt32}}))
   AND event_date <= toDate(toDateTime({{hi:UInt32}}))
@@ -163,24 +165,31 @@ SETTINGS optimize_aggregation_in_order = 1
 """
 
 
-async def _on_every_replica(
-    ch: _CHClient, sql: str, table: str, params: dict[str, Any]
+async def on_every_replica(
+    ch: _CHClient,
+    sql: str,
+    table: str,
+    params: dict[str, Any],
+    *,
+    external_data: ExternalData | None = None,
 ) -> list[dict[str, Any]]:
     """`sql` over `table` on every replica of LOOM_CH_CLUSTER (`clusterAllReplicas`), or
     on the connected server alone when no cluster is set or the server does not know it.
-    A replica that does not answer fails the read: an hour read without it would be
-    short."""
+    A replica that does not answer fails the read: an hour read without it would be short.
+    `external_data` goes with the read (`cost.scan_table`)."""
     cluster = settings.ch_cluster
     if cluster:
         source = f"clusterAllReplicas({{cluster:String}}, {table})"
         try:
             return await ch.query_all(
-                sql.replace("{source}", source), {**params, "cluster": cluster}
+                sql.replace("{source}", source),
+                {**params, "cluster": cluster},
+                external_data=external_data,
             )
         except Exception as e:
             if error_code(e) != CLUSTER_DOESNT_EXIST:
                 raise
-    return await ch.query_all(sql.replace("{source}", table), params)
+    return await ch.query_all(sql.replace("{source}", table), params, external_data=external_data)
 
 
 async def read_log(
@@ -193,7 +202,7 @@ async def read_log(
         "lane": lane,
         "insert_into": _INSERT_INTO,
     }
-    rows = await _on_every_replica(ch, _LOG_SQL, "system.query_log", params)
+    rows = await on_every_replica(ch, _LOG_SQL, "system.query_log", params)
     return [
         usage_cost.LogRow(
             org=str(r["org"]),
@@ -212,7 +221,7 @@ async def read_log(
 async def read_merges(ch: _CHClient, lo: datetime, hi: datetime) -> dict[str, float]:
     """Merge CPU of [lo, hi), µs, by table (`db.table`)."""
     params = {"lo": int(lo.timestamp()), "hi": int(hi.timestamp()), "db": ch_names.database()}
-    rows = await _on_every_replica(ch, _MERGES_SQL, "system.part_log", params)
+    rows = await on_every_replica(ch, _MERGES_SQL, "system.part_log", params)
     return {str(r["target"]): float(r["cpu_us"]) for r in rows}
 
 

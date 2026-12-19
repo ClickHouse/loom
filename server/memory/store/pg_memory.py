@@ -42,6 +42,7 @@ import numpy as np
 
 from server.core import (
     election_fence,
+    governance_journal,
     jobs,
     org_quota,
     org_registry,
@@ -90,7 +91,7 @@ from server.memory.domain.redaction_lineage import (
 )
 from server.memory.domain.review_policy import Rules
 from server.memory.domain.search_types import RowKey
-from server.memory.domain.temporal_sql import LIVE_STATUSES
+from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
 from server.memory.store import dedup, suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
@@ -881,6 +882,14 @@ USING (org, namespace, memory_id)
 WHERE e.erased_at > now() - make_interval(hours => $4))
 """
 
+# `reads.WILDCARD_KEY_ORDER` over the heads: the head a read under the wildcard agent
+# answers a key with, a live served head before any other, then the newest.
+WILDCARD_KEY_ORDER = (
+    "(row->>'tombstoned_at' IS NULL AND coalesce(row->>'status', 'active') IN "
+    f"({', '.join(map(repr, SERVED_STATUSES))})) DESC, "
+    "version DESC, row->>'created_at' DESC"
+)
+
 # A head `c` (`HEAD_COLUMNS`) with the usage fold's counters beside it as columns
 # (`fold_usage`), which `_counted` lays over the decoded row, so the stored row is sent
 # through unchanged.
@@ -1302,7 +1311,7 @@ async def check_policy(conn: Any, generations: Mapping[tuple[str, str], int]) ->
     (AdmissionMoved) when one moved since its capture."""
     policy = sorted(generations)
     if policy:
-        # Shared with every writer of the scope; `pg.bump_policy` takes it exclusively.
+        # Shared with every writer of the scope; `pg.bump_policy_in` takes it exclusively.
         # The read is its own statement, after the wait.
         await conn.execute(
             f"SELECT pg_advisory_xact_lock_shared({pg.POLICY_LOCK_KEY}) "
@@ -1561,6 +1570,14 @@ def _checked_keys(keys: list[IdentityKey], admission: Admission | None) -> list[
     return sorted(set(keys) | set(admission.head_keys))
 
 
+async def _commit_followers(conn: Any, caused: Sequence[jobs.Spec]) -> None:
+    """The rows a commit writes after its heads, in its transaction: a removal's governance
+    record (`governance_journal.commit_pending`), so the removal and its record commit
+    together, then the jobs the commit caused."""
+    await governance_journal.commit_pending(conn)
+    await jobs.enqueue_all(caused, conn=conn)
+
+
 async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
@@ -1687,7 +1704,7 @@ async def commit_versions(
             kept = len(scopes) == 1
             if not kept:
                 await conn.execute(_RETRY)
-        await jobs.enqueue_all(caused, conn=conn)
+        await _commit_followers(conn, caused)
     return Committed(
         rows=[decode_row(r) for r in stored],
         audits=[dict(a) for a in audits],
@@ -1945,29 +1962,30 @@ async def _complete_in(
     # delivery cleared takes its staged vectors with it, unless its search document's marker
     # keeps them, and the journal row a completion delivers late gets its `delivered_at`
     # (`_STAMP_LATE`).
-    await conn.execute(
-        "WITH emptied AS ("
-        f"DELETE FROM loom.memory_deliveries d USING {_HELD_LIST} WHERE {_HELD_MATCH} "
-        f"AND d.targets & ~$5::smallint = 0 AND d.lease_token <= {FIRST_TOKEN} "
-        f"RETURNING d.org, d.namespace, d.seq, d.committed_at) {_STAMP_LATE}",
-        *keys,
-        done,
-        LATE_DELIVERY_S,
-    )
-    await conn.execute(
-        "WITH settled AS ("
-        "UPDATE loom.memory_deliveries d SET targets = d.targets & ~$5::smallint, "
-        "lease_until = CASE WHEN d.targets & ~$5::smallint = 0 THEN now() "
-        f"ELSE d.lease_until END FROM {_HELD_LIST} WHERE {_HELD_MATCH} "
-        # No dead row for a delivery that owed none of them.
-        "AND d.targets & $5::smallint <> 0 "
-        "RETURNING d.org, d.namespace, d.seq, d.committed_at, d.targets), "
-        "emptied AS (SELECT org, namespace, seq, committed_at FROM settled WHERE targets = 0) "
-        f"{_STAMP_LATE}",
-        *keys,
-        done,
-        LATE_DELIVERY_S,
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await conn.execute(
+            "WITH emptied AS ("
+            f"DELETE FROM loom.memory_deliveries d USING {_HELD_LIST} WHERE {_HELD_MATCH} "
+            f"AND d.targets & ~$5::smallint = 0 AND d.lease_token <= {FIRST_TOKEN} "
+            f"RETURNING d.org, d.namespace, d.seq, d.committed_at) {_STAMP_LATE}",
+            *keys,
+            done,
+            LATE_DELIVERY_S,
+        )
+        await conn.execute(
+            "WITH settled AS ("
+            "UPDATE loom.memory_deliveries d SET targets = d.targets & ~$5::smallint, "
+            "lease_until = CASE WHEN d.targets & ~$5::smallint = 0 THEN now() "
+            f"ELSE d.lease_until END FROM {_HELD_LIST} WHERE {_HELD_MATCH} "
+            # No dead row for a delivery that owed none of them.
+            "AND d.targets & $5::smallint <> 0 "
+            "RETURNING d.org, d.namespace, d.seq, d.committed_at, d.targets), "
+            "emptied AS (SELECT org, namespace, seq, committed_at FROM settled WHERE targets = 0) "
+            f"{_STAMP_LATE}",
+            *keys,
+            done,
+            LATE_DELIVERY_S,
+        )
     searchable = []
     for r in locked:  # a revision whose last search target this cleared
         owed = int(r["targets"])
@@ -2769,20 +2787,22 @@ async def delete_markers(stored: Sequence[unconfirmed.Stored]) -> None:
     journal row the marker names. One whose journal row moved or left keeps them for the
     sweep, which `_STAGE_LEFT` lets take them once no marker stands."""
     if stored:
-        await pg.execute(
-            f"WITH gone AS (DELETE FROM {unconfirmed.TABLE} u USING unnest($1::text[], "
-            "$2::text[], $3::bigint[]) AS k(org, namespace, id) "
-            "WHERE (u.org, u.namespace, u.id) = (k.org, k.namespace, k.id) "
-            "RETURNING u.org, u.namespace, u.seq, u.committed_at, u.tbl) "
-            "DELETE FROM loom.memory_vector_stage v USING gone m JOIN loom.memory_journal j "
-            "ON (j.org, j.namespace, j.seq, j.committed_at) = "
-            "(m.org, m.namespace, m.seq, m.committed_at) "
-            "WHERE m.tbl = 'memory_embeddings' AND (v.org, v.namespace, v.memory_id, v.version) "
-            "= (j.org, j.namespace, j.memory_id, j.version)",
-            [s.marker.org for s in stored],
-            [s.marker.namespace for s in stored],
-            [s.id for s in stored],
-        )
+        with governance_journal.not_journalled("store.settled"):
+            await pg.execute(
+                f"WITH gone AS (DELETE FROM {unconfirmed.TABLE} u USING unnest($1::text[], "
+                "$2::text[], $3::bigint[]) AS k(org, namespace, id) "
+                "WHERE (u.org, u.namespace, u.id) = (k.org, k.namespace, k.id) "
+                "RETURNING u.org, u.namespace, u.seq, u.committed_at, u.tbl) "
+                "DELETE FROM loom.memory_vector_stage v USING gone m JOIN loom.memory_journal j "
+                "ON (j.org, j.namespace, j.seq, j.committed_at) = "
+                "(m.org, m.namespace, m.seq, m.committed_at) "
+                "WHERE m.tbl = 'memory_embeddings' "
+                "AND (v.org, v.namespace, v.memory_id, v.version) "
+                "= (j.org, j.namespace, j.memory_id, j.version)",
+                [s.marker.org for s in stored],
+                [s.marker.namespace for s in stored],
+                [s.id for s in stored],
+            )
 
 
 async def parked_audits_count() -> int:
@@ -3063,8 +3083,9 @@ async def head_by_key(
     include_tombstoned: bool = False,
     include_expired: bool = True,
 ) -> dict[str, Any] | None:
-    """The head of one key, or None. An agent of '*' reads the newest head of the key
-    under any agent, of a named user and session, as `memory_repo.get_by_key` does."""
+    """The head of one key, or None. An agent of '*' reads the key under any agent, of a
+    named user and session, a served head first and then the newest
+    (`WILDCARD_KEY_ORDER`), as `memory_repo.get_by_key` does."""
     if pg.unstorable(key):
         return None  # Postgres holds no such text, so no such key
     org, ns, agent, uid, sid, memory_key = key
@@ -3081,8 +3102,7 @@ async def head_by_key(
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
         _counted_pick(
-            f"SELECT * FROM loom.memory_current WHERE {where} "
-            "ORDER BY version DESC, row->>'created_at' DESC LIMIT 1"
+            f"SELECT * FROM loom.memory_current WHERE {where} ORDER BY {WILDCARD_KEY_ORDER} LIMIT 1"
         ),
         *args,
     )
@@ -3099,9 +3119,10 @@ async def heads_for_identity(
 ) -> dict[str, dict[str, Any]]:
     """The live head of each key, by memory_key, with the identity's axes opened as
     `memory_repo.get_many_by_keys` opens them: '*' opens an axis, and under the wildcard
-    agent so does a user or session of '-'. Where several identities hold a key, the
-    newest head answers; `retained_only` leaves out a 'high' head past its retention
-    window first, as ClickHouse's bulk read does."""
+    agent so does a user or session of '-'. Where several identities hold a key, a
+    served head answers first, then the newest (`WILDCARD_KEY_ORDER`); `retained_only`
+    leaves out a 'high' head past its retention window first, as ClickHouse's bulk read
+    does."""
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     if not memory_keys or pg.unstorable(identity):
         return {}  # Postgres holds no such text, so no such key
@@ -3121,7 +3142,7 @@ async def heads_for_identity(
     rows = await pg.fetch(
         _counted_pick(
             f"SELECT DISTINCT ON (memory_key) * FROM loom.memory_current WHERE {where} "
-            "ORDER BY memory_key, version DESC, row->>'created_at' DESC"
+            f"ORDER BY memory_key, {WILDCARD_KEY_ORDER}"
         ),
         *args,
     )

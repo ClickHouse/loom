@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -26,6 +26,7 @@ import {
   type AutoResolvedRow,
   type ConflictRow,
   type ConflictBacklog,
+  type ConflictSourceCounts,
   type AllowlistRow,
   type ResolveDecision,
   type LearningEntry,
@@ -36,9 +37,12 @@ import {
   parseAuditSubject,
   type AuditEntry,
   storedToken,
+  countReview,
+  type ReviewCounts,
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
+import { countSuggestions } from "../../api/suggestionCount";
 import { CuratorPanel } from "./Curator";
 import {
   ACCEPTED_AND_RESOLVED,
@@ -80,7 +84,7 @@ import { callReason, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
 import { canCall } from "../../lib/canCall";
-import { sharedReviewCount } from "../../lib/sharedReads";
+import { forgetShared, readAfterDecision, shared } from "../../lib/sharedReads";
 import { listReviewQueue } from "../../api/reviewQueue";
 import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
@@ -100,6 +104,25 @@ import { learningSource } from "../../lib/learningWords";
 
 // The Meetings and chat tab's code loads when the tab first opens, with its rows' quotes and
 // review actions.
+/** The namespace's conflict counts (`countReview`), once per 25 s for every asker: the
+ *  Conflicts tab reads them, and reads them again after each decision. `fresh` counts
+ *  now instead of answering from the replica's cache, and drops the answer held; an asker
+ *  that does not ask fresh takes the newest answer held, fresh or not. */
+function sharedReviewCount(id: { org: string; namespace: string }, fresh = false): Promise<ReviewCounts> {
+  const key = `review_count:${id.org}/${id.namespace}`;
+  if (fresh) forgetShared(key);
+  return shared(key, 25_000, () => countReview({ org: id.org, namespace: id.namespace }, { fresh }));
+}
+
+/** The namespace's pending suggestions (`countSuggestions`), which the worklist does not
+ *  count, once per 25 s for every asker. Its key starts as the worklist's does, so the
+ *  decision that forgets those counts (`invalidateReviewWork`) forgets it too, and the
+ *  first count after it is fresh, as theirs is. */
+function sharedSuggestionCount(id: { org: string; namespace: string }): Promise<number> {
+  const key = `review_work:suggestions:${id.org}/${id.namespace}`;
+  return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh)));
+}
+
 const DiscussionReviewTab = lazy(() => import("./DiscussionReview").then((m) => ({ default: m.DiscussionReviewTab })));
 // The Stewardship tab's code loads when the tab first opens: in the page's chunk its words
 // and its client would be one more file the boot chunk names for every page load.
@@ -121,6 +144,8 @@ const UpstreamChangesPanel = lazy(() =>
   import("./UpstreamChangesTab").then((m) => ({ default: m.UpstreamChangesPanel })),
 );
 
+// The Suggestions tab's code loads the same way, with its client.
+const SuggestionsPanel = lazy(() => import("./SuggestionsTab").then((m) => ({ default: m.SuggestionsPanel })));
 // The Other tab's code loads the same way, with the worklist card's sections it shows.
 const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({ default: m.OtherDecisionsPanel })));
 
@@ -129,10 +154,14 @@ const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({
  *
  * To decide: a tab per queue, with its count, shown while something waits in it, while it is
  * open, or when the address asks for it. The counts are one namespace.worklist answer
- * (`sharedReviewWork`), the one the sidebar's badge sums. A queue whose kinds the caller's
- * role is not shown is left out, and one the role reads but does not settle says who does.
+ * (`sharedReviewWork`), the one the sidebar's badge sums, and the pending suggestions,
+ * which the worklist does not count (`sharedSuggestionCount`) and the badge leaves out. A
+ * queue whose kinds the caller's role is not shown is left out, and one the role reads but
+ * does not settle says who does.
  *   - Conflicts:   pairs of memories that disagree on a value
  *   - Proposals:   facts on trial, accepted or rejected by hand
+ *   - Suggestions: the kinds and links Loom suggested from coding sessions, accepted or
+ *                  rejected by a writer
  *   - Skills:      the skill drafts that wait, each opened on its skill's page, where it is
  *                  decided
  *   - Document drafts: agents' edits of the namespace's documents held under Agent drafts,
@@ -171,6 +200,7 @@ type QueueTab =
   | "auto"
   | "exceptions"
   | "proposals"
+  | "suggestions"
   | "skills"
   | "document_drafts"
   | "duplicates"
@@ -190,6 +220,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   auto: "Auto-resolved",
   exceptions: "Exceptions",
   proposals: "Proposals",
+  suggestions: "Suggestions",
   skills: "Skills",
   document_drafts: docsText("ui.review.tab"),
   duplicates: "Duplicates",
@@ -214,12 +245,27 @@ export const OTHER_KINDS = [
   "question",
 ];
 
+/** The Suggestions tab's count, which `withSuggestions` adds under this name. */
+const SUGGESTIONS = "link_suggestion";
+
+/** The worklist's counts with the pending suggestions', which it does not count; a writer
+ *  decides those. Null until both are read; a suggestions count that could not be read is
+ *  not known. */
+function withSuggestions(work: ReviewWork | "failed" | undefined, n: number | null | undefined): Work {
+  if (work === undefined) return null;
+  if (work === "failed" || n === null) return work;
+  return n === undefined
+    ? null
+    : { ...work, counts: { ...work.counts, [SUGGESTIONS]: { n, capped: false, settleRole: "writer" } } };
+}
+
 /** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
  *  which a caller below the settling role may still decide some of them (a writer its own
  *  session memories, an opener its correction, a participant a meeting's decisions). */
 const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName; own?: GatedNamespaceOp }[] = [
   { tab: "conflicts", kinds: ["conflict"], icon: "warning" },
   { tab: "proposals", kinds: ["proposal"], icon: "question", own: "memory.proposal_decide" },
+  { tab: "suggestions", kinds: [SUGGESTIONS], icon: "share-network" },
   { tab: "skills", kinds: ["skill_draft"], icon: "puzzle-piece" },
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },
@@ -312,9 +358,30 @@ export function ReviewQueue() {
   const decisions = useStore((s) => s.reviewDecisions);
   const held = useStore((s) => s.reviewWork[scopeKey]);
   // A token narrowed below the namespace is refused the worklist, as the sidebar's badge
-  // knows: it is not asked, and every tab shows with no count.
+  // knows: it is not asked, nor are the suggestions counted, and every tab shows with no
+  // count. The suggestions' panel reads within the token's scope.
   const wholeNamespace = !memoryReadLimits(storedToken(), whoami).readScope;
-  const work: Work = !wholeNamespace ? "failed" : (held ?? null);
+  // The pending suggestions: the namespace counted, and its count, null when it could not be
+  // read. Read again with each worklist answer (`held`), so the count moves with the other
+  // tabs' on the sidebar's five-minute read as after a decision; the 25 s share keeps the
+  // page load and a decision to one count each.
+  const [suggested, setSuggested] = useState<{ scope: string; n: number | null } | null>(null);
+  useAbortableEffect(
+    (_signal, live) => {
+      if (!wholeNamespace) return;
+      const scope = `${identity.org}/${identity.namespace}`;
+      sharedSuggestionCount(identity).then(
+        (n) => live() && setSuggested({ scope, n }),
+        () => live() && setSuggested({ scope, n: null }),
+      );
+    },
+    [identity.org, identity.namespace, decisions, wholeNamespace, held],
+  );
+  const suggestedHere = suggested?.scope === scopeKey ? suggested.n : undefined;
+  const work: Work = useMemo(
+    () => (wholeNamespace ? withSuggestions(held, suggestedHere) : "failed"),
+    [wholeNamespace, held, suggestedHere],
+  );
   // The namespace whose counts this visit read: the tab the page opens on is picked from
   // them, not from an answer held from an earlier visit.
   const [readFor, setReadFor] = useState<string | null>(null);
@@ -348,6 +415,7 @@ export function ReviewQueue() {
   // than what waits is under Browse for a role that reads it.
   const reads: Partial<Record<QueueTab, boolean>> = {
     proposals: proposalsReason === null,
+    suggestions: callReason("memory.suggestions", queueRole, whoami, identity.namespace) === null,
     duplicates: duplicatesReason === null,
     definitions:
       definitionsReason === null ||
@@ -394,6 +462,7 @@ export function ReviewQueue() {
   // asked for.
   const tabScope = useRef(scopeKey);
   const [autoOpened, setAutoOpened] = useState(false);
+  const [keptOpen, setKeptOpen] = useState<string | null>(null);
   useEffect(() => {
     if (tabScope.current === scopeKey) return;
     tabScope.current = scopeKey;
@@ -433,10 +502,10 @@ export function ReviewQueue() {
     roleKnown &&
     reads[t] === true &&
     (t !== "meetings_chat" || t === tab || (marked?.scope === scopeKey && marked.any));
-  // The tab that is open stays, so the last decision in it does not take it away, unless
-  // Browse holds it.
+  // The tab that is open stays, so the last decision in it does not take it away: under To
+  // decide, unless Browse holds it and nothing waited in it while it was open (`keptOpen`).
   const decide = DECIDE.map((d) => ({ ...d, work: tabWork(work, d.kinds) })).filter(
-    (d) => offered(d) || (d.tab === tab && !browses(d.tab)),
+    (d) => offered(d) || (d.tab === tab && (!browses(d.tab) || keptOpen === `${scopeKey}/${d.tab}`)),
   );
   const browse = [
     ...BROWSE.filter(
@@ -463,6 +532,12 @@ export function ReviewQueue() {
   // said; where this visit's first count places it is not a move.
   const placed = useRef<{ tab: QueueTab | null; group: string; counted: boolean } | null>(null);
   const openWaits = waits(decide.find((d) => d.tab === tab)?.work);
+  // Marks the open tab as one something waited in (`keptOpen`, read by `decide` above).
+  useEffect(() => {
+    const open = `${scopeKey}/${tab}`;
+    if (tab !== null && openWaits) setKeptOpen(open);
+    else if (keptOpen !== open) setKeptOpen(null);
+  }, [tab, scopeKey, openWaits, keptOpen]);
   useEffect(() => {
     const was = placed.current;
     const settled = !choose && counted;
@@ -625,6 +700,13 @@ export function ReviewQueue() {
               <ProposalsPanel key={scopeKey} />
             )}
           </Tabs.Content>
+          <Tabs.Content value="suggestions" aria-describedby={describedBy}>
+            {/* Keyed by namespace: another namespace's suggestions are a new panel. It reads
+                each time the tab opens. */}
+            <Suspense fallback={<TableSkeleton label="Loading suggestions" />}>
+              <SuggestionsPanel key={scopeKey} />
+            </Suspense>
+          </Tabs.Content>
           <Tabs.Content value="skills" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's drafts are a new panel. The panel lists
                 for a role that decides on a draft, and tells any other what it needs. It
@@ -772,6 +854,8 @@ function ConflictsPanel() {
   const [total, setTotal] = useState<number | null>(null);
   // The line whose two memories trade sides, so either can be side A: the one decided.
   const [swapped, setSwapped] = useState<string | null>(null);
+  // Side B's key as its card read it by id, for a peer the queue does not list.
+  const [peerRead, setPeerRead] = useState<{ id: string; key: string } | null>(null);
   const [backlog, setBacklog] = useState<ConflictBacklog | null>(null);
   const [resolverEvents, setResolverEvents] = useState<AuditEntry[]>([]);
   const [resolverCursor, setResolverCursor] = useState<string | null>(null);
@@ -1273,9 +1357,13 @@ function ConflictsPanel() {
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
   const held = total === null ? null : Math.max(total, queued.length);
 
-  // Side B by key, for the delete's confirm and a decision's notice: the value that replaced
-  // a restated one, else the peer when the queue lists it.
-  const peerKey = restate?.successorKey ?? rows.find((r) => r.memory_id === peerId)?.memory_key;
+  // Side B by key, for the delete's confirm and a decision's notice, as its card names it:
+  // the value that replaced a restated one, else the peer the queue lists or the card read
+  // by id. None for a peer the card could not read.
+  const peerKey =
+    restate?.successorKey ??
+    rows.find((r) => r.memory_id === peerId)?.memory_key ??
+    (peerRead !== null && peerRead.id === peerId ? peerRead.key : undefined);
 
   const decide = async (decision: ResolveDecision) => {
     if (decideReason) return;
@@ -1286,9 +1374,9 @@ function ConflictsPanel() {
       const resting = restingNow(identity, [current.memory_key]);
       const yes = await confirmAction({
         title: `Delete ${current.memory_key}?`,
-        message: `${peerKey ? `${peerKey} stays. ` : ""}${current.memory_key} can be restored for 14 days from Memories → Recently deleted.${
-          resting ? ` ${deleteAdds(resting.n)}` : ""
-        }`,
+        // A peer keeps A in its conflict list: a restore brings A back conflicted while a
+        // peer then in conflict names it, else active (`_standing` in memory.restore).
+        message: `${peerKey ? `${peerKey} stays. ` : ""}Memories → Recently deleted can restore ${current.memory_key} for 14 days. It comes back active, unless a memory then in conflict still names it.${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
         confirmLabel: "Delete",
         danger: true,
       });
@@ -1496,6 +1584,7 @@ function ConflictsPanel() {
           <PeerSide
             rows={rows}
             peerId={peerId}
+            onRead={setPeerRead}
             label={
               restate ? "B · the value that replaced it" : cut ? "B · a memory outside your read scope" : undefined
             }
@@ -1629,6 +1718,17 @@ function ConflictsPanel() {
   );
 }
 
+/** One resolver state's memories by where they came from. A server one build behind sends no
+ *  `agent_written` and counts those memories as unknown, so the line leaves that part out. */
+function sourcesLine(c: ConflictSourceCounts): string {
+  return [
+    `${fmtInt(c.plugin_captured)} captured in coding sessions`,
+    `${fmtInt(c.caller_written)} written by a person`,
+    ...(c.agent_written === undefined ? [] : [`${fmtInt(c.agent_written)} written by an agent or service`]),
+    `${fmtInt(c.unknown)} from an unknown source`,
+  ].join(" · ");
+}
+
 /** The memories in conflict by where they stand with the resolver and where they came from;
  *  nothing while every count is zero. */
 function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
@@ -1638,7 +1738,8 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
     ["Judged by the resolver, still open", backlog.resolver_judged],
     ["Flagged by similarity alone", backlog.cosine_only],
   ] as const;
-  if (states.every(([, c]) => c.plugin_captured + c.caller_written + c.unknown === 0)) return null;
+  if (states.every(([, c]) => c.plugin_captured + c.caller_written + (c.agent_written ?? 0) + c.unknown === 0))
+    return null;
   return (
     <Panel className="mb-4">
       <h2 className="m-0 mb-2 text-base">Memories in conflict, by where they stand</h2>
@@ -1646,10 +1747,7 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
         {states.map(([label, counts]) => (
           <section key={label} aria-label={label}>
             <h3 className="m-0 text-sm">{label}</h3>
-            <p className="m-0 text-sm text-text-muted tabular">
-              {fmtInt(counts.plugin_captured)} captured in coding sessions · {fmtInt(counts.caller_written)} written by
-              a person · {fmtInt(counts.unknown)} from an unknown source
-            </p>
+            <p className="m-0 text-sm text-text-muted tabular">{sourcesLine(counts)}</p>
           </section>
         ))}
       </div>
@@ -1662,7 +1760,7 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
 
 /** What a decision did, for its notice: memory A by key, B by key when known, and `others`,
  *  how many memories besides A the resolve wrote. */
-function decidedLine(decision: ResolveDecision, a: string, b: string | undefined, others: number): string {
+export function decidedLine(decision: ResolveDecision, a: string, b: string | undefined, others: number): string {
   const rest = others > 1 ? `${others} memories` : (b ?? "the other memory");
   if (decision === "revise") return others === 0 ? `Kept ${a}` : `Kept ${a}; ${rest} retired`;
   if (decision === "contract") return `Deleted ${a}; ${rest} ${others > 1 ? "stay" : "stays"}`;
@@ -2549,20 +2647,25 @@ function CountResting({ keys }: { keys: string[] }) {
 }
 
 /** The peer a conflict names by id: its own key and value, from the queue when the peer
- *  is conflicted there too, else read by id. Until then (or when the id reads nothing)
- *  the card names the peer by its id only. */
+ *  is conflicted there too, else read by id, which `onRead` is told. Until then (or when
+ *  the id reads nothing) the card names the peer by its id only. */
 function PeerSide({
   rows,
   peerId,
+  onRead,
   label = "B · conflicting peer",
 }: {
   rows: ConflictRow[];
   peerId?: string;
+  onRead: (peer: { id: string; key: string }) => void;
   label?: string;
 }) {
   const identity = useIdentity();
   const listed = peerId ? rows.find((r) => r.memory_id === peerId) : undefined;
   const read = useMemoryById(identity.org, listed ? undefined : peerId).row;
+  useEffect(() => {
+    if (peerId && read) onRead({ id: peerId, key: read.memory_key });
+  }, [peerId, read, onRead]);
   const peer = listed ?? read;
   if (!peer) {
     return <Side label={label} memKey="—" value={null} peerId={peerId} />;

@@ -18,13 +18,14 @@ import pytest
 
 from server.core import bm25
 from server.core.past_time import record_bound_ns
-from server.core.vectors import quantized_setting
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import copy_freshness, lexical_leg
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.docset import DocSetFilter
+from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import KeptCH, ddl
 from tests.unit.test_chunk_terms_view import (
@@ -134,7 +135,7 @@ def _a_process_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     as a plain scan, whose order is exact."""
     index_state.reset_cache()
     knowledge_bm25.reset_cache()
-    monkeypatch.setattr(quantized_setting, "_quantized_codes_supported", False)
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
 
 
 @pytest.fixture
@@ -232,7 +233,8 @@ def _filters() -> list[dict[str, Any]]:
         {"formats": ["sql", ""]},
         {"block_types": ["sql_statement"]},
         {"every_token": ["alpha"]},
-        {"contains": "Beta"},
+        {"docset": DocSetFilter(contains="Beta")},
+        {"docset": DocSetFilter(contains="Beta", contains_whole=True)},
         {"shared_only": True, "uri_prefixes": ["notes/"], "tags": ["blue"]},
     ]
 
@@ -459,7 +461,7 @@ async def test_the_text_statement_is_never_issued_for_a_complete_namespace(
     assert tied_page.hits == nearest.hits
     ch.sent.clear()
     absent = await lexical_leg.rank(_q(["absent"], top_k=3), ch=ch)
-    assert absent == lexical_leg.LexicalPage([], methods=("postings",))
+    assert absent == lexical_leg.LexicalPage([], methods=("postings",), lexical="exhaustive")
     filtered = await lexical_leg.rank(_q(["window"], top_k=3, tags=["red"]), ch=ch)
     assert _keys(filtered.hits) == [("guide", 0, 7)]
     assert len((await lexical_leg.rank(_q(["rollback", "deploy"], top_k=20), ch=ch)).hits) == 10

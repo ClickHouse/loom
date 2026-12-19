@@ -14,7 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry

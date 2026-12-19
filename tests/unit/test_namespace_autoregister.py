@@ -255,6 +255,47 @@ async def test_a_service_accounts_first_write_names_no_owner(
     assert row["description"] == "Auto-registered on first write (memory.set) by qa-agent-bot."
 
 
+@pytest.mark.asyncio
+async def test_the_write_that_registers_a_name_with_no_owner_is_told_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nobody but an admin of the namespace or of the org may then change its settings or
+    decide who manages it, so the write's answer says so (`memory.set`'s advisories), for
+    that namespace alone."""
+    await _first_write(monkeypatch, _principal("qa-agent-bot", service_account=True))
+    advisory = ar.ownerless_advisory("o", "team")
+    assert advisory is not None and advisory.startswith("ownerless_namespace: ")
+    assert "'team'" in advisory and "An admin of this namespace or of the org" in advisory
+    assert ar.ownerless_advisory("o", "other") is None
+
+
+@pytest.mark.asyncio
+async def test_the_write_that_names_its_owner_is_told_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _first_write(monkeypatch, _principal("alice"))
+    assert ar.ownerless_advisory("o", "team") is None
+
+
+@pytest.mark.asyncio
+async def test_memory_set_carries_the_ownerless_advisory(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
+    from server.memory.app import write
+
+    async def _inner(input: MemorySetInput, **_: object) -> MemorySetOutput:
+        return MemorySetOutput(
+            version=1, memory_id="m1", namespace=input.namespace, memory_key=input.memory_key
+        )
+
+    monkeypatch.setattr(write, "_handle_memory_set", _inner)
+    await _first_write(monkeypatch, _principal("qa-agent-bot", service_account=True))
+    inp = MemorySetInput(
+        org="o", namespace="team", agent="a", memory_key="k", value="fact", classify=False
+    )
+    out = await write.handle_memory_set(inp)
+    assert [a.split(":")[0] for a in out.advisories] == ["ownerless_namespace"]
+
+
 class _GrantedCH(_RecordingCH):
     """No registry row, and a live grant on o/team: only the in-use statement's grant
     branch, with its live-grant condition and bound to that name, finds it."""

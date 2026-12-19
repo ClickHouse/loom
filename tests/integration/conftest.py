@@ -71,6 +71,7 @@ from tests.integration._resources import (
     purge_pg,
     remove_worker_sources,
 )
+from tests.integration._tracker_contract_db import tracker_contract_db  # noqa: F401 — a fixture
 
 _TIERS = {
     "slow": "spends seconds of wall clock on purpose (lapses, retries, refresh cycles)",

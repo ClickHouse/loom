@@ -110,6 +110,11 @@ WRITES = [
     "task.pull",
     "task.heartbeat",
     "task.complete",
+    "memory_schema.register",
+    "memory_schema.propose",
+    "memory_schema.approve",
+    "memory.record.write",
+    "decision.record",
 ]
 # A snapshot named for one case of an op, and the op it sends.
 _WIRE_OP = {
@@ -127,6 +132,7 @@ READS = [
     "knowledge.get",
     "knowledge.search",
     "conversation.get",
+    "memory_schema.list",
 ]
 _NS = "shapes"
 _KEYS = ["first", "second"]
@@ -514,6 +520,66 @@ async def _task_complete(call: Call, ident: dict[str, str]) -> list[dict[str, An
     ]
 
 
+_SCHEMA_FIELDS = [
+    {"name": "title", "type": "string", "required": True},
+    {"name": "state", "type": "string", "enum_values": ["open", "done"]},
+]
+
+
+def _schema(ident: dict[str, str], name: str) -> dict[str, Any]:
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    return {**scope, "name": name, "fields": _SCHEMA_FIELDS}
+
+
+async def _schema_register(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Each body registers a schema of a name of its own."""
+    return [_schema(ident, f"shapes-{n}") for n in range(2)]
+
+
+async def _schema_approve(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Two proposed schemas: each body approves one."""
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    for n in range(2):
+        await call("memory_schema.propose", _schema(ident, f"shapes-{n}"))
+    return [{**scope, "name": f"shapes-{n}", "decision": "approve"} for n in range(2)]
+
+
+async def _schema_list(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    await call("memory_schema.register", _schema(ident, "shapes"))
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    return [{**scope, "include_proposed": True}] * 2
+
+
+async def _record_write(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A registered schema: each body writes a record of a key of its own."""
+    await call("memory_schema.register", _schema(ident, "shapes"))
+    return [
+        {
+            **ident,
+            "schema_name": "shapes",
+            "memory_key": f"record-{n}",
+            "fields": {"title": {"value": _text(n, 4)}, "state": {"value": "open"}},
+        }
+        for n in range(2)
+    ]
+
+
+async def _decision_record(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """Each body records a decision of a scenario of its own; the first registers the
+    namespace's decision schema."""
+    return [
+        {
+            **ident,
+            "category": "Deploy",
+            "scenario": _text(n, 6),
+            "reasoning": _text(10 + n, 8),
+            "outcome": _text(20 + n, 3),
+            "alternatives": [_text(30 + n, 3)],
+        }
+        for n in range(2)
+    ]
+
+
 # What each op needs stored, then its two request bodies: the one that fills the
 # caches and the one whose statements are read.
 _BODIES: dict[str, Bodies] = {
@@ -544,6 +610,11 @@ _BODIES: dict[str, Bodies] = {
     "task.pull": _task_pull,
     "task.heartbeat": _task_heartbeat,
     "task.complete": _task_complete,
+    "memory_schema.register": _schema_register,
+    "memory_schema.propose": _schema_register,
+    "memory_schema.approve": _schema_approve,
+    "memory.record.write": _record_write,
+    "decision.record": _decision_record,
     "memory.get": _same_read({"memory_key": _KEYS[0]}),
     "memory.list": _same_read({}),
     "memory.search": _same_read({"query": _text(100, 4)}),
@@ -552,6 +623,7 @@ _BODIES: dict[str, Bodies] = {
     "conversation.create": _conversation_create,
     "conversation.update": _conversation_update,
     "conversation.get": _conversation_get,
+    "memory_schema.list": _schema_list,
 }
 
 # Registries a process reads again once its copy is older than a period: the read is
@@ -565,6 +637,15 @@ _REFRESH_READS = frozenset(
         "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
         " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
         " ORDER BY created_at ASC, pattern_id ASC",
+        # Under Postgres, the read of one org's patterns, or of an org's and the global
+        # ones, whose generation moved: it refreshes the same cache.
+        *(
+            "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
+            " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
+            f" AND org IN _CAST({orgs}, 'Array(String)')"
+            " ORDER BY created_at ASC, pattern_id ASC"
+            for orgs in ("['*']", "['*', 'o']")
+        ),
         "SELECT org, namespace, webhook_id, url, secret_ref, events, created_at, is_deleted,"
         " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"
         " LIMIT _CAST(100000, 'UInt32')",
@@ -573,9 +654,9 @@ _REFRESH_READS = frozenset(
 )
 # The blacklist's version watermark, read at most once a check interval
 # (`blacklist_version_check_interval_seconds`, 2 s), is a ClickHouse-only step under the
-# Postgres authority, so it is flagged: a write there learns of a change from its policy
-# generations, and the test waits out the interval before the request it reads, so a
-# write that read the watermark again would send it.
+# Postgres authority, so it is flagged: a check there learns of a change from the blacklist
+# cache generations, and the test waits out the interval before the request it reads, so a
+# check that read the watermark would send it.
 _WATERMARK = statement_shape(
     "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version FORMAT Native"
 )

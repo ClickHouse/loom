@@ -20,6 +20,7 @@ from pydantic import (
     PrivateAttr,
     SerializerFunctionWrapHandler,
     StrictBool,
+    StrictInt,
     ValidatorFunctionWrapHandler,
     WrapValidator,
     field_validator,
@@ -28,9 +29,12 @@ from pydantic import (
 )
 from typing_extensions import TypedDict
 
-from server.core.past_time import Coverage
+from server.core.read_envelope import Applied, Coverage, CoverageView
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.domain.use_guidance import UseGuidance
+
+# The corpora `search.query` searches; the live sources are asked for by `live`.
+SectionName = Literal["memory", "knowledge", "profile", "conversations", "tracker"]
 
 
 class SearchInput(BaseModel):
@@ -61,7 +65,8 @@ class SearchInput(BaseModel):
     # something other than rank), each group in rank order; empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Memory, knowledge, profile and conversation scope: `this` reads the addressed
-    # namespace, `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or
+    # namespace (for knowledge, a collection and the collections inside it the caller
+    # reads), `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or
     # `this` with a time field. Tracker search independently reads authorized tracker
     # namespaces.
     namespace_scope: Literal["this", "all_mine"] | None = None
@@ -89,6 +94,9 @@ class SearchInput(BaseModel):
     # Search the asker's connected sources without storing their results; off by default.
     # Not run with tags, `since`, `until`, `reviewed_only` or a page.
     live: StrictBool = False
+    # Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`,
+    # clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped.
+    live_deadline_ms: StrictInt | None = Field(default=None, ge=1, le=600_000)
     # Keep only memory rows that a person other than their writer attested at their current
     # content. Only the memory section answers; `knowledge`, `profile` and `conversations`
     # answer `{"results": [], "skipped": "reviewed_only"}`, and the tracker section and live
@@ -108,6 +116,13 @@ class SearchInput(BaseModel):
     page: str = Field(default="", max_length=120)
     # List every cited turn of a meeting or chat knowledge hit, up to 20; default false.
     include_turns: bool = False
+    # The corpora to search, each named once; unset searches every one. A corpus left
+    # out is not searched, its section answers `{"results": [], "skipped": "sections"}`
+    # and coverage does not list it.
+    sections: list[SectionName] | None = Field(default=None, min_length=1, max_length=8)
+    # How much the coverage block lists: `summary` keeps it within 1,000 characters,
+    # `full` lists every leg, source and namespace; default `summary`.
+    coverage: CoverageView = "summary"
 
     @field_validator("phrase")
     @classmethod
@@ -115,6 +130,11 @@ class SearchInput(BaseModel):
         if v is None:
             return None
         return v.strip() or None
+
+    @field_validator("sections")
+    @classmethod
+    def _each_section_once(cls, v: list[SectionName] | None) -> list[SectionName] | None:
+        return list(dict.fromkeys(v)) if v is not None else None
 
 
 class LiveSearchHit(BaseModel):
@@ -136,7 +156,7 @@ class LiveSearchResults(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     live: Literal[True] = True
-    results: list[LiveSearchHit] = Field(default_factory=list, max_length=10)
+    results: list[LiveSearchHit] = Field(default_factory=list)
 
 
 def _preserve_section_order(value: Any, handler: ValidatorFunctionWrapHandler) -> dict[str, Any]:
@@ -164,10 +184,11 @@ class SearchSection(TypedDict, total=False):
 
 class SearchOutput(BaseModel):
     """The sections, each `{"results": [...], ...}` as its plane's search
-    returns it, or `{"error": ..., "results": []}` when that leg failed.
+    returns it, `{"error": ..., "results": []}` when that leg failed, or
+    `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.
     `tracker` carries similar issues and PRs; a duplicate-check verdict leads for a
-    defect report; `withheld` counts what the answer-first rules held back
-    and why."""
+    defect report. `coverage` says what each section's leg did, the hits the
+    answer-first rules held back and why, and the namespaces the fan-out did not read."""
 
     # The search models of `memory.results`, in their order. A dumped row has lost the
     # stored version its text came from, which the read receipt records. Private, never
@@ -177,13 +198,19 @@ class SearchOutput(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for key in ("tracker", "withheld", "live", "coverage"):
+        for key in ("tracker", "live"):
             if data.get(key) is None:
                 data.pop(key, None)
+        if not data.get("applied"):
+            data.pop("applied", None)
         return data
 
-    # What an answer for another time covers and what it may leave out: only memory of
-    # the addressed namespace is searched then. Absent without a time field.
+    # What the answer covers: each section's leg (searched, partly searched past a
+    # namespace limit, cut off by the deadline, unavailable, or skipped by the request),
+    # the hits held back behind a leading answer, and one sentence. An answer for another
+    # time carries the past-time block instead: only memory of the addressed namespace is
+    # searched then. Set on every answer; the null default lets a client of this build
+    # decode a previous build's answer, which has a block only for another time.
     coverage: Coverage | None = None
     # Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit
     # names, or a scoped defect report's duplicate-check verdict even with no matches;
@@ -193,6 +220,9 @@ class SearchOutput(BaseModel):
     tracker: dict[str, Any] | None = None
     # Ephemeral connected-source hits; absent unless the optional live leg answered.
     live: LiveSearchResults | None = None
+    # Request options served differently from how they were asked, such as a
+    # `live_deadline_ms` past its ceiling; absent when every option was served as sent.
+    applied: list[Applied] = Field(default_factory=list)
     # The `memory.search` result plus the scoped repository's decisions, rendered as a
     # reader block, without the hits the calibration flagged below its threshold
     # (unless every hit is flagged).
@@ -204,10 +234,3 @@ class SearchOutput(BaseModel):
     profile: dict[str, Any] = Field(default_factory=dict)
     # The `conversation.search` hits under `results`.
     conversations: dict[str, Any] = Field(default_factory=dict)
-    # Counts of hits held back per section by the answer-first rules, with `reason`;
-    # absent when nothing was withheld or `explain` is set.
-    withheld: dict[str, Any] | None = None
-    # Namespaces of the caller the memory, profile and conversation legs did not read,
-    # past `memory_search_fanout_max_namespaces` (the knowledge section names its own,
-    # past `knowledge_search_max_namespaces`); address one by name to search it.
-    namespaces_skipped: list[str] = Field(default_factory=list)

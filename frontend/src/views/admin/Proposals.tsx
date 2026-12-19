@@ -21,7 +21,13 @@ import {
   type ReplacedMemory,
   type Scope,
 } from "../../api";
-import { type CuratorRequest, curatorStatus, type OpinionOnProposal, opinionsByProposal } from "../../api/curator";
+import {
+  type CuratorRequest,
+  type CuratorStatus,
+  curatorStatus,
+  type OpinionOnProposal,
+  opinionsByProposal,
+} from "../../api/curator";
 import { reviewDecided, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason, roleReason } from "../../lib/callReason";
@@ -53,7 +59,7 @@ import { ProposalChecks, requiredHold } from "../../components/SuiteChecksPanel"
 import type { SuiteResults } from "../../api/suiteResults";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
-import { OPINIONS_MAX, OPINIONS_OVER, ProposalOpinionsRequest } from "./ProposalOpinionsRequest";
+import { OPINIONS_MAX, OPINIONS_OVER, opinionsGate, ProposalOpinionsRequest } from "./ProposalOpinionsRequest";
 import { counted, ProposalOpinionsState } from "./ProposalOpinionsState";
 import { ProposalSameText } from "./ProposalSameText";
 import { ProposalSourceRow } from "./ProposalSource";
@@ -469,6 +475,11 @@ export function ProposalsPanel() {
   // failed, or once every row listed was read again after it. Counting up `opinionsRead`
   // makes the reads again.
   const [request, setRequest] = useState<{ row: CuratorRequest | null; failure: unknown }>(NO_REQUEST);
+  // What the curator needs and the namespace's mode, which the same read answers: a request
+  // for opinions is unavailable while a prerequisite of it does not hold (`opinionsGate`).
+  // Until a read answers, a request is offered and the dialog's plan says what does not
+  // hold; a read that fails keeps what the last answer said.
+  const [prerequisites, setPrerequisites] = useState<Pick<CuratorStatus, "setup" | "mode" | "degraded"> | null>(null);
   const [opinionsRead, setOpinionsRead] = useState(0);
   // The opinion reads that failed so far: a pass takes the failure off the line only when
   // none failed while it was out, the read after Load more included.
@@ -511,7 +522,10 @@ export function ProposalsPanel() {
         if (signal.aborted) return null;
         land(opinionsByProposal(r));
         const row = r.opinions?.request ?? null;
-        if (leads) setRequest((held) => ({ ...held, row }));
+        if (leads) {
+          setRequest((held) => ({ ...held, row }));
+          setPrerequisites({ setup: r.setup, mode: r.mode, degraded: r.degraded });
+        }
         return row?.state === "queued" || row?.state === "running" ? "open" : "ended";
       })
       .catch((failure: unknown) => {
@@ -580,6 +594,7 @@ export function ProposalsPanel() {
     (signal) => {
       if (!readsOpinions || !firstPage?.length) {
         setRequest(NO_REQUEST);
+        setPrerequisites(null);
         shownRead.current.clear();
         return void setOpinions(new Map());
       }
@@ -780,7 +795,8 @@ export function ProposalsPanel() {
   const [batchNo, setBatchNo] = useState(0);
   // The selected rows a request for the model's opinions was opened on, in the list's order.
   const [asking, setAsking] = useState<string[] | null>(null);
-  const askReason = callReason("curator.opinions_request", roleRead, whoami, identity.namespace);
+  const askReason =
+    callReason("curator.opinions_request", roleRead, whoami, identity.namespace) ?? opinionsGate(prerequisites);
   // A decision takes one pending row per key and call, so a batch holds one row per key.
   // Escape clears the selection only while no dialog is over the list.
   const selection = useRowSelection(batchable, {
@@ -1269,14 +1285,17 @@ function ReplacesLines({
   );
 }
 
-/** Where the text a copy rule's run proposed came from: the source namespace, the rule and
- *  its revision, which the server answers as `<rule_id>@<revision>`. Null unless the answer
- *  names both: the server names a source only with the rule whose run wrote the text. */
-function copySource(proposal: MemoryProposal): string | null {
+/** Where the text a copy rule's run proposed came from: the label and the line naming the
+ *  source namespace, the rule and its revision, which the server answers as
+ *  `<rule_id>@<revision>`. The server names the rule without the namespace to a caller who
+ *  does not read it. Null for an answer that names no rule. */
+function copySource(proposal: MemoryProposal): { label: string; line: string } | null {
   const rule = proposal.copy_rule ?? "";
   const at = rule.lastIndexOf("@");
-  if (!proposal.copied_from || at < 1) return null;
-  return `${proposal.copied_from} by copy rule ${rule.slice(0, at)}, revision ${rule.slice(at + 1)}`;
+  if (at < 1) return null;
+  const by = `copy rule ${rule.slice(0, at)}, revision ${rule.slice(at + 1)}`;
+  if (!proposal.copied_from) return { label: "Copied by", line: `${by}; source withheld` };
+  return { label: "Copied from", line: `${proposal.copied_from} by ${by}` };
 }
 
 /** How a proposal's graded runs went, and which runs they are. An answer that carries
@@ -1349,7 +1368,7 @@ function ProposalFacts({
       <MetaRow label="Key" mono>
         {proposal.memory_key}
       </MetaRow>
-      {source && <MetaRow label="Copied from">{source}</MetaRow>}
+      {source && <MetaRow label={source.label}>{source.line}</MetaRow>}
       <ProposalSourceRow proposal={proposal} />
       <ProposalSameText proposal={proposal} onOpen={onOpen} />
       {actor && (

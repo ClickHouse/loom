@@ -8,33 +8,39 @@ import {
   parseKnowledgeSourceLinks,
   updateKnowledgeSource,
   type KnowledgeSourceParsedLink,
+  type KnowledgeSourceUpdateChanges,
 } from "../api/knowledgeSources";
+import { docsText } from "../lib/docsText";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { useMounted } from "../lib/hooks";
 import {
   actorScope,
+  authorTagsBody,
+  authorTagsChoice,
   CHANNEL_SHORT,
   channelLabel,
   channelName,
   detailsHidden,
   hasMiningSwitch,
-  MEMBERS_NOTIFIED_NOT_APPLIED,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   okChannelNames,
   slackChannelsOf,
   slackRefusalLines,
+  SOURCE_FIELD_LABELS,
   sourceItemText,
   sourceLinkProblems,
   sourceLinks,
   type KnowledgeSource,
   type KnowledgeSourceChannel,
 } from "../lib/knowledgeSources";
-import { notApplied } from "../lib/notApplied";
+import { notApplied, notAppliedLine } from "../lib/notApplied";
 import { NoticeChanged, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { useStore } from "../lib/state";
+import { Alert } from "../components/ui/Alert";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
+import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 
 interface Props {
@@ -66,6 +72,15 @@ function heldLinkProblems(parsed: KnowledgeSourceParsedLink[], channels: Knowled
     const c = held.get(String(row.item.id ?? ""));
     return c ? [`${row.link}: ${channelName(c)} is already a channel of this source; remove this link.`] : [];
   });
+}
+
+/** The line of a save an older server answered without `missed`. One that `stored` the
+ *  rest says so, and offers a retry only for a field the form still holds: the members'
+ *  statement left with the links it was given for, and no control gives it alone. */
+function unappliedLine(missed: string[], stored: boolean): string {
+  if (!stored) return notAppliedLine(missed, { labels: SOURCE_FIELD_LABELS });
+  const then = missed.some((f) => f !== "members_notified") ? docsText("ui.not_applied.then") : "";
+  return notAppliedLine(missed, { stored: "Saved", labels: SOURCE_FIELD_LABELS, then });
 }
 
 export function EditSourceItemsDialog(props: Props) {
@@ -104,11 +119,20 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [storedMining, setStoredMining] = useState(hasMiningSwitch(source) ? source.mine_decisions === true : null);
   const [mining, setMining] = useState(storedMining);
   const miningChanged = mining !== storedMining;
-  const switched = miningChanged && mining !== null ? { mine_decisions: mining } : {};
+  // The author tags likewise; null: the source takes no kind options.
+  const [storedTags, setStoredTags] = useState(source.kind_options ? authorTagsChoice(source.kind_options) : null);
+  const [tags, setTags] = useState(storedTags);
+  const tagsChanged = tags !== storedTags;
+  const switched = {
+    ...(miningChanged && mining !== null ? { mine_decisions: mining } : {}),
+    ...(tagsChanged && tags !== null ? authorTagsBody(tags) : {}),
+  };
   const [review, setReview] = useState<{ stamp: string; links: KnowledgeSourceParsedLink[]; valid: boolean } | null>(
     null,
   );
   const [error, setError] = useState<string | null>(null);
+  // A save an older server answered without a field it sent: that field stays as edited.
+  const [unapplied, setUnapplied] = useState<string | null>(null);
   // A refused slack check or save, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
   // A slack update's check that answered the notice for the channels it adds, and the
@@ -120,12 +144,12 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // A slack source's notice the mining switch rewrote, to post again; Done closes.
   const [changedNotice, setChangedNotice] = useState("");
   const links = sourceLinks(linksText);
-  const stamp = JSON.stringify([links, removed, mining]);
+  const stamp = JSON.stringify([links, removed, mining, tags]);
   const rows = slack ? channels.length : items.length;
   const selected = items.filter((_, index) => !slack && removed.includes(index));
   const selectedChannels = channels.filter((_, index) => slack && removed.includes(index));
   const removals = slack ? selectedChannels.length : selected.length;
-  const changed = links.length > 0 || removals > 0 || miningChanged;
+  const changed = links.length > 0 || removals > 0 || miningChanged || tagsChanged;
   // A slack source's added channels need the check's notice and the person's statement;
   // a removal or a switch alone needs neither.
   const noticed = slack && links.length > 0 && asked?.stamp === stamp;
@@ -146,6 +170,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     running.current = true;
     setBusy(save ? "save" : "preview");
     setError(null);
+    setUnapplied(null);
     setRefusal(null);
     try {
       if (!save) {
@@ -164,7 +189,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           await checkChannels(controller.signal);
         }
       } else {
-        const out = await updateKnowledgeSource({ org, namespace }, source.name, {
+        const body: KnowledgeSourceUpdateChanges = {
           ...(links.length ? { add_links: links } : {}),
           ...(selected.length ? { remove_items: selected } : {}),
           // A channel is removed by its id alone: its `read_from` is the server's.
@@ -173,11 +198,29 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             : {}),
           ...switched,
           ...(slack && links.length ? { members_notified: true } : {}),
-        });
+        };
+        const sent = Object.keys(body);
+        const out = await updateKnowledgeSource({ org, namespace }, source.name, body);
         if (!current()) return;
-        if (slack && links.length && notApplied(out, ["members_notified"]).length) {
-          // An older build served the call without the statement: the dialog stays.
-          setError(MEMBERS_NOTIFIED_NOT_APPLIED);
+        const missed = notApplied(out, sent);
+        if (missed.length) {
+          // An older build served the call without these fields and stored the rest. What
+          // it stored leaves the form, which takes the items as the answer holds them: the
+          // links and the switch it missed stay as edited, so Save sends only those again,
+          // while the members' statement leaves with the links it was given for and the
+          // removals with the rows they picked. No success is said: the page reads the
+          // source again when the dialog closes.
+          const stored = missed.length < sent.length;
+          if (stored) {
+            setItems(out.items);
+            setChannels(slackChannelsOf(out));
+            setRemoved([]);
+            if (!missed.includes("add_links")) setLinksText("");
+            if (!missed.includes("mine_decisions")) setStoredMining(mining);
+            if (!missed.includes("kind_options")) setStoredTags(tags);
+            setReview(null);
+          }
+          setUnapplied(unappliedLine(missed, stored));
           return;
         }
         onUpdated();
@@ -257,6 +300,9 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       const freshMining = hasMiningSwitch(fresh) ? fresh.mine_decisions === true : null;
       setStoredMining(freshMining);
       setMining(freshMining);
+      const freshTags = fresh.kind_options ? authorTagsChoice(fresh.kind_options) : null;
+      setStoredTags(freshTags);
+      setTags(freshTags);
       setReview(null);
       setNeedsReload(false);
       // The reload button goes with its note; focus moves to the field that comes next.
@@ -411,6 +457,9 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             </p>
           </div>
         )}
+        {tags !== null && storedTags !== null && (
+          <SourceAuthorTags value={tags} onChange={setTags} stored={storedTags} id="source-author-tags" />
+        )}
       </fieldset>
       {problems.length > 0 && <ErrorNote>{problems.join(" ")}</ErrorNote>}
       {review?.stamp === stamp && (
@@ -423,6 +472,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
                 removals > 0 &&
                   `${removals} ${slack ? (removals === 1 ? "channel" : "channels") : removals === 1 ? "item" : "items"} to remove`,
                 miningChanged && `decision mining turned ${mining ? "on" : "off"}`,
+                tagsChanged && `author tags turned ${tags}`,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -442,6 +492,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         />
       )}
       {refusal && <SlackRefusal lines={refusal} />}
+      {unapplied && <Alert role="status" state="warning" text={unapplied} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

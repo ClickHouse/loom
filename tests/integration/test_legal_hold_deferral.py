@@ -35,7 +35,7 @@ from server.knowledge.workers import retired_purge as purge_worker
 from server.memory.domain.provenance import pipeline_actor
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
-from tests.integration._sources import seed_source
+from tests.integration._sources import CONFIG, retirement, seed_source
 
 NAME = "weekly-planning"
 COLUMNS = [
@@ -168,7 +168,7 @@ def _release(api: _Api, hold_id: str) -> dict[str, Any]:
     )
 
 
-def test_a_removed_sources_held_document_waits_and_a_release_retires_it(
+def test_a_removed_sources_held_document_waits_and_a_release_removes_it_for_good(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     org, tag = unique_org("lhdefer"), uuid.uuid4().hex[:6]
@@ -180,27 +180,30 @@ def test_a_removed_sources_held_document_waits_and_a_release_retires_it(
     _write(org, ns, held, *free)
     _seed_hold(ch_client, org, ns, 1, ("document", held), ("document", later))
 
+    # The request removes the free copies for good before it answers; the held one waits.
     removed = api.ok("knowledge.source.remove", name=NAME, confirm=NAME, delete_documents=True)
-    assert (removed["documents_pending"], removed["documents_on_hold"]) == (4, 1)
-    run(lambda: source_sync.run_sync(org=org, namespace=ns, only=NAME))
+    assert (removed["documents_pending"], removed["documents_on_hold"]) == (0, 1)
+    assert removed["change_id"].startswith("pc_")
     assert api.live(held) and not any(api.live(u) for u in free)
     (record,) = _records(org, ns, "deferred")
-    assert (record.source_uri, record.cause, record.hold_ids) == (held, "source_retired", (1,))
-    pending = ch_client.query(
-        "SELECT pending_delete FROM loom.knowledge_sources FINAL WHERE org = {o:String}"
-        " AND namespace = {n:String} AND name = {name:String}",
-        parameters={"o": org, "n": ns, "name": NAME},
-    ).result_rows
-    assert pending == [(False,)]
+    assert (record.source_uri, record.cause, record.hold_ids) == (held, "source_removed", (1,))
+    # The held copy keeps the name while the request is on the row.
+    again = {"name": NAME, "kind": "gdrive", "config": CONFIG, "credential": "{}"}
+    refused = api.call("knowledge.source.add", **again)
+    assert refused.status_code == 422, refused.text[:400]
+    assert refused.json()["detail"]["code"] == "SOURCE_DELETE_PENDING"
+    run(lambda: source_sync.run_sync(org=org, namespace=ns, only=NAME))
+    assert api.live(held)
+    assert retirement(ch_client, org, ns, "pending_delete") == [(False,)]
 
     got = api.ok("knowledge.legal_hold.get", hold_id="H-1", waiting_only=True)
-    assert got["hold"]["deferred_deletions"] == {"source_retired": 1}
+    assert got["hold"]["deferred_deletions"] == {"source_removed": 1}
     assert [(d["source_uri"], d["deferred_cause"]) for d in got["documents"]] == [
-        (held, "source_retired")
+        (held, "source_removed")
     ]
 
     preview = api.ok("knowledge.legal_hold.release", hold_id="H-1", dry_run=True)
-    assert preview["would_run"]["deferred_deletions"] == {"source_retired": 1}
+    assert preview["would_run"]["deferred_deletions"] == {"source_removed": 1}
     stale_hash = preview["would_run"]["preview_sha256"]
     assert len(stale_hash) == 64
     # A second deferral after the preview: the release with its hash is stale.
@@ -217,11 +220,19 @@ def test_a_removed_sources_held_document_waits_and_a_release_retires_it(
     leg = _leg(org, ns)
     assert (leg.released, leg.cancelled, leg.kept) == (2, 0, 0)
     assert not api.live(held) and not api.live(later)
-    assert sorted(r.source_uri for r in _records(org, ns, "removed")) == sorted([held, later])
+    assert sorted((r.source_uri, r.cause) for r in _records(org, ns, "removed")) == sorted(
+        [(u, "source_removed") for u in (held, *free)] + [(later, "source_retired")]
+    )
     waiting = api.ok("knowledge.legal_hold.get", hold_id="H-1", waiting_only=True)
     assert waiting["documents"] == []
-    back = api.ok("knowledge.restore", source_uri=held)
-    assert back["restored"] is True and api.live(held)
+    # The removal for good is final; the restorable retirement restores.
+    gone = api.ok("knowledge.restore", source_uri=held)
+    assert (gone["restored"], gone["reason"], gone["purge_cause"]) == (
+        False,
+        "purged",
+        "source_removed",
+    )
+    assert api.ok("knowledge.restore", source_uri=later)["restored"] is True and api.live(later)
 
 
 def test_a_document_another_hold_keeps_waits_after_a_release(

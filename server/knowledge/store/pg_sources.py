@@ -137,6 +137,31 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+async def configs(org: str, namespace: str) -> list[str]:
+    """The `config_json` of every row of the namespace, active or removed."""
+    if not _held(org, namespace):
+        return []
+    found = await pg.fetch(
+        f"SELECT config_json FROM {TABLE} WHERE org = $1 AND namespace = $2", org, namespace
+    )
+    return [str(r["config_json"]) for r in found]
+
+
+async def slack_follow_details(consumer: str, *, limit: int) -> list[str]:
+    """The sync state `detail` of every active Slack source, `limit` at most: each
+    source's head of `loom.cursors` by its name and source id, so a head written for an
+    earlier registration of the name is left out, as the sync worker leaves it."""
+    found = await pg.fetch(
+        f"SELECT c.detail FROM {TABLE} s JOIN loom.cursors c ON c.org = s.org"
+        " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
+        " AND c.source_id = s.source_id::text WHERE s.active AND s.source_kind = 'slack'"
+        " LIMIT $2",
+        consumer,
+        limit,
+    )
+    return [str(r["detail"]) for r in found]
+
+
 async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]:
     names = _names(namespaces)
     if not names or not _held(org):
@@ -148,6 +173,19 @@ async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]
         names,
     )
     return [(str(r["namespace"]), str(r["name"])) for r in found]
+
+
+async def names_by_id(org: str, source_ids: Sequence[str]) -> list[tuple[str, str, str]]:
+    ids = _names(source_ids)
+    if not ids or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT source_id::text AS source_id, namespace, name FROM {TABLE} "
+        "WHERE org = $1 AND source_id::text = ANY($2::text[])",
+        org,
+        ids,
+    )
+    return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in found]
 
 
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
@@ -693,12 +731,14 @@ def _values(row: Mapping[str, Any]) -> list[Any]:
     return out
 
 
-async def upsert(row: Mapping[str, Any]) -> None:
-    """Write `row` ({column: value}, `version` aside) over its name's row. It never
-    replaces an active source with another (a new source id): that name is taken, and the
-    write answers SOURCE_EXISTS, whatever the caller's checks read."""
+async def upsert(row: Mapping[str, Any], *, conn: Any = None) -> None:
+    """Write `row` ({column: value}, `version` aside) over its name's row, on `conn`
+    inside its transaction when given. It never replaces an active source with another (a
+    new source id): that name is taken, and the write answers SOURCE_EXISTS, whatever the
+    caller's checks read."""
     _refuse_unstorable(row)
-    written = await pg.fetchval(_UPSERT, *_values(row), org_cursor(str(row["org"])))
+    args = (*_values(row), org_cursor(str(row["org"])))
+    written = await (pg.fetchval(_UPSERT, *args) if conn is None else conn.fetchval(_UPSERT, *args))
     if written is None:
         raise ValidationError(
             f"a source named {row['name']!r} exists in {row['namespace']!r}",

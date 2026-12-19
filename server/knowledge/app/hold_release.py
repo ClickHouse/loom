@@ -100,11 +100,15 @@ _loaded: set[str] = set()
 
 def register(kind: str, cause: str, fn: Evaluator) -> None:
     """Register the evaluator of the records of `cause` of a source of `kind` ("*": every
-    kind without its own). ValueError for a key taken, or a cause that is not a removal
-    cause."""
+    kind without its own). ValueError for a key another function holds, or a cause that is
+    not a removal cause. The same function from its module run again replaces its entry."""
     if cause not in PRIVACY_CAUSES and cause not in RESTORABLE_CAUSES:
         raise ValueError(f"{cause!r} is not a removal cause")
-    if (kind, cause) in _EVALUATORS:
+    held = _EVALUATORS.get((kind, cause))
+    if held is not None and (held.__module__, held.__qualname__) != (
+        fn.__module__,
+        fn.__qualname__,
+    ):
         raise ValueError(f"an evaluator for ({kind!r}, {cause!r}) is registered already")
     _EVALUATORS[(kind, cause)] = fn
 
@@ -417,14 +421,21 @@ async def _free_page(org: str, namespace: str, start: str) -> list[Removal]:
     page. A failed read, a hold of a kind this build does not know included, is
     unreadable holds."""
     try:
+        holds = await holds_store.held_params_of(org, [namespace])
         with sequential_reads():
             page = await removals_store.free_deferred(
-                org, namespace, after=(start, ""), upto=_TOP, limit=ROWS_PER_NAMESPACE
+                org,
+                namespace,
+                holds=holds,
+                after=(start, ""),
+                upto=_TOP,
+                limit=ROWS_PER_NAMESPACE,
             )
             if len(page) < ROWS_PER_NAMESPACE:
                 page += await removals_store.free_deferred(
                     org,
                     namespace,
+                    holds=holds,
                     after=("", ""),
                     upto=start,
                     limit=ROWS_PER_NAMESPACE - len(page),
@@ -648,7 +659,8 @@ async def _remove_while_retired(
 async def _remove_all(
     src: KnowledgeSource | None, records: Sequence[Removal]
 ) -> Mapping[str, Verdict]:
-    """The store reported the documents gone: positive evidence, so they go."""
+    """The store reported the documents gone, or a person removed their source with its
+    documents for good: positive evidence, so they go."""
     return {r.removal_id: "remove" for r in records}
 
 
@@ -661,4 +673,5 @@ async def _cancel_all(
 
 register("*", "source_retired", _remove_while_retired)
 register("*", "store_retired", _remove_all)
+register("*", "source_removed", _remove_all)
 register("*", "copy_expired", _cancel_all)

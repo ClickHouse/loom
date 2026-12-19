@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Protocol
 
 from server.core.hashing import sha256_value
+from server.core.principals import UNMAPPED, USER
 from server.erasure.domain.person_hash import (
     HashedNeedles,
     Needles,
@@ -170,6 +171,28 @@ def _hashed(org: str, kind: str, value: str) -> str:
         return ""
 
 
+def receipt_spellings(
+    person: PersonKeys, values: Iterable[str]
+) -> tuple[frozenset[str], frozenset[str]]:
+    """(unmapped, addresses): of the values receipts and ledger rows name people by, the
+    person's, lower-cased as the erasure predicates bind them. An `unmapped:<id>` value is
+    the person's when its id is one of their chat member ids or addresses; another value,
+    a `user:` audience entry's included, when it is one of their addresses. An address
+    may still be a Loom principal's, which the caller checks."""
+    unmapped: set[str] = set()
+    addresses: set[str] = set()
+    for v in values:
+        if v.lower().startswith(USER):
+            v = v[len(USER) :]
+        if v.lower().startswith(UNMAPPED):
+            ident = v[len(UNMAPPED) :]
+            if ident and (person.has_slack(ident) or person.has_email(ident)):
+                unmapped.add(v.lower())
+        elif "@" in v and person.has_email(v):
+            addresses.add(v.lower())
+    return frozenset(unmapped), frozenset(addresses)
+
+
 @dataclass(frozen=True, slots=True)
 class DocMatch:
     turn_ids: tuple[int, ...]  # matched turns, after the selection narrowed them
@@ -202,12 +225,12 @@ def _participant_basis(
     person: PersonKeys, turn_map: TurnMap, ties: Mapping[str, set[str]]
 ) -> list[str]:
     """Per participant: how it matches the person ('email', 'slack_id', 'name') or ''."""
-    chat = turn_map.kind == "chat"
+    slack = turn_map.slack_keyed()
     out: list[str] = []
     for q in turn_map.participants:
         if q.email and person.has_email(q.email):
             out.append("email")
-        elif chat and q.store_id and person.has_slack(q.store_id):
+        elif slack and q.store_id and person.has_slack(q.store_id):
             out.append("slack_id")
         elif (
             not q.email
@@ -232,7 +255,7 @@ def _turn_basis(
     p = parts[turn.speaker_ref] if 0 <= turn.speaker_ref < len(parts) else None
     if p is not None and p.email and person.has_email(p.email):
         return "email"
-    if turn_map.kind == "chat" and p is not None and p.store_id and person.has_slack(p.store_id):
+    if turn_map.slack_keyed() and p is not None and p.store_id and person.has_slack(p.store_id):
         return "slack_id"
     tied_elsewhere = (p is not None and bool(p.email)) or _foreign(
         person, ties, normalize_name(turn.speaker)

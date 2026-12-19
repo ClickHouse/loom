@@ -36,15 +36,14 @@ from typing import Any
 
 from server.clients import recording
 from server.code.app.index.pass_budget import rotate_to
-from server.core import leases, org_registry
+from server.core import leases, org_registry, upstream_budget
 from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
-from server.knowledge.app import legal_holds, mirrors, private_sync, suppression
+from server.knowledge.app import legal_holds, mirrors, private_sync, source_draw, suppression
 from server.knowledge.app import source_sync_recording as zoom
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import SourceTally
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
-from server.knowledge.domain.legal_holds import EMPTY as NO_HOLDS
 from server.knowledge.domain.sources import (
     TURN_LEASE_TTL_S,
     KnowledgeSource,
@@ -147,7 +146,7 @@ class _Step(Enum):
     """What the walk of a Zoom source does after one transcript."""
 
     NEXT = "next"
-    STOP_BEFORE = "stop_before"  # a rate limit or a 401: this transcript is read again
+    STOP_BEFORE = "stop_before"  # a rate limit, a 401 or no budget answer: read again
     STOP_AFTER = "stop_after"  # a refusal: the next pass starts after this transcript
 
 
@@ -182,7 +181,9 @@ async def run_backfill(*, deadline_s: float) -> BackfillResult:
     stopped; no source starts past `_BUDGET_SHARE` of `deadline_s`. The pass's counts
     are declared on every pass, outside every private scope, zeros included."""
     result = BackfillResult()
-    stop_at = time.monotonic() + deadline_s * _BUDGET_SHARE
+    started = time.monotonic()
+    # No source starts past `stop_at`; one started waits for its upstream budget until `end`.
+    stop_at, end = started + deadline_s * _BUDGET_SHARE, started + deadline_s
     try:
         refused = await org_registry.work_refused()
         found = [
@@ -202,12 +203,14 @@ async def run_backfill(*, deadline_s: float) -> BackfillResult:
             # A pass stopped inside this source resumes at the next one.
             pass_context.set_cursor(_cursor_of(order[(i + 1) % len(order)]))
             pass_context.check_stop()
-            if mirror_synced(src):
-                result.private_work = True
-                with private_sync.scope():
-                    await _mirrored_source(src, result)
-            else:
-                await _served_source(src, result)
+            # A transcript read again draws from the source's budget, as its turns do.
+            with source_draw.sync_scope(src, deadline=end, principal="backfill"):
+                if mirror_synced(src):
+                    result.private_work = True
+                    with private_sync.scope():
+                        await _mirrored_source(src, result)
+                else:
+                    await _served_source(src, result)
         result.sources.note("backfill", {s.org for s in order})
     finally:
         pass_context.public_counts(**dataclasses.asdict(result.counted))
@@ -330,17 +333,17 @@ async def _suppressed_maps(
     (docs/architecture/speaker-erasure.md). The backfill never changes a stored text, so a
     map an entry changes is kept only when the text is the same without the person's turns
     (their participant entry dropped); else it reads `section` and names no one. A held
-    document keeps its map as built, and a wait row has the release erase the turns. A
-    mirrored source (`namespace` its mirror) reads no hold. A document gone or written
-    again since its map was built stays pending. SuppressionUnreadable, HoldsUnreadable:
-    the source fails the pass and its maps stay pending."""
+    document keeps its map as built, and a wait row has the release erase the turns. The
+    holds are those of `namespace`, for a mirrored source its mirror, which reads its
+    namespace's source targets. A document gone or written again since its map was built
+    stays pending. SuppressionUnreadable, HoldsUnreadable: the source fails the pass and
+    its maps stay pending."""
     # not served: the stored text is compared without the person's turns; the pass serves none
     suppress = await suppression.suppressor(src.org, src.namespace)
     out = _Suppressed(maps, suppression.applied_ids(suppress), [])
     if not suppress.entries:
         return out
-    mirrored = namespace != src.namespace
-    held = NO_HOLDS if mirrored else await legal_holds.held_set(src.org, src.namespace)
+    held = await legal_holds.held_set(src.org, namespace)
     out.maps = []
     for start in range(0, len(maps), TEXT_BATCH):
         pass_context.check_stop()
@@ -460,9 +463,10 @@ async def _drive_maps(
 async def _zoom_maps(
     src: KnowledgeSource, rows: list[PendingDoc], state: BackfillState, result: BackfillResult
 ) -> _Walk:
-    """Each transcript read again from the store, in address order. A rate limit, a 401 or
-    a refused session stops the source with the cursor before the transcript; a refused
-    read counts one failed pass and stops it with the cursor past the transcript."""
+    """Each transcript read again from the store, in address order. A rate limit, a 401,
+    a refused session or a budget store that does not answer stops the source with the
+    cursor before the transcript; a refused read counts one failed pass and stops it with
+    the cursor past the transcript."""
     walk = _Walk(state.cursor)
     if not rows:
         return walk
@@ -542,6 +546,9 @@ async def _zoom_one(
         return found or _section(row), _Step.NEXT
     except recording.RateLimited:
         result.rate_limited += 1
+        return None, _Step.STOP_BEFORE
+    except upstream_budget.Unavailable:
+        # Nothing was sent: the store's outage is no failed pass of this transcript.
         return None, _Step.STOP_BEFORE
     except (recording.NotFound, recording.TooLarge, zoom.TranscriptOffHost, zoom.NoTranscript):
         # The store no longer has the transcript, or Loom can never read it.

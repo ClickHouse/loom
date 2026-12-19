@@ -228,45 +228,8 @@ stored and found (`server/memory/domain/memory_types.py`):
 - **Reflections are hidden** from unfiltered search and `memory.ask`: a lesson about a
   process is not a claim about the world.
 - **Development knowledge.** A `requirement`, `hypothesis` or `experiment` row, and a
-  `decision` while it is set aside, is served with `kind_state` on `memory.get`,
-  `memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.stack`,
-  `context.pack` and `namespace.worklist`: its kind, its status (a hypothesis `open`,
-  `supported` or `refuted`, an experiment `planned` or `done`) and, while it is set aside,
-  the reason. A decision's stage stays in `stage`. `requirement.record`,
-  `hypothesis.record` and `experiment.record` write such rows with a record of their
-  fields
-  ([recorded requirements, hypotheses and experiments](../features/tasks-and-decisions.md#recorded-requirements-hypotheses-and-experiments)).
-- **A hypothesis's status follows its evidence.** It is the latest of its writer's stated
-  status and the `supports`, `validates` or `refutes` links into it from experiment rows
-  that are done; `status_by` names the experiment, or `writer`. A planned experiment
-  assesses nothing until it is recorded done. Every write that changes that evidence sets
-  the status again, on every hypothesis row at the key: an `experiment.record`, an
-  evidence `memory.link` written or removed, an experiment row deleted, cleared, retired,
-  restored, retyped, moved or copied in, a hypothesis row written where its writer held no
-  live one, copied in, restored or rolled back, and the erasure of an experiment's writer.
-  An experiment assesses a hypothesis row only when every reader of that row can read the
-  experiment: a user's experiment sets a team hypothesis, and a team experiment never sets
-  a user's or a session's.
-- **Refuted and set-aside rows** stay findable, and every printed line that serves one
-  carries its label:
-  `(refuted by exp:latency-run, 14 Dec)`,
-  `(refuted by its writer, 14 Dec)`,
-  `(set aside: priorities changed, 14 Dec)` or
-  `(set aside: a constraint, "infra budget cut", 15 Dec)`.
-  Only an out-of-date or contradicted label takes its place, and a row both refuted and
-  set aside prints the refuted one. Its `use_guidance` is `inspect_only`, with reason
-  `evidence_refuted` or `not_pursued`. A search serves it below current rows of equal
-  relevance, moved as a memory whose code changed is
-  (`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES`, `score_components.not_current_places`).
-  Session start, with a query or without, both sections of `memory.stack` (pinned rows
-  included), profiles, the lessons a code read shows and the rows a review brief lists
-  leave it out; `memory.for_file` prints a refuted or set-aside decision or constraint on
-  one capped line, never whole, and never marks it `binding`. A drafted document
-  (`code.draft_doc`) does not filter it: it lists a set-aside decided decision as one
-  that governs its files and counts a set-aside proposed one as undecided. The refuted
-  label's legend part points at `memory.chain`, an op a later release adds: until then
-  the server answers it as an unknown operation, and `memory.get` on the row's key and on
-  the experiment its label names is the read.
+  `decision` while it is set aside, carries its kind and status in `kind_state`
+  ([development knowledge](#development-knowledge)).
 - **A `procedural` write** whose value is not a procedure body (a non-empty `situation`
   and at least two `steps`) is stored as `semantic`, tagged `retyped_from:procedural`,
   and the response says so in `retyped_from`.
@@ -275,6 +238,186 @@ stored and found (`server/memory/domain/memory_types.py`):
   unset the server detects credential shapes, card numbers, US Social Security
   numbers and stated PINs (`high`), and email, phone and IBAN shapes (`medium`)
   (`LOOM_MEMORY_SENSITIVITY_AUTODETECT`).
+
+## Development knowledge
+
+A team that builds software keeps more than facts: what it must deliver, what it believes
+and means to test, what it tried and what happened, and what it chose. Loom stores each as
+a memory row whose `memory_type` is its kind, with a record of its fields and links to the
+rows it rests on or is evidence about. A person or an agent can then ask why a decision
+was made, what showed its premise wrong, and what rests on a row before changing it.
+[Development knowledge](../use-cases/development-knowledge.md) follows one example from a
+hypothesis to a settled note.
+
+| Kind          | Holds                                                                                                                  | Status                                                                                          | Written by           |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------- |
+| `requirement` | What is required, why, where it comes from (a customer, a regulation, the team, a document) and when it does not apply | none: current until it is set aside                                                             | `requirement.record` |
+| `hypothesis`  | A claim the team expects to test, what would show it wrong, and why it should hold                                     | `open`, `supported` or `refuted`                                                                | `hypothesis.record`  |
+| `experiment`  | What was tried, under which conditions, the result, and each hypothesis it tests with its outcome                      | `planned` or `done`                                                                             | `experiment.record`  |
+| `decision`    | A choice, its reasons and the options rejected ([decisions](../features/tasks-and-decisions.md#decisions))             | `proposed` or `decided` (`kind_state.status`; the row's `stage` reads `undecided` or `decided`) | `decision.record`    |
+
+An assumption nobody has tested yet is a hypothesis. An approach the team tries is a
+decision: `proposed` while it is tried, `decided` once it is adopted. The fields of each
+record are in the [operations reference](../reference/operations.md), and the record ops,
+`memory.set_aside` and `memory.chain` are experimental
+([status](../reference/status.md#operations)).
+
+A read serves a row's kind and state as `kind_state` on `memory.get`, `memory.get_by_id`,
+`memory.list`, `memory.search`, `memory.for_file`, `memory.stack`, `context.pack` and
+`namespace.worklist`: `kind`, `status`, `status_by` and `status_on` (what set a
+hypothesis's status, and the day), and `set_aside` with its reason, note and day while the
+row is set aside. A decision carries `kind_state` only while it is set aside; its stage
+stays in `stage`, which reads `undecided` for a proposed decision. A row of no kind
+carries none, so a namespace that records no kinds serves no `kind_state` at all.
+
+Three questions are kept apart, and only the third ever moves from one row to another:
+
+| Question                                                               | Answered by                                            | Changes through                                              |
+| ---------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------ |
+| What does the evidence say?                                            | a hypothesis's status                                  | an experiment's evidence link, or its writer's stated status |
+| Is the team still pursuing it?                                         | set aside, with a reason, on any of the four kinds     | `memory.set_aside`                                           |
+| Has something it rests on changed since a person last stood behind it? | an [upstream note](#when-what-a-fact-rests-on-changes) | a change upstream; a person settles it                       |
+
+The words a reader meets mean:
+
+| Word                       | Means                                                                                           | Applies to                                       |
+| -------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Refuted                    | an experiment (or the hypothesis's own writer) showed it wrong                                  | hypotheses only                                  |
+| Set aside                  | no longer pursued, may still be right, with a reason and no successor; `restore` brings it back | requirements, hypotheses, experiments, decisions |
+| Superseded                 | replaced by a named newer row (`supersedes`)                                                    | any row                                          |
+| Contradicted               | two rows that cannot both hold: a conflict a person resolves in the Review queue                | any row                                          |
+| (contradicted by the user) | a person said in a session that the row is wrong                                                | any row                                          |
+| Upstream changed           | something this row rests on changed; a person decides whether it still holds                    | any row with `depends_on` or `derived_from`      |
+
+### Status from evidence
+
+A hypothesis's status is the latest of its assessments: its writer's `status` on
+`hypothesis.record`, and each `supports`, `validates` or `refutes` link into it from an
+experiment that is done, whether `experiment.record`, `memory.link` or an accepted
+[suggestion](../features/memory/link-suggestions.md) wrote it. `supports` and `validates`
+set `supported`, `refutes` sets `refuted`, `tests` sets nothing, and the same links from a
+row that is not an experiment are evidence the chain shows and set no status. `status_by`
+names the experiment's key, or `writer`. An experiment counts for a hypothesis row only
+when every reader of that row can read the experiment. Every write that changes the
+evidence sets the status again
+([recorded requirements, hypotheses and experiments](../features/tasks-and-decisions.md#recorded-requirements-hypotheses-and-experiments)).
+Only a hypothesis is ever refuted.
+
+### Set aside, not refuted
+
+A row the team stopped pursuing is set aside, not refuted and not deleted: an approach
+dropped for its cost while it still worked, a requirement out of scope, a decision whose
+premise changed. `memory.set_aside` takes `memory_key`, a `reason` and a `note` of one line
+(cut to 300 characters), and `memory.set_aside` with `restore: true` takes the row back.
+The status stays beside the set-aside, and a restore removes only the set-aside.
+Recording the row again never restores it.
+
+| `reason`     | When                                                      | Label words            |
+| ------------ | --------------------------------------------------------- | ---------------------- |
+| `priority`   | objectives or priorities changed                          | `priorities changed`   |
+| `constraint` | a commercial, cost, technical or time limit               | `a constraint`         |
+| `scope`      | it is out of scope                                        | `out of scope`         |
+| `premise`    | something it rests on changed; the note is that row's key | `a premise changed`    |
+| `other`      | none of these; the note is required                       | the note's first words |
+
+It sets aside the namespace's row at the key and the caller's own. A key whose rows are
+all another person's answers 403 `AUTH_INSUFFICIENT` with reason `not_permitted`, a key
+with no row the caller can read answers 404 as missing, and a row of no kind answers 422
+`VALIDATION_FAILED` with reason `not_a_kind`. The note is served to every reader of the
+row and copied to its vector rows, so a note a blacklist pattern matches is refused (422
+`BLACKLISTED`), and so is one that reads as a secret (422 `VALIDATION_FAILED`, reason
+`note_sensitive`);
+[`memory.redact`](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)
+drops the note from every version it rewrites.
+
+### Labels
+
+A refuted or set-aside row stays findable, since an idea that failed is worth finding
+again. Every printed line that serves one carries its label:
+`(refuted by exp:latency-run, 14 Dec)`,
+`(refuted by its writer, 14 Dec)`,
+`(set aside: priorities changed, 14 Dec)` or
+`(set aside: a constraint, "infra budget cut", 15 Dec)`.
+A line carries one label. Only an out-of-date or contradicted label takes the place of
+these, and a row both refuted and set aside prints the refuted one. The legend printed
+with the lines says what each label asks of the reader:
+
+- refuted: "an experiment showed this hypothesis wrong: don't build on it, and read
+  memory.chain before reviving it";
+- set aside: "the team stopped pursuing this for the reason shown, though it may still be
+  right: don't treat it as current, and ask the user before reviving it".
+
+A refuted or set-aside row's `use_guidance` is `inspect_only`, with reason
+`evidence_refuted` or `not_pursued`. A search serves it below current rows of equal
+relevance, moved as a memory whose code changed is
+(`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES`, `score_components.not_current_places`).
+Session start, with a query or without, both sections of `memory.stack` (pinned rows
+included), profiles, the lessons a code read shows and the rows a review brief lists leave
+it out; `memory.for_file` prints a refuted or set-aside decision or constraint on one
+capped line, never whole, and never marks it `binding`. A drafted document
+(`code.draft_doc`) does not filter it: it lists a set-aside decided decision as one that
+governs its files and counts a set-aside proposed one as undecided. An open or supported
+hypothesis and a current requirement are served like any memory, with their kind and
+status.
+
+### Notes and the cascade
+
+When a row becomes refuted or set aside, each row resting on it through `depends_on` or
+`derived_from` gets an upstream note, `refuted` or `set_aside`, whose `cause` names the
+experiment, `writer`, or the set-aside reason and note
+([when what a fact rests on changes](#when-what-a-fact-rests-on-changes)). The note is a
+question for a person, never an invalidation: the resting row keeps its text, status and
+label until someone settles the note. Still holds (the note's `keep_call`) and Still true
+(`memory.verify`) settle it and stop there. Editing the resting row, or setting it aside
+with reason `premise` and the upstream's key as its note (the dashboard's **Set this aside
+too**), settles it and raises a note one link further. A refutation therefore moves one
+link at a time, each at a person's pace, and no read follows more than one link. The
+upstream returning to `open` or `supported`, or being restored, clears its notes; a row
+set aside for that premise stays set aside until someone restores it.
+
+### How the state is stored
+
+The state is server-owned tags on the row. `kind-status:`, `kind-status-by:` and
+`kind-status-on:` hold a status, what set it and its day; `set-aside:`, `set-aside-on:`
+and `set-aside-note:` hold a set-aside's reason, day and note. Only the record ops, a
+status recompute, `memory.set_aside`, an accepted suggestion and `memory.move` (which
+carries the row's own state) write them. Every other write keeps the stored row's tags
+under those prefixes, in exact case, and drops a caller's tag under one in any case. A
+stored tag under one in another case (`Kind-Status:refuted`) reads as nothing and goes at
+the row's next write.
+
+- **A move.** `memory.move` carries a row's state to its new key. A moved hypothesis keeps
+  its status, while the evidence links into it stay at the old key, so a chain read from
+  the new key shows none of them.
+- **A row typed by `memory.set`.** A row `memory.set` types `hypothesis` or `experiment` is
+  a kind too: a hypothesis with no stated status reads its key's evidence, else `open`, and
+  an experiment reads `done`. An open hypothesis or a done experiment gains no label and
+  keeps its rank. Like a recorded one, a row typed `requirement`, `hypothesis` or
+  `experiment` is judged against no row under another key, and conflicts only through a
+  `contradicts` link
+  ([conflicts and refusal](../features/memory/conflicts-and-refusal.md#how-a-write-is-judged)).
+
+### The model behind it
+
+Each part of the model takes one idea from an established model of experiments, claims,
+arguments or changing documents, and none of its vocabulary:
+
+- **EXPO**, an ontology of scientific experiments: an experiment tests zero or more
+  hypotheses with an outcome for each, so `experiment.record` takes one outcome per tested
+  hypothesis.
+- **Micropublications**, a model of scientific claims: a claim is published with the
+  evidence that supports it and the evidence that challenges it, each attributed, so every
+  status names what set it and every link names its author.
+- **AIF**, the Argument Interchange Format: a relation between two claims is itself a
+  claim with an author, so `refutes` attacks one claim while `contradicts` says that two
+  claims cannot both hold, and only an asserted `contradicts` makes two kind rows conflict.
+- **OMDoc**, a format for mathematical documents whose change management tracks the
+  dependencies between knowledge items: a change marks what depends on it for review, one
+  dependency at a time, rather than invalidating it.
+
+[`memory.chain`](../features/tasks-and-decisions.md#decisions) reads the links of these rows
+up to four links away, why a row holds and what rests on it, one sentence per link, and
+`loom memory chain` prints them.
 
 ## Status
 
@@ -310,8 +453,10 @@ A searchable `memory.set` runs these checks in order:
    `no_delete`) answers 423 `LOCKED`. A changed value under a pinned key is 409
    `PINNED_CONFLICT`. A byte-identical restatement passes every guard.
 2. **Blacklist.** A value matching a registered pattern is 422 `BLACKLISTED`; in a bulk
-   write the entry is skipped. Replicas cache patterns and poll a one-row version table
-   (`loom.blacklist_version`), so a new pattern reaches every replica within seconds.
+   write the entry is skipped. Replicas cache patterns and learn of a change from a
+   one-row version table (`loom.blacklist_version`) under ClickHouse-only, or from the
+   blacklist's cache generations under the Postgres authority, so a new pattern reaches
+   every replica within seconds.
 3. **Precondition.** `if_match_sha256` makes the write land only if the live row's hash
    still matches; otherwise 409 `PRECONDITION_FAILED`. The current hash rides every
    `memory.get`, `memory.get_by_id` and `memory.set` response (`content_sha256`).
@@ -417,12 +562,12 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   and every other tag filter, `memory.search` and `memory.apply` included, matches them
   exactly.
 - Tags under `kind-status:`, `kind-status-by:`, `kind-status-on:`, `set-aside:`,
-  `set-aside-on:` and `set-aside-note:` hold a development-knowledge row's state (see
-  [memory types](#memory-types)) and only the server writes them: every write keeps the
-  stored row's tags under those prefixes, and a caller's tag under one, in any case, is
-  dropped. `memory.move` carries the row's own to its new key.
-- A `kind:<name>` tag names the row's kind. `memory.search` can serve the named kinds
-  first (`kinds_first`) and a `kind:summary` row by its head (`short_summaries`); see
+  `set-aside-on:` and `set-aside-note:` hold a development-knowledge row's state, and only
+  the server writes them: a caller's tag under one is dropped
+  ([how the state is stored](#how-the-state-is-stored)).
+- A `kind:<name>` tag names a search kind (`kind:summary`), not a development-knowledge
+  kind, which is the row's `memory_type`. `memory.search` can serve the named kinds first
+  (`kinds_first`) and a `kind:summary` row by its head (`short_summaries`); see
   [kinds](../features/memory/search-and-ask.md#kinds).
 - `entities` are the named things the value mentions, stored in the canonical form search
   reads them in (lowercased; articles, possessives and punctuation dropped; the head noun
@@ -1163,7 +1308,17 @@ with what it holds now:
 | Rejected, marked a duplicate or deleted                                                                        | `retired`, naming the row that replaced it when one did |
 | `expires_at` or `valid_to` passed (an expiry that demotes the row serves the same text and raises none)        | `expired`                                               |
 | Restored to the claim it held then                                                                             | clears the note                                         |
-| Whitespace, tags, pins, locks, verification, redaction, a move without a new value                             | none                                                    |
+| A hypothesis refuted, or a requirement, hypothesis, experiment or decision set aside                           | `refuted` or `set_aside`, with its `cause`              |
+| Returned to open or supported, or restored after a set-aside                                                   | clears a `refuted` or `set_aside` note                  |
+| Whitespace, tags that keep a row's state, pins, locks, verification, redaction, a move without a new value     | none                                                    |
+
+A `refuted` or `set_aside` note follows the upstream row's state, not its text. Its `cause`
+says why: `experiment` with the `experiment_key` of the experiment that refuted a
+hypothesis, `writer` for a status its writer stated, or `set_aside` with the `reason` and
+`note` given to `memory.set_aside`. The order of the edge and the state does not matter: an
+edge first declared to a row already refuted or set aside raises the note too, unless the
+resting row's own writer declared it, since that writer chose to rest on the row as it was.
+A decision counts as set aside only through `memory.set_aside`.
 
 One hop counts: a change two links away raises nothing. An edge belongs to a key pair, so
 every writer's row at the resting key rests on it. A read that cannot check in time serves
@@ -1177,7 +1332,9 @@ change, when and by whom, the row that replaced it as `successor`, and `keep_cal
 that settles it), as `upstream_changed` and `upstream_change` on a search hit, which ranks
 it below the next few results as a code change does, and as an `(upstream changed: …)`
 label on printed lines. `namespace.worklist` lists the notes under the kind
-`upstream_changed`, one group per changed upstream.
+`upstream_changed`, one group per changed upstream; an entry whose resting row is a
+requirement, hypothesis, experiment or decision names its kind in `dependent_kind`, and its
+own state in `dependent_state` when it is refuted or set aside.
 
 ### Settling a note
 
@@ -1187,14 +1344,23 @@ A note is settled per edge or per row:
   `keep_call`) says the resting memory still holds after the change. It reaches every row
   at the resting key, other writers' rows included, and keeps the edge's declaring author
   and the time it was first declared (`declared_at`).
-  When the upstream was replaced at another key, adding `successor_key` moves the edge to
-  the row that replaced it, so its next change is watched; while another writer's row at
-  the old key is live, the old edge stays too (`kept_old_edge`). Re-linking the edge, or
-  removing it (`tombstone: true`), settles it as well; a re-link of a live edge keeps its
-  `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.
-- **Per row.** Revising the resting row or verifying it (`memory.verify`) settles every
-  note on that row and moves no edge, so an edge whose upstream was replaced at another key
-  is re-pointed first. A change in whitespace only settles nothing.
+  When the upstream was replaced at another key, adding `successor_key` copies the edge
+  once, under the author of its newest live row, to the row that replaced it, so its next
+  change is watched, and removes every author's row of it from the old key; while another
+  writer's row at the old key is live, the old edge stays too (`kept_old_edge`).
+  Re-linking the edge settles it as well, and so does removing it (`tombstone: true`) once
+  no other author's row holds it (`other_authors` is 0); a re-link of a live edge keeps
+  its `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.
+- **Per row.** Revising the resting row or verifying it (`memory.verify`, or a confirm
+  through `decision.review` on a decision) settles every note on that row and moves no
+  edge, so an edge whose upstream was replaced at another key is re-pointed first. A change
+  in whitespace only settles nothing. Setting a requirement, hypothesis, experiment or
+  decision aside (`memory.set_aside`) settles every note on it and lists them in its
+  `notes_settled`; its own dependents then get a `set_aside` note, so the change moves one
+  hop each time a row is set aside. A hypothesis's refutation settles its notes the same
+  way, from the refutation on. A row already set aside, or a refuted hypothesis, which
+  stays refuted, settles nothing more that way and raises no new note. Restoring the row
+  brings back the notes the set-aside settled.
 
 Every edge write that settles a note lists it in `notes_settled`, with each row it cleared.
 A read in the next few seconds may still show the note while replicas catch up:

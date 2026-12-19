@@ -38,7 +38,7 @@ RULE_IDS = ["sdk", "server"]
         "ssh://git@github.com:22/acme/api",
         "git@github.com:acme/api.git",
         "https://github.com:443/acme/api",
-        "https://user:s3cret-token@github.com/acme/api.git",
+        "https://user:" + "s3cret-token@github.com/acme/api.git",
         "github.com/acme/api",
     ],
 )

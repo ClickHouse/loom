@@ -73,7 +73,7 @@ import { RepoMarkdownDocuments, sameOption, type StoredOption } from "./RepoMark
 import { RepoPrDecisions, type StoredSwitches } from "./RepoPrDecisions";
 import { oneOf } from "../lib/oneOf";
 import { canCallOwnConnections } from "../lib/ownConnections";
-import { canCallOn } from "../lib/canCall";
+import { canCallOn } from "../lib/namespaceUpdate";
 import { hasAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
 

@@ -581,6 +581,21 @@ def test_an_edge_stored_under_its_canonical_verb_is_not_linked_again(
     assert loom.writes() == []
 
 
+def test_a_self_link_in_the_bundle_is_counted_and_never_sent(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A link stored before memory.link refused them, exported between the concepts of a key
+    # two writers hold: sending it would fail every scheduled run with SELF_LINK.
+    edges = [
+        {"from_key": "a", "to_key": "a", "relation": "supports", "author": "x"},
+        {"from_key": "a", "to_key": "c", "relation": "supports", "author": "x"},
+    ]
+    entries = [_entry("a"), _entry("a", agent="writer-b"), _entry("c")]
+    assert _run(_bundle(tmp_path / "b", entries, edges=edges)) == 0
+    assert loom.edges == [{"from_key": "a", "to_key": "c", "relation": "supports"}]
+    assert "1 self links skipped" in capsys.readouterr().out
+
+
 def test_an_edge_on_every_writer_of_a_key_is_linked_once(tmp_path: Path, loom: _FakeLoom):
     edge = {"from_key": "k", "to_key": "c", "relation": "supports", "author": "x"}
     entries = [

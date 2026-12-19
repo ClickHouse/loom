@@ -212,7 +212,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     # Session-local external data and the embedded adapter's guarded data insert.
     "server/core/chdb.py": {
-        ("AsyncChdbClient._command_with", "INSERT INTO", "{table}"): 1,
+        ("AsyncChdbClient._with_tables", "INSERT INTO", "{table}"): 1,
         ("AsyncChdbClient._fenced_insert", "INSERT INTO", "{table}"): 1,
     },
     "server/core/leases.py": {
@@ -226,6 +226,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "DELETE FROM", "{CELL_TABLE}"): 1,
     },
     "server/core/namespace_write_marks.py": {("", "INSERT INTO", "{KEYS_TABLE}"): 1},
+    # The governance outbox: a removal's or a governance change's record, never a control.
+    "server/core/store/governance_outbox.py": {("", "INSERT INTO", "{TABLE}"): 1},
     "server/core/schema/migrate_lease.py": {("", "CREATE TABLE IF NOT EXISTS", "{LOCK_TABLE}"): 1},
     "server/core/schema/pg_migrate.py": {
         ("_ledger", "CREATE TABLE IF NOT EXISTS", "{schema}"): 1,
@@ -237,8 +239,10 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/vector_index_ddl.py": {
         ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
     },
+    # The chunks table's merge exclusion of its two text indexes (`loom.chunks`).
+    "server/core/schema/chunks_text_index_merges.py": {("statement", "ALTER TABLE", "{TABLE}"): 1},
     "server/core/vectors/index/state.py": {
-        ("sql", "INSERT INTO", "{t}"): 6,
+        ("sql", "INSERT INTO", "{t}"): 5,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
@@ -313,8 +317,8 @@ GENERIC_SQL_EXCLUSIONS = {
     # learnings page deletes by key from one of the two learnings tables; the document
     # catalog step, its two tables a page at a time (`_delete_pages`); a user erasure's
     # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog); the
-    # document-source registry's retirement, push setup delete and mirror forget, each on
-    # its own table.
+    # document-source registry's retirement, with its retirement queue and exclusion lists,
+    # push setup delete and mirror forget, each on its own table.
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
@@ -323,6 +327,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_user_catalog_rows", "DELETE FROM", "{_CATALOG}"): 1,
         ("delete_catalog_rows_naming", "DELETE FROM", "{_CATALOG}"): 1,
         ("retire_pg_sources_by_namespace", "UPDATE", "{_SOURCES}"): 1,
+        ("retire_pg_sources_by_namespace", "DELETE FROM", "{table}"): 1,
         ("delete_pg_source_push_by_namespace", "DELETE FROM", "{_PUSH}"): 1,
         ("forget_pg_knowledge_mirrors_by_namespace", "UPDATE", "{_MIRRORS}"): 1,
     },
@@ -358,6 +363,16 @@ GENERIC_SQL_EXCLUSIONS = {
     # those three tables.
     "server/knowledge/store/source_controls.py": {
         ("delete_namespaces", "DELETE FROM", "{table}"): 1
+    },
+    # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
+    "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
+    # A namespace erasure's source cards, on `TABLE_CARDS`, loom.knowledge_source_cards.
+    "server/knowledge/store/catalog.py": {("delete_namespaces", "DELETE FROM", "{TABLE_CARDS}"): 1},
+    # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
+    # erasure reached after it was stored, and every record of a purged decision.
+    "server/memory/store/decision_reviews.py": {
+        ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
+        ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
     },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
@@ -457,6 +472,17 @@ GENERIC_SQL_EXCLUSIONS = {
         ("write", "INSERT INTO", "{TABLE}"): 1,
         ("copy", "INSERT INTO", "{TABLE}"): 1,
     },
+    # The retirement queue and the exclusion lists, each module's statements on its own
+    # `TABLE`.
+    "server/knowledge/store/pg_source_retirements.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("copy", "INSERT INTO", "{TABLE}"): 1,
+        ("finish", "DELETE FROM", "{TABLE}"): 1,
+    },
+    "server/knowledge/store/pg_source_exclusions.py": {
+        ("write", "INSERT INTO", "{TABLE}"): 1,
+        ("copy", "INSERT INTO", "{TABLE}"): 1,
+    },
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
     },
@@ -537,8 +563,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/pg_shared.py": {
         ("_delete_counted", "DELETE FROM", "{table}"): 1,
         ("unpartition_start", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
-        ("unpartition_finish", "DROP TABLE", "loom.{TWIN}"): 1,
-        ("unpartition", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
+        ("drop_twin", "DROP TABLE IF EXISTS", "loom.{TWIN}"): 1,
     },
     "server/memory/store/term_freq.py": {("_delete", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/webhooks.py": {("mark_dead", "INSERT INTO", "{ATTEMPTS}"): 1},

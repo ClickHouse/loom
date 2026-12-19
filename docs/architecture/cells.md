@@ -467,9 +467,13 @@ org host the same way (`server/auth/org_host.py`):
   for every other org and `acts_in_other_orgs` false, so every transport and handler check
   narrows with it; a token of another org answers 401; an org-wide token acts in the host's
   org alone, which a call naming no org acts in; a platform admin wields `org_admin` there,
-  of the host's org on a token of that org and of no org on a token of `*`, which passes
-  none of the org's ops that name no namespace (`authz.org_admin_of`), so the org ops and
-  instance transfers refuse on an org host and run on the deployment's own host. A password
+  so the org ops and instance transfers refuse on an org host and run on the deployment's
+  own host. That `org_admin` is of the host's org on a token of that org and of no org on a
+  token of `*`, which passes none of the org's ops that name no namespace
+  (`authz.org_admin_of`). A source's stored approval holds its registrant's claims, which
+  are judged off any host, as the crawl worker judges them
+  (`source_registration.Approval.validate`); the token of a request that administers the
+  source is judged on the host it calls (`source_registration.current_permit`). A password
   signs in only to the host's org's accounts: the candidate read filters on the org, and an
   empty set is timed as an unknown account.
 - **Its own origin.** Own-origin checks compare with `https://<org>.<suffix>`, in the
@@ -734,7 +738,8 @@ refuses unknown or unread identity.
 (`loom bot create --platform-admin`), which has no email and which SCIM never revokes,
 and a second, separate one for attach and `loom cell each`. On a cell that requires
 provisioning they are registered on the host, or over the API by a person every org of
-the namespace directory admits. Their keys stay in the
+the namespace directory and every org the cell holds admits
+([which orgs a cell asks](#the-tenancy-check-and-placement)). Their keys stay in the
 operator's secret store, read at each use; the directory records only each bot's name
 and key thumbprint, so the router holds no cell's credential, and every use of the
 break-glass bot is in the cell's audit log and named by `loom doctor`. Operators are
@@ -946,8 +951,9 @@ boot, and the bucket name and prefix). Its Postgres and ClickHouse both carry th
 id (the pairing check a single deployment already runs). The bucket, when one is set, is
 identified by its name and prefix (a cell without a bucket takes part in no bucket check),
 which no two cells share on any endpoint: no cell's prefix in a bucket of the same name
-nests inside another's or holds it, each prefix counted with the compiler-tier parts root
-`<prefix>-scip` beside it, so an endpoint taken from the environment cannot land inside
+nests inside another's or holds it, each prefix counted together with the roots beside it
+that the cell writes under, the compiler-tier parts' `<prefix>-scip` and the context
+offloads' `<prefix>-offloads`, so an endpoint taken from the environment cannot land inside
 another cell's prefix. No store is identified by its address, so a standby replaced, a
 failover, an address taken from the environment or a restore to a new endpoint changes
 nothing the cell checks. The deployment id, the bucket name and the prefix never change
@@ -1199,10 +1205,10 @@ things, in order:
    deployment id the directory records, or state the directory has not placed there.
    These are checked by the router, in the registration's own transaction, from counts
    prepare sends: a cell the directory has no row for may hold no tenancy, `first`, mode
-   or own row, and a later one no object under its prefix but prepare's probe and no
-   live process without its `LOOM_CELL`. A rerun counts the tenancy and state rows and
-   the prefix's objects as its own; a later cell's processes run with its `LOOM_CELL` on
-   every run, which prepare checks itself.
+   or own row, and a later one no object under its prefix or the roots beside it but
+   prepare's probe and no live process without its `LOOM_CELL`. A rerun counts the tenancy
+   and state rows and the objects under its roots as its own; a later cell's processes run
+   with its `LOOM_CELL` on every run, which prepare checks itself.
 2. **It registers the cell** in the directory as `attaching`, under the directory lock: its
    host, the deployment id read from the cell, the SHA-256 of the credential it calls the
    router with, and its bucket name and prefix, checked against every other cell's, prepared
@@ -1236,8 +1242,8 @@ cell's `recording` row, neither being this cell's, and leaves a first cell's row
 for attach to finish. A rerun refuses a credential hash that is neither the row's `current`
 nor its `next` (rotation is `loom cell credential`'s), counts the tenancy rows placed in or
 recorded since its own registration as its own, and skips registration's checks it has
-already passed (the empty prefix and the prefix overlap), so it runs on a `serving` cell
-whose prefix holds data.
+already passed (the empty roots and the prefix overlap), so it runs on a `serving` cell
+whose roots hold objects.
 
 A process with `LOOM_CELL` set and no mode row does not become ready. With it set, each
 cell's Postgres holds `loom.tenancy` (org, since) and `loom.tenancy_mode` (`recording`,
@@ -1338,9 +1344,19 @@ read-only scope, lists any tenancy row the directory does not place.
   hold for every org, and the tokens of a bot `bots.create` registers with
   `platform_admin` act in every org, whichever org its body names: the text is served,
   the limit set, the revocation or cutoff written and the bot registered only where
-  every org of the namespace directory admits the subject
+  every org of the namespace directory and every org the cell holds (the rows of
+  `loom.tenancy`, read by `tenancy.held_orgs` at each call) admits the subject
   (`admin_routes.every_org_admits`); an end user's key, `<org>/user:<id>`, names its org
-  and is decided there and revoked alone. A platform-admin read that names no org is a call
+  and is decided there and revoked alone. The cell asks an org for as long as it holds
+  the org's name: an org with no namespace yet and a deleted org, whose `loom.tenancy`
+  row is kept, are asked too. An org with no account of a person refuses a subject that
+  is a handle, so on a cell that requires provisioning the caller every org admits is a
+  registered bot or a person whose subject is a provisioned address, and for the two
+  routes that refuse a service account's token (`sso.adopt` with `apply`, `bots.create`
+  with `platform_admin`) such a person alone. With no org to ask, the caller is
+  admitted: the gate has decided in the token's own org. Orgs that cannot be read
+  answer 503, as a decision that cannot be read does, and `workers.status` then
+  answers without the text. A platform-admin read that names no org is a call
   in no one org, so it keeps the rows of a suspended org that admits the subject, and
   the same read naming that org answers 403 `ORG_SUSPENDED`. Only those with no verified
   principal (a sign-up, an agent claim, a signed push, a provider's redirect) check the
@@ -1934,7 +1950,9 @@ created before owner claims: a platform admin issues one with
   meanwhile, so the retry binds that account. A sign-up's own claim needs the email it was
   made for. Under `'password'` the owner chooses an account name (its subject and first
   namespace, under self-signup's rules) and a password, and signs in at the org's cell host
-  from then on; under `'oidc'` a password redeem answers 404 `PASSWORD_LOGIN_SSO`. Either
+  from then on: the page the redeem answers links the sign-in with the org (`/?org=<org>`),
+  which fills in its Org field, since a sign-in that names no org signs in to the default
+  one; under `'oidc'` a password redeem answers 404 `PASSWORD_LOGIN_SSO`. Either
   way the redeem checks that the name is free, and for a password account that no other
   password account of the org has its email, under the name, account and email claims a
   sign-up holds, so a sign-up of the same name cannot pass the same checks meanwhile.
@@ -2078,8 +2096,12 @@ the org active again, and its name is never given to another org.
   org, S is `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, past which every process refuses the
   org, and D is the largest pass deadline of the enabled workers and of their last passes,
   which ends any pass that took an item of the org before. A larger D read when the wait
-  ends extends it (`tests/unit/test_org_stop_model.py`). A cell whose registry is not
-  required starts no deletion, and says so in a log line each pass.
+  ends extends it (`tests/unit/test_org_stop_model.py`). When the wait ends, the worker
+  writes the deletion's restrictive record to the governance outbox before the org's first
+  erase step, so a restore to a point after it erases the org again ([governance
+  journal](governance-journal.md)); a refused write leaves the org waiting for the next pass.
+  A cell whose registry is not required starts no deletion, and says so in a log line each
+  pass.
 - **The erasure.** On a cell, the source workers first delete the tokens of the org's worker
   accounts, as for a namespace erasure ([worker account
   stores](mcp-source-worker-boundary.md#worker-account-stores)): an account's row goes once
@@ -2092,8 +2114,9 @@ the org active again, and its name is never given to another org.
   it; a row parked after its attempts is left for the count to find. Then the steps no `org`
   column reaches (instance transfers, the document bucket, the external backends), the org's
   usage meter totals, kept in the record, and one delete a ClickHouse table naming every org
-  due, up to 1,000, never while the table's last one runs. The audit trail, the directory
-  row and the record are kept (`server/erasure/store/org_scope.py` classes every table).
+  due, up to 1,000, never while the table's last one runs. The audit trail, the governance
+  outbox, the directory row and the record are kept (`server/erasure/store/org_scope.py`
+  classes every table).
 - **The count.** Once the insert bound has passed after the delete, the worker counts the
   org's rows in every org-keyed table, the Postgres batch tables, the outbox and the bucket.
   Rows found send the org back to the erasure, and a step that failed for the org, or a
@@ -2137,7 +2160,10 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   names it) registers it, which is how such an org gets its owner claim; a sign-up answers
   `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing holds no
   row, so a sign-up can take its name: a platform admin's `org.create` registers it first.
-  `org.list` lists the rows.
+  `org.list` lists the rows. Its first page with no filter also names, in `unregistered`,
+  up to 500 orgs that hold a `loom.namespaces` row, live or not, and have no directory row,
+  so the **Orgs** page can list every org in use and offer to register it. With a router
+  the field is empty: its backfill registers every org a cell held.
 - **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem,
   `org.admin.add` and `add_org_admin` write the row, sign-in reads it by key, and
   `org.admin.remove` and `remove_org_admin` revoke it and write the same cutoff as on a
@@ -2201,10 +2227,10 @@ and refuses on any failure, naming it:
   opaque string, needing only to be unique; prepare checks the same;
 - its configured orgs collide with no org placed in another cell or configured on one;
 - its stores are not another cell's: a probe key written to a reserved name of its
-  `loom._migration_lock` KeeperMap is visible to no other cell and every other cell's
-  probe is invisible to it (a ClickHouse without a Keeper refuses); its bucket prefix is
-  neither a path prefix of another cell's in a bucket of the same name, on any endpoint,
-  nor has one, and probe objects are listed in neither direction;
+  `loom._migration_lock` KeeperMap is visible to no other cell and every other cell's probe
+  is invisible to it (a ClickHouse without a Keeper refuses); its bucket and prefix are the
+  ones registration checked against every other cell's, on any endpoint, each prefix counted
+  with the roots beside it, and probe objects are listed in neither direction;
 - every live process of every cell runs a build whose predecessor also runs the tenancy
   check (below), and a heartbeat that reports its tenancy mode, fingerprint and the
   `LOOM_CELL` it runs with;
@@ -3137,8 +3163,9 @@ An integration test with two cells and a router in CI's Postgres job:
   refused by the authority check; the first cell's existing tokens, refresh tokens and OAuth
   clients keep working through the cutover, a logout through the shared host revokes its
   refresh token;
-- attach refuses a shared issuer, root secret, Keeper path, nested bucket prefix or
-  configured org, a second cell that holds data, and a second attach while one runs;
+- attach refuses a shared issuer, root secret, Keeper path or configured org, a second cell
+  that holds data, and a second attach while one runs; registration refuses a bucket prefix
+  that shares objects with another cell's, each counted with the roots beside it;
 - an OIDC sign-in, an MCP client's authorization and a device flow for an org in the
   second cell complete at that cell's host after a lookup; `loom login --org` keeps its
   host on `NO_CELL` and on a deployment with no router, retries after a 429's
@@ -3284,18 +3311,18 @@ An integration test with two cells and a router in CI's Postgres job:
   process is live; a configuration change while `attaching` goes through
   `loom cell update` and the resumed attach reserves both values; a process whose
   configured stores differ from its cell's row answers 503 and stands aside from the
-  workers, so a gated newer build beside an ungated older one leaves the workers running
-  and erasing; `loom cell update` refuses a change to the deployment id, the bucket name
-  or the prefix, adding a bucket included; a gated process in `on` mode runs no worker
-  pass; preparing a clone with the first cell's bucket name and prefix is refused, on
-  its endpoint or any other; a later cell whose prefix holds another deployment's
+  workers, so a gated newer build beside an ungated older one leaves the workers running and
+  erasing; `loom cell update` refuses a change to the deployment id, the bucket name or the
+  prefix, adding a bucket included; a gated process in `on` mode runs no worker pass;
+  preparing a clone with the first cell's bucket name and prefix is refused, on its endpoint
+  or any other; a later cell whose prefix or the roots beside it hold another deployment's
   objects is refused at prepare; two concurrent prepares of nested prefixes do not both
-  pass; two cells without a bucket both prepare; prepare refuses a later cell whose
-  process carries another cell's `LOOM_CELL`, and a process whose `first` row names
-  another cell answers 503 and runs no worker; a flood on the main port's id route does
-  not stall attach; and a cell restored onto a new Postgres, ClickHouse or bucket
-  endpoint serves once its configuration names it; a bearer request on the shared host
-  is served before prepare, between prepare and attach, and during attach;
+  pass; two cells without a bucket both prepare; prepare refuses a later cell whose process
+  carries another cell's `LOOM_CELL`, and a process whose `first` row names another cell
+  answers 503 and runs no worker; a flood on the main port's id route does not stall attach;
+  and a cell restored onto a new Postgres, ClickHouse or bucket endpoint serves once its
+  configuration names it; a bearer request on the shared host is served before prepare,
+  between prepare and attach, and during attach;
 - the chart renders no probe listener by default, and with it on renders the probe
   Service and changes no NetworkPolicy, so with the chart's policy on no rule of its own
   admits the probe port; prepare names the router's `PROBE_UNREACHABLE` and `PROBE_BUSY`

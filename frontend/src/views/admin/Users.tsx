@@ -9,7 +9,8 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { useStore, useIdentity } from "../../lib/state";
 import { ListPager, usePageSize } from "../../components/ui/ListPager";
-import { canChangeOrgAdmins, hasOrgAdminClaim } from "../../lib/role";
+import { administersOrg, hasOrgAdminClaim } from "../../lib/role";
+import { canChangeOrgAdmins } from "../../lib/namespaceUpdate";
 import { adminListUsers, changeOrgAdmin, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { EmptyState } from "../../components/EmptyState";
 import { parseChTime } from "../../lib/chTime";
@@ -25,7 +26,7 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { PageContainer } from "../../layout/PageContainer";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
-import { Alert, PageHeader, PathSteps, TipTarget } from "../../components/ui";
+import { Alert, PageHeader, PathSteps, TipTarget, Unavailable } from "../../components/ui";
 import { isCollectionName } from "../../lib/namespace";
 import {
   collectionPlace,
@@ -68,8 +69,8 @@ export function Users() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  // admin.users requires ORG_ADMIN: without it the page says so and reads nothing.
-  const operator = hasOrgAdminClaim(whoami);
+  // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
+  const operator = administersOrg(whoami);
   // Refresh and Retry read again through the effect, so a newer read drops an older one.
   const [reads, setReads] = useState(0);
   const load = (signal: AbortSignal, live: () => boolean) => {
@@ -140,7 +141,11 @@ export function Users() {
         <EmptyState
           icon="secure"
           title="Operators only"
-          description="The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role."
+          description={
+            hasOrgAdminClaim(whoami)
+              ? "A token of org * administers no org: sign in, or use a token, of the org you administer."
+              : "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role."
+          }
         />
       </PageContainer>
     );
@@ -280,6 +285,7 @@ export function Users() {
             rows={pageRows}
             filter={filter}
             adminsOf={canChangeOrgAdmins(whoami, identity.org) ? identity.org : null}
+            orgAdminCount={data?.org_admin_count ?? null}
             onAdminsChanged={() => setReads((n) => n + 1)}
           />
           <ListPager
@@ -466,26 +472,40 @@ async function changeAdmin(org: string, u: AdminUserRow): Promise<boolean> {
 }
 
 /** The row's Make org admin or Remove org admin; none from a server that does not say, or
- *  that keeps no org admins. */
-function OrgAdminAction({ org, user, onChanged }: { org: string; user: AdminUserRow; onChanged: () => void }) {
+ *  that keeps no org admins. Remove is unavailable on the org's one org admin, whom the
+ *  server never removes. */
+function OrgAdminAction({
+  org,
+  user,
+  orgAdminCount,
+  onChanged,
+}: {
+  org: string;
+  user: AdminUserRow;
+  orgAdminCount: number | null;
+  onChanged: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   if (user.is_org_admin == null) return null;
   const label = user.is_org_admin ? "Remove org admin" : "Make org admin";
+  const last = user.is_org_admin && orgAdminCount === 1;
   return (
-    <BusyButton
-      type="secondary"
-      htmlType="button"
-      aria-label={`${label}: ${user.subject}`}
-      busy={busy}
-      onClick={() => {
-        setBusy(true);
-        void changeAdmin(org, user)
-          .then((changed) => changed && onChanged())
-          .finally(() => setBusy(false));
-      }}
-    >
-      {label}
-    </BusyButton>
+    <Unavailable reason={last ? `The last org admin of ${org} can't be removed: make another one first.` : null}>
+      <BusyButton
+        type="secondary"
+        htmlType="button"
+        aria-label={`${label}: ${user.subject}`}
+        busy={busy}
+        onClick={() => {
+          setBusy(true);
+          void changeAdmin(org, user)
+            .then((changed) => changed && onChanged())
+            .finally(() => setBusy(false));
+        }}
+      >
+        {label}
+      </BusyButton>
+    </Unavailable>
   );
 }
 
@@ -494,12 +514,15 @@ function UserListTable({
   rows,
   filter,
   adminsOf,
+  orgAdminCount,
   onAdminsChanged,
 }: {
   rows: AdminUserRow[];
   filter: Filter;
   /** The org whose org admins the reader may change, or null. */
   adminsOf: string | null;
+  /** How many org admins the org has, or null where the server does not say. */
+  orgAdminCount: number | null;
   onAdminsChanged: () => void;
 }) {
   // A grant on a collection is tagged as one, by title where the viewer can read it.
@@ -552,7 +575,19 @@ function UserListTable({
             label: <GrantBadges grants={u.grants} read={collectionsRead} />,
             overflowMode: "wrap",
           },
-          { label: <span className="text-xs text-text-muted">{u.has_password_auth ? "password" : "token / SA"}</span> },
+          {
+            label: (
+              <span className="text-xs text-text-muted">
+                {u.has_password_auth
+                  ? "password"
+                  : u.is_service_account === true
+                    ? "service account"
+                    : u.is_service_account === false
+                      ? "token or SSO"
+                      : "token / SA"}
+              </span>
+            ),
+          },
           {
             label: (
               <span className="text-xs text-text-muted">
@@ -560,7 +595,15 @@ function UserListTable({
               </span>
             ),
           },
-          ...(adminsOf ? [{ label: <OrgAdminAction org={adminsOf} user={u} onChanged={onAdminsChanged} /> }] : []),
+          ...(adminsOf
+            ? [
+                {
+                  label: (
+                    <OrgAdminAction org={adminsOf} user={u} orgAdminCount={orgAdminCount} onChanged={onAdminsChanged} />
+                  ),
+                },
+              ]
+            : []),
         ],
       }))}
     />

@@ -979,6 +979,25 @@ async def test_remove_retires_the_row_and_the_namespaces(_cfg, monkeypatch, stat
 
 
 @pytest.mark.asyncio
+async def test_the_retired_version_holds_no_password(_cfg) -> None:
+    """No read returns a removed source's password, so its retired version keeps none: a
+    sealed copy would outlive the source and be sealed again at every rotation. Every
+    other column is carried forward."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    before = dict(ch.inserted["loom.qa_sources"][-1])
+    assert rs.decrypt_password(before["password_enc"]) == "s3cret"
+    assert await rs.deactivate_source(ORG, "clickstack")
+    after = ch.inserted["loom.qa_sources"][-1]
+    assert (after["active"], after["password_enc"]) == (False, "")
+    assert after["version"] > before["version"]
+    moved = {"active", "password_enc", "version", "updated_at"}
+    assert {k: v for k, v in after.items() if k not in moved} == {
+        k: v for k, v in before.items() if k not in moved
+    }
+
+
+@pytest.mark.asyncio
 async def test_a_later_version_row_keeps_the_registration_time(_cfg, monkeypatch) -> None:
     """Rotate (and every later version row) carries created_at forward;
     only updated_at moves, even when the two writes straddle a second
@@ -1633,7 +1652,7 @@ def test_a_refused_entry_over_http_and_mcp_holds_no_part_of_it(
 ) -> None:
     """Fails when the answer of either op over HTTP or MCP, or the request ledger row the
     call leaves, holds a part of a refused entry, whatever characters the entry starts
-    with."""
+    with. MCP refuses both ops, which take a credential, before it reads the entry."""
     rows: list[Any] = []
     monkeypatch.setattr(settings, "tracker_org", "o")  # the org of the transports' token
     wired = wire(monkeypatch, [tracker_source_add, tracker_source_inspect], rows)
@@ -1656,13 +1675,10 @@ def test_a_refused_entry_over_http_and_mcp_holds_no_part_of_it(
             }
         }
         result = wired.call(op, body)
-        assert result["isError"] is True
-        assert [block["text"] for block in result["content"]] == [f"BAD_REPO: {message}"]
         served = wired.frames(op, body, batch=False).json()["result"]
-        assert [block["text"].splitlines() for block in served["content"]] == [
-            [f"BAD_REPO: {message}", "(input: do not retry unchanged)"]
-        ]
         for said in (result, served):
+            assert said["isError"] is True
+            assert said["structuredContent"]["code"] == "OP_NOT_ON_MCP"
             assert "made-up" not in json.dumps(said) and "git.example" not in json.dumps(said)
     assert connections == [] and _cfg.inserted == {}
     assert [(row.operation, row.success) for row in rows] == [

@@ -208,6 +208,19 @@ function closedBy(m: Record<string, unknown> | undefined): string {
   return typeof by === "string" && Object.hasOwn(CLOSED_BY, by) ? by : "";
 }
 
+/** How many times the run's client closed it (`metadata.closes`, which the server writes
+ *  from the second close on); 0 for one close, or none. */
+function clientCloses(m: Record<string, unknown> | undefined): number {
+  const n = m?.closes;
+  return typeof n === "number" && Number.isInteger(n) && n >= 2 ? n : 0;
+}
+
+/** A run its client closed more than once: the first close's status stands, and the later
+ *  closes replace the response, the end time and the length. */
+function closesTip(n: number): string {
+  return `Its client closed this run ${n} times. The status is the first close's; the final response is the newest one a close sent, and the end time and length are the last close's.`;
+}
+
 /** How an inferred run was closed, in the words of its replay. */
 const INFERRED_CLOSE: Record<string, string> = {
   idle: "Loom closed it when the session went idle",
@@ -747,6 +760,13 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
       setPage(0);
     };
 
+  // A status asks for its runs, memory activity or none: a failed or cancelled run is not
+  // the hollow work the fold hides.
+  const pickStatus = (next: Filter) => {
+    refilter(setFilter)(next);
+    if (next) setHideConn(false);
+  };
+
   const search = (text: string) => {
     const next = text.trim();
     if (next === q) return;
@@ -1010,6 +1030,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
     setQ("");
     setFilter("");
     setGrade("");
+    setHideConn(false);
     pickAgent("");
     dropServedKey();
   };
@@ -1027,7 +1048,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
       {phone ? (
         <Select
           value={filter || ALL_STATUSES}
-          onSelect={(v) => refilter(setFilter)(v === ALL_STATUSES ? "" : (v as Filter))}
+          onSelect={(v) => pickStatus(v === ALL_STATUSES ? "" : (v as Filter))}
           triggerProps={{ "aria-label": "Filter runs by status" }}
           className="min-w-0 flex-1"
         >
@@ -1041,7 +1062,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
         <ButtonGroup
           aria-label="Filter runs by status"
           selected={filter}
-          onClick={(value) => refilter(setFilter)(value as Filter)}
+          onClick={(value) => pickStatus(value as Filter)}
           options={RUN_FILTERS.map((f) => ({ value: f, label: f ? STATUS_META[f].label : "All" }))}
         />
       )}
@@ -1491,6 +1512,8 @@ export function Runs() {
   // The run the replay draws: the list's row, or what run.get answered for the address's.
   const open = opened?.row ?? fetched;
   const replayed = fetched ?? open;
+  // A closed run its client closed more than once; 0 otherwise.
+  const closes = replayed && replayed.status !== "active" ? clientCloses(replayed.metadata) : 0;
   // The memories written under the run: run.get's live read, else the list row's.
   const written = fetched?.memories_written ?? open?.memories_written ?? [];
   const notFound = opened?.row === null && missing === opened.id;
@@ -1599,6 +1622,7 @@ export function Runs() {
           <div className="text-xs text-text-muted mt-1 mb-4 flex items-center gap-2 flex-wrap">
             {/* An open run's live state above says what it is doing: "Active" would repeat it. */}
             {(replayed?.status !== "active" || !detail?.state) && <StatusBadge run={replayed ?? open} />}
+            {closes > 0 && <TipBadge text={`Closed ${closes} times`} tip={closesTip(closes)} />}
             {offRecord(open) && <OffRecordBadge />}
             <span>{displayAgent(open.agent)}</span>
             {open.session_id && open.session_id !== "-" && (
@@ -1672,6 +1696,11 @@ export function Runs() {
           )}
           {replayed?.final_response && (
             <Section title="Final response">
+              {closes > 0 && (
+                <p className="m-0 mb-2 text-xs text-text-muted">
+                  The newest response of the run's {closes} closes; its status is the first close's.
+                </p>
+              )}
               <div className="text-sm whitespace-pre-wrap">{replayed.final_response}</div>
             </Section>
           )}

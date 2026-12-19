@@ -524,7 +524,8 @@ def test_a_refused_subject_on_a_branch_name_is_the_op_gates_refusal_over_http(
     rows = _ledger_rows(probe, monkeypatch)
     r = _http(probe, "alice", "kj@26.7")
     detail = r.json()["detail"]
-    assert r.status_code == 403 and detail == {"code": "AUTH_INSUFFICIENT", "message": message}
+    refused_subject = {"code": "AUTH_INSUFFICIENT", "message": message, "reason": "subject_refused"}
+    assert r.status_code == 403 and detail == refused_subject
     assert [(e.transport, e.error_code, e.status_class) for e in rows] == [
         ("http", "AUTH_INSUFFICIENT", "client")
     ]
@@ -656,6 +657,7 @@ def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gat
         "error": f"role check failed for code.search: {message}",
         "code": "AUTH_INSUFFICIENT",
         "required_role": "VIEWER",
+        "reason": "subject_refused",
     }
     assert ledgered == [("AUTH_INSUFFICIENT", False)]
     assert args["namespace"] == "kj@26.7"

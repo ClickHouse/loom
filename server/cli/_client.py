@@ -1,7 +1,9 @@
 """How the CLI's HTTP clients of a running server find it and authenticate
-(the base URL, the token, the token's unverified claims), how they
-report a failed call, and the lines a command that words an answer prints on standard
-error for what the server did not apply and what the answer is missing (`print_notes`);
+(the base URL, the token, the token's unverified claims), how they report a failed call
+and when they send a refused one once more (`shed_wait_s`), and the lines a command that
+words an answer prints on standard error for what the server did not apply and what the
+answer is missing (`print_notes`), or for a field the command sent that the server did not
+apply (`refuse_unapplied`);
 a command that sends many calls and prints counts ends with each distinct line and the
 number of calls that carried it (`run_notes`, `count_notes`); and a command line printed
 for the person to run next (`printed_command`, `session_words`, `sdk_words`,
@@ -27,7 +29,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -570,6 +572,28 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
+def shed_wait_s(status: int, raw: bytes) -> float | None:
+    """The seconds to wait before sending once more a call the server's request pool
+    refused before it ran: a 429 `SERVER_BUSY` that names the call's `criticality`, which
+    a batch or background op meets before the pool is full
+    (docs/architecture/failure-and-recovery.md#criticality). Its `retry_after_s` within
+    [1, 30], else 2; None for any other answer."""
+    if status != 429:
+        return None
+    try:
+        detail = json.loads(raw or b"{}").get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, dict) or detail.get("code") != "SERVER_BUSY":
+        return None
+    if not isinstance(detail.get("criticality"), str):
+        return None
+    s = detail.get("retry_after_s")
+    if isinstance(s, bool) or not isinstance(s, int | float) or s <= 0:
+        return 2.0
+    return float(min(max(s, 1), 30))
+
+
 # How a line that names one error of a refusal counts the others. The wording is
 # `loom.cli_docs`'s (`cli.refused_more`), written here because this package installs
 # without the SDK; a test holds the two equal.
@@ -651,6 +675,49 @@ def print_notes(*answers: object) -> None:
     sys.stdout.flush()
     for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
         print(note, file=sys.stderr)
+
+
+# ---- a field the command sent and the server did not apply ------------------------
+# A server a release behind serves a call without the fields it does not know and names
+# them in `ignored_args`. A command that sent such a field reports it as not applied and
+# exits 1, never as a success; `print_notes` stays for the fields it did not send.
+
+NOT_APPLIED_LINE: Final = "not applied by this server: {fields}; {then}"
+THEN_RETRY: Final = "try again after the upgrade"
+
+
+def stored_without(fields: Sequence[str], what: str = "the call") -> str:
+    """The end of the line for a write the server stored without `fields`, which a retry
+    would not change: 'the server stored the call without it' (one field) or '... without
+    them'."""
+    return f"the server stored {what} without {'them' if len(fields) > 1 else 'it'}"
+
+
+def not_applied_line(fields: Sequence[str], then: str = THEN_RETRY) -> str:
+    """`NOT_APPLIED_LINE` for `fields`, or for 'a field' when none is named."""
+    return NOT_APPLIED_LINE.format(fields=", ".join(fields) or "a field", then=then)
+
+
+def unapplied(answer: object, sent: Iterable[str]) -> list[str]:
+    """The fields of `sent` that the answer's `ignored_args` names, in the order sent."""
+    ignored = answer.get("ignored_args") if isinstance(answer, Mapping) else None
+    named = (
+        {name for name in ignored if isinstance(name, str)} if isinstance(ignored, list) else set()
+    )
+    return [field for field in sent if field in named]
+
+
+def refuse_unapplied(answer: object, sent: Iterable[str], *, then: str = THEN_RETRY) -> int | None:
+    """On standard error, `NOT_APPLIED_LINE` for the fields of `sent` the answer ignored,
+    and 1; None when every sent field was applied. A command whose write stands passes its
+    `then` (`stored_without(...)`), so it never tells the person to resend that write."""
+    missed = unapplied(answer, sent)
+    if not missed:
+        return None
+    # A script reads standard output alone, and reads it whole before this line.
+    sys.stdout.flush()
+    print(not_applied_line(missed, then), file=sys.stderr)
+    return 1
 
 
 # ---- a printed command ------------------------------------------------------------
@@ -873,7 +940,9 @@ def _stored_server() -> str | None:
 def _sdk_server(*, session: bool) -> str | None:
     """The server a command of the SDK given no server option resolves from what is
     stored alone: with `session` the server the default profile signed in to, for an
-    agent too, else the default. `loom login` reads no stored session. None where this
+    agent too, else the default. The client config file's `url`, which such a command
+    reads after a session, is left out, so a line of a run that reached it names it.
+    `loom login` reads no stored session and no config file. None where this
     run's environment holds a variable that command resolves its server from
     (`LOOM_BASE_URL` with any value, with `session` `LOOM_PROFILE`): the shell a printed
     command is run in need not hold it."""
@@ -909,8 +978,9 @@ def sdk_words(args: object, options: Sequence[tuple[str, str]] = SDK_OPTIONS) ->
     the name), beside the `--server-url` it was given. Any other run given no
     `--server-url` names the server `connect` resolved, unless that command, given no
     `--server`, resolves the same one from the default profile's stored session or the
-    default: it reads neither the config file nor the `.env` file, and its shell need
-    not hold the `LOOM_BASE_URL` or `LOOM_PROFILE` of this run."""
+    default. A server from the config file or the `.env` file is named: the shell the
+    line runs in need not read the same files, nor hold the `LOOM_BASE_URL` or
+    `LOOM_PROFILE` of this run."""
     if getattr(args, "profile", None):
         return session_words(args, options)
     profile = str(getattr(args, "profile_signed", None) or "")

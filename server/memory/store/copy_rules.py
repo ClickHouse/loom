@@ -170,8 +170,9 @@ async def due(
     The one read of copy rules outside an `(org, namespace)` range: the worker serves
     every namespace. It returns no rule's content, and it is not sequentially
     consistent: a run decides again from the two point reads under the rule's claim.
-    The `refused` orgs (`org_registry.work_refused`) have none due: a rule they cannot
-    run never moves its due time, so it would hold the head of the order."""
+    The `refused` orgs (`org_registry.work_refused`) have none due, nor does a rule whose
+    destination is `*`, where no write lands: a rule that cannot run never moves its due
+    time, so it would hold the head of the order."""
     params: dict[str, Any] = {
         "now": now,
         "lim": limit,
@@ -194,7 +195,7 @@ async def due(
                 FROM {TABLE} FINAL
                 WHERE schedule_hours > 0 AND schedule_revision = revision
                   AND schedule_consented_at IS NOT NULL
-                  AND enabled AND tombstoned_at IS NULL{left_out}
+                  AND enabled AND tombstoned_at IS NULL AND namespace != '*'{left_out}
             ) AS rule
             LEFT JOIN (
                 SELECT org, namespace, rule_id, started_at, outcome

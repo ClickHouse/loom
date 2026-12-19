@@ -29,7 +29,7 @@ ALERTS_PAGE = ROOT / "docs" / "operations" / "alerts.md"
 SEVERITIES = {"critical", "high", "warning", "info"}
 # The labels a rule may select by, group by or let through to its alert: each takes a
 # closed set of values, `instance` one per process, `replica` one per ClickHouse server,
-# `heir` one per workers pod.
+# `heir` one per workers pod, `unit` one per org limit.
 CLOSED = {
     "job",
     "tier",
@@ -55,6 +55,7 @@ CLOSED = {
     "replica",
     "heir",
     "scope",
+    "unit",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another
@@ -139,6 +140,7 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str
             storage_probe=dict,
             agent_trusts_probe=dict,
             index_cache_probe=dict,
+            slack_follow_probe=dict,
         )
         yield meter.made
     finally:

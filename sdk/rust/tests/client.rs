@@ -78,6 +78,9 @@ mod session_protection;
 #[path = "model_tools/mod.rs"]
 mod model_tools;
 
+#[path = "read_parity/mod.rs"]
+mod read_parity;
+
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
 mod blocking_cases;
@@ -1006,8 +1009,32 @@ async fn client_raises_when_coverage_missing() {
         failure.error
     );
 
-    let answer =
-        json!({"found": false, "verdict": "no_recorded_assertion", "coverage": {"complete": true}});
+    // search.query answers a coverage block on every request; with no clock it is today's.
+    let present = json!({
+        "results": [],
+        "coverage": {"complete": true, "summary": "Searched memory."}
+    });
+    let server = Server::new(vec![response(200, &present, "")]);
+    let failure = server
+        .client()
+        .call::<Value>(
+            "search.query",
+            &json!({"query": "q", "as_of": "2030-01-01T00:00:00Z"}),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(failure.error, Error::PastTimeNotAnswered { .. }),
+        "{}",
+        failure.error
+    );
+
+    let answer = json!({
+        "found": false,
+        "verdict": "no_recorded_assertion",
+        "coverage": {"clock": "record", "complete": true}
+    });
     let server = Server::new(vec![response(200, &answer, "")]);
     let asked = json!({"memory_key": "key", "version": 7});
     let served = server
@@ -1016,6 +1043,90 @@ async fn client_raises_when_coverage_missing() {
         .await
         .unwrap();
     assert_eq!(served.data, answer);
+}
+
+#[tokio::test]
+async fn an_older_server_that_dropped_a_sent_field_is_not_applied() {
+    use clickhouse_loom::CallOptions;
+    // A server a release behind names a field it does not know in `ignored_args`.
+    let page = json!({"rows": [], "ignored_args": ["person_email"]});
+    let server = Server::new(vec![response(200, &page, "")]);
+    let asked = json!({"person_email": "ada@example.com"});
+    let failure = server
+        .client()
+        .call::<Value>("erasure.list", &asked, CallOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.metadata.as_ref().unwrap().ignored_args,
+        ["person_email"]
+    );
+    assert_eq!(failure.error.category(), ErrorCategory::Dependency);
+    assert!(failure.error.retryable());
+    assert_eq!(
+        failure.error.to_string(),
+        "erasure.list: this server does not support person_email; it answered without it"
+    );
+    let Error::NotApplied {
+        op, fields, stored, ..
+    } = failure.error
+    else {
+        panic!("{}", failure.error);
+    };
+    assert_eq!(
+        (op.as_str(), fields, stored),
+        ("erasure.list", vec!["person_email".to_owned()], false)
+    );
+    server.request().await;
+
+    // It stores a guarded delete unguarded and answers no `outcome`.
+    let deleted =
+        json!({"deleted": true, "chunks_tombstoned": 1, "ignored_args": ["expected_revision"]});
+    let server = Server::new(vec![response(200, &deleted, "")]);
+    let asked = json!({"source_uri": "https://example.com/a", "expected_revision": 6});
+    let failure = server
+        .client()
+        .call::<Value>("knowledge.delete", &asked, CallOptions::default())
+        .await
+        .unwrap_err();
+    assert!(!failure.error.retryable());
+    let Error::NotApplied { fields, stored, .. } = failure.error else {
+        panic!("{}", failure.error);
+    };
+    assert_eq!(
+        (fields, stored),
+        (vec!["expected_revision".to_owned()], true)
+    );
+}
+
+#[tokio::test]
+async fn an_applied_answer_and_an_unsent_ignored_field_are_returned() {
+    use clickhouse_loom::CallOptions;
+    for (op, asked, answer) in [
+        (
+            "erasure.list",
+            json!({"person_email": "ada@example.com"}),
+            json!({"rows": []}),
+        ),
+        (
+            "erasure.list",
+            json!({"status": "done"}),
+            json!({"rows": [], "ignored_args": ["person_email"]}),
+        ),
+        (
+            "knowledge.delete",
+            json!({"source_uri": "https://example.com/a", "expected_revision": 6}),
+            json!({"deleted": true, "chunks_tombstoned": 1, "outcome": "deleted", "revision": 7}),
+        ),
+    ] {
+        let server = Server::new(vec![response(200, &answer, "")]);
+        let served = server
+            .client()
+            .call::<Value>(op, &asked, CallOptions::default())
+            .await
+            .unwrap_or_else(|failure| panic!("{op} {asked}: {failure}"));
+        assert_eq!(served.data, answer);
+    }
 }
 
 #[tokio::test]
