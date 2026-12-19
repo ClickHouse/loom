@@ -11084,8 +11084,8 @@ in ClickHouse as before.
      tier it does not list that the change can reach with `window:` and the window, and the
      batch of exactly that window ends each such mark of a file it does not name (a window
      two batches built, and a Go window, whose batches are one per module, leave their marks
-     to a delta of each file or a full run), and a later unbuilt window's mark of the file
-     replaces it; where N-1 marks none and ends none. Each N delta records each file it
+     to a delta of each file or a full run), and a later unbuilt window marks the file at
+     its batch's commit in its place; where N-1 marks none and ends none. Each N delta records each file it
      deletes with no compiler row (`scip_dropped:`), a late one only where no later build
      recorded the file, which an N late batch reads as that build's and leaves, where N-1
      records none and writes the file. A TypeScript rebuild lists every tracked file its

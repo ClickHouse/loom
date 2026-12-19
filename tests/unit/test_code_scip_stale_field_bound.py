@@ -173,3 +173,64 @@ async def test_a_whole_tree_of_marks_is_a_read_and_an_insert_a_group() -> None:
     assert versions == [{1000 + i} for i in range(1, len(ch.reads) + 1)]
     written = {row["state_key"]: row["state_value"] for rows in ch.inserts for row in rows}
     assert written == values
+
+
+class _MarksCH:
+    """A ClickHouse that refuses a bound parameter past its field limit, holds a compiler
+    row for every asked path and a `window:` mark for each of `windowed`, and records the
+    marks written."""
+
+    def __init__(self, windowed: set[str]) -> None:
+        self.windowed = windowed
+        self.written: dict[str, str] = {}
+
+    def _bound(self, params: dict[str, Any]) -> None:
+        for name, value in params.items():
+            size = len(format_bind_value(value).encode())
+            if size > SERVER_FIELD_LIMIT:
+                raise RuntimeError(f"Field value too long: {name} renders {size} bytes")
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        params = dict(params or {})
+        self._bound(params)
+        if "keys" in params:
+            return [
+                {"state_key": k, "state_value": "window:" + "0" * 40 + ".." + "1" * 40}
+                for k in params["keys"]
+                if k.removeprefix("scip_stale:typescript:") in self.windowed
+            ]
+        return [{"path": p} for p in params.get("paths", [])]
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        self._bound(dict(params or {}))
+        return None
+
+
+@pytest.mark.asyncio
+async def test_a_window_s_marks_are_read_in_parts_that_each_fit_a_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch past a window that changed a tsconfig marks every rowed file of its tier it
+    does not list: thousands of long paths, whose marks in force it reads before it writes,
+    in lists that each fit one form field. A file holding another window's mark is marked
+    at the batch's commit."""
+    from server.code.app.index import scip_delta
+
+    paths = [_path(i).removesuffix(".cpp") + ".ts" for i in range(2_000)]
+    ch = _MarksCH({paths[0]})
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    written: dict[str, str] = {}
+
+    async def set_states(org: str, ns: str, values: dict[str, str]) -> None:
+        written.update(values)
+
+    monkeypatch.setattr(repo, "set_states", set_states)
+    monkeypatch.setattr(scip_delta, "check_held", lambda: None)
+    window = "window:" + "2" * 40 + ".." + "3" * 40
+    unbuilt = scip_delta.Unbuilt(commit="4" * 40, reached=tuple((p, window) for p in paths))
+    await scip_delta.mark_window_unbuilt(repo, "o", "n", "typescript", unbuilt)
+    assert written[f"scip_stale:typescript:{paths[0]}"] == "4" * 40
+    assert written[f"scip_stale:typescript:{paths[1]}"] == window
+    assert len(written) == len(paths)

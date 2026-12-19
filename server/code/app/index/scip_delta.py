@@ -550,8 +550,8 @@ async def _apply_rounds(
     the rounds refreshed, those they applied, the tier's marks read before them, the
     deleted files whose rows they kept (`_restored`), those a `late` delta's rounds left
     first, as a later build wrote them (`_written_past`), and the deleted files with no
-    compiler row to record (`SCIP_DROPPED_PREFIX`), for a late delta those no build
-    recorded yet."""
+    compiler row to record (`SCIP_DROPPED_PREFIX`), for a late delta those no later build
+    recorded."""
     reading = False
     refreshed: set[str] = set()
     applied: set[str] = set()
@@ -831,7 +831,8 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     watermark's commit a change since that commit, and for any other a change since the
     kept one. Their marks hold `WINDOW_MARK` and the window no build covered for them, and
     the batch of exactly that window ends each one of a file it does not name
-    (`end_window_marks`); a window two batches built ends none.
+    (`end_window_marks`); a window two batches built, or a Go one, ends none, and a later
+    unbuilt window that reaches the file replaces the mark (`mark_window_unbuilt`).
     `OrderUnread` when a read of the mirror fails: the batch waits for one that works."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.compiler_tiers import moved_detail_of
@@ -987,8 +988,9 @@ async def mark_window_unbuilt(
     holding another window's `WINDOW_MARK`, which this batch marks at its commit: the batch
     of that window would end it, though this window is still unbuilt. A delta of the tier
     that applies or deletes the file ends the mark, as the late batch of the window does,
-    and the batch of that window ends a window's mark of a file it does not name
-    (`end_window_marks`)."""
+    and the batch of that window ends a window's mark of a file it does not name but for
+    the Go tier (`end_window_marks`). The marks in force are read in lists that each fit
+    one HTTP form field (`chunks`)."""
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     marks = dict(unbuilt.reached)  # each read as rowed already
     paths = list(unbuilt.paths)
@@ -999,11 +1001,13 @@ async def mark_window_unbuilt(
     todo = sorted(marks)
     for start in range(0, len(todo), MARKS_PAGE):
         page = todo[start : start + MARKS_PAGE]
+        standing_marks: dict[str, str] = {}
         with own_write_reads():
-            held = await repo.get_states(org, ns, [prefix + p for p in page])
+            for part in chunks([prefix + p for p in page]):
+                standing_marks |= await repo.get_states(org, ns, part)
         rows = {}
         for p in page:
-            standing = held.get(prefix + p, "")
+            standing = standing_marks.get(prefix + p, "")
             if not standing:
                 rows[prefix + p] = marks[p]
             elif standing.startswith(WINDOW_MARK) and standing != marks[p]:
@@ -1019,8 +1023,9 @@ async def end_window_marks(repo: CodeRepo, org: str, ns: str, tier: str, delta: 
     window marked the files a build input the window changed could reach
     (`window_unbuilt`), and this delta, built over the window, holds each file whose rows
     the window moved. A delta with no base ends none, nor does a Go one: the producer
-    uploads a batch per module, which holds only its module's files, and a module whose
-    `go.mod` or `go.sum` changed lists every file it builds, which ends their marks."""
+    uploads a batch per module, which holds only its module's files: a module whose
+    `go.mod` or `go.sum` changed lists every file it builds, which ends their marks, and
+    the rest wait for a delta of each file or a full run."""
     if tier == "go" or not isinstance(delta, ScipDelta):
         return
     if not (base := delta.base.strip().lower()):
