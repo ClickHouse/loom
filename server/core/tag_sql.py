@@ -7,8 +7,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-# folded_any: one of the tags in any case; folded_all: every tag in any case; exact_any: one
-# tag as written, as every memory.search leg matches; exact_all: every tag as written.
+# folded_any / folded_all: one tag / every tag in any case (memory.list, knowledge.list);
+# exact_any / exact_all: one tag / every tag as written (memory.search's legs).
 TagMatch = Literal["folded_any", "folded_all", "exact_any", "exact_all"]
 
 

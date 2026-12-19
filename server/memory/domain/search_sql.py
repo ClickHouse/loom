@@ -199,7 +199,8 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
         where.append("e.memory_type NOT IN {non_searchable:Array(String)}")
         params["non_searchable"] = excluded_from_unfiltered_search()
     # Hard tag filter — `tags` unless tags_soft, in which case they become a ranking
-    # boost (built in vector_search) rather than an eligibility gate; `exclude_tags`.
+    # boost (built in vector_search) rather than an eligibility gate. `exclude_tags` is
+    # always a hard gate, tags_soft or not.
     where += hard_tag_where(q, params)
     where += read_bounds(q, params)
     if q.category and not q.category_soft:
