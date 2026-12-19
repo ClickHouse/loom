@@ -170,18 +170,11 @@ async def advance(
     phase: str,
     *,
     expect: tuple[str, ...],
-    expect_epoch: str | None = None,
-    expect_generation: tuple[str, int] | None = None,
     **detail: Any,
 ) -> int:
     """Enter `phase` with `detail`, keeping what the base choice and the copy fixed
-    (`_STABLE`) and dropping the rest, when the document is in a phase of `expect` and,
-    when `expect_epoch` is given, is the incarnation `expect_epoch` names. With
-    `expect_generation` (`(epoch, rev)`) only the document observed at that generation
-    takes the transition: a pass that paused between reading the document and entering
-    its next phase may return to the SAME phase entered by another build — a rewind
-    and a fresh walk through the phases — and that document is not its to take.
-    Returns the new `rev`; raises `SeedMoved` otherwise."""
+    (`_STABLE`) and dropping the rest, when the document is in a phase of `expect`. Returns
+    the new `rev`; raises `SeedMoved` otherwise."""
 
     def _merged(have: dict[str, Any]) -> dict[str, Any]:
         out = dict(detail)
@@ -201,18 +194,7 @@ async def advance(
 
     async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
         have = cur.body if cur else {}
-        if expect_epoch is not None and str(have.get("epoch") or "") != expect_epoch:
-            return cs.keep(False)
         have_phase = str(have.get("phase") or "")
-        if (
-            expect_generation is not None
-            and (
-                str(have.get("epoch") or ""),
-                cur.rev if cur else 0,
-            )
-            != expect_generation
-        ):
-            return cs.keep(False)
         same_head = str(have.get("head") or "") == str(detail.get("head") or "")
         merged = _merged(have) if have_phase == phase and same_head else dict(detail)
         if have_phase == phase:
@@ -234,17 +216,11 @@ async def advance(
     return done.rev
 
 
-async def note(
-    org: str, ns: str, *, expect_generation: tuple[str, int] | None = None, **fields: Any
-) -> None:
+async def note(org: str, ns: str, **fields: Any) -> None:
     """Merge `fields` into the document, whatever its phase, creating it when there is
-    none. With `expect_generation` (`(epoch, rev)`) only the document observed at that
-    generation takes the fields: a pass that paused may return to a document another
-    pass settled and advanced, and that document is not its to note."""
+    none."""
 
     async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
-        if expect_generation is not None and generation(cur) != expect_generation:
-            return cs.keep(None)
         have = cur.body if cur else {}
         if cur is not None and all(have.get(k) == v for k, v in fields.items()):
             return cs.keep(None)

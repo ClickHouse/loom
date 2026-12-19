@@ -1,7 +1,9 @@
 """The seed document (`server/code/app/index/seed_state.py`) under races, on both backends of
 the control-state contract: Keeper on the ClickHouse the run points at, Postgres on a database
 of its own (`LOOM_PG_DSN`: skipped without one). The document is changed through the code's own
-calls, which choose the backend by the storage authority, so the same steps run on each.
+calls, which choose the backend by the storage authority, so the same steps run on each. The
+build's `code_seed` lease is held to its promises on both: one pass builds, a pass that lost it
+writes nothing more, and what a stopped call left is ended by the next.
 """
 
 from __future__ import annotations
@@ -15,10 +17,17 @@ from typing import Any
 import pytest
 
 from server.code.app.index import seed_state
-from server.core import election_fence
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
+from tests.integration.test_code_build_from_base import (
+    _assert_parity,
+    _branch_and_base,
+    _Killed,
+    _resume,
+    _rows,
+    env,  # noqa: F401 — the drill's fixture
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -106,66 +115,150 @@ async def test_two_offers_of_one_name_leave_one_whole_document(world: str) -> No
     await seed_state.forget(org, ns)
 
 
-async def test_the_sweep_takes_only_the_documents_of_namespaces_with_no_head(world: str) -> None:
-    from server.code.store.index import CodeRepo
-    from server.core.control_state import sweep_dead
+async def _step(repo: Any, cfg: Any, head: str) -> dict[str, Any] | None:
+    from server.code.app.index import seed
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
 
-    org, built = _ns()
-    _, gone = _ns()
-    repo = CodeRepo()
-    await repo.set_state(org, built, "git_head", "a" * 40)
-    old = 0  # written long ago
-    for ns in (built, gone):
-        await seed_state.note(org, ns, phase="done", chunk_id_seed="code-main", at=old)
-
-    async def _stale(ns: str) -> None:
-        doc = await seed_state.read(org, ns)
-        assert doc is not None  # `note` stamps `at`: write the old time back for the test
-        from server.core.control_state import control_state
-
-        await control_state().cas(doc.key, doc.rev, doc.gen, {**doc.body, "at": old})
-
-    for ns in (built, gone):
-        await _stale(ns)
-    await sweep_dead(term=election_fence.UNFENCED)
-    assert await seed_state.read(org, gone) is None
-    assert await seed_state.read(org, built) is not None
-    await seed_state.forget(org, built)
+    with git_text_source(cfg.git_dir, head):
+        return await seed.build_step(cfg, repo, head, result=CodeIngestResult())
 
 
-async def test_the_conditional_watermark_writes_land_and_refuse_on_clickhouse(
-    world: str,
+async def test_of_two_passes_on_one_branch_one_builds_it_and_the_other_leaves_it(
+    env,  # noqa: F811
+    world,
+    monkeypatch,
 ) -> None:
-    """A1/A3 on the real store: the watermark CAS lands over a MISSING row (the subquery
-    reads NULL, the ifNull wrap reads it as the empty value the finish expects), refuses
-    an older unmerged value it never read (a newer head stands, the clear finds no
-    match), and the clear lands as the empty value over the head it read. The unit fake
-    models one row; the merge tree behind FINAL is what this drives."""
-    from server.code.store.index import CodeRepo
+    from server.code.app.index import seed
 
-    org, ns = _ns()
-    repo = CodeRepo()
-    h1, h2 = "c" * 40, "d" * 40
-    # a missing row reads as the empty value: the finish publishes over a cleared watermark
-    assert await repo.set_state_if(org, ns, "git_head", "", h1, detail="seeded")
-    assert await repo.get_state(org, ns, "git_head") == h1
-    # a newer head the CAS never read stands: an older unmerged value refuses the write
-    assert not await repo.set_state_if(org, ns, "git_head", h1 + "x", h2, detail="bootstrap")
-    assert await repo.get_state(org, ns, "git_head") == h1, "the refused write lands nothing"
-    # a clear of a value the row no longer reads finds no match
-    await repo.clear_state_if(org, ns, "git_head", h1 + "x")
-    assert await repo.get_state(org, ns, "git_head") == h1, "the stale clear is refused"
-    # the clear the finish read lands: the empty value replaces the head it read
-    await repo.clear_state_if(org, ns, "git_head", h1)
-    assert await repo.get_state(org, ns, "git_head") == "", "the tombstone is the newest row"
-    # QA D6 on the real store: a same-value row rewritten since the read is a NEWER
-    # version — a version-pinned write refuses it where the value match alone would pass
-    assert await repo.set_state_if(org, ns, "git_head", "", h1, detail="seeded")
-    value, version = await repo.get_state_row(org, ns, "git_head")
-    assert value == h1 and version > 0
-    await repo.clear_state_if(org, ns, "git_head", h1)  # same value lands again
-    _, newer = await repo.get_state_row(org, ns, "git_head")
-    assert newer > version, "the rewrite moved the version"
-    assert not await repo.set_state_if(
-        org, ns, "git_head", "", h2, detail="stale", expect_version=version
-    ), "the stale pass's same-value write is refused by the version pin"
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    feat_sha = await _branch_and_base(repo, entries, work)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    copying, second_left = asyncio.Event(), asyncio.Event()
+    real_copy = seed.copy
+
+    async def copy(*args: Any) -> str:
+        copying.set()
+        await second_left.wait()
+        return await real_copy(*args)
+
+    monkeypatch.setattr(seed, "copy", copy)
+    builder = asyncio.create_task(_step(repo, seeded, feat_sha))
+    await asyncio.wait_for(copying.wait(), 60)
+    before = await repo.all_state(seeded.org, seeded.namespace)
+    assert await _step(repo, seeded, feat_sha) == {"done": 0, "total": 0, "stage": "indexing"}
+    assert await repo.all_state(seeded.org, seeded.namespace) == before
+    second_left.set()
+    built = await builder
+    assert built is not None and built["stage"] in ("ready", "embedding")
+    assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == feat_sha
+    await _assert_parity(repo, seeded, full)
+    assert await _step(repo, seeded, feat_sha) is None, "the build ended"
+
+
+async def test_a_pass_that_loses_its_lease_writes_nothing_more_and_the_next_one_finishes(
+    env,  # noqa: F811
+    world,
+    monkeypatch,
+) -> None:
+    from server.code.app.index import entry_lock, seed
+
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    feat_sha = await _branch_and_base(repo, entries, work)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    real_batch = seed._heal_batch
+    at_loss: list[Any] = []
+
+    async def written() -> Any:
+        return (
+            await repo.seed_write_mark(seeded.org, seeded.namespace),
+            await repo.all_state(seeded.org, seeded.namespace),
+            await seed_state.read(seeded.org, seeded.namespace),
+        )
+
+    async def lose_then_heal(*args: Any) -> Any:
+        (lease,) = entry_lock._held()
+        assert lease.name.startswith("code_seed:")
+        lease.lost = True
+        at_loss.append(await written())
+        return await real_batch(*args)
+
+    monkeypatch.setattr(seed, "_heal_batch", lose_then_heal)
+    with pytest.raises(entry_lock.EntryLockLost):
+        await _step(repo, seeded, feat_sha)
+    assert await written() == at_loss[0]
+
+    monkeypatch.setattr(seed, "_heal_batch", real_batch)
+    assert (await _resume(repo, seeded, feat_sha))[-1]["stage"] in ("ready", "embedding")
+    await _assert_parity(repo, seeded, full)
+
+
+async def test_a_give_up_that_died_is_ended_by_the_next_pass_and_the_full_build_holds_no_copy(
+    env,  # noqa: F811
+    world,
+    monkeypatch,
+) -> None:
+    """The base stops qualifying after the copy and one heal batch, and the call dies with
+    the discard part-way. The next call ends the give-up, and the full build after it holds
+    neither the base's file the head lacks nor a chunk under the base's ids."""
+    from server.code.app.index import seed
+    from server.code.app.index.bootstrap import index_slice
+    from server.code.app.index.pass_budget import git_text_source
+    from server.code.store.index import seed_copy
+    from server.core.ch import get_client
+    from server.settings import settings
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    org, ns = seeded.org, seeded.namespace
+    feat_sha = await _branch_and_base(repo, entries, work)
+    await seed.offer(org, ns, [base.namespace])
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 1)
+    real_heal, batches = seed._heal_batch, 0
+
+    async def one_batch(*args: Any) -> Any:
+        nonlocal batches
+        if batches:
+            raise _Killed
+        batches += 1
+        return await real_heal(*args)
+
+    monkeypatch.setattr(seed, "_heal_batch", one_batch)
+    with pytest.raises(_Killed):
+        await _step(repo, seeded, feat_sha)
+
+    async def barred(cfg: Any, base_ns: str) -> str:
+        return "the base has fewer readers"
+
+    real_tables, whole = seed_copy.seed_tables, {"dies": True}
+
+    def tables() -> Any:
+        for i, t in enumerate(real_tables()):
+            if whole["dies"] and i == 2:
+                raise _Killed
+            yield t
+
+    monkeypatch.setattr(seed, "_access_refusal", barred)
+    monkeypatch.setattr(seed_copy, "seed_tables", tables)
+    with pytest.raises(_Killed):
+        await _step(repo, seeded, feat_sha)
+    assert (await seed_state.body(org, ns))["phase"] == seed_state.GIVING_UP
+    assert await _rows(get_client(), "code_symbols", seeded, "path") != [], "died part-way"
+
+    whole["dies"] = False
+    assert await _step(repo, seeded, feat_sha) is None
+    doc = await seed_state.body(org, ns)
+    assert (doc["phase"], doc["full"]) == ("done", "the base has fewer readers")
+    for t in real_tables():
+        table = t.table.removeprefix("loom.")
+        assert await _rows(get_client(), table, seeded, "namespace") == [], table
+
+    with git_text_source(seeded.git_dir, feat_sha):
+        done = await index_slice(seeded, repo, feat_sha, max_files=1000)
+    assert done["stage"] in ("ready", "embedding")
+    ch = get_client()
+    held = {p for (p,) in await _rows(ch, "code_files", seeded, "path")}
+    assert held == {p for (p,) in await _rows(ch, "code_files", entries["full"], "path")}
+    ids = {i for (i,) in await _rows(ch, "code_chunks", seeded, "toString(chunk_id)")}
+    assert ids.isdisjoint(i for (i,) in await _rows(ch, "code_chunks", base, "toString(chunk_id)"))

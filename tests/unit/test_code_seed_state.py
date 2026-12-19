@@ -31,39 +31,6 @@ async def test_an_offer_makes_the_document_and_a_second_offer_replaces_it(
     assert _body(seed_control) == {}
 
 
-async def test_a_direct_advance_refuses_a_document_it_never_observed(
-    seed_control: Any,
-) -> None:
-    """QA R19 gap: `advance(expect_generation=)` is the contract every owned write
-    leans on — a direct, dedicated refusal: a document at a revision the caller never
-    observed takes nothing, and the document stands untouched; the matching generation
-    takes it."""
-    seed_control.seed(ORG, NS, phase="dependents", head="c" * 40)
-    doc = await seed_state.read(ORG, NS)
-    assert doc is not None
-    epoch = str(doc.body.get("epoch") or "")
-    with pytest.raises(seed_state.SeedMoved):
-        await seed_state.advance(
-            ORG,
-            NS,
-            "finish",
-            expect=("dependents", "finish"),
-            head="c" * 40,
-            expect_generation=(epoch, doc.rev + 5),
-        )
-    now = await seed_state.read(ORG, NS)
-    assert now is not None and now.rev == doc.rev, "the refused advance wrote nothing"
-    rev = await seed_state.advance(
-        ORG,
-        NS,
-        "finish",
-        expect=("dependents", "finish"),
-        head="c" * 40,
-        expect_generation=(epoch, doc.rev),
-    )
-    assert rev == doc.rev + 1
-
-
 async def test_a_step_moves_the_document_only_from_a_running_phase(seed_control: Any) -> None:
     seed_control.seed(ORG, NS, phase="heal", base="code-main", chunk_id_seed="code-main")
     rev = await seed_state.advance(ORG, NS, "edges", expect=seed_state.RUNNING, through="a")
@@ -250,32 +217,6 @@ async def test_note_replayed_with_the_same_fields_writes_nothing(seed_control: A
     rev = seed_control.rev(ORG, "code-feat")
     await seed_state.note(ORG, "code-feat", carried_from="code-main")
     assert seed_control.rev(ORG, "code-feat") == rev
-
-
-async def test_note_with_a_stale_generation_writes_nothing_and_the_current_one_writes(
-    seed_control: Any,
-) -> None:
-    """`note(expect_generation=...)` takes the fields only from the document observed at
-    that generation: a same-epoch revision move (another note) refuses the stale pin, and
-    the current generation's pin writes."""
-    seed_control.seed(ORG, "code-feat", phase="giving_up", epoch="e1", base="code-main")
-    stale = await seed_state.read(ORG, "code-feat")
-    assert stale is not None
-    rev = seed_control.rev(ORG, "code-feat")
-    await seed_state.note(ORG, "code-feat", payload_empty={"a.rb": 1})
-    assert seed_control.rev(ORG, "code-feat") == rev + 1
-    await seed_state.note(
-        ORG, "code-feat", carried_from="", expect_generation=seed_state.generation(stale)
-    )
-    assert "carried_from" not in _body(seed_control), "a stale generation writes nothing"
-    assert seed_control.rev(ORG, "code-feat") == rev + 1
-    now = await seed_state.read(ORG, "code-feat")
-    assert now is not None
-    await seed_state.note(
-        ORG, "code-feat", carried_from="", expect_generation=seed_state.generation(now)
-    )
-    assert _body(seed_control)["carried_from"] == ""
-    assert seed_control.rev(ORG, "code-feat") == rev + 2
 
 
 async def test_advance_replayed_with_the_same_phase_and_detail_writes_nothing(

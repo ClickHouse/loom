@@ -201,8 +201,8 @@ in ClickHouse as before.
    its heal run only while the base may still seed the branch (`seed._access_refusal`);
    the check runs at the copy and before every later step a resume can start at, finish
    included, so a base that stops qualifying during a seed discards the copy at the next
-   step (`seed._give_up`), which reserves `giving_up` from the phase and incarnation it
-   observed before it discards anything.
+   step (`seed._give_up`), which records `giving_up` before it discards anything, so the
+   next call finishes a discard that stopped.
    The mixed-version gate does not check this rule.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1

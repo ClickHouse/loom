@@ -489,7 +489,7 @@ async def _run_leg(
 async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """The first index is built a slice per pass with a cursor; the slice's
     rounds stop starting at the budget."""
-    from server.code.app.index import seed
+    from server.code.app.index import seed, seed_state
     from server.code.app.index.bootstrap import CURSOR_KEY, index_slice
 
     cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)
@@ -499,31 +499,13 @@ async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
             plan.cfg, plan.repo, plan.head, result=result, stop_after=budget.stop_after
         )
         if progress is None:
-            # A delayed plan rechecks the watermark under target ownership (this runs
-            # under the entry's lease) before starting the fallback: a document that
-            # reached `done` makes `build_step` return None, and if another refresh
-            # published a newer head while this plan waited, the old plan's slice at
-            # its own head would clear the inherited seed and replace that build.
-            published = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, "git_head")
-            # A published head at this plan's own head is no fallthrough either when
-            # the seed document says a seeded build finished here: `built_from` is
-            # that finish's completion marker, and the fallback's `index_slice` would
-            # clear the inherited seed and rewrite the copied chunks under the branch
-            # name. A give-up (`full`) or a plain bootstrap leaves the replay to the
-            # fallback, as crash recovery wants.
-            same_head_finish = False
-            if published and published == plan.head:
-                from server.code.app.index import seed_state
-
-                body = await seed_state.body(plan.cfg.org, plan.cfg.namespace)
-                same_head_finish = bool(str(body.get("built_from") or ""))
-            if published and (published != plan.head or same_head_finish):
-                logger.info(
-                    "code_ingest: %s: a newer build published while this plan waited; "
-                    "the slice at %s is dropped",
-                    plan.cfg.label,
-                    plan.head[:12],
-                )
+            # Another pass may have published since this one planned: a newer head, or a
+            # build from a base (`built_from`) whose copied rows a full build would replace.
+            org, ns = plan.cfg.org, plan.cfg.namespace
+            published = await plan.repo.get_state(org, ns, "git_head")
+            if published and (
+                published != plan.head or (await seed_state.body(org, ns)).get("built_from")
+            ):
                 return
             progress = await index_slice(
                 plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after
@@ -725,7 +707,7 @@ async def _run_repo(
         # copied rows (a manual `code.reindex` that landed while the build moved on, a
         # reset or a backfill): the read gate is closed until the build publishes, and a
         # walk from that head would never open it. The build's own step takes the entry:
-        # it clears the stale head when it heals (`seed._repair_stale_head`) and goes on
+        # it clears the stale head when it heals (`seed._clear_watermark`) and goes on
         # from its phase, so the walk is not planned over rows it is still healing.
         plan.bootstrap, plan.walk = True, False
         return plan

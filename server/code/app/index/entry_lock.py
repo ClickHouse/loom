@@ -38,6 +38,10 @@ take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
 `code_pr_history:<org>/<namespace>`, and the ingest pass the lease `code.refresh` takes,
 `code_refresh:<org>/<namespace>`.
 
+On either store a build from a base (`seed.build_step`) holds `code_seed:<org>/<namespace>`,
+within the ingest pass's lease where that pass holds one, and the copy takes the branch's
+and the base's `scip_entry:` inside it. None of them is waited for.
+
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
 """

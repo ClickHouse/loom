@@ -732,7 +732,10 @@ and every step is a compare-and-set on its `rev`, which is also the generation a
 to (`common.bound_to_publication`). The content a step writes is idempotent, so a step that
 died is repeated from the phase the document names. A namespace's erasure deletes it.
 
-The first-index leg runs the build a step at a time, resumed from that phase:
+The first-index leg runs the build a step at a time, resumed from that phase, under the
+branch's `code_seed:<org>/<namespace>` lease (`entry_lock.pass_lease`) on either store. A
+pass that finds it held leaves the branch for a later pass, and one that lost it writes
+nothing more:
 
 1. Copy, under the branch's and the base's entry locks: the manifest, then the chunk rows
    of every vector table, then the fast-tier graph (`code_symbols` and `code_edges` at

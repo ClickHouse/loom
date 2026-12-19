@@ -43,6 +43,10 @@ then the completion:
 The branch stays `indexing` with no `git_head` until the last step, and no reader sees its
 rows until the document says `done` (`common.seeding`). Compiler tiers are
 not copied: a branch built from a base runs them in full.
+
+A call runs under the branch's `code_seed` lease (`entry_lock.pass_lease`) on either store:
+one pass at a time builds a branch, and a pass that lost the lease writes nothing more. What
+a stopped call left, a give-up included, the next call takes up from the document's phase.
 """
 
 from __future__ import annotations
@@ -197,37 +201,24 @@ async def build_step(
     stop_after: float | None = None,
 ) -> dict[str, Any] | None:
     """One call of the build from a base: its progress, or None when the branch takes
-    the full build (no base recorded, none qualifies, or a full build is under way). A step
-    that finds the document moved since it read it (`SeedMoved`) stops with no progress; the
-    next call reads what is there."""
+    the full build (no base recorded, none qualifies, or a full build is under way). The
+    branch is left for a later pass while another pass builds it, and when the document
+    moved since a step read it (`SeedMoved`: an erasure, a new add); the next call reads
+    what is there."""
+    from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
+
+    org, ns = cfg.org, cfg.namespace
+    if (await seed_state.body(org, ns)).get("phase") in (None, "", seed_state.DONE):
+        return None
     try:
-        return await _build_step(cfg, repo, head, result=result, stop_after=stop_after)
+        async with pass_lease("code_seed", org, ns):
+            return await _build_step(cfg, repo, head, result=result, stop_after=stop_after)
+    except EntryLockHeld:
+        logger.info("seed: %s is being built by another pass", cfg.label)
+        return {"done": 0, "total": 0, "stage": "indexing"}
     except seed_state.SeedMoved as e:
         logger.info("seed: %s", e)
         return {"done": 0, "total": 0, "stage": "indexing", "partial": True}
-
-
-async def _repair_stale_head(repo: Any, org: str, ns: str, observed_epoch: str) -> None:
-    """A rewind that died between its advance to `heal` and its clear left the branch
-    readable at the old head while the heal rewrites its rows: the next pass sees
-    `heal` at the new head, skips the rewind, and would index under a live watermark.
-    Repair what the crash left: the stale head goes before any heal write, under the
-    same ownership discipline the rewind's clear holds."""
-    if not await repo.get_state(org, ns, "git_head"):
-        return
-
-    async def _hold_heal() -> None:
-        now = await seed_state.read(org, ns)
-        if (
-            now is None
-            or str(now.body.get("phase") or "") != HEAL
-            or seed_state.generation(now)[0] != observed_epoch
-        ):
-            raise seed_state.SeedMoved(
-                f"{quoted_name(ns)}: the heal was ended while it was clearing"
-            )
-
-    await _clear_watermark(repo, org, ns, hold_ownership=_hold_heal)
 
 
 async def _build_step(
@@ -245,7 +236,6 @@ async def _build_step(
     phase = str(detail.get("phase") or "")
     if phase in ("", seed_state.DONE):
         return None
-    observed_epoch = str(detail.get("epoch") or "")
     # A process that read the document at `choose` and resumes at `heal` (another
     # process chose, copied and stopped) never saw the chooser's `remember`: bind the
     # seed from the current document before any step can ingest, so unchanged chunks
@@ -254,19 +244,11 @@ async def _build_step(
         id_seed.remember(org, ns, bound)
     if _value(await repo.all_state(org, ns), SLICE_KEY):
         # A build that cannot read this row (or one that gave up) took the entry.
-        await _give_up(
-            repo, cfg, "a full build is under way", expect=(phase,), epoch=observed_epoch
-        )
+        await _give_up(repo, cfg, "a full build is under way")
         return None
     if phase == GIVING_UP:
         # A give-up that stopped before it ended: the discard may not have run.
-        await _give_up(
-            repo,
-            cfg,
-            str(detail.get("full") or "an earlier give-up"),
-            expect=(GIVING_UP,),
-            epoch=observed_epoch,
-        )
+        await _give_up(repo, cfg, str(detail.get("full") or "an earlier give-up"))
         return None
     if phase == CHOOSE:
         base = await _choose(repo, cfg, head, detail)
@@ -277,35 +259,19 @@ async def _build_step(
     # Before the copy and before every step a resume can start at, finish included: the
     # base may have stopped qualifying to seed the branch since the choice or the copy.
     if why := await _barred(cfg, base_ns):
-        await _give_up(repo, cfg, why, expect=(phase,), epoch=observed_epoch)
+        await _give_up(repo, cfg, why)
         return None
     if phase in (EDGES, DEPENDENTS, FINISH) and str(detail.get("head") or "") != head:
         # The branch moved after its heal: it is healed again at the head it is published at.
         # A resume at `finish` is covered too: its detail names the head the heal reconciled.
         # The rewind is persisted from the phase observed before the heal writes from it.
-        rewound = await seed_state.advance(org, ns, HEAL, expect=(phase,), head=head, base=base_ns)
-        # A refresh that settled this rewind and a full build that finished while the
-        # rewind's own clear was paused would have their new head cleared by the resume:
-        # the clear rechecks the rewind this call wrote, the same ownership discipline
-        # the give-up holds across its discard.
-
-        async def _hold_rewind() -> None:
-            now = await seed_state.read(org, ns)
-            if (
-                now is None
-                or seed_state.generation(now) != (observed_epoch, rewound)
-                or str(now.body.get("phase") or "") != HEAL
-            ):
-                raise seed_state.SeedMoved(
-                    f"{quoted_name(ns)}: the rewind was ended while it was clearing"
-                )
-
-        await _clear_watermark(repo, org, ns, hold_ownership=_hold_rewind)
+        await seed_state.advance(org, ns, HEAL, expect=(phase,), head=head, base=base_ns)
         phase, detail = HEAL, {"base": base_ns, "head": head}
-    elif phase == HEAL:
-        await _repair_stale_head(repo, org, ns, observed_epoch)
+    if phase == HEAL:
+        # The head of a finish the branch moved past, or one a rewind that stopped here left.
+        await _clear_watermark(repo, org, ns)
     if phase == COPY:
-        copied = await _copy_phase(repo, cfg, base_ns, epoch=observed_epoch)
+        copied = await _copy_phase(repo, cfg, base_ns)
         if copied is not None:
             return None if copied is _GAVE_UP else copied
         phase, detail = HEAL, {"base": base_ns}
@@ -346,236 +312,47 @@ async def _access_refusal(cfg: Any, base_ns: str) -> str:
     return await access_refusal(base, cfg)
 
 
-_RESERVABLE = (CHOOSE, COPY, HEAL, EDGES, DEPENDENTS, FINISH, GIVING_UP)
-
-
-async def _still_reserved(cfg: Any, epoch: str) -> Any:
-    """`_give_up`'s ownership recheck, returning the document it read (its generation
-    pins the writes the caller makes next): the document must still be the `giving_up`
-    reservation this call wrote — the same incarnation, still in the phase this call
-    reserved (its own `_drop_carried` notes the document on a resume, so the revision
-    moves legitimately; a second pass that resumed the reservation ends it, and no
-    later phase is `giving_up` for the same incarnation). A second pass may have
-    discarded, settled and finished a full build while this call was paused at a
-    write; resuming this one would then clear that build's head and tombstone its
-    rows (the entry lease fences another process once its lease moves; this fences
-    the sequence while one process re-enters the entry)."""
-    now = await seed_state.read(cfg.org, cfg.namespace)
-    if (
-        now is None
-        or str(now.body.get("phase") or "") != GIVING_UP
-        or str(now.body.get("epoch") or "") != epoch
-    ):
-        raise seed_state.SeedMoved(
-            f"{quoted_name(cfg.namespace)}: another pass ended the give-up "
-            "while this one was paused"
-        )
-    return now
-
-
-async def _give_up(
-    repo: Any,
-    cfg: Any,
-    why: str,
-    *,
-    leftover: bool = False,
-    expect: tuple[str, ...] | None = None,
-    epoch: str = "",
-) -> None:
-    """The branch takes the full build: its seed goes back to its own name. The give-up
-    first reserves the phase `giving_up` with one compare-and-set from the phase (and
-    incarnation) it observed whenever that phase is reservable; when the document has moved
-    past it (`SeedMoved`: another seeder advanced or published, or was cleared or given up
-    meanwhile) the call stops with nothing discarded. A build past `choose`, or a choice that
-    found live rows under the branch (`leftover`), also writes the cursor back and discards
-    the copy; a plain `choose` give-up has nothing to discard. The reservation records
-    whether it must discard (`discard`): a resumed `giving_up` honours the recorded value,
-    so a plain `choose` give-up resumed after a crash discards nothing. The document ends
-    (`done`, with why) only after the reservation landed: a call that dies in between
-    leaves `giving_up`, and the next call runs the give-up again. Every caller returns None
-    to the ingest pass in the same call, so the full build starts at once."""
+async def _give_up(repo: Any, cfg: Any, why: str, *, leftover: bool = False) -> None:
+    """The branch takes the full build: its seed goes back to its own name. The phase
+    `giving_up` is written first, with whether rows go too (`discard`): they do once the build
+    is past `choose`, or when the choice found live rows under the branch (`leftover`). A
+    call that stops before the document ends (`done`, with why) leaves `giving_up`, and the
+    next call runs the give-up again as it was recorded. Every caller returns None to the
+    ingest pass in the same call, so the full build starts at once."""
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
 
+    org, ns = cfg.org, cfg.namespace
     logger.info("seed: %s is built in full: %s", cfg.label, why)
-    doc = await seed_state.read(cfg.org, cfg.namespace)
-    have = doc.body if doc else {}
-    phase = str(have.get("phase") or "")
-    observed_epoch = epoch or str(have.get("epoch") or "")
-    reservable = tuple(p for p in (expect if expect is not None else (phase,)) if p in _RESERVABLE)
-    # Rows a choice found stay readable past the give-up, and the paths the new tree does not
-    # cover with them until a later reconcile: they go behind the phase like a copy's. A
-    # plain `choose` give-up reserves `giving_up` too, so a stale call whose document another
-    # pass advanced or published stops on `SeedMoved` instead of settling it.
-    # What the give-up discards is decided at the reservation and recorded there: a resumed
-    # `giving_up` honours what its reservation recorded instead of inferring it from the
-    # `giving_up` phase it now observes.
-    recorded = have.get("discard")
-    discard = (
-        bool(recorded)
-        if phase == GIVING_UP and recorded is not None
-        else leftover or any(p != CHOOSE for p in reservable)
+    have = await seed_state.body(org, ns)
+    phase = have.get("phase")
+    discard = bool(have.get("discard")) if phase == GIVING_UP else leftover or phase != CHOOSE
+    await seed_state.advance(
+        org,
+        ns,
+        GIVING_UP,
+        expect=(CHOOSE, *seed_state.RUNNING, GIVING_UP),
+        full=why,
+        discard=discard,
     )
-    if not reservable:
-        if doc is None and not leftover:
-            # No document: nothing was seeded, so nothing is reserved, discarded or
-            # settled; the full build starts from the branch's own name.
-            id_seed.remember(cfg.org, cfg.namespace, "")
-            return
-        logger.info("seed: %s: give-up stopped: the document is not a build to end", cfg.label)
-        raise seed_state.SeedMoved(
-            f"{quoted_name(cfg.namespace)}: the document is not a build to end"
-        )
-    try:
-        await seed_state.advance(
-            cfg.org,
-            cfg.namespace,
-            GIVING_UP,
-            expect=reservable,
-            expect_epoch=observed_epoch,
-            full=why,
-            discard=discard,
-        )
-    except seed_state.SeedMoved as e:
-        # Another pass advanced or published the document since this give-up
-        # read it: this pass must not start a full build over that state. The
-        # caller's partial-progress handler stops the pass; the next pass reads
-        # what is there.
-        logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
-        raise
-    # Target ownership is held across the reservation, the discard and the
-    # settlement: a second pass that resumed this `giving_up` may have discarded
-    # and settled (even finished a full build) while this call was paused after
-    # reserving. Re-checking the reserved generation before the destructive part
-    # stops a resumed first pass from clearing the new head and tombstoning a
-    # completed build; a lease lost since the reservation fences the writes below.
-    from server.code.app.index import entry_lock
-
-    entry_lock.check_held()
-
-    async def _hold() -> tuple[str, int]:
-        """The give-up's ownership recheck, run at every await past the reservation:
-        the document must still be the `giving_up` this call reserved. A second pass
-        that resumed this reservation may have discarded, settled and finished a full
-        build while this call was paused at one of the discard's own writes; resuming
-        it must clear no new head and discard no new rows. The generation it read
-        pins the writes the caller makes next."""
-        try:
-            now = await _still_reserved(cfg, observed_epoch)
-        except seed_state.SeedMoved as e:
-            logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
-            raise
-        return seed_state.generation(now)
-
-    await _hold()
-    # The build left the choice, so what it copied is live under the branch and the
-    # full build's manifest must not carry it. That holds when a slice cursor is
-    # already written too: it is either a writer that took the entry after the copy or
-    # this build's own resumed pass, and in both cases the rows about to go are the
-    # copy's. The full build resumes from the file cursor, so that goes back before
-    # the rows do: a discard that leaves it at its mark tombstones files the build
-    # would not index again.
     if discard:
-        # The cursor blank is the first write past the reservation recheck, so it
-        # is owned too: the blank is a compare-and-set on the cursor this call
-        # read, and a cursor a resumed build wrote after that read is not its to
-        # blank. The recheck runs between the read and the write; the write's own
-        # filter closes what is left between them.
-        observed_cursor, cursor_version = await repo.get_state_row(
-            cfg.org, cfg.namespace, SLICE_KEY
-        )
-        await _hold()
-        if not await repo.set_state_if(
-            cfg.org,
-            cfg.namespace,
-            SLICE_KEY,
-            observed_cursor,
-            "",
-            expect_version=cursor_version,
-        ):
-            raise seed_state.SeedMoved(
-                f"{quoted_name(cfg.namespace)}: the give-up lost the cursor it read"
-            )
-        await _clear_watermark(repo, cfg.org, cfg.namespace, hold_ownership=_hold)
-        # The watermark read and its clear were two awaits: a second pass that
-        # published a full build between them must not have its rows discarded
-        # either — the whole discard is serialized with publication.
-        # The discard is bounded, always: the copy's rows are the version the copy
-        # landed at, a constant of the document the ownership recheck confirms; a
-        # leftover give-up has no copy mark, so the ceiling is the newest row that
-        # existed when ownership was last checked, read BEFORE the recheck — rows a
-        # second pass published after that read land above the ceiling (and a
-        # published build moves the document, so the recheck itself stops the
-        # discard). Either way the ceiling is an integer: `0` selects nothing,
-        # `None` would select every live row of the next table, new build included.
-        # The ceiling is the newest row that existed BEFORE the ownership recheck,
-        # and the copy mark alone is not it: this build's own heal writes land above
-        # the mark and are this give-up's to discard — a row above the ceiling stays
-        # live under the full build, whose manifest visits only paths in the new
-        # tree, so an abandoned file would keep a ready index. Rows a second pass
-        # published after that read land above the ceiling (and a published build
-        # moves the document, so the recheck itself stops the discard). Either way
-        # the ceiling is an integer: `0` selects nothing, `None` would select every
-        # live row of the next table, new build included.
-        copy_mark = int(have.get("copy_mark") or 0)
-        mark = max(
-            copy_mark,
-            max([0, *await repo.seed_write_mark(cfg.org, cfg.namespace)]),
-        )
-        await _hold()
-        await repo.seed_discard(cfg.org, cfg.namespace, max_version=mark)
-    await _drop_carried(repo, cfg, hold_ownership=_hold)
-    # The document ends with the seed, the copy's mark and the carried marker gone: the
-    # rows they named are, and the next copy writes its own mark before the edge pass reads
-    # one. The drop was an await past the last recheck: a second pass may have settled this
-    # reservation and started a full build during it, and this settlement is not its to
-    # write — the ownership recheck runs again, and the settlement keeps the generation the
-    # recheck read, so a build that published between the two loses the write.
-    await _hold()
-    id_seed.remember(cfg.org, cfg.namespace, "")
-    ending = await seed_state.read(cfg.org, cfg.namespace)
-    # The read itself is an await: the document it returns must still be the
-    # `giving_up` this call reserved. A second pass that settled this reservation
-    # during the read has moved the document on, and that document is not this
-    # settlement's to end. The settlement then pins the generation this very read
-    # observed, so a pass that publishes between the read and the settle loses the
-    # compare-and-set.
-    if (
-        ending is None
-        or str(ending.body.get("phase") or "") != GIVING_UP
-        or str(ending.body.get("epoch") or "") != observed_epoch
-    ):
-        raise seed_state.SeedMoved(
-            f"{quoted_name(cfg.namespace)}: another pass ended the give-up "
-            "while this one was settling"
-        )
-    if not await seed_state.settle(
-        cfg.org, cfg.namespace, expect_generation=seed_state.generation(ending), full=why
-    ):
-        raise seed_state.SeedMoved(
-            f"{quoted_name(cfg.namespace)}: the give-up's settlement lost the document it reserved"
-        )
+        # The full build resumes from the file cursor, so that goes back before the rows do:
+        # a discard that left it at its mark would tombstone files the build would not index
+        # again. The rows are the copy's and the heal's own: a row left live under a path the
+        # head lacks would stay searchable.
+        await repo.set_state(org, ns, SLICE_KEY, "")
+        await _clear_watermark(repo, org, ns)
+        await repo.seed_discard(org, ns)
+    await _drop_carried(repo, cfg)
+    await seed_state.settle(org, ns, full=why)
+    id_seed.remember(org, ns, "")
 
 
-async def _clear_watermark(repo: Any, org: str, ns: str, *, hold_ownership: Any = None) -> None:
+async def _clear_watermark(repo: Any, org: str, ns: str) -> None:
     """Clear the branch's `git_head` when the build returns to unpublished work or
     discards its copied rows: the watermark a seeded finish wrote before the document
-    said `done` must not keep the branch readable while rows are healed or discarded.
-
-    `hold_ownership` is the give-up's ownership recheck, awaited between the watermark
-    read and its clear: a discard that paused at the read may return to a head a second
-    pass published for a full build that finished meanwhile, and that head is not its to
-    clear. The clear itself is a compare-and-delete on the ROW this call read — value
-    AND version: a newer full build that re-publishes the same sha (a bootstrap finish
-    over a head a seeded build already published) rewrote that row at a newer version,
-    and its row no longer matches the delete's version — the check and the write are
-    one statement, not a read then a write. A value-only clear would return that newer
-    build's watermark empty."""
-    head, head_version = await repo.get_state_row(org, ns, "git_head")
-    if not head:
-        return
-    if hold_ownership is not None:
-        await hold_ownership()
-    await repo.clear_state_if(org, ns, "git_head", head, expect_version=head_version)
+    said `done` must not keep the branch readable while rows are healed or discarded."""
+    if await repo.get_state(org, ns, "git_head"):
+        await repo.set_state(org, ns, "git_head", "")
 
 
 async def _wait_for_a_base(repo: Any, cfg: Any) -> dict[str, Any]:
@@ -591,26 +368,17 @@ async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str
     depend on the differing ones grows with their number until it costs what the full build
     does (`code_seed_max_differing_share`)."""
     share = float(settings.code_seed_max_differing_share)
-    epoch = str(detail.get("epoch") or "")
     if await repo.seed_target_rows(cfg.org, cfg.namespace):
-        await _give_up(
-            repo, cfg, "the branch already holds rows", leftover=True, expect=(CHOOSE,), epoch=epoch
-        )
+        await _give_up(repo, cfg, "the branch already holds rows", leftover=True)
         return None
     if share <= 0:
-        await _give_up(
-            repo,
-            cfg,
-            "seeding is off (code_seed_max_differing_share is 0)",
-            expect=(CHOOSE,),
-            epoch=epoch,
-        )
+        await _give_up(repo, cfg, "seeding is off (code_seed_max_differing_share is 0)")
         return None
     best, best_diff, best_total, why = await _nearest(repo, cfg, head, detail)
     if not best and why == MID_COMMIT:
         return WAITING
     if not best:
-        await _give_up(repo, cfg, why, expect=(CHOOSE,), epoch=epoch)
+        await _give_up(repo, cfg, why)
         return None
     if best_diff > share * best_total:
         await _give_up(
@@ -618,8 +386,6 @@ async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str
             cfg,
             f"{best} is the nearest base and {best_diff} of {best_total} files differ, over "
             f"the {share:.0%} a seed pays for (code_seed_max_differing_share)",
-            expect=(CHOOSE,),
-            epoch=epoch,
         )
         return None
     seed = (await seed_state.body(cfg.org, best)).get("chunk_id_seed") or best
@@ -691,49 +457,33 @@ async def _nearest(
 _GAVE_UP: dict[str, Any] = {}
 
 
-async def _copy_phase(
-    repo: Any, cfg: Any, base_ns: str, *, epoch: str = ""
-) -> dict[str, Any] | None:
+async def _copy_phase(repo: Any, cfg: Any, base_ns: str) -> dict[str, Any] | None:
     """The copy; None once it holds, else the progress to return (waiting on a lock or
     on a base that kept moving), or `_GAVE_UP` when the base no longer qualifies."""
     from server.code.domain.index.repos import repo_for_namespace
+    from server.code.store.index.rows import version_now
 
     base = repo_for_namespace(cfg.org, base_ns)
-    outcome = (
-        "the base is no longer indexed here"
-        if base is None
-        else await copy(repo, cfg, base, epoch=epoch, advance=True)
-    )
+    outcome = "the base is no longer indexed here" if base is None else await copy(repo, cfg, base)
     if outcome in ("busy", "moved"):
         return await _progress(repo, cfg, COPY, base_ns, partial=False, waiting=outcome)
     if outcome:
-        await _give_up(repo, cfg, outcome, expect=(COPY,), epoch=epoch)
+        await _give_up(repo, cfg, outcome)
         return _GAVE_UP
-    if str((await seed_state.body(cfg.org, cfg.namespace)).get("phase") or "") == COPY:
-        # A copy callable that did not take the transition (a caller's own copy):
-        # advance here so the phase that follows the copy still lands.
-        from server.code.store.index.rows import version_now
-
-        mark = version_now()
-        written = await repo.seed_write_mark(cfg.org, cfg.namespace)
-        await seed_state.advance(
-            cfg.org, cfg.namespace, HEAL, expect=(COPY,), copy_mark=max([mark, *written])
-        )
+    # The greatest of the clock and the copied row versions, so a replica clock step between
+    # the last copy table and here cannot leave a copied row above the mark.
+    mark = max([version_now(), *await repo.seed_write_mark(cfg.org, cfg.namespace)])
+    await seed_state.advance(cfg.org, cfg.namespace, HEAL, expect=(COPY,), copy_mark=mark)
     return None
 
 
-async def copy(repo: Any, cfg: Any, base: Any, *, epoch: str = "", advance: bool = False) -> str:
+async def copy(repo: Any, cfg: Any, base: Any) -> str:
     """Copy the base's live rows into the branch: '' once a copy held, `busy` when
     another pass holds either entry, `moved` when the base was written to during every
     try, otherwise why the base no longer qualifies. The per-commit ingest takes no
     entry lock, so the lock keeps out the compiler-tier passes and other builds; the
     base's `git_head` and write mark, read before and after each try, are what prove
-    nothing wrote to it during the copy.
-
-    Under the entry locks the target document is rechecked before any discard: a pass
-    that observed `copy` and was delayed must not discard a branch another pass has
-    since moved on or published. With `advance`, the transition to `heal` is written
-    under the same locks, so no pass can interleave between the copy and its phase."""
+    nothing wrote to it during the copy."""
     from server.code.app.index import erasing
     from server.code.app.index.entry_lock import EntryLockHeld, check_held, entry_lock
     from server.code.store.index.seed_copy import SeedCopyMismatch, seed_tables
@@ -742,39 +492,19 @@ async def copy(repo: Any, cfg: Any, base: Any, *, epoch: str = "", advance: bool
     if await erasing.being_erased(org, base_ns):
         return "the base is being erased"
 
-    async def target_is_copy() -> bool:
-        doc = await seed_state.read(org, ns)
-        if doc is None:
-            return False
-        body = doc.body
-        return str(body.get("phase") or "") == COPY and (
-            not epoch or str(body.get("epoch") or "") == epoch
-        )
-
     try:
         async with entry_lock(org, ns, wait=False), entry_lock(org, base_ns, wait=False):
             for _ in range(_COPY_TRIES):
-                if not await target_is_copy():
-                    return "moved"
                 if why := await base_refusal(repo, base, cfg):
-                    if why == MID_COMMIT:
-                        # The base publishes its head at the end of its commit: the next
-                        # pass finds it settled, so the branch waits rather than gives up.
-                        if not await target_is_copy():
-                            return "moved"
-                        await repo.seed_discard(org, ns)
-                        return "busy"
-                    if not await target_is_copy():
-                        return "moved"
                     await repo.seed_discard(org, ns)
-                    return why
+                    # The base publishes its head at the end of its commit: the next pass
+                    # finds it settled, so the branch waits rather than gives up.
+                    return "busy" if why == MID_COMMIT else why
                 before = (
                     await repo.get_state(org, base_ns, "git_head"),
                     await repo.seed_write_mark(org, base_ns),
                     await _owed_state(repo, org, base_ns),
                 )
-                if not await target_is_copy():
-                    return "moved"
                 await repo.seed_discard(org, ns)
                 try:
                     copied = {}
@@ -798,26 +528,8 @@ async def copy(repo: Any, cfg: Any, base: Any, *, epoch: str = "", advance: bool
                         copied,
                         sorted(before[2]),
                     )
-                    if advance:
-                        from server.code.store.index.rows import version_now
-
-                        # The greatest of the clock and the target's copied row versions,
-                        # so a replica clock step between the last copy table and here
-                        # cannot leave a copied row above the ceiling; written with the
-                        # phase that follows the copy, under the same entry locks.
-                        mark = version_now()
-                        written = await repo.seed_write_mark(org, ns)
-                        await seed_state.advance(
-                            org,
-                            ns,
-                            HEAL,
-                            expect=(COPY,),
-                            copy_mark=max([mark, *written]),
-                        )
                     return ""
                 logger.info("seed: %s: %s was written to during the copy", cfg.label, base_ns)
-            if not await target_is_copy():
-                return "moved"
             await repo.seed_discard(org, ns)
             return "moved"
     except EntryLockHeld:
@@ -834,15 +546,7 @@ async def _owed_state(repo: Any, org: str, ns: str) -> dict[str, tuple[str, str]
     }
 
 
-async def _carry(
-    repo: Any,
-    cfg: Any,
-    base_ns: str,
-    owed: dict[str, tuple[str, str]],
-    *,
-    hold_ownership: Any = None,
-    pinned: Any = None,
-) -> None:
+async def _carry(repo: Any, cfg: Any, base_ns: str, owed: dict[str, tuple[str, str]]) -> None:
     """Give the branch the base's owed state as of the copied mark, so that its own
     passes owe what the base's owe: the dependents queue (`dependents_pending`: the
     paths whose edges the drain re-resolves at the branch's head), the record of the
@@ -854,9 +558,7 @@ async def _carry(
 
     The document's `carried_from` is how `_drop_carried` finds the rows, so it exists
     whenever they may: written before the first row they are written to, and, for a drop
-    (`base_ns` empty), cleared after the last one is gone. A drop from a give-up
-    (`hold_ownership`, `pinned`) owns every write it makes: the recheck runs before each,
-    and the write is a compare-and-set on the row the recheck read."""
+    (`base_ns` empty), cleared after the last one is gone."""
     from server.code.app.index.dependents import OWED_KEY
 
     held = await repo.all_state(cfg.org, cfg.namespace)
@@ -866,55 +568,17 @@ async def _carry(
         await seed_state.note(cfg.org, cfg.namespace, carried_from=base_ns)
     for key in sorted(set(owed) | stale):
         value, detail = owed.get(key, ("", ""))
-        if hold_ownership is not None:
-            observed, row_version = await repo.get_state_row(cfg.org, cfg.namespace, key)
-            # The recheck runs after the read and before the write: a pause inside the
-            # read returns to a row a resumed build just wrote, and a value that happens
-            # to match what this pass read is not its to clear — the reservation check,
-            # not the value match, is what stops the stale write. The write pins the
-            # row's version too: a resumed build from the same base legitimately carries
-            # the same value, and only the version tells that row from the one read.
-            # The generation the recheck read also re-pins the marker clear below.
-            pinned = await hold_ownership()
-            if not await repo.set_state_if(
-                cfg.org,
-                cfg.namespace,
-                key,
-                observed,
-                value,
-                detail,
-                expect_version=row_version,
-            ):
-                raise seed_state.SeedMoved(
-                    f"{quoted_name(cfg.namespace)}: the give-up's drop lost the row it read"
-                )
-            continue
         write = repo.rewrite_state if key == OWED_KEY else repo.set_state
         await write(cfg.org, cfg.namespace, key, value, detail)
     if not base_ns:
-        # The marker clear is the drop's last write: pinned to the generation the last
-        # ownership recheck read, it never clears a marker a resumed build noted, and a
-        # note that only moved the revision while this pass was paused takes it too.
-        await seed_state.note(cfg.org, cfg.namespace, carried_from="", expect_generation=pinned)
+        await seed_state.note(cfg.org, cfg.namespace, carried_from="")
 
 
-async def _drop_carried(repo: Any, cfg: Any, *, hold_ownership: Any = None) -> None:
+async def _drop_carried(repo: Any, cfg: Any) -> None:
     """The branch takes the full build: what it carried from the base goes, so that the
-    build records its own stamps and owes nothing the base owed. From a give-up
-    (`hold_ownership`) every write is owned: the recheck runs before it and the write is
-    a compare-and-set on what the recheck read, so a resumed build's carried rows and
-    marker stand."""
-    doc = await seed_state.read(cfg.org, cfg.namespace)
-    if not (doc.body if doc else {}).get("carried_from"):
-        return
-    await _carry(
-        repo,
-        cfg,
-        "",
-        {},
-        hold_ownership=hold_ownership,
-        pinned=seed_state.generation(doc) if doc is not None else None,
-    )
+    build records its own stamps and owes nothing the base owed."""
+    if (await seed_state.body(cfg.org, cfg.namespace)).get("carried_from"):
+        await _carry(repo, cfg, "", {})
 
 
 async def _heal_phase(
@@ -992,13 +656,7 @@ async def _heal_phase(
             # is a floor, so zero owed here is not nothing owed — publishing would serve
             # copied rows that do not match the head. Take the full build, which loses no
             # path, before any batch or publication.
-            await _give_up(
-                repo,
-                cfg,
-                "the history scan is truncated",
-                expect=(HEAL,),
-                epoch=str((await seed_state.body(cfg.org, cfg.namespace)).get("epoch") or ""),
-            )
+            await _give_up(repo, cfg, "the history scan is truncated")
             return None
         given_up = {p for p, n in tries.items() if n >= _HEAL_TRIES}
         spent = sorted((given_up & (set(found.stale) | set(found.missing))) - retired)
@@ -1036,13 +694,7 @@ async def _heal_phase(
             # and the settled owed record no longer names them): a dropped caller
             # keeps a stale edge. The full build loses no path — take it, as a full
             # queue does.
-            await _give_up(
-                repo,
-                cfg,
-                "the dependents queue is full",
-                expect=(HEAL,),
-                epoch=str((await seed_state.body(cfg.org, cfg.namespace)).get("epoch") or ""),
-            )
+            await _give_up(repo, cfg, "the dependents queue is full")
             return None
         for p in attempted:
             tries[p] = tries.get(p, 0) + 1
@@ -1361,7 +1013,6 @@ async def _edges_phase(
     mark = int(body.get("copy_mark") or 0)
     if mark <= 0:
         raise seed_state.SeedMoved(f"{quoted_name(cfg.namespace)}: the copy mark is gone")
-    epoch = str(body.get("epoch") or detail.get("epoch") or "")
     versions = await repo.file_versions(org, ns)
     paths = sorted(p for p, v in versions.items() if owed or v > mark)
     if not paths:
@@ -1388,9 +1039,7 @@ async def _edges_phase(
         cut = stop_after is not None and time.monotonic() >= stop_after
         untried = [p for p in done.retry_paths if p not in set(done.failed_paths)]
         if await _queue_failed(repo, cfg, head, list(done.failed_paths)):
-            await _give_up(
-                repo, cfg, "the dependents queue is full", expect=(HEAL, EDGES), epoch=epoch
-            )
+            await _give_up(repo, cfg, "the dependents queue is full")
             return None
         if cut:
             # The budget stopped the batch. Resuming at the first path it left undone keeps
@@ -1504,110 +1153,9 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
     released)."""
     from server.code.app.index.bootstrap import finish_first_index
 
-    # The document as this finish found it, read before any await of the publication:
-    # a pass paused inside the read itself, or inside `file_identities`, returns to a
-    # document another build rewound and walked back to this phase. The generation
-    # alone does not prove the read is this build's own — a rewind keeps the epoch, and
-    # the pin compares the read's own generation — so the document must also be this
-    # finish's own: a phase it may resume from, at the head it is publishing.
-    observed = await seed_state.read(cfg.org, cfg.namespace)
-    observed_body = observed.body if observed is not None else {}
-    if (
-        observed is None
-        or str(observed_body.get("phase") or "") not in (DEPENDENTS, FINISH)
-        or str(observed_body.get("head") or "") != head
-    ):
-        raise seed_state.SeedMoved(
-            f"{quoted_name(cfg.namespace)}: another build's document was observed"
-        )
-    reserved_observed = seed_state.generation(observed)
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
-    # The head is written next by `finish_first_index(..., seeded=True)`, which records
-    # `git_head` with detail `seeded`; `id_seed.refresh` completes the `finish` document
-    # when that head matches the one it recorded.
-    epoch = str((await seed_state.body(cfg.org, cfg.namespace)).get("epoch") or "")
-    rev = await seed_state.advance(
-        cfg.org,
-        cfg.namespace,
-        FINISH,
-        expect=(DEPENDENTS, FINISH),
-        head=head,
-        expect_generation=reserved_observed,
-    )
-    # The reservation of this publication: the exact FINISH revision and head. A
-    # rewind that advances the document to `heal` for a newer head moves the
-    # generation, and no publication may land over a build that is healing again.
-    doc = await seed_state.read(cfg.org, cfg.namespace)
-    reserved = seed_state.generation(doc) if doc is not None else ("", -1)
-    if (
-        doc is None
-        or str(doc.body.get("phase") or "") != FINISH
-        or str(doc.body.get("head") or "") != head
-        or reserved != (epoch, rev)
-    ):
-        raise seed_state.SeedMoved(
-            f"{quoted_name(cfg.namespace)}: the finish was rewound before it published"
-        )
-
-    from server.code.app.index import entry_lock
-
-    async def _hold_publication() -> None:
-        """The ownership recheck `finish_first_index` runs at the top of the publication
-        and again before the watermark: the document must still be the `finish` this call
-        reserved — the same generation, the same head — with the entry lease still held.
-        A pass that paused at one of the publication's writes may have resumed after
-        another pass rewound the build, finished it in full and completed that finish to
-        `done`; resuming this one would write its head over the new watermark."""
-        entry_lock.check_held()
-        now = await seed_state.read(cfg.org, cfg.namespace)
-        if (
-            now is None
-            or seed_state.generation(now) != reserved
-            or str(now.body.get("phase") or "") != FINISH
-            or str(now.body.get("head") or "") != head
-        ):
-            raise seed_state.SeedMoved(
-                f"{quoted_name(cfg.namespace)}: the finish was rewound before it published"
-            )
-
-    # The publication returns the version its own conditional write used: the undo
-    # pins THAT version, not a read after the publication returned — a same-head,
-    # same-detail republish landing in the pause before such a read would otherwise be
-    # pinned as this finish's own version and cleared by the undo.
-    stage, head_version = await finish_first_index(
-        repo, cfg.org, cfg.namespace, head, files, seeded=True, hold_ownership=_hold_publication
-    )
-    try:
-        await seed_state.complete(
-            cfg.org, cfg.namespace, expect_generation=reserved, built_from=base_ns
-        )
-    except seed_state.SeedMoved:
-        doc = await seed_state.read(cfg.org, cfg.namespace)
-        if (
-            doc is not None
-            and str(doc.body.get("phase") or "") == seed_state.DONE
-            and seed_state.generation(doc) == (epoch, rev + 1)
-            and str(doc.body.get("built_from") or "") == base_ns
-        ):
-            # A refresh completed this very finish at this head (the seed's own
-            # publication, completed by the reader's refresh): the document moved by the
-            # completion's one revision, kept this build's base, and the watermark stands.
-            # A `done` that is not the completion of this finish is another finish's
-            # success; this delayed finish may not accept it as its own.
-            return {"done": files, "total": files, "stage": stage}
-        # A rewind moved the document while the watermark was being written: this
-        # finish wrote its head over the rewind's cleared watermark, and readers would
-        # see the partial newer build at this head. Undo only what this finish wrote:
-        # the clear is a compare-and-delete on this finish's own head AND the version
-        # its write landed at, so a head a newer build published after the completion
-        # failed — even the same head, republished — is left standing.
-        await repo.clear_state_if(
-            cfg.org,
-            cfg.namespace,
-            "git_head",
-            head,
-            expect_version=head_version,
-            expect_detail="seeded",
-        )
-        raise
+    await seed_state.advance(cfg.org, cfg.namespace, FINISH, expect=(DEPENDENTS, FINISH), head=head)
+    stage = await finish_first_index(repo, cfg.org, cfg.namespace, head, files, seeded=True)
+    # `id_seed.refresh` in another pass may have completed it once the head was there.
+    await seed_state.complete(cfg.org, cfg.namespace, built_from=base_ns)
     return {"done": files, "total": files, "stage": stage}
