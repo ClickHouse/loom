@@ -155,9 +155,11 @@ async def _logged(tag: str) -> list[str]:
     return [str(q) for (q,) in rows]
 
 
-async def _account(ch: Any, org: str, owner: str, email: str, *, password: str = "") -> str:
+async def _account(
+    ch: Any, org: str, owner: str, email: str, *, password: str = "", active: bool = True
+) -> str:
     """An SSO account of `owner` in `org` whose contact is `email`, as JIT makes one, or a
-    password account with `password`: its namespace."""
+    password account with `password`, active or not: its namespace."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     namespace = f"ns-{uuid.uuid4().hex[:8]}"
     await register_rows(
@@ -171,7 +173,7 @@ async def _account(ch: Any, org: str, owner: str, email: str, *, password: str =
                 "password_hash": password,
                 "description": "",
                 "tags": [],
-                "active": True,
+                "active": active,
                 "visibility": "private",
                 "created_at": now,
                 "updated_at": now,
@@ -410,7 +412,8 @@ async def test_another_org_admits_a_handle_through_the_account_that_holds_its_pe
     it through the one owner of its own active accounts that holds, verified, the address
     that account holds verified, and only while the person is provisioned: statements on
     the registry's and the links' heads, each for the org it reads, and none in ClickHouse.
-    An account of the same name with another address admits no one, and two owners refuse."""
+    An account of the same name with another address admits no one, an inactive account
+    that holds the address does not count, and two owners refuse."""
     monkeypatch.setattr(settings, "cell", "first")
     monkeypatch.setattr(settings, "scim_token", "lsc_first_" + "a" * 64)
     monkeypatch.setattr(cell, "mode", lambda: "enforced")
@@ -444,6 +447,8 @@ async def test_another_org_admits_a_handle_through_the_account_that_holds_its_pe
     await _account(ch, home, handle, address)
     await _account(ch, third, handle, other)
     linked = await _account(ch, asked, f"Patricia-{u}", address, password="argon2-hash")
+    # An inactive account of another owner there holds the address verified: it does not count.
+    await _account(ch, asked, f"left-{u}", address, active=False)
     await _create(other)
     made = await _create(address)
     # The password account of the org asked holds the address unverified until it is linked.

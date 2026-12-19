@@ -976,6 +976,8 @@ async def test_each_account_read_of_another_orgs_decision_names_the_org_it_reads
     assert not await scim.refuses_auth(_person(), org="globex")
     asked = [(p["org"], p.get("sub") or p.get("owner") or p["addresses"]) for p in people.reads[:4]]
     assert asked == [("acme", "pat"), ("acme", "pat"), ("globex", [_PAT]), ("globex", "patricia")]
+    # The owner read of the org asked is bounded by the bytes the person's account left.
+    assert people.reads[2]["bytes"] == scim_people.MAX_BYTES - len("pat") - len(_PAT)
     heads = [
         scim_people._PG_OWNER,
         scim_people._PG_CONTACTS,
