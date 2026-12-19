@@ -1280,20 +1280,33 @@ async def test_open_session_saga_keeps_name_in_use(tmp_path: Path) -> None:
 
 def test_the_receipts_migration_constant_names_its_file() -> None:
     """The heartbeats tell a build that writes the receipts strictly by this number: a
-    renumbered file must take the constant with it, and the docs that name the last
+    renumbered file must take the constant with it, and so must every mention of it in
+    the docs, the file's name and the migration's number, and each mention of the last
     build before it, the number less one."""
     import re
 
     from server.core.paths import MIGRATIONS_DIR, REPO_ROOT
 
-    name = f"{saga.RECEIPTS_MIGRATION:03d}_erasure_receipts.sql"
-    assert (MIGRATIONS_DIR / name).exists()
-    docs = (
-        "docs/architecture/rolling-upgrades.md",
-        "docs/features/memory/retention-and-erasure.md",
-        "docs/operations/backup-and-recovery.md",
-    )
-    for doc in docs:
-        text = (REPO_ROOT / doc).read_text()
-        named = re.findall(r"`205_session_erasure\.sql`[^.`]*? to (\d+)", text)
-        assert named == [str(saga.RECEIPTS_MIGRATION - 1)], (doc, named)
+    this, before = str(saga.RECEIPTS_MIGRATION), str(saga.RECEIPTS_MIGRATION - 1)
+    assert (MIGRATIONS_DIR / f"{this:0>3}_erasure_receipts.sql").exists()
+    # Each doc's mentions, by a pattern its other rules' numbers do not match.
+    mentions = {
+        "docs/architecture/rolling-upgrades.md": (
+            [r"(\d+)_erasure_receipts\.sql", r"applied migration (\d+) when"],
+            [r"`205_session_erasure\.sql`[^.`]*? to (\d+)"],
+        ),
+        "docs/features/memory/retention-and-erasure.md": (
+            [r"(\d+)_erasure_receipts\.sql"],
+            [r"`205_session_erasure\.sql`[^.`]*? to (\d+)"],
+        ),
+        "docs/operations/backup-and-recovery.md": (
+            [r"(\d+)_erasure_receipts\.sql", r"build before migration (\d+) wrote"],
+            [r"`205_session_erasure\.sql`[^.`]*? to (\d+)", r"(?:every|any) build to (\d+)"],
+        ),
+    }
+    for doc, (of_this, of_before) in mentions.items():
+        text = re.sub(r"\s+", " ", (REPO_ROOT / doc).read_text())
+        for patterns, want in ((of_this, this), (of_before, before)):
+            for pattern in patterns:
+                named = re.findall(pattern, text)
+                assert named and set(named) == {want}, (doc, pattern, named)
