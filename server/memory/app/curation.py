@@ -940,6 +940,7 @@ async def redact_version_with_copies(
             through=through,
             reason=reason,
             redacted_by=redacted_by,
+            announce=announce,
         )
 
 
@@ -955,8 +956,9 @@ async def _scrub_version(
     through: int,
     reason: str,
     redacted_by: str,
-) -> MemoryRedactOutput:
-    """`redact_version`'s writes, once nothing refuses it."""
+    announce: bool,
+) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
+    """`redact_version_with_copies`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
 
     now = naive_utc_now()
