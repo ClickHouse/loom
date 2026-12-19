@@ -188,7 +188,9 @@ class WindowsService:
         # A venv launcher can have a different PID. Only trust the PID while the
         # supervisor holds its own lock, independent of the foreground data lock.
         loaded = self.path.is_file()
-        if self.pid.is_file():
+        # A server may still be draining after its supervisor removed the PID.
+        # Report a timeout here, before starting a windowless interpreter.
+        if self.pid.is_file() or (self.path.parent / "server.lock").is_file():
             lock = lite._lock(self.path.parent)
             if lock is None:
                 try:
@@ -208,8 +210,7 @@ class WindowsService:
                 return observed
             try:
                 self._wait_for_server()
-                # Clear crash residue before starting. Otherwise readiness polls
-                # compete with the new supervisor for its lifetime lock.
+                # Clear crash residue only after both processes have exited.
                 self._clear_markers()
             finally:
                 os.close(lock)

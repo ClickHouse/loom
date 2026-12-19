@@ -385,6 +385,7 @@ def test_restart_and_retries_wait_for_the_server_after_its_supervisor_exits(
     locks = [server, supervisor]
     launch = Mock()
     shortcut = Mock()
+    monkeypatch.setattr(service, "_manager", lambda: manager)
     monkeypatch.setattr(manager, "_launch", launch)
     monkeypatch.setattr(windows, "_shortcut", shortcut)
     monkeypatch.setattr(windows, "_TIMEOUT", 0)
@@ -407,6 +408,28 @@ def test_restart_and_retries_wait_for_the_server_after_its_supervisor_exits(
     finally:
         for fd in locks:
             os.close(fd)
+
+
+def test_start_reports_a_draining_server_even_without_a_supervisor_pid(
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = service._Config(tmp_path / "store", lite._free_port())
+    write_private(manager.path, manager.definition(config))
+    launch = Mock()
+    monkeypatch.setattr(service, "_manager", lambda: manager)
+    monkeypatch.setattr(manager, "_launch", launch)
+    monkeypatch.setattr(lite, "_STOP_S", 0)
+    server = lite._lock(manager.path.parent, "server.lock")
+    assert server is not None
+    try:
+        assert service.run(_args("start", config.data, config.port)) == 1
+        assert "Retry the service command" in capsys.readouterr().err
+        launch.assert_not_called()
+    finally:
+        os.close(server)
 
 
 def test_queued_sign_in_honors_stop_until_start_or_next_login(
