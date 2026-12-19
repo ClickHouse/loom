@@ -19,6 +19,7 @@ from server.memory.app.retrieval import gap_leg, search, vector_search
 from server.memory.domain.search_types import Overlay, SearchQuery
 from server.memory.store.rows import build_embedding_row
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FieldBoundCH, ddl
 
 _VECTORS = ("embedding", "memory_key_embedding")
@@ -283,20 +284,13 @@ async def test_each_entry_of_the_legs_where_is_one_term(
     """An entry with an OR outside parentheses, joined with AND, would let a row its last
     arm matches skip every entry before it. The list is the one `vector_search`'s own
     phases hand both legs, for a search of today's rows that sets a date anchor, every
-    filter `_build_where` reads, each form of the memory type filter, and every plane, so
-    no mode falls back to semantic."""
+    filter `_build_where` reads, each form of the memory type filter, and the lexical,
+    graph and temporal planes, so no mode falls back to semantic."""
     handed: list[tuple[str, list[str]]] = []
 
     def gap_leg_sql(q: SearchQuery, where: list[str], *args: Any) -> Any:
         handed.append((q.search_mode, list(where)))
         return gap_leg.gap_leg_sql(q, where, *args)
-
-    class _NoRows:
-        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
-            return []
-
-        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
-            return None
 
     monkeypatch.setattr(search, "gap_leg_sql", gap_leg_sql)
     q = replace(
@@ -314,7 +308,7 @@ async def test_each_entry_of_the_legs_where_is_one_term(
         execution_planes=["fact", "lexical", "graph", "temporal"],
         **type_filter,
     )
-    await vector_search(q, ch=_NoRows())
+    await vector_search(q, ch=RecordingCH(strict=False))
     [(searched_mode, where)] = handed
     assert searched_mode == mode
     assert [w for w in where if _top_level_or(w)] == []
@@ -323,11 +317,10 @@ async def test_each_entry_of_the_legs_where_is_one_term(
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 @pytest.mark.parametrize("leg", ["fact", "gap"])
 async def test_a_temporal_searchs_date_window_keeps_the_other_filters(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, leg: str
+    tmp_path: Path, leg: str
 ) -> None:
     """A row dated inside the window by its valid_at alone is still bound by the user,
     the hard tag and the tombstone, on the fact leg and on the gap leg."""
-    monkeypatch.setattr(settings, "memory_search_scan_max_threads", 0)
     documents = [
         _document("kept", _vector(5), 10, valid_at=_IN_WINDOW),
         _document("another_user", _vector(5), 11, valid_at=_IN_WINDOW, user_id="v"),
