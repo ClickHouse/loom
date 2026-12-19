@@ -4067,6 +4067,15 @@ pub struct Gap {
     pub count: Option<Integer>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceNote {
+    pub name: String,
+    pub namespace: String,
+    #[serde(default = "default_source_note_link")]
+    pub link: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum CoverageClock {
@@ -4180,6 +4189,16 @@ pub struct Coverage {
     pub facet_counts_scope: Option<String>,
     #[serde(default = "default_coverage_delegation")]
     pub delegation: Option<String>,
+    #[serde(default = "default_coverage_connect_to_read")]
+    pub connect_to_read: Vec<SourceNote>,
+    #[serde(default = "default_coverage_source_withheld")]
+    pub source_withheld: Vec<SourceNote>,
+    #[serde(default = "default_coverage_rechecked")]
+    pub rechecked: Option<Integer>,
+    #[serde(default = "default_coverage_recheck_unavailable")]
+    pub recheck_unavailable: Vec<String>,
+    #[serde(default = "default_coverage_source_notes_more")]
+    pub source_notes_more: Option<Integer>,
     pub summary: String,
     #[serde(default = "default_coverage_clock")]
     pub clock: Option<CoverageClock>,
@@ -104814,6 +104833,24 @@ fn default_coverage_facet_counts_scope() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_coverage_delegation() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_note_link() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_coverage_connect_to_read() -> Vec<SourceNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_coverage_source_withheld() -> Vec<SourceNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_coverage_rechecked() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_coverage_recheck_unavailable() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_coverage_source_notes_more() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_coverage_clock() -> Option<CoverageClock> {

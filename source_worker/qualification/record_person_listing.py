@@ -197,10 +197,12 @@ def _listing(
 ) -> list[dict[str, Any]] | None:
     """Every result of a paged listing, following its cursors; None when the upstream
     refuses its first page (403, 404). A refusal of a later page stops the run, so what the
-    pages before it listed is never dropped. A GET takes its cursor in the query, a POST in
-    its body."""
+    pages before it listed is never dropped. A next cursor already followed stops it too:
+    a repeated GET is answered from the first, so following it again would never end. A
+    GET takes its cursor in the query, a POST in its body."""
     results: list[dict[str, Any]] = []
     cursor: dict[str, str] = {}
+    followed: set[str] = set()
     while True:
         if method == "GET":
             status, answer = up.ask(method, path, query={"page_size": str(_PAGE_SIZE)} | cursor)
@@ -215,6 +217,9 @@ def _listing(
         following = answer.get("next_cursor")
         if not answer.get("has_more") or not isinstance(following, str) or not following:
             return results
+        if following in followed:
+            raise Refused(f"{method} {path} answered a cursor it already followed")
+        followed.add(following)
         cursor = {"start_cursor": following}
 
 
@@ -266,7 +271,8 @@ def _open(up: Upstream, item: str) -> Opened:
 
 
 class _Walk:
-    """The pages, data sources and databases one walk has found, each read once."""
+    """The pages, data sources and databases one walk has found, each read once. A page in
+    the trash is never listed: the server's sync reads it as absent."""
 
     def __init__(self, up: Upstream) -> None:
         self.up = up
@@ -285,7 +291,8 @@ class _Walk:
         the server's sync lists a child page: a block names a child page whether or not the
         person may open it."""
         if (page_id := _id(value)) is not None and page_id not in self.pages:
-            if _open(self.up, page_id) == "opened":
+            status, page = self.up.ask("GET", f"/v1/pages/{page_id}")
+            if status not in _REFUSED and not page.get("in_trash"):
                 self.page(page_id)
 
     def source(self, value: object) -> None:
@@ -293,7 +300,7 @@ class _Walk:
             return
         self.sources.add(source_id)
         for result in _listing(self.up, "POST", f"/v1/data_sources/{source_id}/query") or []:
-            if result.get("object") == "page":
+            if result.get("object") == "page" and not result.get("in_trash"):
                 self.page(result.get("id"))
 
     def database(self, value: object) -> None:
@@ -307,13 +314,14 @@ class _Walk:
 
 
 def walk(up: Upstream) -> frozenset[str]:
-    """The page ids a person's credential lists: the pages search names, the pages of every
-    data source search names, and, in the blocks of each page found, the child pages whose
-    own read answers and the pages of its child databases. A 403 or 404 on a read after
-    search skips that object, and what was already listed stays listed."""
+    """The page ids a person's credential lists outside the trash: the pages search names,
+    the pages of every data source search names, and, in the blocks of each page found, the
+    child pages whose own read answers and the pages of its child databases. A 403 or 404
+    on a read after search skips that object, and what was already listed stays listed."""
     found = _Walk(up)
     for result in _search(up, "page"):
-        found.page(result.get("id"))
+        if not result.get("in_trash"):
+            found.page(result.get("id"))
     for result in _search(up, "data_source"):
         found.source(result.get("id"))
     while found.todo:
@@ -352,22 +360,12 @@ def run_epoch(up: Upstream, truth: GroundTruth, person: str, epoch: str) -> Epoc
     return Epoch(listed)
 
 
-def _content(value: Any) -> Any:
-    if isinstance(value, dict):
-        if value.get("object") == "list":
-            return _content(value.get("results") or [])
-        return {key: _content(item) for key, item in value.items() if key != "request_id"}
-    if isinstance(value, list):
-        return [_content(item) for item in value]
-    return value
-
-
 def content_digest(content: Any) -> str:
-    """SHA-256 of the canonical JSON of a page's content. `request_id` is dropped wherever
-    it occurs and a list answer (`"object": "list"`) counts only its results, so a cursor,
-    which may differ per credential, never counts, while a property's own `has_more` (a
-    cut relation) does. This is stricter than the text Loom stores: the safe direction."""
-    return hashlib.sha256(_canonical(_content(content)).encode()).hexdigest()
+    """SHA-256 of the canonical JSON of a page's content as `fetch` reads it. `fetch` keeps
+    only each listing's results, so a cursor or request id, which may differ per
+    credential, never counts, while a property's own `has_more` (a cut relation) does.
+    This is stricter than the text Loom stores: the safe direction."""
+    return hashlib.sha256(_canonical(content).encode()).hexdigest()
 
 
 _ABSENT = object()
@@ -538,6 +536,8 @@ _LOOSE_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-?[0-9a-fA-F]{4}){3}-?[0-9a-fA-F]{12
 _ADDRESS = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 _DOMAIN = re.compile(r"@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
 _SIGNED = re.compile(r"x-amz-|signature=", re.IGNORECASE)
+# Objects whose own `url` and `public_url` address them.
+_URL_OWNERS = frozenset({"page", "database", "data_source"})
 
 
 class _Neutral:
@@ -552,7 +552,9 @@ class _Neutral:
         self._users: dict[str, str] = {}  # a user's id, without its dashes -> neutral name
         self._links: dict[str, str] = {}
         self._produced: set[str] = set()  # each neutral id, without its dashes
-        self._names: set[str] = set()  # each user's own name, which no output may hold
+        # A user's own name -> the pattern no output may match: the name as a word, in any
+        # case, so a short name inside a longer word, such as a `path` key, is not the name.
+        self._names: dict[str, re.Pattern[str]] = {}
 
     def _uuid(self, match: re.Match[str]) -> str:
         key = match.group(0).replace("-", "").lower()
@@ -573,8 +575,8 @@ class _Neutral:
     def _user(self, user: dict[str, Any]) -> str:
         """A user's neutral name, keyed by the user's id, so the user's own `name` and the
         text of a mention of them take the same one."""
-        if isinstance(name := user.get("name"), str) and name:
-            self._names.add(name)
+        if isinstance(name := user.get("name"), str) and name and name not in self._names:
+            self._names[name] = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)", re.IGNORECASE)
         key = str(user.get("id")).replace("-", "").lower()
         return self._users.setdefault(key, f"user-{len(self._users) + 1}")
 
@@ -609,9 +611,11 @@ class _Neutral:
         return out
 
     def _url(self, holder: dict[str, Any], value: str, under: str) -> str:
+        """An object's own URL follows its id; any other URL, such as a URL property's value
+        beside the property's id, is a link, so two values stay two."""
         if under == "external":
             return self._link(value, "files.example.test")
-        if isinstance(owner := holder.get("id"), str):
+        if holder.get("object") in _URL_OWNERS and isinstance(owner := holder.get("id"), str):
             return f"https://pages.example.test/{self.text(owner)}"
         return self._link(value, "pages.example.test")
 
@@ -631,7 +635,7 @@ class _Neutral:
             return "an id the map did not produce"
         if any(domain.lower() != "example.test" for domain in _DOMAIN.findall(value)):
             return "an address outside example.test"
-        if any(name in value for name in self._names):
+        if any(name.search(value) for name in self._names.values()):
             return "a user's name"
         if _SIGNED.search(value):
             return "a signed URL query"
@@ -715,7 +719,7 @@ def _report(directory: Path, *, as_json: bool, write: bool) -> int:
         listed = (f"{person} {len(epoch.listed)} listed" for person, epoch in epochs.items())
         print(f"persons: {', '.join(listed)}")
         if verdict.rule == "content_differs":
-            first, second = (_content(e.content) for e in epochs.values() if e.content is not None)
+            first, second = (e.content for e in epochs.values() if e.content is not None)
             for path in differing(first, second):
                 print(f"differs at {path}")
     return 0 if verdict.outcome == "proven" else 1
