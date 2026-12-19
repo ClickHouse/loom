@@ -4363,6 +4363,13 @@
           "type": "integer",
           "description": "Bytes the upload parts of one chat archive import may hold together; a dry run past it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes."
         },
+        "knowledge_source_follow_max_channels": {
+          "default": 500,
+          "maximum": 5000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The channels one Slack follow item reads or waits on; past it the rest are named (follow_capped) and not read, the copies of one read before kept."
+        },
         "knowledge_source_governance_behind_interval_seconds": {
           "default": 30,
           "minimum": 1,

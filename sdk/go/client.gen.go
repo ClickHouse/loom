@@ -2570,6 +2570,9 @@ type KnowledgeSourceExcludeOutput = wire.KnowledgeSourceExcludeOutput
 // KnowledgeSourceExclusion is a model used by Loom operations.
 type KnowledgeSourceExclusion = wire.KnowledgeSourceExclusion
 
+// KnowledgeSourceFollow is a model used by Loom operations.
+type KnowledgeSourceFollow = wire.KnowledgeSourceFollow
+
 // KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
 type KnowledgeSourceImportArchiveInput = wire.KnowledgeSourceImportArchiveInput
 

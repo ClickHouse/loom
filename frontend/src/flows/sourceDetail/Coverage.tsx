@@ -4,6 +4,7 @@ import {
   channelLabel,
   channelName,
   channelStatusWords,
+  okChannelNames,
   slackChannelsOf,
   slackFollowLine,
   type KnowledgeSourceChannel,
@@ -42,9 +43,9 @@ export interface ChannelControls {
 
 /** A slack source's channels, each with when reading started, the day it reads back to,
  *  the oldest day Slack returned, the copies kept that Slack no longer returns and what its
- *  status means, then how far Loom follows Slack's deletions and edits, and the notice. The place's
- *  administrator reads a stopped channel again, and removes a deleted one from the
- *  source. */
+ *  status means, then how far Loom follows Slack's deletions and edits, and the notice with
+ *  the channels it reads, followed ones included. The place's administrator reads a
+ *  stopped channel again, and removes a deleted one from the source. */
 function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDetail; controls: ChannelControls }) {
   const { busy, expired, headingId, rowRef, onReadAgain, onRemove } = controls;
   const channels = slackChannelsOf(detail);
@@ -110,7 +111,7 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
       </div>
       <SlackNotice
         notice={detail.notice ?? ""}
-        names={channels.map((c) => c.name || c.id)}
+        names={okChannelNames(detail.channels)}
         lead="Post this in a channel again whenever its members need it."
       />
     </section>
