@@ -13,6 +13,8 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any
 
+from clickhouse_connect.driver.external import ExternalData
+
 from server.core import ch_names, pg, pg_mirrors
 from server.core.ch_errors import error_code
 from server.core.repo_base import _CHClient
@@ -164,23 +166,30 @@ SETTINGS optimize_aggregation_in_order = 1
 
 
 async def on_every_replica(
-    ch: _CHClient, sql: str, table: str, params: dict[str, Any], **tables: Any
+    ch: _CHClient,
+    sql: str,
+    table: str,
+    params: dict[str, Any],
+    *,
+    external_data: ExternalData | None = None,
 ) -> list[dict[str, Any]]:
     """`sql` over `table` on every replica of LOOM_CH_CLUSTER (`clusterAllReplicas`), or
     on the connected server alone when no cluster is set or the server does not know it.
     A replica that does not answer fails the read: an hour read without it would be short.
-    `tables` go to the read as they are (`cost.scan_tables`)."""
+    `external_data` goes with the read (`cost.scan_table`)."""
     cluster = settings.ch_cluster
     if cluster:
         source = f"clusterAllReplicas({{cluster:String}}, {table})"
         try:
             return await ch.query_all(
-                sql.replace("{source}", source), {**params, "cluster": cluster}, **tables
+                sql.replace("{source}", source),
+                {**params, "cluster": cluster},
+                external_data=external_data,
             )
         except Exception as e:
             if error_code(e) != CLUSTER_DOESNT_EXIST:
                 raise
-    return await ch.query_all(sql.replace("{source}", table), params, **tables)
+    return await ch.query_all(sql.replace("{source}", table), params, external_data=external_data)
 
 
 async def read_log(

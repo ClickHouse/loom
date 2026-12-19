@@ -169,6 +169,20 @@ def test_by_group_under_postgres_the_groups_are_the_heads(
 
 
 @sql_test
+def test_by_group_under_postgres_an_org_with_no_live_group_reads_one_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def memberships(org: str) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_groups, "memberships", memberships)
+    out = _summary(monkeypatch, ["idp_group"], KeptCH(tmp_path, *_setup()))
+    assert {r.idp_group: (r.ops, r.cost_usd) for r in out.rows} == {"": (5, 0.9375)}
+    assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
+
+
+@sql_test
 def test_by_group_and_day_the_totals_still_count_each_call_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -395,7 +395,7 @@ GROUP_SITES = {
     "server/identity/app/scim_groups.py::_write": "ch_only: the head under Postgres",
     "server/identity/app/scim_groups.py::fetch_group": "ch_only: the head under Postgres",
     "server/identity/app/scim_groups.py::list_groups": "ch_only: the head under Postgres",
-    "server/insights/store/cost.py::scan_source": "ch_only: the head's memberships, sent beside the statement under Postgres (scan_tables)",
+    "server/insights/store/cost.py::scan_source": "ch_only: the head's memberships, sent beside the statement under Postgres (scan_table)",
 }
 MEMBERS = "loom.principal_group_members"
 MEMBER_SITES = {

@@ -151,7 +151,7 @@ GROUP_JOIN: Final = """
 """
 # The same under the Postgres authority, whose head holds the groups (the ClickHouse rows
 # stopped at its copy): the head's memberships, sent beside the statement as the table
-# `memberships` (`scan_tables`).
+# `memberships` (`scan_table`).
 HEAD_GROUP_JOIN: Final = """
     LEFT JOIN (
         SELECT member, concat('group:', group_id) AS idp_group FROM memberships
@@ -168,28 +168,27 @@ def select_dims(dims: Iterable[str]) -> str:
 
 def scan_source(dims: Sequence[str]) -> str:
     """Both ledger streams as `e`, with the group membership when `idp_group` is grouped:
-    under the Postgres authority the head's, which the read sends (`scan_tables`)."""
+    under the Postgres authority the head's, which the read sends (`scan_table`)."""
     if "idp_group" not in dims:
         return f"{ALL_EVENTS} AS e"
     return f"{ALL_EVENTS} AS e" + (HEAD_GROUP_JOIN if pg.enabled() else GROUP_JOIN)
 
 
-async def scan_tables(org: str, dims: Sequence[str]) -> dict[str, Any]:
-    """What a read of `scan_source(dims)` sends beside the statement, as its keyword
-    arguments: under the Postgres authority, grouped by `idp_group`, the org's memberships
-    from the head as the external table `memberships`; nothing otherwise. A table goes in
-    the request's body, which no form field limit bounds and the query log does not keep."""
+async def scan_table(org: str, dims: Sequence[str]) -> ExternalData | None:
+    """The external table a read of `scan_source(dims)` sends beside the statement: under
+    the Postgres authority, grouped by `idp_group`, the org's memberships from the head as
+    `memberships`; None otherwise. A table goes in the request's body, which no form field
+    limit bounds and the query log does not keep."""
     if "idp_group" not in dims or not pg.enabled():
-        return {}
+        return None
     pairs = await pg_groups.memberships(org)
     data = "".join(json.dumps({"member": m, "group_id": g}) + "\n" for m, g in pairs)
-    table = ExternalData(
+    return ExternalData(
         file_name="memberships",
         data=data.encode(),
         fmt="JSONEachRow",
         structure=["member String", "group_id String"],
     )
-    return {"external_data": table}
 
 
 # The optional equality filters of a summary: (column, bound parameter).
@@ -285,12 +284,12 @@ async def summary_rows(
             unpriced_marked=unpriced_marked,
             ch=ch,
         )
-    tables = await scan_tables(params["org"], dims)
+    groups = await scan_table(params["org"], dims)
     if "model" in dims:
         sql = _model_scan_sql(
             where, dims=dims, include_cache=include_cache, include_marked=include_marked
         )
-        return list(await ch.query_all(sql, params=params, **tables))
+        return list(await ch.query_all(sql, params=params, external_data=groups))
     group_by_sql = ", ".join(dims)
     # per-event rows: plain sum/count/quantiles; `day = toDate(ts)` keeps day grouping
     select_dims_scan = select_dims(dims)
@@ -317,7 +316,7 @@ async def summary_rows(
         ORDER BY ops DESC
         LIMIT {SUMMARY_LIMIT}
     """
-    return list(await ch.query_all(sql, params=params, **tables))
+    return list(await ch.query_all(sql, params=params, external_data=groups))
 
 
 async def turn_rows(
