@@ -1341,7 +1341,71 @@ async def test_an_error_row_over_the_payload_an_earlier_heal_wrote_is_still_owed
     assert await repo.seed_error_payloads(base.org, base.namespace, mark) == ["src/changed.py"]
 
 
+_GHOST = b"def ghost_function_marker():\n    return 'ghost'\n"
 _STEADY = b"def steady_function_marker():\n    return 'steady'\n"
+
+
+class _StoppedAtTheManifestRow(Exception):
+    """The worker dies: no handler catches it."""
+
+
+async def _ghost_search(repo: Any, cfg: Any) -> list[str]:
+    """The paths the lexical leg of search returns for the ghost's marker."""
+    from server.code.domain.extract.tokenize import code_tokens
+    from server.embedding.embedder import get_embedder
+
+    tokens = code_tokens("ghost_function_marker")
+    rows = await repo.lexical_search_chunks(
+        cfg.org, cfg.namespace, get_embedder().model_name, tokens, [1.0] * len(tokens)
+    )
+    return sorted({str(r["path"]) for r in rows})
+
+
+def _stop_at_the_manifest_row(monkeypatch: pytest.MonkeyPatch, repo: Any, path: str) -> None:
+    """An ingest of `path` that dies at its `code_files` insert: its chunks and symbols are
+    written, its manifest row is not."""
+    real = type(repo).insert_rows
+
+    async def _insert(self_: Any, table: str, rows: list[dict[str, Any]]) -> Any:
+        if table == "code_files" and any(r.get("path") == path for r in rows):
+            raise _StoppedAtTheManifestRow(path)
+        return await real(self_, table, rows)
+
+    monkeypatch.setattr(type(repo), "insert_rows", _insert)
+
+
+async def test_a_heal_that_died_before_a_files_manifest_row_leaves_it_unsearchable_once_deleted(
+    env, monkeypatch
+) -> None:
+    """The branch's own heal indexes `src/ghost.py` and dies at its `code_files` insert,
+    after its chunks and symbols; the next commit deletes the file. Neither `found.gone`
+    nor `found.indexed` names a path with no manifest row, so the resume published the
+    branch with the deleted function searchable."""
+    from server.code.app.index import seed
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    main_sha = _commit(work, {"src/steady.py": _STEADY})
+    await _build_full(repo, base, main_sha)
+    _git(work, "checkout", "-q", "-b", "feat")
+    with_ghost = _commit(work, {"src/ghost.py": _GHOST})
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    with monkeypatch.context() as m:
+        _stop_at_the_manifest_row(m, repo, "src/ghost.py")
+        with git_text_source(seeded.git_dir, with_ghost):
+            with pytest.raises(_StoppedAtTheManifestRow):
+                await seed.build_step(seeded, repo, with_ghost, result=CodeIngestResult())
+    assert "src/ghost.py" in await _ghost_search(repo, seeded), "the heal wrote the payload"
+
+    head = _commit(work, {}, gone=("src/ghost.py",))
+    steps = await _resume(repo, seeded, head)
+
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == head
+    assert "src/ghost.py" not in await _ghost_search(repo, seeded), (
+        "the deleted function is searchable"
+    )
 
 
 async def test_a_commit_slice_left_behind_after_the_head_moved_does_not_hold_a_branch(env) -> None:
@@ -1362,3 +1426,56 @@ async def test_a_commit_slice_left_behind_after_the_head_moved_does_not_hold_a_b
 
     assert steps[-1]["stage"] in ("ready", "embedding")
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == head
+
+
+async def test_every_table_a_copy_fills_is_swept_for_payload_without_a_manifest_row(
+    env, monkeypatch
+) -> None:
+    """The sweep reads the copy's own table list (`seed_tables`, the second model's chunk
+    table included), so a table added there is swept with it: one orphan row in each is
+    named, a path with a manifest row is not."""
+    from server.code.store.index.seed_copy import MANIFEST, seed_tables
+    from server.core.ch import get_client
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    repo, entries, work = env
+    base = entries["base"]
+    monkeypatch.setattr(
+        settings,
+        "code_vector_tables",
+        '{"second": {"table": "loom.code_chunks_prefix", "dim": 0}}',
+    )
+    code_tables.reset()
+    try:
+        _ingest_sha = _commit(work, {"src/steady.py": _STEADY})
+        await _ingest_at(repo, base, _ingest_sha, "src/steady.py")
+        ch = get_client()
+        tables = [t for t in seed_tables() if t.table != MANIFEST.table]
+        assert len(tables) >= 8, [t.table for t in tables]
+        want = []
+        for i, t in enumerate(tables):
+            path = f"src/orphan_{i}.py"
+            want.append(path)
+            params = {"org": base.org, "ns": base.namespace, "path": path, "v": 1}
+            if "chunks" in t.table:
+                # a chunk row carries an embedding of the table's width: take the steady
+                # file's chunk and give it the orphan's path
+                await ch.execute(
+                    f"INSERT INTO {t.table} (org, namespace, embedding_model, path, chunk_id,"
+                    " scope, kind, start_line, end_line, embedding, embedding_dim, indexed_commit)"
+                    " SELECT org, namespace, embedding_model, {path:String}, chunk_id, scope, kind,"
+                    " start_line, end_line, embedding, embedding_dim, indexed_commit"
+                    " FROM loom.code_chunks FINAL WHERE org = {org:String}"
+                    " AND namespace = {ns:String} AND tombstoned_at IS NULL LIMIT 1",
+                    params,
+                )
+                continue
+            cols = "org, namespace, path, version" + (", tier" if "tier" in t.where else "")
+            vals = "{org:String}, {ns:String}, {path:String}, {v:UInt64}" + (
+                ", 'treesitter'" if "tier" in t.where else ""
+            )
+            await ch.execute(f"INSERT INTO {t.table} ({cols}) VALUES ({vals})", params)
+        assert await repo.seed_orphan_paths(base.org, base.namespace) == sorted(want)
+    finally:
+        code_tables.reset()

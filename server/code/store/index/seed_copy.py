@@ -122,6 +122,34 @@ class SeedCopyMixin(CodeRepoBase):
             raise SeedCopyMismatch(t.table, expected, copied)
         return copied
 
+    async def seed_orphan_paths(self, org: str, ns: str) -> list[str]:
+        """The paths `ns` holds live payload for (a row of any table a build from a base
+        copies, `seed_tables`) and no live manifest row of: what an ingest that stopped
+        after its chunks and symbols and before its `code_files` row leaves, in the base
+        the copy took it from or in the branch's own heal. The manifest is the one list of
+        what the namespace holds, so such a path is searchable and no reconcile can name
+        it: it is gone from the head, or about to be indexed over. Sorted."""
+        paths: set[str] = set()
+        for t in seed_tables():
+            if t.table == MANIFEST.table or not t.path_column:
+                continue
+            where = [
+                "org = {org:String}",
+                "namespace = {ns:String}",
+                "tombstoned_at IS NULL",
+                f"{t.path_column} NOT IN (SELECT path FROM {MANIFEST.table} FINAL"
+                " WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL)",
+            ]
+            if t.where:
+                where.append(t.where)
+            rows = await self._ch.query_all(
+                f"SELECT DISTINCT {t.path_column} AS p FROM {t.table} FINAL WHERE "
+                + " AND ".join(where),
+                {"org": org, "ns": ns},
+            )
+            paths.update(str(r["p"]) for r in rows)
+        return sorted(paths)
+
     async def seed_write_mark(self, org: str, ns: str) -> tuple[int, ...]:
         """The newest row version of `ns` in every table a build from it copies. Every
         writer stamps its rows with the time it writes them, so a mark that moved means

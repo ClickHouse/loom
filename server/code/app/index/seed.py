@@ -956,6 +956,15 @@ async def _heal_phase(
         await _record()  # the attempts that did not settle count towards the spent try
         return unsettled + len(record)
 
+    # Payload no manifest row names (`seed_orphan_paths`): the reconcile reads the manifest
+    # alone, so it can neither retire it (the file is gone from the head) nor see it under a
+    # file it indexes. Retired as a deleted file is, whether the base's copy or this heal's
+    # own interrupted ingest wrote it; a path the head still has comes back as missing.
+    if orphans := await repo.seed_orphan_paths(cfg.org, cfg.namespace):
+        await reconcile.owe_dependents(repo, cfg, record, orphans)
+        await _retire_payload(repo, cfg, orphans)
+        logger.info("seed: %s: %d path(s) had payload and no manifest row", cfg.label, len(orphans))
+
     while True:
         found = await find_stale_paths(
             repo,
