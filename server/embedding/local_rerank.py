@@ -10,6 +10,8 @@ another is fetched when it is first named (`fetch-reranker <alias>` gets it ahea
 fastembed truncates each query and passage pair at the length the model's tokenizer
 files state (the longer of the two loses tokens first), which is the pinned input limit:
 the files are checked by sha256, and `fetch-reranker` checks that limit against the pin.
+It pads a batch of pairs to its longest, so on few threads each pair runs in a batch of
+its own (`ONE_PAIR_MAX_THREADS`).
 `fastembed` is the optional `local-embedder` extra, imported lazily.
 """
 
@@ -45,6 +47,12 @@ CUT_RESERVE_S = 0.5
 # not a setting: how often a search waiting for the slot reads its caller's cut again, which
 # a provider wait meanwhile moves out
 _RECHECK_S = 0.25
+# not a setting: the threads up to which each pair runs in a batch of its own. In a batch
+# every pair is padded to the longest, so one passage dense in tokens (a table rule is a
+# token per dash) makes each pair cost as much as it: on one thread `minilm-l6` took 7.9 s
+# rather than 3.6 s for 30 passages of 800 characters from a page with tables. One pair at a
+# time was as fast or faster on prose up to four threads; from eight, one batch was faster.
+ONE_PAIR_MAX_THREADS = 4
 
 
 class _CrossEncoder(Protocol):
@@ -105,6 +113,7 @@ class LocalReranker:
         # waits for it, and it runs to its end whatever their deadlines.
         self._loading: asyncio.Task[_CrossEncoder] | None = None
         self._failed_at = 0.0
+        self._threads = 1  # the loaded model's
 
     def _load(self) -> _CrossEncoder:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
@@ -115,6 +124,7 @@ class LocalReranker:
         model: _CrossEncoder = TextCrossEncoder(
             model_name=self.model_name, specific_model_path=str(path), threads=threads
         )
+        self._threads = threads
         return model
 
     async def _load_off_loop(self) -> _CrossEncoder:
@@ -159,9 +169,10 @@ class LocalReranker:
         does not bound the inference, a provider wait, which moves it out."""
         model = self.model()
         query = query[:QUERY_CHARS]
+        batch = 1 if self._threads <= ONE_PAIR_MAX_THREADS else max(1, len(passages))
 
         def _run() -> list[float]:
-            return [float(s) for s in model.rerank(query, passages)]
+            return [float(s) for s in model.rerank(query, passages, batch_size=batch)]
 
         chars = max(1, sum(len(query) + len(p) for p in passages))
         loop = asyncio.get_running_loop()

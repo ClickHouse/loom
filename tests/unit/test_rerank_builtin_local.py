@@ -255,13 +255,15 @@ def _cands(*texts: str) -> list[R.RerankCandidate]:
 
 class _StubCrossEncoder:
     """Stands in for fastembed's TextCrossEncoder: scores a passage by the number after
-    its last space; records each construction and call. `hold` blocks an inference until
+    its last space, a batch of `batch_size` at a time as fastembed runs them; records each
+    construction, call and batch size. `hold` blocks an inference until
     it is set; `delay_s` makes each inference take that long; `fail` makes it raise. Each
     is read once as the inference starts, so a thread that outlives its test reads none
     a later test sets."""
 
     made: list[dict[str, Any]] = []
     calls: list[tuple[str, list[str]]] = []
+    batch_sizes: list[int] = []
     fail: BaseException | None = None
     hold: threading.Event | None = None
     delay_s = 0.0
@@ -278,12 +280,14 @@ class _StubCrossEncoder:
             _StubCrossEncoder.fail,
         )
         _StubCrossEncoder.calls.append((query, list(documents)))
+        _StubCrossEncoder.batch_sizes.append(batch_size)
         if hold is not None:
             hold.wait(5)
         time.sleep(delay_s)
         if fail is not None:
             raise fail
-        return [float(d.rsplit(" ", 1)[-1]) for d in documents]
+        batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
+        return [float(d.rsplit(" ", 1)[-1]) for batch in batches for d in batch]
 
 
 @pytest.fixture
@@ -292,6 +296,7 @@ def stub_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> type[_StubCro
     no reranker, slot or estimate kept from another test: a worker's tests share one event
     loop, and with it one `_Turns`."""
     _StubCrossEncoder.made, _StubCrossEncoder.calls = [], []
+    _StubCrossEncoder.batch_sizes = []
     _StubCrossEncoder.fail, _StubCrossEncoder.hold = None, None
     _StubCrossEncoder.delay_s = 0.0
     root = types.ModuleType("fastembed")
@@ -752,6 +757,25 @@ async def test_an_inference_that_fails_after_its_caller_left_is_logged_once(
         "builtin:local:minilm-l6 inference failed after its caller left "
         "(RuntimeError('onnx failed'))"
     ]
+
+
+@pytest.mark.parametrize(("threads", "batch"), [(3, 1), (4, 1), (8, 3)])
+@pytest.mark.asyncio
+async def test_on_few_threads_each_pair_runs_alone_and_scores_keep_input_order(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    threads: int,
+    batch: int,
+) -> None:
+    """fastembed pads a batch to its longest pair, so one passage dense in tokens makes
+    every pair beside it cost as much: up to ONE_PAIR_MAX_THREADS the model gets batches of
+    one pair, and on more threads one batch of every passage. Either way the scores come
+    back in input order."""
+    monkeypatch.setattr(local_rerank, "onnx_threads", lambda: threads)
+    await _loaded()
+    reranker = local_rerank.reranker("minilm-l6")
+    assert await reranker.scores("q", ["a 3", "b 1", "c 2"], 5) == [3.0, 1.0, 2.0]
+    assert stub_model.batch_sizes == [batch]
 
 
 @pytest.mark.asyncio
