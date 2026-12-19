@@ -39,6 +39,8 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
     base |= {"meeting_id": [], "recording_links": False}
     base |= {"retention_days": None, "retention_scope": None, "follow_store": False}
+    base |= {"description": None, "tag": None, "add_tag": [], "remove_tag": []}
+    base |= {"clear_tags": False, "item_description": [], "item_tag": [], "authority": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -1788,3 +1790,180 @@ def test_inspect_prints_the_switch_and_the_store_check_block(
     _answers(monkeypatch, 200, {"name": "decks", "kind": "gdrive", "follow_store": False})
     assert _run(["inspect", "--namespace", "docs", "--org", "acme", "--name", "decks"]) == 0
     assert not any("follow_store" in x for x in capsys.readouterr().out.splitlines())
+
+
+def _card_answers(
+    monkeypatch: pytest.MonkeyPatch,
+    stored: dict[str, Any],
+    card: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """`knowledge.source.inspect` answers the `stored` card and `knowledge.source.update`
+    the `card` it wrote; what each call sent is returned."""
+    sent: list[dict[str, Any]] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append({"op": op, **body})
+        if op == "knowledge.source.inspect":
+            return 200, {"name": body["name"], "card": stored}
+        return 200, {"name": body["name"], "card": card if card is not None else stored}
+
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    return sent
+
+
+def _updates(sent: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    keep = {"op", "org", "namespace", "name"}
+    return [
+        {k: v for k, v in s.items() if k not in keep}
+        for s in sent
+        if s["op"] == "knowledge.source.update"
+    ]
+
+
+def test_add_tag_and_remove_tag_change_the_stored_tags(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an added or removed tag replaces the stored list instead of changing it,
+    or when the answer's tags are not printed after the write."""
+    sent = _card_answers(
+        monkeypatch, {"tags": ["team:a", "team:b"]}, {"tags": ["team:a", "team:b", "team:c"]}
+    )
+    assert _run([*UPDATE, "--add-tag", "team:c"]) == 0
+    assert _run([*UPDATE, "--remove-tag", "team:a"]) == 0
+    assert _updates(sent) == [{"tags": ["team:a", "team:b", "team:c"]}, {"tags": ["team:b"]}]
+    assert [s["op"] for s in sent] == ["knowledge.source.inspect", "knowledge.source.update"] * 2
+    assert capsys.readouterr().err.splitlines()[-1] == "tags now: team:a, team:b, team:c"
+
+
+@pytest.mark.parametrize(
+    ("inspected", "why"),
+    [
+        (
+            {"card": None, "degraded": ["knowledge.source.inspect: cards_unread (down)"]},
+            "The source's card could not be read; try again.",
+        ),
+        ({}, "The server that answered keeps no source card."),
+    ],
+)
+def test_add_tag_over_a_card_that_was_not_read_names_why_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    inspected: dict[str, Any],
+    why: str,
+) -> None:
+    """Fails when a card the server could not read is reported as a server that keeps
+    none, or when the tags are sent without the stored list."""
+    sent: list[str] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append(op)
+        return 200, {"name": body["name"], **inspected}
+
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    assert _run([*UPDATE, "--add-tag", "team:c"]) == 1
+    assert sent == ["knowledge.source.inspect"]
+    assert capsys.readouterr().err.splitlines()[-1] == why
+
+
+@pytest.mark.parametrize(
+    ("flags", "why"),
+    [
+        (["--tag", "team:x", "--add-tag", "team:y"], "--tag replaces the list"),
+        (["--clear-tags", "--remove-tag", "team:y"], "--clear-tags goes without"),
+        (["--description", "Holds the handbook", "--pause"], "card options go alone"),
+        (["--description", "Holds the handbook", "--link", LINK], "card options go alone"),
+        (["--item-description", "nokey"], "--item-description takes KEY=VALUE"),
+    ],
+)
+def test_card_options_given_wrong_are_an_argument_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    why: str,
+) -> None:
+    """Fails when a mixed or malformed card option reaches the server."""
+    sent = _card_answers(monkeypatch, {"tags": []})
+    assert _run([*UPDATE, *flags]) == 2
+    assert sent == []
+    assert why in capsys.readouterr().err
+
+
+def test_the_card_fields_are_sent_alone_and_as_given(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a text, a grade, a cleared description or an emptied item is dropped
+    or sent in another shape; `--tag` replaces the list without reading it."""
+    sent = _card_answers(monkeypatch, {"tags": []})
+    assert _run([*UPDATE, "--description", "", "--authority", "primary"]) == 0
+    assert _run([*UPDATE, "--tag", "team:a", "--tag", "team:a", "--tag", "lang:en"]) == 0
+    assert _run([*UPDATE, "--clear-tags"]) == 0
+    assert _run([*UPDATE, "--item-description", "channel:C1="]) == 0
+    assert _updates(sent) == [
+        {"description": "", "authority": "primary"},
+        {"tags": ["team:a", "lang:en"]},
+        {"tags": []},
+        {"item_descriptions": {"channel:C1": ""}},
+    ]
+    assert all(s["op"] == "knowledge.source.update" for s in sent)
+
+
+def test_item_tags_replace_an_items_tags_and_print_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when two tags of one item are sent apart, or when the tags stored after the
+    write are not printed for each item named."""
+    stored = {"tags": [], "item_tags": {"channel:C1": ["team:x"]}}
+    wrote = {"tags": [], "item_tags": {"channel:C1": ["team:a", "team:b"]}}
+    sent = _card_answers(monkeypatch, stored, wrote)
+    flags = ["--item-tag", "channel:C1=team:a", "--item-tag", "channel:C1=team:b"]
+    assert _run([*UPDATE, *flags]) == 0
+    assert _updates(sent) == [{"item_tags": {"channel:C1": ["team:a", "team:b"]}}]
+    assert capsys.readouterr().err.splitlines()[-1] == "item tags now: channel:C1=team:a,team:b"
+    sent = _card_answers(monkeypatch, stored, {"tags": [], "item_tags": {}})
+    assert _run([*UPDATE, "--item-tag", "channel:C1="]) == 0
+    assert _updates(sent) == [{"item_tags": {"channel:C1": []}}]
+    assert capsys.readouterr().err.splitlines()[-1] == "item tags now: channel:C1=none"
+
+
+def test_card_advice_hidden_texts_and_a_refusals_findings_are_printed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an advisory finding of a saved card, a stored text the saved card hides,
+    or a refusing finding of a refused one, is not named to the person who wrote it."""
+    hidden = {
+        "rule": "loom_word",
+        "action": "refuse",
+        "field": "item_descriptions.channel:C2",
+        "detail": "loom_query",
+    }
+    advised = {
+        "tags": [],
+        "card_lint": [
+            {"rule": "imperative", "action": "advise", "field": "description", "detail": "do not"},
+            hidden,
+        ],
+    }
+    _card_answers(monkeypatch, {"tags": []}, advised)
+    assert _run([*UPDATE, "--description", "Do not use for incidents"]) == 0
+    err = capsys.readouterr().err.splitlines()
+    assert "advice: description: imperative" in err
+    assert "hidden: item_descriptions.channel:C2: loom_word loom_query" in err
+    finding = {
+        "rule": "agent_phrase",
+        "action": "refuse",
+        "field": "description",
+        "detail": "you must",
+    }
+    refusal = {
+        "code": "VALIDATION_FAILED",
+        "message": 'description: agent_phrase ("you must")',
+        "reason": "description_lint",
+        "findings": [finding],
+    }
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([*UPDATE, "--description", "You must cite it"]) == 1
+    assert capsys.readouterr().err.splitlines()[-1] == "description: agent_phrase you must"

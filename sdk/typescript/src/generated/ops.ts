@@ -2556,6 +2556,25 @@ export interface CodeRepoSetDocumentsInput {
   auto_anchors?: boolean | null;
   auto_anchor_exclude?: string[] | null;
   body_marks?: "demote" | "label" | null;
+  description?: string | null;
+  tags?: string[] | null;
+  item_descriptions?: Record<string, string> | null;
+}
+
+export interface SourceCardSummary {
+  description?: string | null;
+  tags?: string[];
+  item_descriptions?: Record<string, string> | null;
+  item_tags?: Record<string, string[]> | null;
+  card_lint?: CardLintFinding[] | null;
+  authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+}
+
+export interface CardLintFinding {
+  rule: string;
+  action: "refuse" | "advise";
+  field: string;
+  detail: string;
 }
 
 export interface CodeRepoSetDocumentsOutput {
@@ -2573,6 +2592,7 @@ export interface CodeRepoSetDocumentsOutput {
   previous_auto_anchor_exclude?: string[];
   body_marks?: "demote" | "label";
   previous_body_marks?: "demote" | "label";
+  card?: SourceCardSummary | null;
 }
 
 export interface CodeRepoSetPrDecisionsInput {
@@ -3890,6 +3910,8 @@ export interface Turn {
   turn_id: number;
   /** The speaker's label as the transcript or chat shows it; '' when the store gives none. */
   speaker?: string;
+  /** Who wrote the turn: person, bot (an integration, app or webhook account) or agent; '' when unknown, as for a meeting. */
+  author_kind?: "" | "person" | "bot" | "agent";
   /** Milliseconds from the start of the recording file the turn is in (recording_file); null for chat and when only the 5-minute section is known. */
   offset_start_ms?: number | null;
   /** Milliseconds from the start of the same recording file to the turn's end; null for chat and at marker precision. */
@@ -9526,6 +9548,16 @@ export interface KnowledgeSourceAddInput {
   rules?: RuleInput[] | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; default false. The dashboard's form sends true */
   recording_links?: boolean;
+  /** What the source holds, what its dates mean and where it stops, at most 500 characters; '' clears it and null keeps it. */
+  description?: string | null;
+  /** The admin's tags of the source, at most 8, each <prefix>:<value>; [] clears them and null keeps them. */
+  tags?: string[] | null;
+  /** Item descriptions by item key such as channel:<id>, each at most 300 characters; '' removes one and null keeps all. */
+  item_descriptions?: Record<string, string> | null;
+  /** An item's tags by item key such as channel:<id>, at most 8 each; [] removes an item's and null keeps all. */
+  item_tags?: Record<string, string[]> | null;
+  /** How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. */
+  authority?: "primary" | "authoritative" | "corroborating" | "unrated" | null;
   /** Probe and write nothing. */
   dry_run?: boolean;
 }
@@ -9581,6 +9613,8 @@ export interface KnowledgeSourceAddOutput {
   notice?: string;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. */
   recording_links?: boolean;
+  /** The card the add stores, with this call's lint advice; a dry run answers the card it would store. Null when the call set no card field. */
+  card?: SourceCardSummary | null;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -9898,6 +9932,8 @@ export interface KnowledgeSourceInspectOutput {
   rules?: RuleOut[] | null;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
+  /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it  */
+  card?: SourceCardSummary | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -9973,6 +10009,8 @@ export interface KnowledgeSourceEntry {
   rules?: RuleOut[] | null;
   /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be rea */
   cascade?: CascadeCounts | null;
+  /** The source's card: the admin's description, tags and grade, and to a namespace admin the lint findings on its description; null when it could not be read. */
+  card?: SourceCardSummary | null;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -10376,6 +10414,16 @@ export interface KnowledgeSourceUpdateInput {
   recording_links?: boolean | null;
   /** The source's name, to confirm a change that exposes or lets content back in (turning recording links on), or to set a Slack source's `optout_reaction`. */
   confirm?: string;
+  /** What the source holds, what its dates mean and where it stops, at most 500 characters; '' clears it and null keeps it. */
+  description?: string | null;
+  /** The admin's tags of the source, at most 8, each <prefix>:<value>; [] clears them and null keeps them. */
+  tags?: string[] | null;
+  /** Item descriptions by item key such as channel:<id>, each at most 300 characters; '' removes one and null keeps all. */
+  item_descriptions?: Record<string, string> | null;
+  /** An item's tags by item key such as channel:<id>, at most 8 each; [] removes an item's and null keeps all. */
+  item_tags?: Record<string, string[]> | null;
+  /** How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. */
+  authority?: "primary" | "authoritative" | "corroborating" | "unrated" | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -10400,6 +10448,8 @@ export interface KnowledgeSourceUpdateOutput {
   optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other ki */
   recording_links?: boolean;
+  /** The source's card as stored after the call, with this call's lint advice; null when the call set no card field. A call that sets the card answers the items, `in */
+  card?: SourceCardSummary | null;
 }
 
 export interface KnowledgeSourceWorkerClaimInput {
@@ -22012,7 +22062,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.remove", group: "code", method: "repoRemove", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.remove_all", group: "code", method: "repoRemoveAll", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 120000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "code.repo.set_access", group: "code", method: "repoSetAccess", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
-  { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""} },
+  { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": "", "description": "card", "item_descriptions": "card", "tags": "card"} },
   { name: "code.repo.set_pr_decisions", group: "code", method: "repoSetPrDecisions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"read_back": "read_back"} },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "code.repo_group.delete", group: "code", method: "repoGroupDelete", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
@@ -22180,7 +22230,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "include_hidden": "", "include_turns": ""} },
-  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": ""} },
+  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "tags": "card"} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
@@ -22195,7 +22245,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": "", "optout_reaction": ""} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": "", "optout_reaction": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "tags": "card"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },

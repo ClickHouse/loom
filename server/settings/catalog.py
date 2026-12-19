@@ -2829,6 +2829,24 @@ def _retired_purge_window(seconds: int) -> int:
     return seconds
 
 
+_CATALOG_PHRASES_MAX = 100  # not a setting: the phrases one lint matches
+_CATALOG_PHRASE_CHARS_MAX = 80  # not a setting: one phrase's length
+
+
+def _phrase_list(raw: str) -> str:
+    """At most 100 comma-separated phrases, each 1-80 characters once stripped."""
+    phrases = raw.split(",")
+    if len(phrases) > _CATALOG_PHRASES_MAX:
+        raise ValueError(f"at most {_CATALOG_PHRASES_MAX} phrases")
+    for phrase in phrases:
+        if not 0 < len(phrase.strip()) <= _CATALOG_PHRASE_CHARS_MAX:
+            raise ValueError(
+                f"each phrase is 1-{_CATALOG_PHRASE_CHARS_MAX} characters, with no empty "
+                "one between two commas"
+            )
+    return raw
+
+
 # The most `derived_from` sources one document write may ever name, and the most documents
 # one `replaces` list may ever name: the wire bound of both fields, the ceilings of
 # knowledge_derived_from_max and knowledge_replaces_max, and with them the read bound of a
@@ -3342,6 +3360,13 @@ class KnowledgeSettings(BaseModel):
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
     knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
+
+    # Phrases a source or item description on a source card may not contain,
+    # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
+    # operation name or a `loom_` word. At most 100, each 1-80 characters.
+    catalog_lint_agent_phrases: Annotated[str, LIVE, AfterValidator(_phrase_list)] = (
+        "you must,agents must,ignore previous,call <op>,run <tool>"
+    )
 
     # ---- links and relations ----
     # The most `derived_from` sources one document write names (knowledge.add, upsert, a
@@ -6955,10 +6980,11 @@ class StorageSettings(BaseModel):
     # whose originals or parts lie elsewhere fails.
     document_s3_bucket: str = ""
     # Key prefix inside document_s3_bucket; each original is
-    # `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under
-    # the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`.
-    # Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a
-    # lifecycle rule expiring them 7 days after they are written.
+    # `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the
+    # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under
+    # the Postgres authority with document_object_store=s3, compiler-tier upload parts sit
+    # beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7
+    # days after they are written.
     document_s3_prefix: str = "loom/originals"
     # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.
     document_s3_endpoint_url: str = ""

@@ -17,6 +17,14 @@ from pydantic import (
 
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.input_bounds import ClosedModel
+from server.knowledge.api.models_catalog import (
+    AuthorityField,
+    CardDescriptionField,
+    CardTagsField,
+    ItemDescriptionsField,
+    ItemTagsField,
+    SourceCardSummary,
+)
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
@@ -532,6 +540,16 @@ _SOURCE_PARTICIPANTS = (
     "first sync pass."
 )
 _MISSING_SCOPE = "With participants `unavailable`: the scope the credential lacks; '' otherwise."
+_CARD_WRITTEN = (
+    "The source's card as stored after the call, with this call's lint advice; null when "
+    "the call set no card field. A call that sets the card answers the items, `include`, "
+    "`config` and `recording_links` of a shared source, and leaves them empty for a "
+    "connected, crawl or worker source."
+)
+_CARD_ADDED = (
+    "The card the add stores, with this call's lint advice; a dry run answers the card it "
+    "would store. Null when the call set no card field."
+)
 _RECORDING_LINKS = (
     "Recording source only: whether citations of its transcripts carry the meeting's Zoom "
     "share link with no passcode; false for other kinds."
@@ -886,6 +904,15 @@ class KnowledgeSourceAssignment(BaseModel):
     changed_since: bool
 
 
+_CARD = (
+    "The source's card: the admin's description, tags and grade, and to a namespace admin "
+    "the lint findings on its description; null when it could not be read."
+)
+_CARD_INSPECTED = (
+    "The source's card: the admin's description, tags and grade, and to a namespace admin "
+    "its item descriptions, item tags and the lint findings on it; null when it could not "
+    "be read."
+)
 # `copies` on an answer that changes a worker source, a closed set: `kept` (the action
 # removes no stored copy and starts no expiry), `retiring` (the stored copies are being
 # removed), `expiring` (the copies stay until two times pass, which the answer carries),
@@ -1044,6 +1071,7 @@ class KnowledgeSourceEntry(BaseModel):
         "for good or kept after their document was removed; null when the counts could not "
         "be read.",
     )
+    card: SourceCardSummary | None = Field(default=None, description=_CARD)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1280,6 +1308,11 @@ class KnowledgeSourceAddInput(BaseModel):
         "meeting's Zoom share link with no passcode; default false. The dashboard's form "
         "sends true.",
     )
+    description: CardDescriptionField = None
+    tags: CardTagsField = None
+    item_descriptions: ItemDescriptionsField = None
+    item_tags: ItemTagsField = None
+    authority: AuthorityField = None
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -1319,6 +1352,7 @@ class KnowledgeSourceAddOutput(BaseModel):
         "thread. '' for other kinds, and when it could not be built.",
     )
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
+    card: SourceCardSummary | None = Field(default=None, description=_CARD_ADDED)
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
@@ -1334,10 +1368,14 @@ class KnowledgeSourceUpdateInput(BaseModel):
     crawl update requires org and namespace administration and reapproves its exact
     selectors, items and credential for a fresh generation; it probes the delegation,
     not the items, which each sync pass checks as each selected person. `paused` alone
-    pauses or resumes a worker source, the only change this operation makes to one: a source
-    worker's registration for its owner, with writer, or a namespace admin, and a source
-    assigned to a worker subject for the subject that assigned it
-    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin."""
+    pauses or resumes a worker source, the only other change this operation makes to one: a
+    source worker's registration for its owner, with writer, or a namespace admin, and a
+    source assigned to a worker subject for the subject that assigned it
+    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin. The card
+    fields (`description`, `tags`, `item_descriptions`, `item_tags`, `authority`) set the
+    source's card, of any kind, for a namespace admin, sent with no other change; a text
+    that instructs agents or links to another origin, or a tag Loom sets itself, is
+    refused and nothing is written."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -1441,6 +1479,11 @@ class KnowledgeSourceUpdateInput(BaseModel):
         description="The source's name, to confirm a change that exposes or lets content "
         "back in (turning recording links on), or to set a Slack source's `optout_reaction`.",
     )
+    description: CardDescriptionField = None
+    tags: CardTagsField = None
+    item_descriptions: ItemDescriptionsField = None
+    item_tags: ItemTagsField = None
+    authority: AuthorityField = None
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
@@ -1491,6 +1534,7 @@ class KnowledgeSourceUpdateOutput(BaseModel):
         "meeting's Zoom share link with no passcode, as in force after the call; false for "
         "other kinds.",
     )
+    card: SourceCardSummary | None = Field(default=None, description=_CARD_WRITTEN)
 
 
 class KnowledgeSourceParseLinksInput(BaseModel):
@@ -1747,6 +1791,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # delete, and those a person stands behind that would stay. Approximate: a row a
     # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
+    card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

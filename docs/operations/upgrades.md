@@ -1035,13 +1035,54 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    its first copy, its log naming the row's org, and nothing serves until the row is
    corrected: correct it before step 3.
 
-   Under the Postgres authority with `LOOM_DOCUMENT_OBJECT_STORE=s3`, give the server's
+   Under the Postgres authority with `LOOM_DOCUMENT_S3_BUCKET` set, give the server's
    credentials `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on
-   `<document_s3_prefix>-offloads/` too, beside `<document_s3_prefix>/`: the new build keeps
-   context offloads' bytes there
-   ([where originals are stored](../features/knowledge.md#where-originals-are-stored)).
-   Without them every `context.offload` answers 503, and every user or namespace erasure,
-   org deletion and `loom cell prepare` fails.
+   `<document_s3_prefix>-offloads/` and `<document_s3_prefix>-scip/` too, beside
+   `<document_s3_prefix>/`: with `LOOM_DOCUMENT_OBJECT_STORE=s3` the new build keeps context
+   offloads' bytes and compiler-tier upload parts there ([where originals are
+   stored](../features/knowledge.md#where-originals-are-stored)), and with either store it
+   lists and deletes under both roots. Without them every user or namespace erasure, org
+   deletion and `loom cell prepare` fails, and with `s3` every `context.offload` answers 503
+   and a compiler-tier upload fails.
+
+   With cells, a 1.4 router refused only two cells' prefixes that nest in a bucket of the
+   same name, and the new build's cells also write under `<prefix>-scip/` and
+   `<prefix>-offloads/`. List the pairs that then share objects, against the router's
+   database:
+
+   ```sql
+   SELECT a.cell, a.is_first, a.state, a.placed, a.bucket_prefix,
+          b.cell, b.is_first, b.state, b.placed, b.bucket_prefix
+   FROM loom_router.cells a
+   JOIN loom_router.cells b ON a.bucket = b.bucket AND a.cell <> b.cell
+   CROSS JOIN unnest(ARRAY['-scip', '-offloads']) AS s(suffix)
+   WHERE a.bucket <> ''
+     AND (a.bucket_prefix = b.bucket_prefix || s.suffix
+          OR starts_with(a.bucket_prefix, b.bucket_prefix || s.suffix || '/'))
+   ```
+
+   The two cells of a pair then share a root, where one of them can delete the other's
+   objects as its own. While a later cell (`is_first` false) of a pair is `attaching` with
+   no placement (`placed` 0), back that cell out ([fenced state
+   cleanup](cell-control.md#clear-a-registered-unattached-cells-state), then
+   `loom cell remove --cell <cell>`) and prepare it again under a prefix the query then no
+   longer lists. Any other pair has no fix, since a cell's prefix never changes after
+   prepare: keep that router and its cells on 1.4.
+
+   Deployments in one bucket that no one router compares (two without a router, cells of two
+   routers, or a cell and a deployment outside its router) pair the same way when one's
+   prefix equals, or lies under, the other's `<prefix>-scip` or `<prefix>-offloads`, unless
+   both run ClickHouse-only, which lists and writes neither root until it moves to the
+   Postgres authority. Which of the two can then delete the other's objects depends on the
+   case and on each one's document store; treat every such pair as sharing objects, though
+   not every one does. Check those by hand. Back out a later cell of such a pair that is
+   still `attaching` with no placement, as above, and prepare it again under a prefix that
+   pairs with no other deployment (a first cell's prefix holds its deployment's objects,
+   which a new prefix does not move). Otherwise, keep the deployment whose `<prefix>-scip`
+   or `<prefix>-offloads` holds the other's prefix on 1.4, and for a cell its router and
+   that router's cells. The other may upgrade: 1.4 writes nothing under either root, so the
+   new build's sweeps, erasures and lifecycle rules find nothing of the deployment kept on
+   1.4 there.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.

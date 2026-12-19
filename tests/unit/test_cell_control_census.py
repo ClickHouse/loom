@@ -205,7 +205,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     # Session-local external data and the embedded adapter's guarded data insert.
     "server/core/chdb.py": {
-        ("AsyncChdbClient._command_with", "INSERT INTO", "{table}"): 1,
+        ("AsyncChdbClient._with_tables", "INSERT INTO", "{table}"): 1,
         ("AsyncChdbClient._fenced_insert", "INSERT INTO", "{table}"): 1,
     },
     "server/core/leases.py": {

@@ -2807,6 +2807,9 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("auto_anchor_exclude", ""),
             ("auto_anchors", ""),
             ("body_marks", ""),
+            ("description", "card"),
+            ("item_descriptions", "card"),
+            ("tags", "card"),
         ],
     ),
     ("code.repo.set_pr_decisions", &[("read_back", "read_back")]),
@@ -2832,6 +2835,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("members_notified", ""),
             ("backfill_days", ""),
             ("recording_links", ""),
+            ("authority", "card"),
+            ("description", "card"),
+            ("item_descriptions", "card"),
+            ("item_tags", "card"),
+            ("tags", "card"),
         ],
     ),
     (
@@ -2843,6 +2851,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("recording_links", ""),
             ("confirm", ""),
             ("optout_reaction", ""),
+            ("authority", "card"),
+            ("description", "card"),
+            ("item_descriptions", "card"),
+            ("item_tags", "card"),
+            ("tags", "card"),
         ],
     ),
     (
@@ -3563,12 +3576,27 @@ pub struct LowConfidenceSpan {
     pub offset_ms: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TurnAuthorKind {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "bot")]
+    Bot,
+    #[serde(rename = "agent")]
+    Agent,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Turn {
     pub turn_id: Integer,
     #[serde(default = "default_turn_speaker")]
     pub speaker: String,
+    #[serde(default = "default_turn_author_kind")]
+    pub author_kind: TurnAuthorKind,
     #[serde(default = "default_turn_offset_start_ms")]
     pub offset_start_ms: Option<Integer>,
     #[serde(default = "default_turn_offset_end_ms")]
@@ -21455,6 +21483,54 @@ pub enum CodeRepoSetDocumentsOutputPreviousBodyMarks {
     Label,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CardLintFindingAction {
+    #[serde(rename = "refuse")]
+    Refuse,
+    #[serde(rename = "advise")]
+    Advise,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CardLintFinding {
+    pub rule: String,
+    pub action: CardLintFindingAction,
+    pub field: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SourceCardSummaryAuthority {
+    #[serde(rename = "primary")]
+    Primary,
+    #[serde(rename = "authoritative")]
+    Authoritative,
+    #[serde(rename = "corroborating")]
+    Corroborating,
+    #[serde(rename = "unrated")]
+    Unrated,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceCardSummary {
+    #[serde(default = "default_source_card_summary_description")]
+    pub description: Option<String>,
+    #[serde(default = "default_source_card_summary_tags")]
+    pub tags: Vec<String>,
+    #[serde(default = "default_source_card_summary_item_descriptions")]
+    pub item_descriptions: Option<std::collections::HashMap<String, String>>,
+    #[serde(default = "default_source_card_summary_item_tags")]
+    pub item_tags: Option<std::collections::HashMap<String, Vec<String>>>,
+    #[serde(default = "default_source_card_summary_card_lint")]
+    pub card_lint: Option<Vec<CardLintFinding>>,
+    #[serde(default = "default_source_card_summary_authority")]
+    pub authority: SourceCardSummaryAuthority,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeRepoSetDocumentsOutput {
@@ -21483,6 +21559,8 @@ pub struct CodeRepoSetDocumentsOutput {
     pub body_marks: CodeRepoSetDocumentsOutputBodyMarks,
     #[serde(default = "default_code_repo_set_documents_output_previous_body_marks")]
     pub previous_body_marks: CodeRepoSetDocumentsOutputPreviousBodyMarks,
+    #[serde(default = "default_code_repo_set_documents_output_card")]
+    pub card: Option<SourceCardSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21540,6 +21618,24 @@ pub struct CodeRepoSetDocumentsInput {
         deserialize_with = "present_nullable"
     )]
     pub body_marks: Option<Option<CodeRepoSetDocumentsInputBodyMarks>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub description: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tags: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub item_descriptions: Option<Option<std::collections::HashMap<String, String>>>,
 }
 impl CodeRepoSetDocumentsInput {
     pub fn new(enabled: bool) -> Self {
@@ -21552,6 +21648,9 @@ impl CodeRepoSetDocumentsInput {
             auto_anchors: None,
             auto_anchor_exclude: None,
             body_marks: None,
+            description: None,
+            tags: None,
+            item_descriptions: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -21597,6 +21696,33 @@ impl CodeRepoSetDocumentsInput {
     }
     pub fn body_marks_null(mut self) -> Self {
         self.body_marks = Some(None);
+        self
+    }
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(Some(description.into()));
+        self
+    }
+    pub fn description_null(mut self) -> Self {
+        self.description = Some(None);
+        self
+    }
+    pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags = Some(Some(tags.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn tags_null(mut self) -> Self {
+        self.tags = Some(None);
+        self
+    }
+    pub fn item_descriptions(
+        mut self,
+        item_descriptions: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.item_descriptions = Some(Some(item_descriptions));
+        self
+    }
+    pub fn item_descriptions_null(mut self) -> Self {
+        self.item_descriptions = Some(None);
         self
     }
     pub async fn send(
@@ -47937,6 +48063,8 @@ pub struct KnowledgeSourceAddOutput {
     pub notice: String,
     #[serde(default = "default_knowledge_source_add_output_recording_links")]
     pub recording_links: bool,
+    #[serde(default = "default_knowledge_source_add_output_card")]
+    pub card: Option<SourceCardSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48106,6 +48234,19 @@ impl RuleInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceAddInputAuthority {
+    #[serde(rename = "primary")]
+    Primary,
+    #[serde(rename = "authoritative")]
+    Authoritative,
+    #[serde(rename = "corroborating")]
+    Corroborating,
+    #[serde(rename = "unrated")]
+    Unrated,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceAddInput {
@@ -48210,6 +48351,36 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub description: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tags: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub item_descriptions: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub item_tags: Option<Option<std::collections::HashMap<String, Vec<String>>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub authority: Option<Option<KnowledgeSourceAddInputAuthority>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -48235,6 +48406,11 @@ impl KnowledgeSourceAddInput {
             retention: None,
             rules: None,
             recording_links: None,
+            description: None,
+            tags: None,
+            item_descriptions: None,
+            item_tags: None,
+            authority: None,
             dry_run: None,
         }
     }
@@ -48335,6 +48511,49 @@ impl KnowledgeSourceAddInput {
     }
     pub fn recording_links(mut self, recording_links: bool) -> Self {
         self.recording_links = Some(recording_links);
+        self
+    }
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(Some(description.into()));
+        self
+    }
+    pub fn description_null(mut self) -> Self {
+        self.description = Some(None);
+        self
+    }
+    pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags = Some(Some(tags.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn tags_null(mut self) -> Self {
+        self.tags = Some(None);
+        self
+    }
+    pub fn item_descriptions(
+        mut self,
+        item_descriptions: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.item_descriptions = Some(Some(item_descriptions));
+        self
+    }
+    pub fn item_descriptions_null(mut self) -> Self {
+        self.item_descriptions = Some(None);
+        self
+    }
+    pub fn item_tags(mut self, item_tags: std::collections::HashMap<String, Vec<String>>) -> Self {
+        self.item_tags = Some(Some(item_tags));
+        self
+    }
+    pub fn item_tags_null(mut self) -> Self {
+        self.item_tags = Some(None);
+        self
+    }
+    pub fn authority(mut self, authority: KnowledgeSourceAddInputAuthority) -> Self {
+        self.authority = Some(Some(authority));
+        self
+    }
+    pub fn authority_null(mut self) -> Self {
+        self.authority = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -48918,6 +49137,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub cascade: CascadeCounts,
     #[serde(default = "default_knowledge_source_inspect_output_decisions")]
     pub decisions: SourceDecisions,
+    #[serde(default = "default_knowledge_source_inspect_output_card")]
+    pub card: Option<SourceCardSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49072,6 +49293,8 @@ pub struct KnowledgeSourceEntry {
     pub rules: Option<Vec<RuleOut>>,
     #[serde(default = "default_knowledge_source_entry_cascade")]
     pub cascade: Option<CascadeCounts>,
+    #[serde(default = "default_knowledge_source_entry_card")]
+    pub card: Option<SourceCardSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50237,6 +50460,21 @@ pub struct KnowledgeSourceUpdateOutput {
     pub optout_reaction: Option<String>,
     #[serde(default = "default_knowledge_source_update_output_recording_links")]
     pub recording_links: bool,
+    #[serde(default = "default_knowledge_source_update_output_card")]
+    pub card: Option<SourceCardSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceUpdateInputAuthority {
+    #[serde(rename = "primary")]
+    Primary,
+    #[serde(rename = "authoritative")]
+    Authoritative,
+    #[serde(rename = "corroborating")]
+    Corroborating,
+    #[serde(rename = "unrated")]
+    Unrated,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50339,6 +50577,36 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_value"
     )]
     pub confirm: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub description: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tags: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub item_descriptions: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub item_tags: Option<Option<std::collections::HashMap<String, Vec<String>>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub authority: Option<Option<KnowledgeSourceUpdateInputAuthority>>,
 }
 impl KnowledgeSourceUpdateInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -50360,6 +50628,11 @@ impl KnowledgeSourceUpdateInput {
             optout_reaction: None,
             recording_links: None,
             confirm: None,
+            description: None,
+            tags: None,
+            item_descriptions: None,
+            item_tags: None,
+            authority: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -50462,6 +50735,49 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn confirm(mut self, confirm: impl Into<String>) -> Self {
         self.confirm = Some(confirm.into());
+        self
+    }
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(Some(description.into()));
+        self
+    }
+    pub fn description_null(mut self) -> Self {
+        self.description = Some(None);
+        self
+    }
+    pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags = Some(Some(tags.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn tags_null(mut self) -> Self {
+        self.tags = Some(None);
+        self
+    }
+    pub fn item_descriptions(
+        mut self,
+        item_descriptions: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.item_descriptions = Some(Some(item_descriptions));
+        self
+    }
+    pub fn item_descriptions_null(mut self) -> Self {
+        self.item_descriptions = Some(None);
+        self
+    }
+    pub fn item_tags(mut self, item_tags: std::collections::HashMap<String, Vec<String>>) -> Self {
+        self.item_tags = Some(Some(item_tags));
+        self
+    }
+    pub fn item_tags_null(mut self) -> Self {
+        self.item_tags = Some(None);
+        self
+    }
+    pub fn authority(mut self, authority: KnowledgeSourceUpdateInputAuthority) -> Self {
+        self.authority = Some(Some(authority));
+        self
+    }
+    pub fn authority_null(mut self) -> Self {
+        self.authority = Some(None);
         self
     }
     pub async fn send(
@@ -102066,6 +102382,9 @@ fn default_discussion_hit_offset_text() -> String {
 fn default_turn_speaker() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_turn_author_kind() -> TurnAuthorKind {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_turn_offset_start_ms() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -106216,6 +106535,29 @@ fn default_code_repo_set_documents_output_body_marks() -> CodeRepoSetDocumentsOu
 fn default_code_repo_set_documents_output_previous_body_marks(
 ) -> CodeRepoSetDocumentsOutputPreviousBodyMarks {
     serde_json::from_str("\"demote\"").expect("schema default")
+}
+fn default_source_card_summary_description() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_card_summary_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_source_card_summary_item_descriptions(
+) -> Option<std::collections::HashMap<String, String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_card_summary_item_tags() -> Option<std::collections::HashMap<String, Vec<String>>>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_card_summary_card_lint() -> Option<Vec<CardLintFinding>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_source_card_summary_authority() -> SourceCardSummaryAuthority {
+    serde_json::from_str("\"unrated\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_card() -> Option<SourceCardSummary> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_code_repo_set_pr_decisions_output_read_back_since() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -110496,6 +110838,9 @@ fn default_knowledge_source_add_output_notice() -> String {
 fn default_knowledge_source_add_output_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_add_output_card() -> Option<SourceCardSummary> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_check_output_reachable() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -110951,6 +111296,9 @@ fn default_source_decisions_frozen() -> Integer {
 fn default_knowledge_source_inspect_output_decisions() -> SourceDecisions {
     serde_json::from_str("{\"unfrozen\":0,\"frozen\":0}").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_card() -> Option<SourceCardSummary> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_entry_credential_mode() -> String {
     serde_json::from_str("\"shared\"").expect("schema default")
 }
@@ -111088,6 +111436,9 @@ fn default_knowledge_source_entry_rules() -> Option<Vec<RuleOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_cascade() -> Option<CascadeCounts> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
@@ -111341,6 +111692,9 @@ fn default_knowledge_source_update_output_optout_reaction() -> Option<String> {
 }
 fn default_knowledge_source_update_output_recording_links() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_update_output_card() -> Option<SourceCardSummary> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_claim_output_retry_after_s() -> Integer {
     serde_json::from_str("0").expect("schema default")

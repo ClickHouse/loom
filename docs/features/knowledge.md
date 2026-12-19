@@ -212,6 +212,11 @@ Where a person or a program reaches each operation of this page that is not serv
 way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
 operation.
 
+- `knowledge.get` ([reference](../reference/operations/knowledge.md#knowledgeget)): in the
+  dashboard, Library → a document, whose Turns list marks a bot's message;
+  `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each Slack
+  turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
+  the turns of a map written before author kinds were kept, answer an empty string.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a source's Privacy and retention… → Exclusion rules; `loom sources rules add`;
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
@@ -1466,6 +1471,143 @@ request checks the holds again. The design,
 including the preview hash and the pass, is in
 [source governance](../architecture/source-governance.md).
 
+### Source cards
+
+A namespace admin describes a source for the people and agents who choose where to look:
+what it holds, what its dates mean and where it stops. The card holds that description,
+the admin's tags, descriptions and tags of single items, and an authority grade.
+
+| Field               | Bound                                                     | Clearing                 |
+| ------------------- | --------------------------------------------------------- | ------------------------ |
+| `description`       | 500 characters                                            | `''` clears it           |
+| `tags`              | 8 tags, each `<prefix>:<value>`                           | `[]` clears them         |
+| `item_descriptions` | 300 characters each, by item key such as `channel:<id>`   | `''` removes one item's  |
+| `item_tags`         | 8 tags each, by item key; only `channel:` items take tags | `[]` removes one item's  |
+| `authority`         | `primary`, `authoritative`, `corroborating` or `unrated`  | `unrated` is the default |
+
+A card holds at most 2,100 item descriptions and 2,100 tagged items. An item key is
+`<type>:<id>`: the type 1-31 of `a-z`, `0-9`, `_` and `-`, starting with a letter, and an
+id with no space, no control character and no character that renders as nothing. A field
+left out, or sent as null, keeps what is stored, and an item map changes only the keys it
+names.
+
+- `knowledge.source.update` sets the card of a source of any kind. The card fields go in
+  a call of their own: one sent beside another change answers `BAD_CONFIG` with
+  `reason` `card_alone`. A namespace admin sets them; a source owner who holds only
+  writer does not. The answer carries the card, and the items, `include`, `config` and
+  `recording_links` of a shared source; for a connected, crawl or worker source, whose
+  details are its owner's, operator's or worker's, those stay empty.
+- `knowledge.source.add` of a shared source can start with a card. A connected or crawl
+  add answers `card_after_add`: set its card with `knowledge.source.update` once it is
+  added.
+- `code.repo.set_documents` sets the description, tags and item descriptions of a
+  repository's document set, by item key `path:<directory>`, and answers the stored card
+  on every call. A repository set takes no grade. Each call restates the documents
+  option: `enabled` is required, and `paths` and `link_template` replace the stored
+  values, so a call that changes only the card sends them as stored. The card's links
+  are checked against the call's `link_template`.
+- `knowledge.source.list` and `knowledge.source.inspect` answer each source's `card`:
+  the description, the tags and the grade to every reader, and to a namespace admin the
+  description's findings in `card_lint`. `inspect` adds the item maps and their findings
+  for a namespace admin only. When the cards cannot be read, `card` is null and
+  `degraded` names `cards_unread`.
+- Removing a source blanks its card, and erasing a namespace deletes its cards.
+
+```bash
+loom knowledge source update --namespace support --name help-center \
+  --description "Holds the help center's published articles. Dates are when an article was last edited. Drafts are not included." \
+  --tag team:support --tag lang:en --authority authoritative
+loom knowledge source update --namespace support --name help-center --add-tag topic:billing
+loom knowledge source update --namespace support --name team-chat \
+  --item-description "channel:C0123=Holds the on-call handoffs since 2025." --item-tag channel:C0123=team:oncall
+```
+
+`--tag` replaces the stored tags, `--add-tag` and `--remove-tag` change them, and
+`--clear-tags` removes them all; the command prints the tags the card holds after the
+write, each advisory finding, and each stored text the card now hides.
+
+#### What the grades mean
+
+| Grade           | Meaning                                                        |
+| --------------- | -------------------------------------------------------------- |
+| `primary`       | The record itself: where the facts it holds are first written. |
+| `authoritative` | Kept by the people who own the subject, and current.           |
+| `corroborating` | Useful beside another source, but not to be relied on alone.   |
+| `unrated`       | No grade set.                                                  |
+
+#### Tags
+
+A tag is `<prefix>:<value>`: the prefix 1-31 characters of `a-z`, `0-9`, `.`, `_` and
+`-`, starting with a letter or a digit, and the value 1-100 characters with no space,
+comma, control character or character that renders as nothing. Loom writes some prefixes
+on a source's copies itself, so an admin never sets them: `source:`, `source-kind:`,
+`source-id:`, `repo:`, `repository:`, `label:`, `state:`, `channel:`, `path:`, `author:`,
+`created:`, and any prefix that starts with `prop-` (a page property's facet). Tags are
+kept distinct, in the order given.
+
+#### The card lint
+
+A write is linted before anything is stored. A refusing finding answers
+`VALIDATION_FAILED` and writes nothing; `detail.findings` names every refusing finding,
+each with its rule, field and the matched word, phrase, prefix or host, and
+`detail.reason` is `reserved_prefix` or `tag_syntax` for a tag and `description_lint` for
+a text. Item tags on an item whose copies carry no item key answer `item_not_taggable`,
+and a card past 2,100 items `too_many_items`. The bounds of the table above (more than 8
+tags, a text over its bound, an item key of another shape) are the input model's
+refusals: `VALIDATION_FAILED` with no `detail.reason`, before the lint runs.
+
+| Rule              | Refuses                                                                                                    | Example                                   |
+| ----------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `too_long`        | A stored text over its bound, at a read.                                                                   | A 501-character description               |
+| `control_chars`   | A character that hides or reorders text, a zero-width one, or a control character other than a line break. | A zero-width space                        |
+| `registry_name`   | A dotted word that names a Loom operation.                                                                 | `knowledge.search`                        |
+| `loom_word`       | A word that starts with `loom_`.                                                                           | `loom_recall`                             |
+| `foreign_url`     | A link to a host the source does not read.                                                                 | `https://example.com/` on a Notion source |
+| `agent_phrase`    | A phrase of `catalog_lint_agent_phrases`.                                                                  | "Agents must cite this source"            |
+| `tag_syntax`      | A tag not of the form `<prefix>:<value>`, or with a control character or one that renders as nothing.      | `Team Support`                            |
+| `reserved_prefix` | A tag of a prefix Loom writes itself.                                                                      | `source:help-center`                      |
+
+A text keeps the joiners, directional marks, soft hyphen and variation selectors that
+Persian, Indic, Arabic and Hebrew text and most emoji hold. The other rules read the text
+without them and without the other characters that render as nothing (the combining
+grapheme joiner and the Hangul fillers), so one inside a word hides no phrase or name. A
+link's backslash reads as the slash a browser reads it as.
+
+A card may link to an allowed host or a subdomain of one. The allowed hosts are the
+kind's own for a native source (Google Drive and Docs for `gdrive`, `notion.so` and the
+sites under `notion.site` for `notion`, `linear.app` for `linear`, the workspaces under
+`slack.com` for `slack`); for a worker source whose copies stay in the namespace, the
+hosts its copies' links name, asked only for the hosts the card's texts link to; and
+none for a worker source whose copies are mirrored. A repository set's card may link to
+its remote's host and its link template's host.
+
+`catalog_lint_agent_phrases` is a live setting: comma-separated phrases matched without
+regard to case, at most 100, each 1-80 characters. In a phrase, `<op>` and `<tool>`
+stand for an operation name or a `loom_` word, so `call <op>` refuses "call
+knowledge.search" and leaves "call the support desk". The default is `you must`,
+`agents must`, `ignore previous`, `call <op>` and `run <tool>`.
+
+The lint also advises, and an advisory finding stores the text as it is and comes back in
+`card_lint`:
+
+| Rule                   | Advises when                                                                |
+| ---------------------- | --------------------------------------------------------------------------- |
+| `imperative`           | The text opens by telling its reader what to do ("Use", "Never", "Always"). |
+| `missing_holds`        | It does not say what the source holds ("holds", "contains", "covers").      |
+| `missing_date_meaning` | It does not say what its dates mean ("updated", "created", "sent").         |
+| `missing_limits`       | It does not say where the source stops ("only", "not", "since", "until").   |
+
+The last three are English heuristics: they run on a text of at least 8 words that holds
+a common English word such as "the" or "and", so a card in another language gets no such
+advice.
+
+A stored text is linted again at every read, with the phrases and the operation names in
+force then, and without the link check: a description that a phrase added later, or a new
+operation's name, now catches is left out of the card (`description` is null, and an item
+description is left out of its map) and named to a namespace admin in `card_lint` until
+the admin rewrites it. A list reads no item map, so it names a caught description alone;
+`inspect` and a card write name caught item descriptions too.
+
 ### Excluding documents from a source
 
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
@@ -1545,7 +1687,8 @@ the source never fetches an item it matches. A rule matches by kind:
   or punctuation. On a Zoom source it reads the meeting topic only, never Loom's
   `Meeting <id> <time>` title, so a transcript without a topic is reported as not
   checked (`no_topic`) and never matched. On a Slack source it reads the first 200
-  characters of a thread's first message, never stored.
+  characters of a thread's first message as the document shows it, an alert's attachment
+  or block words included, never stored.
 - `participant`: an attendee by email, or by the name shown in the meeting, which
   matches anyone shown with it (`name_only`), and on Slack a member by `slack_user_id`.
   Zoom needs the participants read scope, Slack `users:read.email` for an email and
@@ -2567,12 +2710,18 @@ alone, `python -m loom sources optout-reaction`).
 2026`. A title never holds message text. The text has one section per UTC day
 (`# 3 Dec 2026 UTC`) and one paragraph per message, `Ana Lima (14:02 UTC): …`: a mention
 reads as the member's name, a link as its label and address, a file as `[file: name]`.
-A bot's message is written under the bot's name. Joins, channel events, hidden messages
-and Slackbot's are left out. Each document carries a turn map (`discussion_turns`): one
-turn per message with its speaker, time and permalink, and the speakers with their
-emails when the token holds `users:read.email`. Without `users:read` a speaker is their
-member id. A turn's `char_start` and `char_end` locate its paragraph, so a search hit
-or a mined decision cites the message, and the permalink opens it in Slack.
+After the text come the message's attachments, such as an alert's title, text and
+`name: value` fields, but not a link's preview; a message with no text renders its blocks,
+with lists, quotes and code kept as lines. A line the message already shows is not
+repeated, and a message stops at 40,000 characters with a line that says it was cut. A
+bot's message is written under the bot's name. Joins, channel events, hidden messages and
+Slackbot's are left out. Each document carries a turn map (`discussion_turns`): one turn
+per message with its speaker, time, permalink and author kind (`bot` for a message an
+integration, app or webhook posted, else `person`; an empty string in a document written
+before author kinds were kept), and the speakers with their emails when the token holds
+`users:read.email`. Without `users:read` a speaker is their member id. A turn's
+`char_start` and `char_end` locate its paragraph, so a search hit or a mined decision
+cites the message, and the permalink opens it in Slack.
 
 **When documents appear.** New messages and threads appear at the next sync. A reply to a
 thread started more than two days ago appears at the channel's next daily read, within
@@ -5584,11 +5733,13 @@ is idempotent: run it again after a stop or a failure.
 
 The server's credentials need `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and
 `s3:ListBucket` on the bucket and prefix, and under the Postgres authority on
-`<document_s3_prefix>-offloads/` too, where context offloads keep their bytes ([storage
-layout](../architecture/storage-layout.md#context-offloads)). Without `s3:ListBucket`, S3
-answers a read of a missing object with `403 AccessDenied` instead of `404 NoSuchKey`, so a
-gone original answers `503` rather than `410`, and the sweep's walk and every erasure of the
-bucket fail.
+`<document_s3_prefix>-offloads/` and `<document_s3_prefix>-scip/` too, where context
+offloads ([storage layout](../architecture/storage-layout.md#context-offloads)) and
+compiler-tier upload parts ([backup and
+recovery](../operations/backup-and-recovery.md#compiler-tier-upload-parts)) keep their
+bytes. Without `s3:ListBucket`, S3 answers a read of a missing object with
+`403 AccessDenied` instead of `404 NoSuchKey`, so a gone original answers `503` rather than
+`410`, and the sweep's walk and every erasure of the bucket fail.
 
 The `document_blob_gc` sweep, with a bucket:
 
@@ -5606,11 +5757,12 @@ The `document_blob_gc` sweep, with a bucket:
   `LOOM_DOCUMENT_BLOB_MIN_AGE_SECONDS`. One walk takes one pass per 20,000 keys (at the
   hourly default, a day per 480,000 objects).
 
-The bucket and prefix are this deployment's alone: two deployments sharing one prefix
-delete each other's originals. Erasure does not wait for the walk: it deletes the scope's
+The bucket and prefix are this deployment's alone: two deployments whose roots (the prefix,
+and under the Postgres authority the `-scip` and `-offloads` roots beside it) overlap can
+delete one another's objects. Erasure does not wait for the walk: it deletes the scope's
 objects before their rows, and a user's erasure keeps another user's write of the same
-bytes, which that user's upload record locates
-([retention and erasure](./memory/retention-and-erasure.md)).
+bytes, which that user's upload record locates ([retention and
+erasure](./memory/retention-and-erasure.md)).
 
 Switch to `s3` only when every replica runs a build that reads the row's location: an
 older build reads the empty `data` column and answers the download `410 BLOB_GONE`. For

@@ -901,6 +901,9 @@ export interface HiddenPassage {
 export interface DiscussionTurn {
   turn_id: number;
   speaker: string;
+  /** Who wrote the turn: "bot" for an integration or app account; "" when the store does not
+   *  say (absent from an older server). */
+  author_kind?: "" | "person" | "bot" | "agent";
   /** From the start of the turn's own recording file; null for chat and section precision. */
   offset_start_ms: number | null;
   offset_end_ms: number | null;

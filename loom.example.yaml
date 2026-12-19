@@ -4032,6 +4032,11 @@ settings:
   # a rotation before then deletes nothing. [live]
   # knowledge_source_revoked_purge_days: 10
 
+  # Phrases a source or item description on a source card may not contain,
+  # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
+  # operation name or a `loom_` word. At most 100, each 1-80 characters. [live]
+  # catalog_lint_agent_phrases: "you must,agents must,ignore previous,call <op>,run <tool>"
+
   # --- links and relations ---
 
   # The most `derived_from` sources one document write names (knowledge.add, upsert, a
@@ -6736,9 +6741,10 @@ settings:
 
   # Key prefix inside document_s3_bucket; each original is
   # `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the
-  # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`.
-  # Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a
-  # lifecycle rule expiring them 7 days after they are written. [restart]
+  # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under
+  # the Postgres authority with document_object_store=s3, compiler-tier upload parts sit
+  # beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7
+  # days after they are written. [restart]
   # document_s3_prefix: "loom/originals"
 
   # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.

@@ -110,6 +110,7 @@ USER_CACHE_TTL_S = 6 * 3600  # not a setting: the name cache's lifetime
 REMOVAL_SLICE = 500  # not a setting: addresses one privacy_remove call of a flush names
 RETURNS_ROUND_S = 7 * 86400  # not a setting: every retention-removed day probed once a round
 RETURNS_PER_TURN = 20  # not a setting: retention-removed day reads a turn at most (24 s paced)
+SKIPPED_TYPES_KEPT = 50  # not a setting: block types one turn's figure names at most
 
 RECENT, OLDER = "slack_recheck_recent", "slack_recheck_older"
 # The retention-returns round: {after, started, prev_started}, `after` the last
@@ -123,6 +124,11 @@ CHECKED_KEY = {
     OLDER: "slack_old_reply_edits_reflected_at",
 }
 _SKEW = timedelta(seconds=60)  # as `sync.capped`: Slack's own indexing delay
+# A turn's own figures in the sync state, which no op serves: the messages whose
+# attachments or blocks added a line to a render, and each block type that rendered
+# nothing, with a count.
+RENDERED_RICH = "slack_rendered_rich"
+SKIPPED_BLOCK_TYPES = "slack_skipped_block_types"
 _ROUND_KEYS: dict[str, Any] = {
     "after": "",
     "started": "",
@@ -182,7 +188,8 @@ class _Users:
             return hit
         try:
             user = await slack.user_info(self._token, member)
-            person = Person(member, user.name or member, user.email if self.with_email else "")
+            email = user.email if self.with_email else ""
+            person = Person(member, user.name or member, email, non_human=user.is_bot)
         except (slack.Throttled, slack.CredentialRefused):
             raise
         except slack.NotFound:
@@ -302,6 +309,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     # The upstream budget holds a paused token back; a pause an earlier build recorded
     # here stops showing.
     result.kind_state["next_due_at"] = ""
+    result.kind_state[RENDERED_RICH] = 0
+    result.kind_state[SKIPPED_BLOCK_TYPES] = {}
     gate = source_gate.current()
     if gate is None:
         # `_sync_turn` binds one for every served source: never read ungoverned.
@@ -1534,7 +1543,7 @@ async def _render(
     t: _Turn, cid: str, messages: list[dict[str, Any]], item_type: str, thread_ts: str
 ) -> Rendered | None:
     people = await t.users.resolve(slack_domain.mentioned(messages))
-    return slack_domain.render(
+    rendered = slack_domain.render(
         messages,
         item_type=item_type,
         channel_id=cid,
@@ -1543,6 +1552,19 @@ async def _render(
         thread_ts=thread_ts,
         people=people,
     )
+    if rendered is not None:
+        _count_rendered(t.result.kind_state, rendered)
+    return rendered
+
+
+def _count_rendered(state: dict[str, Any], rendered: Rendered) -> None:
+    """Add a render's rich messages and skipped block types to the turn's figures, at
+    most `SKIPPED_TYPES_KEPT` types."""
+    state[RENDERED_RICH] += rendered.rich_messages
+    skipped: dict[str, int] = state[SKIPPED_BLOCK_TYPES]
+    for kind, n in rendered.skipped_block_types.items():
+        if kind in skipped or len(skipped) < SKIPPED_TYPES_KEPT:
+            skipped[kind] = skipped.get(kind, 0) + n
 
 
 # ---- channel-days -----------------------------------------------------------------------
@@ -1616,7 +1638,9 @@ async def _day_item(
     write = functools.partial(
         _write, t, f, uri, rendered, prior, read_at=t.now, listing_sha256=listing
     )
-    refetch = prior is not None and prior["text_sha256"] != _hash(f, rendered)
+    # The key differs from the stored one here: an unchanged text is written again to
+    # store it, or every listing would look up the day's names and render it again.
+    refetch = prior is not None and (bool(listing) or prior["text_sha256"] != _hash(f, rendered))
     if not _skipped_unchanged(prior, f, uri, refetch=refetch):
         drops.count_unchecked()
     return await sync.sync_item(
@@ -1969,9 +1993,15 @@ async def _write(
     rewrite that lost what the stored version held queues its older versions' purge, and
     one that leaves out the stored version's messages before the retention `cutoff` owes
     it in the governance row before it writes (`_owe_purge`). `reactions` (the first
-    message's, never stored) feed the write's own rule check."""
+    message's, never stored) feed the write's own rule check. An unchanged text and reply
+    count write nothing unless they carry a new `listing_sha256` to store."""
     h = _hash(f, rendered)
-    if prior and prior["text_sha256"] == h and prior["reply_count"] == str(reply_count):
+    if (
+        prior
+        and prior["text_sha256"] == h
+        and prior["reply_count"] == str(reply_count)
+        and listing_sha256 in ("", prior["listing_sha256"])
+    ):
         return "unchanged"
     await sync.require_current(t.src)
     a = slack_domain.parse_address(uri)
