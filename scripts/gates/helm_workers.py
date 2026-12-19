@@ -16,6 +16,7 @@ Needs `helm` on PATH and PyYAML.
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -119,9 +120,12 @@ def check_spread_never_blocks() -> None:
         assert constraint["whenUnsatisfiable"] == "DoNotSchedule", constraint
 
 
-def check_claim(sts: dict[str, Any], size: str = "100Gi", storage_class: str = "") -> None:
+def check_claim(
+    sts: dict[str, Any], size: str = "100Gi", storage_class: str = "", group: str = ""
+) -> None:
     (claim,) = sts["spec"]["volumeClaimTemplates"]
-    assert claim["metadata"] == {"name": "cache", "labels": POD_LABELS}, claim["metadata"]
+    labels = {**POD_LABELS, **({"loom.clickhouse.com/workers-group": group} if group else {})}
+    assert claim["metadata"] == {"name": "cache", "labels": labels}, claim["metadata"]
     spec = claim["spec"]
     assert spec["accessModes"] == ["ReadWriteOnce"], spec
     assert spec["resources"] == {"requests": {"storage": size}}, spec
@@ -262,6 +266,47 @@ def check_single_pod_forms_no_cell() -> None:
     assert forming(*one, *extra) == ["60"]
 
 
+def groups(*items: dict[str, Any]) -> tuple[str, ...]:
+    return ("--set-json", f"workers.groups={json.dumps(list(items))}")
+
+
+def check_groups() -> None:
+    """Each entry of `workers.groups` is a StatefulSet of its own that serves the shard group
+    of its name, from the workers' template; every pod carries the one map of group -> code
+    namespaces, and the workers StatefulSet keeps its selector."""
+    heavy = {"name": "heavy", "replicaCount": 2, "env": {"LOOM_CODE_X": "1"}, "repos": ["code-a"]}
+    found = objects(render(*CLOUD, *groups(heavy)))
+    sts = found["StatefulSet/loom-workers-heavy"]
+    labels = {**POD_LABELS, "loom.clickhouse.com/workers-group": "heavy"}
+    assert sts["spec"]["replicas"] == 2 and sts["spec"]["selector"]["matchLabels"] == labels
+    env = {e["name"]: e.get("value") for e in loom_container(sts["spec"]["template"])["env"]}
+    assert env["LOOM_CODE_SHARD_GROUP"] == "heavy" and env["LOOM_CODE_X"] == "1", env
+    for kind in ("StatefulSet/loom-workers", "Deployment/loom"):
+        carried = loom_container(found[kind]["spec"]["template"])["env"]
+        mapped = {e["name"]: e.get("value") for e in carried}
+        assert json.loads(mapped["LOOM_CODE_SHARD_GROUP_NAMESPACES"]) == {"heavy": ["code-a"]}
+    assert (
+        found["StatefulSet/loom-workers"]["spec"]["selector"]
+        == (objects(render(*CLOUD))["StatefulSet/loom-workers"]["spec"]["selector"])
+    )
+    check_claim(sts, size="1Ti", storage_class="gp3", group="heavy")
+    small = objects(render(*CLOUD, *groups({"name": "a", "claim": {"size": "5Gi"}})))
+    check_claim(small["StatefulSet/loom-workers-a"], size="5Gi", storage_class="gp3", group="a")
+    one = (*CLOUD, *sets("workers.replicaCount=1"))
+    assert "PodDisruptionBudget/loom-workers" not in objects(render(*one))
+    assert "PodDisruptionBudget/loom-workers" in objects(render(*one, *groups({"name": "a"})))
+    for name in ("PGPASSWORD", "LOOM_SETTINGS_FILE", "LOOM_CODE_SHARD_GROUP"):
+        refused("LOOM_CODE_* settings only", *CLOUD, *groups({"name": "a", "env": {name: "x"}}))
+    for names in (("a", "a"), ("a_b",), ("",)):
+        refused("each group needs its own name", *CLOUD, *groups(*({"name": n} for n in names)))
+    refused(
+        "needs a claim per pod",
+        *CLOUD,
+        *sets("workers.replicaCount=1", "workers.claim.existingClaim=c"),
+        *groups({"name": "a"}),
+    )
+
+
 def main() -> None:
     check_statefulset(render(*WORKERS))
     for what, args in (
@@ -287,6 +332,7 @@ def main() -> None:
     check_pdb()
     check_hosted()
     check_single_pod_forms_no_cell()
+    check_groups()
     print("workers: a StatefulSet with a claim per pod; web cache unchanged; refusals hold")
 
 
