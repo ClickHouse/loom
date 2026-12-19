@@ -231,10 +231,11 @@ _MEMBER_ROWS = """
 async def memberships(org: str, *, at_most: int | None) -> str | None:
     """Each (member, group id) of the live groups of `org`, a JSON object a line ('' for
     none), as text Postgres builds, so the server does no work per pair; None when the org
-    holds more than `at_most` member rows, a deleted group's included (None: no bound),
-    counted before any page is read. One statement over millions of rows would outlast the
-    statement timeout and hold the whole text in the backend's memory, so the rows are read
-    in pages of `_MEMBERSHIPS_PAGE`, on one connection and at one snapshot."""
+    holds more than `at_most` member rows, a deleted group's included, counted before any
+    page is read; `at_most=None` reads with no bound. One statement over millions of rows
+    would outlast the statement timeout and hold the whole text in the backend's memory, so
+    the rows are read in pages of `_MEMBERSHIPS_PAGE`, on one connection and at one
+    snapshot."""
     if pg.unstorable(org):
         return ""
     bodies: list[str] = []

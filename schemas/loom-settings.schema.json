@@ -3002,7 +3002,7 @@
           "default": 2000000,
           "minimum": 0,
           "type": "integer",
-          "description": "Member rows of an org's identity-provider groups, a deleted group's included, past which cost.summary grouped by idp_group answers 422 SCOPE_TOO_LARGE under the Postgres authority; 0 = off. The read sends them all with its statement, about 45 bytes a row, and a request's peak in the process is about twice that: about 190 MiB at the default."
+          "description": "Member rows of an org's identity-provider groups, a deleted group's included, past which cost.summary grouped by idp_group answers 422 SCOPE_TOO_LARGE under the Postgres authority; 0 = off. The read sends them all with its statement, about 45 bytes of text a row, and a request's peak in the process is about 100 bytes a row: about 190 MiB at the default."
         },
         "cost_unit_price_cpu_s": {
           "anyOf": [
