@@ -6,13 +6,15 @@ which an older build would no longer read; a method this build does not serve, o
 value it does not know, served as itself instead of as the class's scan; a stored
 `brute_force` or a cleared override read as anything but the scan and the class default;
 `codes_first` sent to a table without a Quantized codec; a graph served before its build
-is ready; an unreadable state that serves anything but the scan; a scope that ignores the
+is ready; a build the release before failed for the index cache read as failed rather
+than held; an unreadable state that serves anything but the scan; a scope that ignores the
 namespace-wide row; a class default setting that admits a method the build cannot serve,
 or one read once and kept; and a migration constant that names no file.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import get_args
 
@@ -186,6 +188,36 @@ async def test_hnsw_serves_only_when_built(rows: dict[tuple[str, str], str]) -> 
         "queued",
         "not_built",
     )
+
+
+@pytest.mark.parametrize(
+    ("reason", "phase"),
+    [(vi.CACHE_TOO_SMALL, "held"), (vi.RECALL_CHECK_FAILED, "failed"), (None, "failed")],
+)
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+async def test_a_build_the_release_before_failed_for_the_cache_reads_as_held(
+    monkeypatch: pytest.MonkeyPatch, store: str, reason: str | None, phase: str
+) -> None:
+    """A `failed` build row that a build of the release before this one wrote for the
+    index cache is a held graph still to build, whether the cached state read its
+    detail (ClickHouse) or the reason alone (Postgres); one that failed for another
+    reason stays failed."""
+    build = {"namespace": NS, "slot": vi.BUILD, "value": vi.FAILED}
+    if store == "postgres":
+        build["reason"] = reason
+    elif reason:
+        build["detail"] = json.dumps({"reason": reason})
+    read = state._State(
+        [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build], frozenset({NS}), 0
+    )
+
+    async def slot_values(spec: vi.IndexSpec, org: str) -> dict[tuple[str, str], str]:
+        return read.values
+
+    monkeypatch.setattr(state, "slot_values", slot_values)
+    found = await _method("documents")
+    assert (found.serving, found.phase) == ("codes_first", phase)
+    assert found.reason == ("not_built" if phase == "held" else "failed")
 
 
 async def test_an_unreadable_state_serves_the_scan(monkeypatch: pytest.MonkeyPatch) -> None:

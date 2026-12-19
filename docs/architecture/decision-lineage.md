@@ -329,14 +329,18 @@ never revived over.
 
 Each gone edge gets one cause (`decision_causes.py`), first match: the edge's own privacy
 cause; a privacy removal record of the gone head's `doc_id` (any document's when no row
-is left); a restorable removal record of that `doc_id` (`source_retired`,
-`store_retired`); the address's move audit row, else its newest delete row (`moved`, or
-`store_retired` for the sync's own delete), each counted only for that tombstone: a move's
-row from the tombstone to 60 seconds after it, a delete's from 60 seconds before it; any other tombstone
-(`deleted`); no row: `ttl` where documents expire, else `unknown`. A `deferred` privacy
-record is never a privacy cause: a held document stays restorable, and its decisions
-retire like any deleted document's. `copy_expired` and `excluded` are causes only the
-deleted list reads (`knowledge.list` `deleted_only`).
+is left); the address's move audit row (`moved`), else its newest delete row when someone
+other than the sync wrote it (`deleted`), each counted only for that tombstone: a move's
+row from the tombstone to 60 seconds after it, a delete's from 60 seconds before it; a
+restorable removal record of that `doc_id` (`source_retired`, `store_retired`,
+`copy_expired`: a sync's retirement records one, which names its cause before its delete
+row does); the sync's own delete row (`store_retired`); any other tombstone (`deleted`);
+no row: `ttl` where documents expire, else `unknown`. The audit rows come before the
+record because a restored document keeps its `doc_id`: a person's delete after a restore
+answers `deleted`, never the cause of the retirement the restore undid. A `deferred`
+privacy record is never a privacy cause: a held document stays restorable, and its
+decisions retire like any deleted document's.
+`excluded` is a cause only the deleted list reads (`knowledge.list` `deleted_only`).
 
 ### Acting
 
@@ -468,7 +472,8 @@ the document stays, restorable, until the hold's release decides.
 `loom.document_removals` holds one record per address and removal: the address and the
 sha256 of it, the document's `doc_id`, the kind (`privacy` or `restorable`), the cause,
 the state, the source's name, the item's type and time, the numbers of the holds that
-deferred it, and the change, rule and pass that wrote it. No title and no text. A record
+deferred it, the change, rule and pass that wrote it, and how the removal was decided
+(below). No title and no text. A record
 moves `candidate` to `removed` to `purged`, `candidate` to `cancelled`, and from an open
 state or `removed` to `deferred` while a hold covers its document; `set_state` refuses
 any other move before it writes, and writes only a record still stored in the state it
@@ -479,6 +484,43 @@ writes over it, or over its own `removed` record of the same document when it is
 Only a privacy record in state `removed` or `purged` makes a privacy removal
 (`removals.privacy_removal`): a `deferred` one never does.
 
+Every record names how its removal was decided (`removals.Decided`): the `mechanism`,
+one of `listing` (absent from a complete listing), `lookup` (the item's own lookup
+answered gone, or it now sits at another address), `feed` (a source worker reported it
+gone), `scope_change` (it left what the source reads), `retention`, `rule`,
+`privacy_exclusion` (the source's exclusion list), `opt_out`, `source_removed`,
+`revocation` (the credential or the access was revoked or expired) or `erasure`; for a
+`listing`, the listing's item count and `listing_digest`, the sha256 over its distinct
+item ids, sorted, each followed by a newline, computed once per listing (a repository's
+deferral, decided by its commit's file listing, records neither); and the reader
+profile digest the source's registration pins (`profile_digest`, '' for a source with
+none). The value is the server's, never a request's, and one that breaks these rules
+raises before any record is written. A record written before records named a mechanism
+reads `''`, and a rewrite of it takes its cause's (`MECHANISM_OF_CAUSE`). The
+`knowledge.document.removed`, `.deferred` and `.purged` audit rows and a retirement's
+`knowledge.delete` row, a hold's release included, carry the same keys, each only where
+set: a listing that recorded neither its size nor its digest names neither.
+
+A source's retirement of its own documents (cause `store_retired`, `source_retired` or
+`copy_expired`) records each page it retires: restorable `candidate` records in one
+insert before the deletes, then one insert that settles each `removed`, or `cancelled`
+when the document is no longer the source's, a hold refuses it, or the page stops early
+or fails. A crash between the two leaves candidates, which no reader takes for a removal
+(`removals.restorable_removal` reads `removed` alone, and a removal request reads the
+address's privacy records alone). A turn retires what its lookups confirmed gone once
+they end, even when they spent the pass's time, since each lookup already counted in the
+pass's document bound; a stop asked for ends it between pages, and a later turn looks the
+rest up again. A crawl's retirements also stop between documents 20 seconds before its
+authority's deadline, 30 seconds past the pass's budget, so the completed listing's guard
+and the turn's closing checks still run; the turn reads cut. A repository's documents
+leg retires without a record and
+records only the retirements a hold keeps back. `knowledge.source.inspect`
+answers a namespace admin the source's records of the last 30 days that removed, purged
+or deferred a document, counted by mechanism and cause, and its newest listing decision:
+its pass, the listing's size and digest, the profile digest and the documents it
+retired. For a mirrored source, whose records name copies the caller may not read, it
+answers a platform admin alone.
+
 `document_removals.privacy_remove` writes the records first, then a tombstone for each
 live document through the document funnel (`knowledge.bulk_delete`'s path, review route
 `internal:privacy-removal`, which no review policy refuses), so a removal that stops
@@ -486,11 +528,12 @@ between the two leaves a record the purge finds. It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
 naming it by `address_sha256`, never by title or upstream id.
 
-Finished records (`purged`, `cancelled`, and a `restorable` record in `removed`) are
-deleted by key, every version, 120 days after `changed_at`, past the 89-day restore
-window. The table has no TTL: a TTL merge could leave an older version of a key the
-`FINAL` winner, and a resurfaced privacy `removed` record would purge a document written
-again at the address.
+Finished records (`purged`, `cancelled`, a `restorable` record in `removed`, and a
+`restorable` `candidate`, which only a retirement that stopped between its two inserts
+leaves) are deleted by key, every version, 120 days after `changed_at`, past the 89-day
+restore window. The table has no TTL: a TTL merge could leave an older version of a key
+the `FINAL` winner, and a resurfaced privacy `removed` record would purge a document
+written again at the address.
 
 ### The document purge
 
@@ -577,26 +620,34 @@ every `memory_id` the key ever held, and every derived copy (`DECISION_PURGE_TAB
 namespace, in groups of at most 500 keys:
 
 1. Every id the key ever held is read from its history and its head, before any delete
-   and on every call.
+   and on every call, and every record id from the record history; under Postgres also
+   the record ids of the extractor's decision heads in `records` and of its rows in the
+   namespace's pending `record.publish` jobs, since a record whose send is pending is in
+   no ClickHouse table yet.
 2. Inside the rule-256 fence a forget takes (the namespace's gate and every stripe), the
    Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers,
-   usage counters and content keys of every id, in one transaction with the commit's lock order (heads,
-   generations, deliveries), each id kept as evidence, and the wait for the removed
-   deliveries' leases (a delivery's send holds no stripe); then, under Postgres, the
-   namespace's content delivery rows are read and waited for, within half the fence's time
-   left (a content send holds no stripe either, and one admitted under a key's head lock
-   before the purge's opened its row before that commit); then the embeddings and the
-   memory index's purge request, records, conflicts, chunks, statistics, the entity rows,
-   the graph rows no other key links, the key links, entity vectors, by-id references,
-   cached answers and precedents, the history and the heads last.
+   usage counters and content keys of every id, in one transaction with the commit's lock
+   order (heads, generations, deliveries), each id kept as evidence, and the wait for the
+   removed deliveries' leases (a delivery's send holds no stripe); then, in a second
+   transaction under each key's record lock, the extractor's decision heads of the keys
+   (their `record_fields` with them) and every record id's rows in the record jobs, and
+   the wait for those jobs' sends; then, under Postgres, the namespace's content delivery
+   rows are read and waited for, within half the fence's time left (a content send holds
+   no stripe either, and one admitted under a key's head lock before the purge's opened
+   its row before that commit); then the embeddings and the memory index's purge request,
+   records, conflicts, chunks, statistics, the entity rows, the graph rows no other key
+   links, the key links, entity vectors, by-id references, cached answers and precedents,
+   the history and the heads last.
 3. Outside the fence: the consolidated summaries that cited a key are downgraded, a
    `memory.tombstoned` webhook for each live head, then the residue check, bound a part
    of the group at a time as the deletes are, so its keys and ids fit one form field.
-   Under Postgres it also reads the keys' heads in the authority: a delivery's send holds
-   no stripe, so a key committed again during the deletes, or under an id step 1 missed,
-   can land between them, and its head keeps the key unconfirmed. A content delivery row
-   still there after step 2's wait keeps the whole group unconfirmed, with no residue
-   check: the next call deletes by key what that send landed, then confirms.
+   Under Postgres it also reads the keys' memory and record heads in the authority: a
+   delivery's send holds no stripe, so a key committed again during the deletes, or under
+   an id step 1 missed, can land between them, and its head keeps the key unconfirmed. A
+   record head the second transaction deleted names its record id to the ClickHouse
+   deletes, though step 1 did not read it. A content delivery row still there after step
+   2's wait keeps the whole group unconfirmed, with no residue check: the next call
+   deletes by key what that send landed, then confirms.
 
 A transfer job whose payload carries one of the ids loses it in the same Postgres
 transaction, every pair in one statement (`jobs.scrub_memories`).
@@ -687,12 +738,17 @@ authority bounds what retires.
   session, is answered `not_permitted` and stays live; its writer supersedes it. A pin
   or a lock holds as it does against every retirement across keys
   (`lock.refuses_cross_key_retirement`), and a row that outranks the new decision goes to
-  review beside it. The rows that may retire do even when another writer's row keeps the
-  key live; the key is then answered `not_permitted`. A new decision the namespace's
-  review rule stored as a proposal reads and retires nothing and answers every decision
-  key it names other than its own `not_permitted`: no read serves it until a person
-  accepts it, and a decision it named would otherwise stop being served with no
-  successor served in its place.
+  review beside it, unless a person who read both accepted a suggestion that the new
+  decision replaces it (`chosen`,
+  [link suggestions](memory-architecture.md#link-suggestions)). The rows that may retire
+  do even when another writer's row keeps the key live; the key is then answered
+  `not_permitted`. An accepted suggestion retires only the rows its acceptor was shown,
+  and nothing at a key that holds any other live decision; the suggestion pass suggests
+  no decision at such a key (`shared_keys`). A new decision the namespace's review rule
+  stored as a proposal reads and retires nothing and answers every decision key it names
+  other than its own `not_permitted`: no read serves it until a person accepts it, and a
+  decision it named would otherwise stop being served with no successor served in its
+  place.
 - **The record**: once no row of a key stands, its record closes `superseded`
   (`tombstone_kind_records(status="superseded")`), not deleted. That close counts
   only rows in a live status as writers; a delete's close counts a superseded row as

@@ -43,6 +43,7 @@ import string
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 from typing import Any, Final, Literal, TypeGuard, cast, get_args
 
+from server.core.digit_checks import luhn, mod97
 from server.memory.domain import chunk_shape
 
 HIGH: Final = "high"
@@ -344,21 +345,11 @@ _HIGH_SHAPE_KINDS: tuple[tuple[SpanKind, re.Pattern[str]], ...] = (
 _HIGH_SHAPES = tuple(pattern for _, pattern in _HIGH_SHAPE_KINDS)
 
 
-def _luhn_ok(digits: str) -> bool:
-    total = 0
-    for i, ch in enumerate(reversed(digits)):
-        d = int(ch)
-        if i % 2 == 1:
-            d = d * 2 - 9 if d > 4 else d * 2
-        total += d
-    return total % 10 == 0
-
-
 def _is_card(digits: str) -> bool:
     return any(
         digits.startswith(prefixes) and len(digits) in lengths
         for prefixes, lengths in _CARD_NETWORKS
-    ) and _luhn_ok(digits)
+    ) and luhn(digits)
 
 
 def _has_card(text: str) -> bool:
@@ -416,13 +407,11 @@ _IBAN_LENGTHS = {
 
 
 def _is_iban(candidate: str) -> bool:
-    """ISO 13616: a registered country code, that country's length and numeric check
-    digits; move the first four characters to the end, letters become 10-35, and the number
-    is 1 mod 97."""
+    """ISO 13616: a registered country code, that country's length, numeric check digits
+    and ISO 7064 MOD 97-10."""
     if len(candidate) != _IBAN_LENGTHS.get(candidate[:2]) or not candidate[2:4].isdigit():
         return False
-    moved = candidate[4:] + candidate[:4]
-    return int("".join(str(int(ch, 36)) for ch in moved)) % 97 == 1
+    return mod97(candidate)
 
 
 def _iban_spans(text: str) -> list[tuple[int, int]]:

@@ -186,12 +186,13 @@ def test_an_offline_native_mint_refuses_without_enrollment(
 
 
 def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ClickHouse answers the doctor's HTTP probes; its session-search read, made with
-    the server's client, reports no gap."""
+    """ClickHouse answers the doctor's HTTP probes; its session-search and outbound-host
+    reads, made with the server's client, report nothing."""
     monkeypatch.setattr(settings, "ch_host", "ch.example.com")
     monkeypatch.setattr(settings, "ch_port", 8443)
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
     monkeypatch.setattr(doctor, "_doctor_session_search_checks", lambda: [])
+    monkeypatch.setattr(doctor, "_doctor_egress", lambda: ((), False))
 
 
 def _doctor(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:

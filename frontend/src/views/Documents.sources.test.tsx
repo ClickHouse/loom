@@ -396,8 +396,8 @@ describe("Library sources", () => {
     await user.click(button);
     expect(button).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByText("team-notes")).toBeInTheDocument();
-    // The heading takes the focus, so the list is next in the tab order.
-    expect(screen.getByRole("heading", { name: "Sources" })).toHaveFocus();
+    // The toggle keeps the focus, so a second press closes what the first opened.
+    expect(button).toHaveFocus();
     await user.click(button);
     expect(button).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("team-notes")).toBeNull();
@@ -520,9 +520,12 @@ describe("Library sources: a source's documents and exclusions", () => {
     api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null } as never);
     await user.click(within(confirm).getByRole("button", { name: "Exclude" }));
     await waitFor(() => expect(sources.excludeFromSource).toHaveBeenCalledTimes(1));
-    expect(sources.excludeFromSource).toHaveBeenCalledWith({ org: "acme", namespace: "team" }, "team-notes", {
-      add: [COPY.source_uri],
-    });
+    expect(sources.excludeFromSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "team" },
+      "team-notes",
+      { add: [COPY.source_uri] },
+      null,
+    );
     await waitFor(() => expect(api.listKnowledge.mock.calls.length).toBe(reads + 1));
     await waitFor(() => expect(listedRow()).toBeNull());
     // The details stay open and keep the focus: on the heading of the list the row moved to.

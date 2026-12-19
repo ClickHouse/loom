@@ -5,15 +5,15 @@ import json
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 
 import pytest
 
 from server.tracker.app import github_feed as app
 from server.tracker.domain import github_feed as domain
 from server.tracker.domain import linear_feed as linear_domain
+from server.tracker.domain.namespaces import TrackerNamespace
+from server.tracker.domain.scope import scope_sql
 from server.tracker.store import github_feed as store
-from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.embed import EmbedReads
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, run
@@ -32,6 +32,11 @@ def _record():
         "VALUES ('team', 'widgets/repo', '00000000-0000-0000-0000-000000000001', "
         "1, '2100-01-01 00:00:00')",
     ]
+
+
+def _standard(repo):
+    """A standard namespace reading `repo`."""
+    return TrackerNamespace(org="team", namespace="feed", repos=(repo,))
 
 
 def _read(setup, sql, params=None):
@@ -87,7 +92,7 @@ async def test_late_comment_publication_advances_the_saved_tracker_cursor(view, 
         def repos(self):
             return ["widgets/repo"]
 
-        def _privacy(self):
+        def _item_scope(self, alias=""):
             return "is_private = 0 AND "
 
         async def _rows(self, name, sql, params, **kwargs):
@@ -216,13 +221,13 @@ async def test_contract_reader_keeps_publication_privacy_when_repository_metadat
             _insert_recorded(raw, item | app.identity("team") | {"repository": "widgets/repo"})
         )
     setup.extend(_insert_recorded(table, row) for row in ch.inserted(table))
-    ordinary = object.__new__(SourceBase)
-    ordinary.cfg = SimpleNamespace(restricted=False)
+    ordinary = scope_sql(_standard("widgets/repo"), view)
     rows = run(
         setup,
         f"SELECT 'ordinary' AS reach, body, is_private, toString(id) AS id FROM {view} FINAL "
-        f"WHERE {ordinary._privacy()}1 UNION ALL "
+        f"WHERE {ordinary.sql} UNION ALL "
         f"SELECT 'restricted' AS reach, body, is_private, toString(id) AS id FROM {view} FINAL",
+        ordinary.params,
     )
     body = "Item body\n" + ("New reply" if publication == "comment" else "")
     effective_private = int(bool(metadata_private or published_private))
@@ -352,9 +357,8 @@ def test_linear_rows_read_through_the_issue_view_as_private_issues():
             "closed": "2025-01-02 00:00:04.000",
         }
     ]
-    ordinary = object.__new__(SourceBase)
-    ordinary.cfg = SimpleNamespace(restricted=False)
-    assert run(setup, select + f"WHERE {ordinary._privacy()}1") == []
+    ordinary = scope_sql(_standard("acme/ENG"), "github_issues")
+    assert run(setup, select + f"WHERE {ordinary.sql}", ordinary.params) == []
 
     class Restricted(EmbedReads):
         def __init__(self):
@@ -363,7 +367,7 @@ def test_linear_rows_read_through_the_issue_view_as_private_issues():
         def repos(self):
             return ["acme/ENG"]
 
-        def _privacy(self):
+        def _item_scope(self, alias=""):
             return ""
 
         async def _rows(self, name, sql, params, **kwargs):

@@ -15,7 +15,7 @@ import { humanizeError } from "../lib/errorWords";
 import { invitedNamespace } from "../lib/inviteLink";
 import type { GateReason } from "../lib/state";
 import { Alert } from "../components/ui";
-import { DOCS_QUICKSTART_URL, DOCS_TOKENS_URL } from "../lib/docsLinks";
+import { docsUrl } from "../lib/docsLinks";
 import { LoomBrand } from "../layout/LoomBrand";
 
 interface TokenGateProps {
@@ -453,10 +453,10 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
           set <code>LOOM_AUTH_REQUIRED=false</code> for a single-user install.
         </p>
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-          <ExternalLink href={DOCS_QUICKSTART_URL} size="sm">
+          <ExternalLink href={docsUrl("getting-started/quickstart.md")} size="sm">
             Quickstart
           </ExternalLink>
-          <ExternalLink href={DOCS_TOKENS_URL} size="sm">
+          <ExternalLink href={docsUrl("guides/tokens-and-grants.md")} size="sm">
             Tokens and grants
           </ExternalLink>
         </div>

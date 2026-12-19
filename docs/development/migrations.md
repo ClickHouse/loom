@@ -33,7 +33,9 @@ lexical order of their suffixes, which is not the order anyone intended.
 `tests/unit/test_migration_numeric_order.py` fails on a file not named
 `NNN_description.sql`, on a shared number, on a free number below a journal's last, and
 on a file that takes one of the old free numbers it pins in the ClickHouse journal; `000`
-stays free in the Postgres and router journals.
+stays free in the Postgres and router journals. A number two merged files already share
+stays, pinned in that test: a merged file is never renamed, since a deployed ledger that
+applied it refuses a build without its name.
 
 A file numbered below another that merged first runs out of order: a ClickHouse
 database that already ran the higher file runs it afterwards, unlike a fresh install,
@@ -148,6 +150,14 @@ with nothing pending says whether a run would drop the view. A boot reaches the 
 when files are pending, so with boot migrations on (the default) a boot with none runs this
 step alone. ClickHouse-only keeps the view ([storage
 authority](../architecture/storage-authority.md#the-code-link-workers-cursors)).
+
+Every run but `--status`, with files pending or not, ends by adding or removing
+`loom.chunks`' two text indexes in its `exclude_materialize_skip_indexes_on_merge`, from
+`LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (`server/core/schema/chunks_text_index_merges.py`), and
+keeps every other index the setting names. A run that is not dry sends the `ALTER TABLE … MODIFY SETTING` only when
+the value changes, outside the migration lock and with no ledger record; a dry run prints
+it. A boot runs the step only when files are pending
+([merges and skip indexes](../architecture/clickhouse.md#merges-and-skip-indexes)).
 
 **Block-number columns.** A lightweight `UPDATE` needs `enable_block_number_column` and
 `enable_block_offset_column` on its table, which `032_table_settings.sql` and

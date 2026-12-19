@@ -20,6 +20,7 @@ from typing import Any
 from server.core import org_registry
 from server.core.ch import set_query_tag
 from server.core.datetimes import naive_utc_now
+from server.core.errors import caller_text
 from server.llm import customer
 from server.memory.app import link_suggestions as suggestions
 from server.memory.domain import link_suggestions as domain
@@ -173,7 +174,15 @@ async def _run_one(p: _Pass, row: Mapping[str, Any]) -> None:
     except suggestions.JobFailed as e:
         await _end(p, claimed, "failed", e.reason)
     except Exception as e:  # noqa: BLE001 — one job's failure must not stop the pass
-        p.errors.append(f"{job.namespace}/{job.capture_id}: {type(e).__name__}: {e}")
+        log.warning(
+            "link_suggestions: %s/%s/%s failed: %s: %s",
+            job.org,
+            job.namespace,
+            job.capture_id,
+            type(e).__name__,
+            e,
+        )
+        p.errors.append(f"{job.namespace}/{job.capture_id}: {caller_text(e)}")
         if claimed.attempts >= domain.MAX_ATTEMPTS:
             await _end(p, claimed, "failed", "error")
         else:
@@ -226,9 +235,15 @@ async def run_pass() -> dict[str, Any]:
                 try:
                     await _run_one(p, row)
                 except Exception as e:  # noqa: BLE001 — one job's error must not cancel the others' paid calls
-                    p.errors.append(
-                        f"{row['namespace']}/{row['capture_id']}: {type(e).__name__}: {e}"
+                    log.warning(
+                        "link_suggestions: %s/%s/%s failed: %s: %s",
+                        row["org"],
+                        row["namespace"],
+                        row["capture_id"],
+                        type(e).__name__,
+                        e,
                     )
+                    p.errors.append(f"{row['namespace']}/{row['capture_id']}: {caller_text(e)}")
 
         # The group waits for every job, so the pass never ends while one still writes.
         async with asyncio.TaskGroup() as group:

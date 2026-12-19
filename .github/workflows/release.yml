@@ -18,7 +18,7 @@ name: release
 # -> sign-files (keyless, each file the release serves) -> attach-signatures
 # -> release-check -> pypi, npm, crates-io, mcp-registry -> sdk-check; and lite
 # (lite.yml: Loom Lite's wheels, built, scanned and smoke-tested) -> pypi-lite
-# (both wheels, a final only) -> pypi (a final's SDK runs that Lite).
+# (both wheels, a final only) -> pypi and npm-lite (both run that Lite).
 # A re-run after a partial publish is safe: the stack bundle keeps the
 # ClickHouse release it was first published with, the release is updated in
 # place, PyPI skips files it already has (pypi-lite reads lite's kept wheels),
@@ -1139,6 +1139,59 @@ jobs:
             TAG="release-${VERSION%.*}"
           fi
           npm publish "release/npm/clickhouse-loom-$VERSION.tgz" --provenance --access public --tag "$TAG"
+
+  npm-lite:
+    name: npm (@clickhouse/loom-lite)
+    # The launcher installs its own version of clickhouse-loom-lite from PyPI.
+    if: >-
+      ${{ !cancelled() && needs.release-check.result == 'success'
+      && needs.pypi-lite.result == 'success' }}
+    needs: [version, release-check, pypi-lite]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@clickhouse/loom-lite
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) and provenance
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lite-npm
+          path: dist
+      - name: Is this the highest final version
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(python3 scripts/release/make_latest.py "$VERSION")
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+      - name: Publish the verified tarball (provenance)
+        id: publish
+        env:
+          LATEST: ${{ steps.latest.outputs.latest }}
+        run: |
+          if npm view "@clickhouse/loom-lite@$VERSION" version >/dev/null 2>&1; then
+            echo "@clickhouse/loom-lite@$VERSION is already published"
+            exit 0
+          fi
+          if [ "$LATEST" = true ]; then
+            TAG=latest
+          else
+            TAG="release-${VERSION%.*}"
+          fi
+          npm publish "dist/clickhouse-loom-lite-$VERSION.tgz" --provenance --access public --tag "$TAG"
 
   crates-io:
     name: crates.io (clickhouse-loom)

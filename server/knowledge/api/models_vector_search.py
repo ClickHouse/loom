@@ -11,14 +11,15 @@ ClickHouse memory. Filtered searches still use brute force.
 
 The set is closed: any other word is refused as an invalid value.
 
-The status also reports each vector class's default method, a platform setting. It is
-reported only: no search reads it, and a namespace with no `method` row is searched by
-brute force.
+The status also reports each vector class's default method, a platform setting. No
+search reads it: a namespace with no `method` row is searched by brute force. The memory
+default sets the method of a write's conflict check candidate read in such a namespace.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -53,7 +54,8 @@ class VectorSearchEstimate(BaseModel):
 
     # Bytes the index table adds on disk: the vectors a second time, and the graph.
     storage_bytes: int
-    # Bytes of the graph ClickHouse loads into its vector index cache.
+    # Bytes the graph takes in ClickHouse's vector index cache once loaded: the
+    # allocator's block model of one graph of the namespace's live chunks.
     memory_bytes: int
     # Seconds the build takes, at least.
     build_seconds: int
@@ -77,8 +79,9 @@ class VectorClassDefault(BaseModel):
 
     # The class: documents, memory, code, conversations, entities, tracker or other.
     vector_class: classes.VectorClass
-    # The class's default method. Reported only: a namespace with no `method` row is
-    # searched by brute force.
+    # The class's default method. No search reads it: a namespace with no `method` row is
+    # searched by brute force. The memory default sets the method of a write's conflict
+    # check candidate read in such a namespace.
     method: classes.Method
     # The class's tables read exactly although the method is codes_first: their vector
     # column carries no Quantized codec.
@@ -95,7 +98,9 @@ class VectorSearchStatusOutput(BaseModel):
     serving: bool
     # Why that search does not use the index, for a namespace whose method is 'hnsw':
     # '' when it serves, else building, merging, page_size, filtered, unverified,
-    # erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled.
+    # erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free
+    # build slot), held (its graphs would pass the vector index memory budget, or fit
+    # and its recall check waits for a build slot) or disabled.
     reason: Reason = ""
     # One sentence on what `reason` means and what ends it; '' when the index serves.
     detail: str = ""
@@ -120,8 +125,16 @@ class VectorSearchStatusOutput(BaseModel):
     verified_at: datetime | None = None
     # The index's bytes on disk.
     index_bytes: int = 0
-    # The bytes of the index's graphs, which ClickHouse loads to search it.
+    # The bytes the index's graphs take in ClickHouse's vector index cache once loaded,
+    # as the build last counted them, or the block model of their parts where it has not.
     memory_bytes: int = 0
+    # How memory_bytes was counted: 'observed' (the cache's growth when the build loaded
+    # the graphs) or 'block_capacity' (the allocator's block model of their parts).
+    memory_counted_by: Literal["observed", "block_capacity"] = "block_capacity"
+    # The setting that holds or queues the build: vector_index_memory_budget_bytes,
+    # vector_index_memory_org_share_max, vector_index_builds_in_flight or
+    # vector_index_builds_in_flight_per_org; '' when none does.
+    budget_limit: str = ""
     # What an index of the namespace's live chunks would take.
     estimate: VectorSearchEstimate
     # Null until the benchmark has a row at the deployment's vector width.

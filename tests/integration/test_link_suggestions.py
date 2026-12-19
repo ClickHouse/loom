@@ -6,8 +6,9 @@ pass runs here too, reading only this test's org; the rows are written, listed a
 on the server, against the same ClickHouse. A rejected pair is not suggested again by a
 later capture, a held row's suggestions go when the row is rejected in review, a namespace
 switched off writes no job, the pass's own spend stops it at its share of the namespace's
-cap, and one accept of a journey's suggestions refutes the hypothesis and notes the
-decision resting on it. The prompt holds only rows every reader of its new rows can read.
+cap and the worklist says so, and one accept of a journey's suggestions refutes the
+hypothesis and notes the decision resting on it. The prompt holds only rows every reader
+of its new rows can read.
 
 Needs LOOM_BASE_URL and the server's ClickHouse (LOOM_CH_HOST)."""
 
@@ -22,6 +23,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.datetimes import naive_utc_now_ms
 from server.llm.client import LLMResult
 from server.memory.api.models_suggestions import MemorySuggestionsInput
 from server.memory.app import link_suggestions as suggestions
@@ -34,7 +36,7 @@ from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit, unique_org
-from tests.integration._suggestions import read_back
+from tests.integration._suggestions import pending, read_back
 
 pytestmark = pytest.mark.asyncio
 
@@ -402,12 +404,16 @@ async def test_switch_off_writes_no_job(ns: _Ns, model: _Model) -> None:
     assert int(jobs["n"]) == 0
 
 
-async def test_cost_cap_pauses(ns: _Ns, model: _Model) -> None:
+async def test_cost_cap_pauses_and_worklist_says_so(ns: _Ns, model: _Model) -> None:
     """The pass's own spend, billed as `worker.link_suggestions`, reaches its share of the
-    namespace's cap: the next capture's job ends skipped `capped` with no call, and a page
-    and a count of `memory.suggestions` say `cost_cap`. Fails when the cost events and the
-    cap read name the pass's spend apart. The answers are read in this process, where the
-    scripted model stands in for the pinned one: the server under test has no key for it."""
+    namespace's cap: the next capture's job ends skipped `capped` with no call, a page and
+    a count of `memory.suggestions` say `cost_cap`, and so does the worklist's
+    `link_suggestion` kind, which still lists the suggestion the first pass made. Fails
+    when the cost events and the cap read name the pass's spend apart. The answers are read
+    in this process, where the scripted model stands in for the pinned one: the server
+    under test has no key for it."""
+    from server.identity.api.models_worklist import NamespaceWorklistInput
+    from server.identity.app.namespace_worklist import handle_namespace_worklist
     from server.memory.app.suggestions_ops import handle_memory_suggestions
 
     await ns.call("namespace.register", owner_email="ops@example.test", daily_cost_cap_usd=0.40)
@@ -416,6 +422,9 @@ async def test_cost_cap_pauses(ns: _Ns, model: _Model) -> None:
     )
     await ns.set("bench/run", RUN_TEXT)
     rows = await ns.rows("bench/run", "hyp:cache")
+    model.answer = lambda p: {
+        "links": [_link(p, RUN_TEXT, HYP_CLAIM, "supports", "the p99 latency was 48 ms")]
+    }
     # Past the pass's share of the cap, 0.25 of 0.40, and short of the whole cap.
     model.charge = 0.20
     first = await ns.capture(rows["bench/run"])
@@ -432,11 +441,25 @@ async def test_cost_cap_pauses(ns: _Ns, model: _Model) -> None:
         )
         page = await handle_memory_suggestions(MemorySuggestionsInput(**asked))
         count = await handle_memory_suggestions(MemorySuggestionsInput(**asked, count_only=True))
+        worklist = await handle_namespace_worklist(
+            NamespaceWorklistInput(**asked, kinds=["link_suggestion"])
+        )
     assert sorted((j["state"], j["skip_reason"]) for j in jobs) == [
         ("done", ""),
         ("skipped", "capped"),
     ]
     assert (page.paused_reason, count.paused_reason) == ("cost_cap", "cost_cap")
+    (kind,) = [k for k in worklist.kinds if k.kind == "link_suggestion"]
+    assert (kind.total, kind.paused_reason) == (1, "cost_cap")
+    assert [k.kind for k in worklist.kinds if k.paused_reason is not None] == ["link_suggestion"]
+    assert [(e.ref, e.target_key, e.label, e.state) for e in worklist.entries] == [
+        (
+            ns.link_id("bench/run", "supports", "hyp:cache"),
+            "bench/run",
+            "supports hyp:cache",
+            "pending",
+        )
+    ]
 
 
 DECISION = {
@@ -567,3 +590,182 @@ async def test_prompt_holds_only_rows_every_reader_of_the_new_rows_can_read(
     (prompt,) = model.prompts
     assert own in prompt and RUN_TEXT in prompt
     assert team not in prompt and theirs not in prompt
+
+
+OLD_EXPORT = {
+    "agent": AGENT,
+    "category": "export",
+    "scenario": "where the nightly export reads its rows from",
+    "reasoning": "A dump of the ledger is consistent at one instant.",
+    "outcome": "Export from a nightly dump of the ledger.",
+}
+NEW_EXPORT = {
+    "agent": AGENT,
+    "category": "export",
+    "scenario": "where the export reads its rows from now",
+    "reasoning": "The event stream replaces the nightly ledger dump, which no longer runs.",
+    "outcome": "Export from the event stream.",
+}
+
+
+async def _accept_replaces(ns: _Ns, model: _Model, new: str, old: str) -> MemoryRow:
+    """The model says the decision at `new` replaces the one at `old`, and the person
+    accepts it: the older decision leaves `superseded` behind the new one, then the
+    `supersedes` edge is written with the acceptor as its author. The older row as it
+    reads after."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.reads import get_by_id
+
+    rows = await ns.rows(old, new)
+    model.answer = lambda p: {
+        "links": [
+            _link(
+                p,
+                "Export from the event stream",
+                "Export from a nightly dump",
+                "supersedes",
+                "replaces the nightly ledger dump",
+            )
+        ]
+    }
+    out = await ns.capture(rows[new])
+    assert out["suggested"] == 1, out
+    (s,) = (await ns.listed()).values()
+    assert s["id"] == ns.link_id(new, "supersedes", old)
+    (result,) = await ns.decide("accept", s)
+    assert result["decided"], result
+    assert result["edge"] == {"from_key": new, "to_key": old, "relation": "supersedes"}
+    async with _in_process.stores():
+        retired = await get_by_id(
+            rows[old].memory_id,
+            org=ns.org,
+            namespace=ns.namespace,
+            scope=WHOLE_NAMESPACE,
+            strong=True,
+        )
+    assert retired is not None
+    assert (retired.status, retired.superseded_by) == ("superseded", rows[new].memory_id)
+    (edge,) = await ns.edges(new, "supersedes")
+    assert edge["to_key"] == old and ACCEPTOR in edge["author"]
+    return retired
+
+
+async def test_accept_supersedes_retires_the_older_decision(ns: _Ns, model: _Model) -> None:
+    """A capture of a decision that says it replaces an older one: accepting the suggestion
+    retires the older decision before the edge is written, and the older key names its
+    successor. Fails when the edge is written and the older decision is still served as
+    current."""
+    from server.memory.app.decision_targets import key_states
+
+    old = str((await ns.call("decision.record", **OLD_EXPORT))["memory_key"])
+    new = str((await ns.call("decision.record", **NEW_EXPORT))["memory_key"])
+    await _accept_replaces(ns, model, new, old)
+    async with _in_process.stores():
+        state = (await key_states(ns.org, ns.namespace, [old]))[old]
+    assert not state.live
+    assert (state.departure, state.successor_key) == ("superseded", new)
+
+
+async def test_accept_supersedes_retires_a_recorded_decision_behind_an_extracted_one(
+    ns: _Ns, model: _Model
+) -> None:
+    """The new decision is the capture's own extracted row, which stands below the
+    decision `decision.record` asserted: the person read both and chose, so the accept
+    retires the older one and flags neither for review. Fails when the older decision's
+    standing refuses the accept (`not_permitted`) and leaves both rows `conflicted`."""
+    old = str((await ns.call("decision.record", **OLD_EXPORT))["memory_key"])
+    new = "export/source"
+    await ns.set(
+        new,
+        "Export from the event stream: it replaces the nightly ledger dump, which no longer runs.",
+        memory_type="decision",
+        tags=list(CAPTURE_TAGS),
+        source_trace="pipeline:set_from_messages",
+    )
+    rows = await ns.rows(old, new)
+    assert (rows[new].source_class, rows[old].source_class) == ("extracted", "asserted")
+    await _accept_replaces(ns, model, new, old)
+    assert (await ns.rows(new))[new].status == "active"
+
+
+async def test_no_decision_is_suggested_replaced_while_its_key_holds_another(
+    ns: _Ns, model: _Model
+) -> None:
+    """The older key holds one person's decision and the team's: an accept retires only
+    the decision its card shows and nothing at such a key, so the pass suggests neither.
+    Fails when the team's decision is suggested replaced, a suggestion no accept takes."""
+    theirs = {**OLD_EXPORT, "user_id": "user-b", "reasoning": "Bo's own job reads the dump."}
+    old = str((await ns.call("decision.record", **theirs))["memory_key"])
+    assert (await ns.call("decision.record", **OLD_EXPORT))["memory_key"] == old
+    new = str((await ns.call("decision.record", **NEW_EXPORT))["memory_key"])
+    rows = await ns.rows(old, new)
+    model.answer = lambda p: {
+        "links": [
+            _link(
+                p,
+                "Export from the event stream",
+                "Export from a nightly dump",
+                "supersedes",
+                "replaces the nightly ledger dump",
+            )
+        ]
+    }
+    out = await ns.capture(rows[new])
+    assert (out["done"], out["suggested"]) == (1, 0), out
+    assert await ns.listed() == {}
+
+
+async def test_a_decision_adopted_from_a_kind_suggestion_is_never_suggested_replaced(
+    ns: _Ns, model: _Model
+) -> None:
+    """A memory a person adopted as a decision through a kind suggestion keeps its own
+    key, where `decision.record(supersedes=...)` retires nothing: the pass never suggests
+    it replaced, and an accept of that link would leave it served and write no edge.
+    Fails when the pass suggests a replacement no accept can take."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.reads import get_by_id
+
+    old, dump = "export/nightly-dump", "Export from a nightly dump of the ledger."
+    await ns.set(old, dump, tags=list(CAPTURE_TAGS))
+    rows = await ns.rows(old)
+    model.answer = lambda p: {"kinds": [_kind(p, dump, "decision")]}
+    assert (await ns.capture(rows[old]))["suggested"] == 1
+    (adopt,) = (await ns.listed()).values()
+    (adopted,) = await ns.decide("accept", adopt)
+    assert (adopted["decided"], adopted["recorded_kind"]) == (True, "decision"), adopted
+    new = str((await ns.call("decision.record", **NEW_EXPORT))["memory_key"])
+    rows = await ns.rows(old, new)
+    assert rows[old].memory_type == "decision"
+    model.answer = lambda p: {
+        "links": [
+            _link(
+                p,
+                "Export from the event stream",
+                dump,
+                "supersedes",
+                "replaces the nightly ledger dump",
+            )
+        ]
+    }
+    out = await ns.capture(rows[new])
+    assert (out["done"], out["suggested"]) == (1, 0), out
+    prompt = model.prompts[-1]
+    assert f"[{_Prompt(prompt)(dump)}] (decision" in prompt
+    assert await ns.listed() == {}
+    # The link the pass left out, stored as the pass stores one: its accept retires nothing.
+    s = pending(rows[new], rows[old], at=naive_utc_now_ms(), relation="supersedes")
+    async with _in_process.stores():
+        await store.put_suggestions([s])
+    (result,) = await ns.decide("accept", s | {"content_sha256": domain.content_sha256(s)})
+    answer = (result["decided"], result["state"], result["code"])
+    assert answer == (False, "pending", "not_found"), result
+    async with _in_process.stores():
+        kept = await get_by_id(
+            rows[old].memory_id,
+            org=ns.org,
+            namespace=ns.namespace,
+            scope=WHOLE_NAMESPACE,
+            strong=True,
+        )
+    assert kept is not None and kept.status == "active"
+    assert await ns.edges(new, "supersedes") == []

@@ -499,9 +499,9 @@ async def _read_placement(org: str) -> str | None:
 def router_client() -> httpx.AsyncClient:
     """A client for many router calls in a row (`ask_router`'s `client`), which keeps its
     connection between them; the caller closes it."""
-    import httpx
+    from server.clients._http import new_client
 
-    return httpx.AsyncClient(timeout=float(settings.cell_router_timeout_s))
+    return new_client(timeout=float(settings.cell_router_timeout_s))
 
 
 async def ask_router(
@@ -573,11 +573,9 @@ def _client(
     client: httpx.AsyncClient | None, limit: float
 ) -> contextlib.AbstractAsyncContextManager[httpx.AsyncClient]:
     """`client` as a context that leaves it open, else a new client closed after."""
-    import httpx
+    from server.clients._http import new_client
 
-    return (
-        contextlib.nullcontext(client) if client is not None else httpx.AsyncClient(timeout=limit)
-    )
+    return contextlib.nullcontext(client) if client is not None else new_client(timeout=limit)
 
 
 class IdentityIndexOff(BackendUnavailableError):

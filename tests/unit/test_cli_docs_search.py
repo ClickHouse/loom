@@ -143,7 +143,9 @@ def test_search_takes_any_other_field_as_a_token(
         "rerank": "none",
         "namespaces": ["zeta"],
     }
-    covered = _answer(_hit(), coverage={"summary": "As recorded then.", "gaps": []})
+    covered = _answer(
+        _hit(), coverage={"clock": "record", "summary": "As recorded then.", "gaps": []}
+    )
     server, _ = _search(wired, capsys, covered, "q", "known_as_of=2026-11-01T00:00:00Z")
     assert _sent(server)["known_as_of"] == "2026-11-01T00:00:00Z"
     assert "namespaces" not in _sent(server)
@@ -328,7 +330,7 @@ def test_a_hit_at_a_record_time_says_when_it_was_recorded_and_what_happened_sinc
         ),
         _hit("b.md", since="current", recorded_at="2026-10-30T09:00:00Z"),
     ]
-    coverage = {"complete": True, "summary": "As recorded then.", "gaps": []}
+    coverage = {"clock": "record", "complete": True, "summary": "As recorded then.", "gaps": []}
     answer = _answer(*hits, coverage=coverage)
     _, (code, out, _) = _search(wired, capsys, answer, "q", "known_as_of=2026-11-01T00:00:00Z")
     assert code == 0
@@ -462,6 +464,7 @@ def test_skipped_namespaces_coverage_and_notes(
         "to search it\n"
     )
     coverage = {
+        "clock": "record",
         "complete": False,
         "summary": "Documents as recorded at 2026-11-01; one kind is not covered.",
         "gaps": [{"reason": "written before history was kept", "count": 4}],
@@ -479,6 +482,18 @@ def test_skipped_namespaces_coverage_and_notes(
     # --json is the answer and nothing else: it holds its own notes.
     _, (code, out, err) = _search(wired, capsys, answer, "q", "--json", "--explain")
     assert (code, json.loads(out), err) == (0, answer, "")
+
+
+def test_the_summary_of_a_present_answer_is_printed_only_when_it_is_not_complete(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every answer carries coverage; a complete one for the present adds no line."""
+    whole = {"complete": True, "summary": "Searched documents.", "legs": []}
+    _, (_, out, _) = _search(wired, capsys, _answer(_hit(), coverage=whole), "q")
+    assert "Searched documents." not in out
+    partly = {**whole, "complete": False, "summary": "Partly searched: documents."}
+    _, (_, out, _) = _search(wired, capsys, _answer(_hit(), coverage=partly), "q")
+    assert out.endswith("\n\nPartly searched: documents.\n")
 
 
 def test_search_exit_codes(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:

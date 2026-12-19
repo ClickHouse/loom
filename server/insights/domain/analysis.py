@@ -34,7 +34,7 @@ from server.core.sql_literal import sql_string
 # profile carries it, and a build writes the entities only when its version is
 # at least the stored one, so during a rolling upgrade build N-1 never puts
 # back its narrower grants over N's (`needs_rewrite`).
-ENTITY_VERSION = 9
+ENTITY_VERSION = 10
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36

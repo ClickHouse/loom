@@ -7,6 +7,8 @@ import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
 import { oneOf } from "../lib/oneOf";
 import { notAPerson } from "../lib/reviewPolicy";
 import { useStore } from "../lib/state";
+import { NotServed } from "./namespaceSettings/NotServed";
+import { fieldServed } from "./namespaceSettings/tabs";
 
 /** The review rules `namespace.register` takes. */
 export type ReviewPolicy = NonNullable<NamespaceRegisterFields["review_policy"]>;
@@ -162,6 +164,9 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
   ref,
 ) {
   const policy = namespace.proposal_policy ?? DEFAULT_POLICY;
+  // A field the server did not return is read-only and says why.
+  const lockedFor = (field: keyof NamespaceInfo) => locked || !fieldServed(namespace, field);
+  const policyLocked = lockedFor("proposal_policy");
   // A count's text while it is being edited; a count with no draft shows the stored one.
   const [drafts, setDrafts] = useState(NO_DRAFTS);
 
@@ -202,7 +207,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
       max={String(HIGHEST)}
       step="1"
       value={drafts[count] ?? String(policy[count])}
-      disabled={locked}
+      disabled={policyLocked}
       onChange={(text) => setDrafts((current) => ({ ...current, [count]: text }))}
       onBlur={() => void commit(count)}
       onKeyDown={(e) => {
@@ -231,7 +236,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
         <Select
           label="Rejecting"
           value={policy.mode}
-          disabled={locked}
+          disabled={policyLocked}
           onSelect={(v) => {
             const mode = oneOf(["manual", "auto"] as const, v);
             if (mode && mode !== policy.mode) void save({ proposal_policy: { ...policy, mode } });
@@ -260,19 +265,23 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
           Loom never accepts a proposal. An admin of this namespace accepts it: one who did not propose it while
           independent review is on.
         </p>
-        <ReviewPolicyControl
-          stored={namespace.review_policy || "off"}
-          locked={locked}
-          lockedReason={lockedReason}
-          save={saveReviewPolicy}
-        />
+        <NotServed info={namespace} field="proposal_policy" />
+        <div>
+          <ReviewPolicyControl
+            stored={namespace.review_policy || "off"}
+            locked={lockedFor("review_policy")}
+            lockedReason={lockedReason}
+            save={saveReviewPolicy}
+          />
+          <NotServed info={namespace} field="review_policy" />
+        </div>
       </fieldset>
 
       <div>
         <Select
           label={NAMESPACE_FIELD_LABELS.coverage_sweep}
           value={sweep[0]}
-          disabled={locked}
+          disabled={lockedFor("coverage_sweep")}
           triggerProps={{ "aria-describedby": "ns-coverage-sweep-hint" }}
           onSelect={(v) => {
             const next = SWEEP.find(([value]) => value === v);
@@ -284,13 +293,14 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
           After extracting facts from a conversation, Loom reads the turns no fact came from once more. It finds more
           facts in dense material and costs one more model call. Left to Loom, it runs only on fact-dense turns.
         </p>
+        <NotServed info={namespace} field="coverage_sweep" />
       </div>
 
       <div>
         <Select
           label={NAMESPACE_FIELD_LABELS.user_corrections}
           value={corrections[0]}
-          disabled={locked}
+          disabled={lockedFor("user_corrections")}
           triggerProps={{ "aria-describedby": "ns-user-corrections-hint" }}
           onSelect={(v) => {
             const next = USER_CORRECTIONS.find(([value]) => value === v);
@@ -302,6 +312,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
           Session captures note each turn where a person corrects their coding agent, and offer to pin a correction they
           repeat. Members see totals only; each person sees their own, and admins see all.
         </p>
+        <NotServed info={namespace} field="user_corrections" />
       </div>
     </>
   );

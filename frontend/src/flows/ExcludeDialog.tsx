@@ -2,8 +2,9 @@
  * Exclude from its source… on a source that takes exclusion rules: a restorable exclusion
  * (`knowledge.source.exclude`), a document rule that deletes the copy for good, or on a
  * Zoom transcript a meeting rule that never reads its series again (both
- * `knowledge.source.set_rules`). The caller sends the document rule's dry run first
- * (`probeDocumentRule`) and opens this with its answer: the Library from a row, a removal
+ * `knowledge.source.set_rules`). The first two record why and who asked. The caller sends
+ * the document rule's dry run first (`probeDocumentRule`), with the reason and requester
+ * the fields open on, and opens this with its answer: the Library from a row, a removal
  * request from its report.
  */
 import { useRef, useState, type ReactNode } from "react";
@@ -35,9 +36,12 @@ import {
   ruleAlreadySays,
   seriesBody,
   seriesRuleToast,
+  type RemovalAsk,
+  type WouldDelete,
 } from "../lib/knowledgeSources";
 import { sendExclusion } from "../lib/sourceExclusion";
 import { documentRule, isPreviewStale, RULE_WORDS, rulesErrorLine, type RuleInput } from "../lib/sourceRules";
+import { FIRST_ASK, RemovalAskFields, sameAsk } from "./RemovalAskFields";
 import { RuleSamples } from "./RuleSamples";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
@@ -78,6 +82,11 @@ export function startingChoice(
   return heldCopy(probe) ? "delete" : initialChoice;
 }
 
+/** Whether a dry run counts what the one shown counted: a confirm may then use its hash. */
+function sameCounts(a: WouldDelete, b: WouldDelete): boolean {
+  return a.documents === b.documents && (a.documents_on_hold ?? 0) === (b.documents_on_hold ?? 0);
+}
+
 /** The series choice's own dry run, sent once when it is first picked. */
 type Series =
   | { step: "idle" }
@@ -112,8 +121,11 @@ export function ExcludeDialog({
   const mounted = useMounted();
   // Seeded once: a later dry run never moves it.
   const [choice, setChoice] = useState<ExcludeChoice>(() => startingChoice(probe, initialChoice));
-  // The document rule's dry run this dialog sent again after `preview_stale`.
+  // The document rule's dry run this dialog sent again after `preview_stale`, or for a reason
+  // or requester whose counts differ, and the reason and requester it was sent with.
   const [fresh, setFresh] = useState<SetRulesResult | null>(null);
+  const [freshAsk, setFreshAsk] = useState<RemovalAsk>(FIRST_ASK);
+  const [asked, setAsked] = useState<RemovalAsk>(FIRST_ASK);
   const [series, setSeries] = useState<Series>({ step: "idle" });
   const [effects, setEffects] = useState<{ unfrozen: number; frozen: number } | null>(null);
   const [typed, setTyped] = useState("");
@@ -122,6 +134,8 @@ export function ExcludeDialog({
   const done = useRef(false);
 
   const counted = fresh ?? probe;
+  // The reason and requester the shown preview binds: the caller's dry run sends the first.
+  const countedAsk = fresh ? freshAsk : FIRST_ASK;
   const held = heldCopy(counted);
   const documentRuleId = existingRuleId(counted);
   const meetingId = counted?.previews[0]?.meeting_id ?? "";
@@ -184,7 +198,7 @@ export function ExcludeDialog({
   const exclude = async () => {
     setBusy(true);
     // sendExclusion words its own toast, a refusal included.
-    const took = await sendExclusion(place, source, doc, "exclude");
+    const took = await sendExclusion(place, source, doc, "exclude", asked);
     if (!mounted.current) return;
     setBusy(false);
     if (took) finish({ kind: "excluded" });
@@ -192,18 +206,41 @@ export function ExcludeDialog({
 
   const countDocument = async () => {
     try {
-      const out = await setSourceRules(place, source, { add: [documentRule(doc)], dry_run: true });
-      if (mounted.current) setFresh(out);
+      const out = await setSourceRules(place, source, {
+        add: [documentRule(doc, asked)],
+        dry_run: true,
+      });
+      if (!mounted.current) return;
+      setFresh(out);
+      setFreshAsk(asked);
     } catch (e) {
       if (mounted.current) setError(rulesErrorLine(e));
     }
   };
 
-  const deleteForGood = (preview: string) =>
+  const deleteForGood = (shown: WouldDelete) =>
     write(
       async () => {
+        let preview = shown.preview_sha256;
+        if (!sameAsk(asked, countedAsk)) {
+          // The preview binds the reason and requester: counted again with them, the
+          // confirm goes on only while the counts shown still hold.
+          const again = await setSourceRules(place, source, {
+            add: [documentRule(doc, asked)],
+            dry_run: true,
+          });
+          if (!mounted.current) return;
+          const recounted = again.would_delete;
+          if (!recounted || !sameCounts(recounted, shown)) {
+            setFresh(again);
+            setFreshAsk(asked);
+            setTyped("");
+            return;
+          }
+          preview = recounted.preview_sha256;
+        }
         const out = await setSourceRules(place, source, {
-          add: [documentRule(doc)],
+          add: [documentRule(doc, asked)],
           confirm: typed.trim(),
           preview_sha256: preview,
         });
@@ -264,8 +301,14 @@ export function ExcludeDialog({
 
   let body: ReactNode = null;
   let action: ReactNode = null;
+  const askFields = <RemovalAskFields value={asked} onChange={setAsked} disabled={busy} />;
   if (choice === "restorable" && !held) {
-    body = <p className="text-sm">{restorableChoiceBody(effects)}</p>;
+    body = (
+      <>
+        <p className="text-sm">{restorableChoiceBody(effects)}</p>
+        {askFields}
+      </>
+    );
     action = (
       <Button type="danger" htmlType="button" loading={busy} onClick={() => void exclude()}>
         {EXCLUDE}
@@ -278,6 +321,7 @@ export function ExcludeDialog({
         <p className="text-sm">
           {held ? heldDeleteBody(source, transcript, effects?.unfrozen ?? null) : deleteForGoodBody(would, transcript)}
         </p>
+        {askFields}
         {typedName}
       </>
     );
@@ -287,7 +331,7 @@ export function ExcludeDialog({
         htmlType="button"
         loading={busy}
         disabled={!confirmed}
-        onClick={() => void deleteForGood(would.preview_sha256)}
+        onClick={() => void deleteForGood(would)}
       >
         {DELETE_FOR_GOOD_BUTTON}
       </Button>

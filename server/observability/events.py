@@ -137,7 +137,7 @@ class AgentEvent:
     # The bot the call ran as and the principal its answer reached; '' when unrecorded.
     bot: str = ""
     audience: str = ""
-    # Model calls of a model the price table has no entry for.
+    # Model calls with no price for the call's kind (`cost_accumulator.is_priced_for`).
     unpriced_calls: int = 0
     # Each model's share of the spend (`_Accumulator.breakdown`); [] for no model call.
     cost_by_model: list[ModelCost] = field(default_factory=list)
@@ -302,6 +302,22 @@ class EventEmitter:
                     n,
                     event.operation,
                 )
+
+    def emit_threadsafe(self, event: AgentEvent) -> None:
+        """`emit` from any thread (a botocore send, a credential refresh): the queue is the
+        event loop's, so off the loop the event is handed to the drain task's loop, and
+        dropped while no drain runs. Never raises."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            task = self._task
+            if task is not None and not task.done():
+                try:
+                    task.get_loop().call_soon_threadsafe(self.emit, event)
+                except RuntimeError:  # the loop closed meanwhile
+                    pass
+            return
+        self.emit(event)
 
     def stats(self) -> dict[str, int]:
         return {

@@ -2,9 +2,9 @@
 `server/auth/pg_scim.py`): every read and write of `loom.scim_users` goes to Postgres and
 sends ClickHouse no statement on it, every text is stored escaped and read back as written,
 the person check and the export read the users there, `_held_by_another_inactive` reads the
-accounts' emails from the registry's mirror, patched from its head, and the users in
-Postgres, a one-time step of the boot copies every row, and the commands that read who SCIM
-deactivated refuse before any read while that step is open.
+accounts, their links and the users from their heads in one statement, a one-time step of
+the boot copies every row, and the commands that read who SCIM deactivated refuse before any
+read while that step is open.
 Under ClickHouse-only the statements are main's and no Postgres statement is sent. The
 Postgres statements run on a real Postgres in tests/integration/test_scim_users_pg.py; here
 `pg` is faked."""
@@ -321,27 +321,22 @@ async def test_a_failed_deactivation_read_refuses_the_sign_in(postgres: _Postgre
         await scim.any_deactivated(["alice@x.io"])
 
 
-async def test_another_inactive_user_is_read_in_postgres_from_the_accounts_emails(
+async def test_another_inactive_user_is_read_in_postgres_with_the_accounts_reaching(
     postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ch = _Recorder(strict=True, answers={"SELECT DISTINCT contact_email": []})
+    ch = _Recorder(strict=True)
     monkeypatch.setattr(scim, "get_client", lambda: ch)
-    assert not await scim._held_by_another_inactive("uid-1", "bob")
-    # The registry's mirror is read behind its barrier: the orgs owing it a delivery first.
-    ((owing, _),) = postgres.sent
-    assert "loom.mirror_deliveries" in owing
-    postgres.sent.clear()  # no account reaches bob: no user is asked for
-    ch.answers["SELECT DISTINCT contact_email"] = [{"contact_email": "Bob\x00@x.io"}]
     postgres.answers["SELECT EXISTS"] = True
     assert await scim._held_by_another_inactive("uid-1", "bob")
-    assert ch.statements == [scim._reaching("loom.namespaces FINAL")] * 2
-    assert ch.params == [{"s": "bob"}, {"s": "bob"}]
-    ((sql, args),) = [(sql, args) for sql, args in postgres.sent if MOVED in sql]
-    assert (
-        "NOT active AND id <> $2 AND loom.scim_key(email) = ANY(loom.scim_keys($3::text[]))" in sql
-    )
-    assert "AND email = ANY($3::text[])" in sql
-    assert args == ("", "uid-1", [pg.escape_text("Bob\x00@x.io")])
+    # One statement on the registry's, the links' and the users' heads; none to ClickHouse.
+    ((sql, args),) = postgres.sent
+    assert "FROM loom.namespaces AS n JOIN loom.scim_users AS u" in sql
+    assert "loom.sso_links" in sql and "loom.scim_key(u.email) = loom.scim_key(" in sql
+    assert args == ("", "uid-1", "bob")
+    assert ch.statements == []
+    postgres.sent.clear()
+    assert not await scim._held_by_another_inactive("uid-1", "bob\x00")  # no account names it
+    assert postgres.sent == []
 
 
 @pytest.mark.parametrize(

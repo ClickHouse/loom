@@ -6,7 +6,7 @@ import contextlib
 import json
 import time
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -16,6 +16,7 @@ from server.assistant.domain import context
 from server.core.ch import set_query_tag
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as models
+from server.llm import endpoint_posture
 from server.observability import cost_accumulator, genai, provider_budget
 from server.settings import settings
 
@@ -28,6 +29,9 @@ class State:
     output_tokens: int = 0
     spent: float = 0.0
     turns: int = 0
+    # The (org, namespace) pairs beyond the answer's own whose text its receipts hold:
+    # each model turn is judged by them too (`endpoint_posture.carrying`).
+    carried: set[tuple[str, str]] = field(default_factory=set)
 
 
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
@@ -142,7 +146,7 @@ async def _model(
         )
         try:
             async with contextlib.aclosing(stream):
-                async for text in stream:
+                while (text := await _next_text(stream, state.carried)) is not None:
                     yield {
                         "object": "chat.completion.chunk",
                         "id": state.run_id,
@@ -171,6 +175,14 @@ async def _model(
         usage_status="reported",
         reasoning_tokens=turn.usage.reasoning if turn.usage else None,
     )
+
+
+async def _next_text(stream: AsyncIterator[str], carried: set[tuple[str, str]]) -> str | None:
+    """The stream's next text, None at its end. The turn's request is sent inside, judged
+    by the namespaces its receipts' text was read from; the block never spans a yield, so
+    a stream another task closes leaves nothing set."""
+    with endpoint_posture.carrying(carried):
+        return await anext(stream, None)
 
 
 def _append(
@@ -208,9 +220,12 @@ async def _call(
     await _afford(tools.org, tools.namespace)
     with provider_budget.limited(settings.assistant_answer_ceiling_usd - state.spent) as budget:
         try:
-            return await tools.call(op, args, origin=origin)
+            receipt = await tools.call(op, args, origin=origin)
         finally:
             state.spent += budget.cost_usd
+    if receipt.op.startswith("code."):
+        state.carried.add(tools.code_scope())
+    return receipt
 
 
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
@@ -233,14 +248,27 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
 
 
 async def run(
-    org: str, namespace: str, token: str, asker: str, history: list[dict[str, str]], state: State
+    org: str,
+    namespace: str,
+    token: str,
+    asker: str,
+    history: list[dict[str, str]],
+    state: State,
+    *,
+    reads_mirrors: bool = False,
 ) -> AsyncGenerator[dict[str, Any]]:
+    """The answer's host context, then its model turns and the tools they ask for. The
+    tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
+    documents under it, from whichever mirror holds them when they read, so its turns
+    carry text no namespace names (`endpoint_posture.UNNAMED`)."""
     # Imported here: the registry imports this module through the assistant's ops.
     from server.operations.registry import OPERATIONS_BY_NAME
 
     set_query_tag("assistant.native")
     tools = Tools(org, namespace, token, state.run_id)
     state.receipts = tools.receipts
+    if reads_mirrors:
+        state.carried.add((org, endpoint_posture.UNNAMED))
     definition = service.current_definition()
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": definition.instructions + "\nCaller context: " + asker},

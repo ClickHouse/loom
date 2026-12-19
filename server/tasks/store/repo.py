@@ -285,6 +285,13 @@ async def list_grant_subjects(org: str, *, ch: _CHClient | None = None) -> list[
     """Every live grant of the org (the authorization gate's `LIVE_GRANT`):
     (subject, namespace, role) — people appear here under their login subject
     (an email), bots under ``sa:`` names."""
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT subject, namespace, role FROM loom.namespace_grants"
+            f" WHERE org = $1 AND {LIVE_GRANT} ORDER BY subject, namespace",
+            org,
+        )
+        return cast("list[GrantSubjectRow]", rows)
     ch = ch or _default_client()
     return cast(
         "list[GrantSubjectRow]",

@@ -19,9 +19,9 @@ from server.identity.api.models_findings import FindingEvidence
 # instructions, the only place they live per writer: the operator extraction policy
 # overrides every other instruction and turns off extraction's recovery passes, so it is
 # never a draft's target. Documents are cut and routed by deployment settings, the only
-# place either lives: the chunk size and stride (live, set by a platform admin) and the
-# extractor routes (read at startup). The entity types and relation verbs extraction
-# offers are the namespace's accepted ontology entries.
+# place either lives: the window of each content class (`knowledge_window_tokens_<class>`,
+# live, set by a platform admin) and the extractor routes (read at startup). The entity
+# types and relation verbs extraction offers are the namespace's accepted ontology entries.
 TuneTarget = Literal[
     "extraction_instructions.request",
     "namespace.category",
@@ -108,50 +108,52 @@ class TuneEvidence(BaseModel):
 
 
 class ChunkStats(BaseModel):
-    """What a document sample is cut into at one chunk size and stride, by the chunker each
-    document's write path uses: a text write's on its text, knowledge.ingest's on its
-    stored artifact."""
+    """What a document sample's documents of one content class are cut into at one window,
+    by the chunker each document's write path uses: a text write's on its text,
+    knowledge.ingest's on its stored artifact."""
 
-    size: int
-    # The step between windows the write paths use: the stride, at most the size.
-    stride: int
+    # The content class the documents are cut as (prose, code, tables, chat, transcript,
+    # cjk).
+    content_class: str
+    # The window used, in the serving embedder's tokens.
+    window_tokens: int
+    # The share of a window's length from its start to the next window's start.
+    stride_share: float
     chunks: int
     # Characters per chunk: smallest, median, 90th percentile, largest.
     min_chars: int
     median_chars: int
     p90_chars: int
     max_chars: int
-    # Sections of the sampled documents with text; a document with no heading is one.
+    # Sections of the documents with text; a document with no heading is one.
     sections: int
-    # Of those, the sections this size cuts into more chunks than their structure alone
-    # makes.
+    # Of those, the sections this window cuts into more windows than the largest window
+    # the embedder allows makes.
     sections_cut: int
-    # Tokens of the largest embedding input (the chunk's context, then its text), by the
-    # embedder's own count, the one its input limit is stated in.
+    # Tokens of the largest window (its context lines and text) by the serving embedder's
+    # own count; never above window_tokens.
     max_input_tokens: int
-    # Chunks whose embedding input is over the embedder's input limit; null when the
-    # limit is not known.
-    over_input_limit: int | None = None
 
 
 class ChunkingPreview(BaseModel):
-    """The same document sample cut at the current values and at the proposed ones."""
+    """The same documents cut at the current window and at the proposed one."""
 
     before: ChunkStats
     after: ChunkStats
 
 
 class ChunkingSample(BaseModel):
-    """The namespace's documents re-chunked in process at the current values: no model is
-    called, nothing is written and no text is returned."""
+    """The namespace's documents read and classed in process, those of the class with the
+    most re-chunked at its current window: no model is called, nothing is written and no
+    text is returned."""
 
     # The most documents sampled (namespace_tune_document_sample).
     cap: int
     # Live documents in the namespace; null when the count could not be read.
     population: int | None = None
-    # Documents re-chunked, picked by a hash of their source_uri.
+    # Documents read and classed, picked by a hash of their source_uri.
     documents: int
-    # Picked and not re-chunked: text longer than the sample takes, an ingested document
+    # Picked and not read: text longer than the sample takes, an ingested document
     # whose stored artifact is too large or could not be read, or a document past
     # `load_cap`.
     unread: int
@@ -162,6 +164,9 @@ class ChunkingSample(BaseModel):
     # may hold (null when the deployment states none).
     embedder_model: str
     input_token_limit: int | None = None
+    # Documents sampled per content class.
+    classes: dict[str, int] = Field(default_factory=dict)
+    # The documents of the class with the most of them, cut at its current window.
     current: ChunkStats
 
 

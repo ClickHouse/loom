@@ -586,28 +586,24 @@ async def release(key: BudgetKey, *, holder: str) -> None:
 
 
 async def report(
-    key: BudgetKey,
-    status: int,
-    headers: Mapping[str, str],
-    *,
-    declared: Declared | None = None,
-) -> gcra.Observation:
-    """Teach the budget what an upstream answer says about its limit: a throttle, a pause or
-    a limit in its headers. Writes only when that changes the state, durably, so a pause
-    outlives the process; never raised. Answers what it read, `unparsed` included. An
-    observation the store does not take counts in `STATS["unwritten_reports"]` alone."""
-    obs = gcra.parse_headers(status, headers, now=time.time())
+    key: BudgetKey, obs: gcra.Observation, *, declared: Declared | None = None
+) -> None:
+    """Teach the budget what an upstream answer says about its limit, as
+    `gcra.parse_headers` read it: a throttle, a pause or a limit in its headers. Writes
+    only when that changes the state, durably, so a pause outlives the process; never
+    raised. An observation the store does not take counts in
+    `STATS["unwritten_reports"]` alone."""
     if obs.empty:
-        return obs
+        return
     pol = policy(declared)
 
-    def decide(state: gcra.State, now: float) -> tuple[gcra.Observation, gcra.State | None, bool]:
-        return obs, gcra.observe(state, obs, now, pol), True
+    def decide(state: gcra.State, now: float) -> tuple[None, gcra.State | None, bool]:
+        return None, gcra.observe(state, obs, now, pol), True
 
     try:
-        return await _decided(key, "report", decide, lambda _now: obs, within_s=None)
+        await _decided(key, "report", decide, lambda _now: None, within_s=None)
     except Unavailable:  # counted and logged: an unwritten observation costs only learning
-        return obs
+        return
 
 
 async def states_for(

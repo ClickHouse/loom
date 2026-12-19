@@ -156,15 +156,17 @@ def routed_format_of(media_type: str) -> str:
     return _MEDIA_TYPES.get(media) or _MEDIA_MEDIA_TYPES.get(media, "")
 
 
-def _extension(name: str) -> str:
-    """`name`'s last extension, lowercased; '' for none."""
-    return name.rsplit(".", 1)[-1].lower() if "." in name else ""
+def extension_of(name: str) -> str:
+    """The last extension of `name`'s base name (past its last `/`), lowercased; '' for
+    none."""
+    base = name.rsplit("/", 1)[-1]
+    return base.rsplit(".", 1)[-1].lower() if "." in base else ""
 
 
 def media_format_of(name: str, media_type: str = "") -> str:
     """`audio` or `video` when `name`'s extension, else its media type, names one;
     '' when neither does."""
-    by_name = _MEDIA_EXTENSIONS.get(_extension(name))
+    by_name = _MEDIA_EXTENSIONS.get(extension_of(name))
     return by_name or _MEDIA_MEDIA_TYPES.get(media_type_of(media_type), "")
 
 
@@ -179,7 +181,7 @@ def format_of(name: str, media_type: str = "", declared: str = "") -> str:
         return declared
     if name.casefold().endswith(TRANSCRIPT_JSON_SUFFIX):
         return _SERVER_EXTENSIONS["transcript.json"]
-    ext = _extension(name)
+    ext = extension_of(name)
     if ext in _LEGACY:
         raise ValueError(f".{ext} files are not supported; save it as {ext}x")
     media = media_type_of(media_type)

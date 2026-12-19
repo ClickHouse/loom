@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.auth import pg_machines, pg_scim
-from server.core import cell, ch, pg, pg_mirrors
+from server.core import cell, ch, pg, pg_grants, pg_mirrors, pg_registry
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.scim_tokens import tokens
@@ -164,6 +164,36 @@ async def refuses_subject(
     return await authz._remembered(key, read)
 
 
+# `owner`, `holder` and `contacts` on the registry's and the links' heads: a length counts
+# bytes and lower() folds ASCII letters alone, as ClickHouse's do.
+_OWNER = pg_registry.folded("n.owner_email")
+_CONTACT = pg_registry.folded("n.contact_email")
+_PG_OWNER = f"""SELECT DISTINCT
+    CASE WHEN octet_length({_OWNER}) <= $3::bigint THEN {_OWNER} ELSE '' END AS owner,
+    octet_length({_OWNER}) > $3::bigint AS oversized
+FROM loom.namespaces AS n
+WHERE n.org = $1 AND n.active
+  AND ({pg_registry.equals(_OWNER, "$2")}
+       OR ({pg_registry.equals(_CONTACT, "$2")} AND {pg_grants.VERIFIED_EMAIL}))
+LIMIT 2"""
+_PG_HOLDER = f"""SELECT DISTINCT
+    CASE WHEN octet_length({_OWNER}) <= $3::bigint THEN {_OWNER} ELSE '' END AS owner,
+    octet_length({_OWNER}) > $3::bigint AS oversized
+FROM loom.namespaces AS n
+WHERE n.org = $1 AND n.active
+  AND {pg_registry.equals_any(_CONTACT, "$2::text[]")} AND {pg_grants.VERIFIED_EMAIL}
+LIMIT 2"""
+_WITHIN = "count(*) <= $3::bigint AND coalesce(sum(octet_length(n.contact_email)), 0) <= $4::bigint"
+_PG_CONTACTS = f"""SELECT count(*) AS account_count,
+    coalesce(sum(octet_length(n.contact_email)), 0) AS account_bytes,
+    CASE WHEN {_WITHIN} THEN array_agg(
+        CASE WHEN octet_length(n.contact_email) <= $4::bigint THEN {_CONTACT} ELSE '' END)
+    END AS emails,
+    CASE WHEN {_WITHIN} THEN array_agg({pg_grants.VERIFIED_EMAIL}) END AS verified
+FROM loom.namespaces AS n
+WHERE n.org = $1 AND {pg_registry.equals(_OWNER, "$2")} AND n.active"""
+
+
 @dataclass
 class _Decision:
     org: str
@@ -308,7 +338,11 @@ class _Decision:
         return mandatory, witnesses
 
     async def owner(self, org: str, subject: str) -> str | None:
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        params = {"org": org, "sub": subject, "bytes": MAX_BYTES - self.transferred}
+        if pg.enabled():
+            self.bounded(params)
+            rows = await pg.fetch_rows(_PG_OWNER, org, subject, params["bytes"])
+        else:
             rows = await self.query(
                 f"""SELECT DISTINCT
                     if(length(lower(owner_email)) <= {{bytes:UInt32}}, lower(owner_email), '')
@@ -319,7 +353,7 @@ class _Decision:
                   AND (lower(owner_email) = {{sub:String}}
                     OR (lower(contact_email) = {{sub:String}} AND {VERIFIED_EMAIL_SQL}))
                 LIMIT 2""",
-                {"org": org, "sub": subject, "bytes": MAX_BYTES - self.transferred},
+                params,
                 many=True,
             )
         return self._sole_owner(rows)
@@ -342,7 +376,24 @@ class _Decision:
     ) -> None:
         from server.auth import scim
 
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        params = {
+            "org": org,
+            "owner": owner,
+            "items": MAX_ITEMS - self.accounts,
+            "bytes": MAX_BYTES - self.transferred,
+        }
+        if pg.enabled():
+            self.bounded(params)
+            rows = await pg.fetch_rows(_PG_CONTACTS, org, owner, params["items"], params["bytes"])
+            found = rows[0] if rows else {}
+            row: dict[str, Any] = {
+                "account_count": found.get("account_count") or 0,
+                "account_bytes": found.get("account_bytes") or 0,
+                "accounts": list(
+                    zip(found.get("emails") or [], found.get("verified") or [], strict=True)
+                ),
+            }
+        else:
             row = await self.query(
                 f"""SELECT count() AS account_count, sum(length(contact_email)) AS account_bytes,
                     if(account_count <= {{items:UInt32}} AND account_bytes <= {{bytes:UInt32}},
@@ -353,12 +404,7 @@ class _Decision:
                 WHERE org = {{org:String}} AND lower(owner_email) = {{owner:String}}
                   AND ifNull(active, true) = true
                 LIMIT 1""",
-                {
-                    "org": org,
-                    "owner": owner,
-                    "items": MAX_ITEMS - self.accounts,
-                    "bytes": MAX_BYTES - self.transferred,
-                },
+                params,
             )
         self.accounts += int(row["account_count"])
         if self.accounts > MAX_ITEMS:
@@ -410,7 +456,11 @@ class _Decision:
     async def holder(self, addresses: list[str]) -> str | None:
         """The one owner among the active accounts of `self.org` that holds one of
         `addresses` verified; None with no such owner, refused with two."""
-        with pg_mirrors.reading(pg_mirrors.orgs([self.org])):
+        params = {"org": self.org, "addresses": addresses, "bytes": MAX_BYTES - self.transferred}
+        if pg.enabled():
+            self.bounded(params)
+            rows = await pg.fetch_rows(_PG_HOLDER, self.org, addresses, params["bytes"])
+        else:
             rows = await self.query(
                 f"""SELECT DISTINCT
                     if(length(lower(owner_email)) <= {{bytes:UInt32}}, lower(owner_email), '')
@@ -421,7 +471,7 @@ class _Decision:
                   AND lower(contact_email) IN {{addresses:Array(String)}}
                   AND {VERIFIED_EMAIL_SQL}
                 LIMIT 2""",
-                {"org": self.org, "addresses": addresses, "bytes": MAX_BYTES - self.transferred},
+                params,
                 many=True,
             )
         return self._sole_owner(rows)

@@ -143,8 +143,8 @@ class BedrockEmbedder:
                 payload,
                 who,
                 request_timeout_s=settings.llm_request_timeout_s,
-                attempts=settings.embedding_retry_attempts,
-                max_wait_s=settings.embedding_retry_max_wait_s,
+                total_s=settings.embedding_retry_total_s,
+                upstream="bedrock",
             )
             billed = _billed_tokens(self.model_name, data)
             return _vectors(data["body"], len(texts), self.dim), billed

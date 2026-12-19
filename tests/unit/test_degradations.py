@@ -369,6 +369,7 @@ def test_every_op_response_carries_the_requests_notes_on_both_transports():
 def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
     from types import SimpleNamespace
 
+    from server.memory.api.models_loom_search import SearchInput
     from server.memory.api.models_search import MemorySearchOutput
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
@@ -378,6 +379,7 @@ def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
     result = SimpleNamespace(model_dump=lambda: payload)
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
+        input_obj=SearchInput(org="o", namespace="team", query="q"),
         arguments={"query": "q"},
         rl_ns="team",
         auth=None,

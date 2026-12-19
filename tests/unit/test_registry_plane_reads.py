@@ -235,18 +235,20 @@ async def test_the_directory_reads_answer_from_the_head_rows(
     assert seams.registry_reads() == []
 
 
-async def test_the_reads_beside_org_retention_take_the_org_days_from_clickhouse(
+async def test_the_reads_beside_org_retention_join_it_in_the_heads_statement(
     seams: Seams, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    seams.answers = {"loom.org_retention": [{"days": 90}]}
-    seams.rows = [{"namespace": "ns", "owner_email": "a", "retention_days": 7}]
+    seams.rows = [
+        {"namespace": "ns", "owner_email": "a", "retention_days": 7, "org_retention_days": 90}
+    ]
     rows = await conversations.session_reach_rows(ORG, ["ns", "other"])
-    assert rows == [{**seams.rows[0], "org_retention_days": 90}]
+    assert rows == seams.rows
     assert (await namespace._registry_row(ORG, "ns") or {})["org_retention_days"] == 90
-    # ClickHouse answers only the org's default, from a statement on org_retention alone.
-    assert seams.registry_reads() == []
-    assert seams.params[0] == {"org": ORG}
+    # One Postgres statement each reads the head's row and the org's default.
+    assert seams.ch == [] and len(seams.pg) == 2
+    for sql in seams.pg:
+        assert "FROM loom.namespaces" in sql and "FROM loom.org_retention AS o" in sql
     seams.rows = []
     assert await conversations.session_reach_rows(ORG, ["ns"]) == []
     assert await namespace._registry_row(ORG, "ns") is None

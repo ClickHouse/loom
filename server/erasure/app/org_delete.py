@@ -4,7 +4,8 @@ it on each cell, and with no router on the deployment; a record per org (`org_de
 keeps its place. A pass takes the steps in order:
 
 1. Find work: a record for each org newly deleting in the deployment's own record of it.
-2. Stop wait: nothing is erased before `stop_from + S + D` (tests/unit/test_org_stop_model.py).
+2. Stop wait: nothing is erased before `stop_from + S + D` (tests/unit/test_org_stop_model.py);
+   at its end the deletion's governance record is written (`governance_journal`).
 3. Postgres, a cell only: each worker account's token deleted at its source worker, the
    batch tables in key order, then the org's audit outbox.
 4. ClickHouse: what no `org` column reaches, then one delete a table for every org due.
@@ -20,9 +21,16 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.auth import local_orgs, tenancy
-from server.core import election_fence, object_store, org_admins, org_registry, pg
+from server.core import (
+    election_fence,
+    governance_journal,
+    object_store,
+    org_admins,
+    org_registry,
+    pg,
+)
 from server.core.ch import decision_reads
-from server.core.errors import caller_text
+from server.core.errors import GovernanceOutboxUnavailable, caller_text
 from server.erasure.app import backends
 from server.erasure.store import org_deletions as store
 from server.erasure.store import org_scope
@@ -143,9 +151,35 @@ async def _wait(work: _Pass) -> None:
         d_s = await stop_bound_s()
         if d_s > record.d_s:
             record.d_s = d_s  # a deadline raised during the wait extends it
-        else:
+        elif await _recorded(record):
             record.step = ERASE if org_admins.local() else PG_BATCHES
+        else:
+            continue
         await store.save(record)
+
+
+async def _recorded(record: Deletion) -> bool:
+    """Whether the deletion's governance record is written, before its first erase step,
+    so a restore to a point after it erases the org again. A refused write leaves the org
+    waiting for the next pass. Every pass writes the same record id, from the deletion's
+    start, so a pass that wrote it and then failed before the step moved on adds none."""
+    org = record.org
+    change = governance_journal.removal_change(
+        "org.delete",
+        org=org,
+        namespace="",
+        body={"org": org},
+        actor=f"worker:{WORKER}",
+        filed_on="org",
+        record_id=governance_journal.stable_record_id(
+            "org.delete", f"{org}:{record.stop_from.isoformat()}"
+        ),
+    )
+    try:
+        await governance_journal.record(change)
+    except GovernanceOutboxUnavailable:
+        return False
+    return True
 
 
 async def _pg_batches(work: _Pass) -> None:

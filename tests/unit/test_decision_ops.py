@@ -196,7 +196,7 @@ def env(monkeypatch):
     async def fake_schema_by_name(org, ns, name):
         return {"status": "active", "schema_id": "sid"} if calls["schema"] else None
 
-    async def fake_schema_fields(org, ns, schema_id):
+    async def fake_schema_fields(org, ns, schema):
         return [{"field_name": f.name} for f in calls["schema"][-1].fields]
 
     async def fake_register(inp):
@@ -1427,6 +1427,33 @@ def test_a_failed_blacklist_read_is_counted_as_an_error(monkeypatch, env) -> Non
     with pytest.raises(RuntimeError):
         asyncio.run(h.handle_decision_record(record_input()))
     assert counted == ["error"] and calls["record"] == []
+
+
+@pytest.mark.parametrize("postgres", [True, False])
+def test_the_whole_decision_check_runs_at_the_policy_captured_under_postgres(
+    monkeypatch, env, postgres
+) -> None:
+    """The check over every field runs at the policy captured before it, as memory.set's
+    does: under Postgres its generations, so it reads no watermark; under ClickHouse-only
+    the empty policy `capture_policy` returns, which keeps the timed watermark check."""
+    import server.memory.app.blacklist_guard as blacklist
+
+    _, _, h = env
+    generations = {("o", "n"): 7}
+    checked: list[Any] = []
+
+    async def capture(org):
+        return generations
+
+    async def find_match(*, org, namespace, value, policy=None):
+        checked.append(policy)
+        return None
+
+    if postgres:
+        monkeypatch.setattr(blacklist, "capture_policy", capture)
+    monkeypatch.setattr(blacklist, "find_match", find_match)
+    asyncio.run(h.handle_decision_record(record_input()))
+    assert checked == [generations if postgres else {}]
 
 
 def test_files_come_from_the_stored_alternatives_only() -> None:

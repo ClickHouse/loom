@@ -69,6 +69,11 @@ class FormatCaps:
     model: str
     profile: str
 
+    @property
+    def parser_version(self) -> str:
+        """The artifact's `parser_version`, which a qualification record binds to."""
+        return f"1+{self.profile}+{self.backend}+{self.model}"
+
     def to_json(self) -> dict[str, Any]:
         return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(self).items()}
 
@@ -79,7 +84,8 @@ class Declared:
 
 
 def declared_by_profile(config: SttConfig) -> Declared:
-    """Both media formats, each with every capability of the configured profile."""
+    """Both media formats, each with every capability of the configured profile: what
+    `qualify.declared` narrows to what the profile's qualification record passes."""
     p = PROFILES[config.profile]
     caps = FormatCaps(
         options=OPTIONS,

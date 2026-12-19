@@ -904,7 +904,9 @@ export function resolveRelDir(cwd, { top } = {}) {
  *
  * LOOM_PROJECT_SCOPE:
  *   "tag"       (default) — one shared namespace, project carried as a tag.
- *   "namespace" — project basename becomes the namespace itself.
+ *   "namespace" — LOOM_PROJECT_NAME as given, else the project folder's
+ *                 name as a namespace name takes it (`projectNamespace`), is
+ *                 the namespace itself.
  *
  * `repo` ({id, slug} from the remote, or null) and `relDir` ride along in
  * both modes; the `repo:<id>` tag joins the project tag in tag mode. `top`:
@@ -953,11 +955,29 @@ function scopeFor(cwd, top = gitToplevel(cwd)) {
   const agent = first(env.LOOM_AGENT, cfg.agent, hookClient());
   const baseNs = first(env.LOOM_NAMESPACE, cfg.namespace, claimNs, firstNs, "coding");
   if (mode === "namespace") {
-    return { org, namespace: project, agent, project, repo, relDir, tags: repo ? [`repo:${repo.id}`] : [] };
+    // A name the user gives is theirs: the server keeps writing to one already in use.
+    const namespace = first(env.LOOM_PROJECT_NAME) || projectNamespace(project);
+    return { org, namespace, agent, project, repo, relDir, tags: repo ? [`repo:${repo.id}`] : [] };
   }
   const tags = [`project:${project}`];
   if (repo) tags.push(`repo:${repo.id}`);
   return { org, namespace: baseNs, agent, project, repo, relDir, tags };
+}
+
+/** The namespace LOOM_PROJECT_SCOPE=namespace writes to from a project folder's name:
+ *  its lowercase ASCII letters and digits, every other run one hyphen, trimmed of hyphens
+ *  and cut to 128 (`slugify` in server/core/naming.py), so "My_App" writes to `my-app`;
+ *  with nothing left, `p-` and 10 hex digits of its sha256, so two such names do not
+ *  share one namespace (`project_namespace` in server/cli/_ingest_off_record.py). The
+ *  server starts a namespace only under such a name. */
+export function projectNamespace(folder) {
+  const name = String(folder || "");
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 128);
+  return slug || `p-${createHash("sha256").update(name).digest("hex").slice(0, 10)}`;
 }
 
 const _RUN_PREFIX = { "claude-code": "cc", codex: "cx" };

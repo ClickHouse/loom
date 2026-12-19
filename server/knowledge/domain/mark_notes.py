@@ -700,11 +700,6 @@ REFUSALS: dict[str, str] = {
     "hidden_visible_person_only": (
         "Only a person can choose which hidden passages agents read. Tell the user."
     ),
-    # A write every live replica must understand, before every replica runs its migration
-    # (503, retried after 30 s).
-    "rollout_incomplete": (
-        "Not every replica runs this version yet. Finish the rollout, then retry."
-    ),
     # A `hidden_visible` entry that is not a passage the document holds now (422).
     "hidden_passage_unknown": (
         "Entry {index} of hidden_visible names no hidden passage this document holds now; "

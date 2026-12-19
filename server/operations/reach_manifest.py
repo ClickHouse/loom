@@ -384,14 +384,17 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "cost.agent_summary": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "cost.budget_status": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "cost.record_turns": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
     ),
     "cost.summary": (
@@ -821,6 +824,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.import_archive": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.source.inspect": (
         "sdk_method",
         "dashboard",
@@ -967,6 +974,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "live.source.add": ("sdk_method",),
+    "live.source.check": ("sdk_method",),
+    "live.source.list": ("sdk_method",),
+    "live.source.remove": ("sdk_method",),
+    "live.source.rotate": ("sdk_method",),
     "memory.agents_list": (
         "sdk_method",
         "dashboard",
@@ -1274,10 +1286,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.suggestion_decide": (
         "sdk_method",
         "plugin_hook",
+        "dashboard",
     ),
     "memory.suggestions": (
         "sdk_method",
         "plugin_hook",
+        "dashboard",
     ),
     "memory.sweep_expired": (
         "sdk_method",
@@ -1409,6 +1423,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.list_ontology": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.mark_seen": (
@@ -1426,6 +1441,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.register_ontology": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.restore": (
@@ -1470,7 +1486,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "plugin_hook",
     ),
-    "ops.capabilities": ("sdk_method",),
+    "ops.capabilities": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "ops.health": (
         "sdk_method",
         "dashboard",
@@ -1850,6 +1869,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "tracker.source.rotate": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "tracker.source.set_audience": (
         "sdk_method",
         "dashboard",
     ),

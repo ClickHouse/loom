@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from server.core.principals import USER
+from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
 from server.erasure.domain.scopes import ERASED
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
@@ -354,12 +354,17 @@ PERSON_COLUMNS = {
 }
 # A document naming the user in one of `PERSON_COLUMNS`, under any of their spellings.
 DOCUMENT_PERSON = "(" + " OR ".join(names_user(c) for c in PERSON_COLUMNS) + ")"
-# A receipt of a read the user made: as the end user the read ran as, or as the token's
-# subject, under any of the user's spellings (`spellings`, as for `MISS_ASKER`). Both
-# columns keep the case the token gave them, so both are lower-cased here.
+# A receipt naming the user: as the end user the read ran as, the token's subject, the
+# person the read was made for, or a `user:` member of its audience, under any of the
+# user's spellings (`spellings`, as for `MISS_ASKER`). The columns keep the case the token
+# gave them, so each is lower-cased, and each term compares the lower-cased value with
+# `IN`: the form the `*_lc_bloom_idx` indexes on those expressions serve.
 RECEIPT_READER = (
-    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
-    " OR has({spellings:Array(String)}, lowerUTF8(actor)))"
+    "(lowerUTF8(user_id) IN {spellings:Array(String)}"
+    " OR lowerUTF8(actor) IN {spellings:Array(String)}"
+    " OR lowerUTF8(person) IN {spellings:Array(String)}"
+    " OR hasAny(arrayMap(a -> lowerUTF8(a), audience),"
+    f" arrayMap(s -> concat('{USER}', s), {{spellings:Array(String)}})))"
 )
 # What a census counts of them: the reads stamped up to the second the erasure was
 # recorded in (`mutations.recorded_at`). That second counts: `ts` holds whole seconds, and
@@ -368,6 +373,70 @@ RECEIPT_READER = (
 # erasure's to delete, so a re-verify of the completed erasure runs the step up to that
 # second.
 RECEIPT_READER_UP_TO = f"({RECEIPT_READER} AND ts <= {{recorded_at:DateTime}})"
+
+
+def _other_principal(column: str) -> str:
+    """`column` names someone other than the person, and no bot, unmapped id or nobody: a
+    Loom user id, which only a user erasure removes. `sp` holds the person's spellings
+    that name no Loom principal, lower-cased."""
+    return (
+        f"({column} NOT IN ('', '-') AND NOT startsWith({column}, '{SERVICE_ACCOUNT}')"
+        f" AND NOT startsWith({column}, '{UNMAPPED}')"
+        f" AND lowerUTF8({column}) NOT IN {{sp:Array(String)}})"
+    )
+
+
+def _user_named(entry: str) -> str:
+    """The id an audience entry names after its `user:` prefix, lower-cased (`substring`
+    counts from 1)."""
+    return f"substring(lowerUTF8({entry}), {len(USER) + 1})"
+
+
+# The person's spellings, and each as an audience entry names a user (`user:<s>`).
+SPEAKER_NAMES = (
+    f"arrayConcat({{sp:Array(String)}}, arrayMap(s -> concat('{USER}', s), {{sp:Array(String)}}))"
+)
+# A receipt a person erasure deletes: it names the person by an identifier that is no Loom
+# user id (`sp`) as the person read for or in its audience, and names no Loom user id in
+# any role. The person read for is `person`, the end user the read ran as (`user_id`, as
+# in the ledger), or `actor` when a trusted caller acted for them: an address that called
+# as itself is a Loom principal's and never in `sp`, as for a ledger row's `subject`. The
+# four matching terms use `person_lc_bloom_idx`, `user_id_lc_bloom_idx`,
+# `actor_lc_bloom_idx` and `audience_lc_bloom_idx`; the others only drop rows from the
+# granules those select. An unmapped person is recorded only for a trusted caller acting
+# as itself, whose subject (`actor`) is that deployment integration, never a Loom user id:
+# such a row skips the `actor` term.
+SPEAKER_RECEIPT_SQL = " AND ".join(
+    [
+        "(lowerUTF8(person) IN {sp:Array(String)}"
+        " OR lowerUTF8(user_id) IN {sp:Array(String)}"
+        " OR lowerUTF8(actor) IN {sp:Array(String)}"
+        f" OR hasAny(arrayMap(a -> lowerUTF8(a), audience), {SPEAKER_NAMES}))",
+        f"(startsWith(person, '{UNMAPPED}') OR NOT {_other_principal('actor')})",
+        f"NOT {_other_principal('user_id')}",
+        f"NOT {_other_principal('person')}",
+        f"NOT arrayExists(a -> startsWith(lowerUTF8(a), '{USER}')"
+        f" AND NOT has({{sp:Array(String)}}, {_user_named('a')}), audience)",
+    ]
+)
+# The same rule over a ledger row (`loom.agent_events`), which names the person read for
+# in any of three columns: `user_id`, the end user the call named or the unmapped person;
+# `subject`, the effective caller, which is the person a trusted caller acted for, on the
+# request's row and on a row deferred from it such as a consistency verdict (an address
+# that called as itself is a Loom principal's and never in `sp`); and `audience`, the
+# principal the answer reached. A row that also names a Loom user id in one of them stays.
+# An unmapped person's row skips `subject`, the trusted caller, as a receipt skips `actor`.
+SPEAKER_EVENT_SQL = " AND ".join(
+    [
+        "(lowerUTF8(user_id) IN {sp:Array(String)}"
+        " OR lowerUTF8(subject) IN {sp:Array(String)}"
+        f" OR has({SPEAKER_NAMES}, lowerUTF8(audience)))",
+        f"(startsWith(user_id, '{UNMAPPED}') OR NOT {_other_principal('subject')})",
+        f"NOT {_other_principal('user_id')}",
+        f"NOT (startsWith(lowerUTF8(audience), '{USER}')"
+        f" AND NOT has({{sp:Array(String)}}, {_user_named('audience')}))",
+    ]
+)
 # A namespace's receipts that a re-verify of its completed erasure counts and deletes:
 # those stamped before the second the census finished in (`verified_at`). That second
 # counts as later, as for an orphan row link: keeping one receipt is safer than deleting

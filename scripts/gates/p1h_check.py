@@ -15,7 +15,8 @@ vector index beside the document indexes, one named check per number.
     Postgres authority, a delivery owed to the delivery worker).
 (c) Cache fit: each replica's cache misses since it started, on document searches and on the
     memory build's statements, against one load per graph part, beside its vector index
-    cache size and the bytes it holds; and the builds that failed with `cache_too_small`.
+    cache size and the bytes it holds; and the builds held for the vector index memory
+    budget.
     `--documents` reads the document index's half alone.
 (d) The window after an erasure or a purge: per indexed namespace, the time from its newest
     erasure reset or purge request in the window to the ready row of the build that
@@ -385,23 +386,22 @@ def check_cache(
     *,
     hours: int,
 ) -> Check:
-    """Every ready graph held on every replica after its first read, and no build failed
-    with `cache_too_small`. A start empties a replica's cache, so its reads are judged from
+    """Every ready graph held on every replica after its first read, and no build held for
+    the vector index memory budget. A start empties a replica's cache, so its reads are judged from
     its start: a replica that holds its graphs misses once on each part whose graph it
     loads, so its misses stay within the graph parts it holds now plus `churn`, the parts
     with a graph the window's part events name (CHURN); one that drops graphs misses again
     on each read. A replica that holds graph parts and has no read since its start or in the
     window leaves the check not measured. The bytes a cache holds are recorded, not judged:
-    a loaded graph weighs more than its bytes on disk, and the graph of an outdated part
-    stays held until ClickHouse removes the part."""
+    the graph of an outdated part stays held until ClickHouse removes the part."""
     lines = []
     ready = 0
     for spec, rows in states.items():
         graphs = [s for s in rows if s.method == vi.HNSW and s.build == vi.READY]
         ready += len(graphs)
-        on_disk = sum(int(s.detail.get("graph_bytes") or 0) for s in graphs)
+        loaded = sum(vi.graph_bytes(s.detail.get(vi.GRAPH_BYTES)) for s in graphs)
         lines.append(
-            f"{spec.index_name}: ready indexes {len(graphs):,}, graphs {mib(on_disk)} on disk"
+            f"{spec.index_name}: ready indexes {len(graphs):,}, graphs {mib(loaded)} loaded"
         )
     memory = MEMORY_INDEX in states
     over = []
@@ -421,29 +421,24 @@ def check_cache(
             over.append(f"{r.name} (misses {misses:,} > {loads:,} loads)")
         if r.graph_parts and r.searches + r.build_reads == 0:
             unread.append(f"{r.name} (no read {'since its start' if started else 'in the window'})")
-    too_small = [
-        (spec, s)
-        for spec, rows in states.items()
-        for s in rows
-        if s.method == vi.HNSW
-        and s.build == vi.FAILED
-        and s.detail.get("reason") == vi.CACHE_TOO_SMALL
+    held = [
+        (spec, s) for spec, rows in states.items() for s in rows if s.method == vi.HNSW and s.held()
     ]
-    lines.append(f"cache_too_small builds {len(too_small):,}")
+    lines.append(f"held builds {len(held):,}")
     lines += [
-        f"{spec.index_name} {named(s)}: graphs {mib(int(s.detail.get('graph_bytes') or 0))}, "
-        f"cache {mib(int(s.detail.get('cache_bytes') or 0))}"
-        for spec, s in too_small[:SHOWN]
+        f"{spec.index_name} {named(s)}: graphs {mib(vi.graph_bytes(s.detail.get(vi.GRAPH_BYTES)))}"
+        f", held by {s.detail.get(vi.LIMIT) or 'the index cache'}"
+        for spec, s in held[:SHOWN]
     ]
     lines.append(
         "pass line: no replica misses more than once per graph part since its start, and no "
-        "cache_too_small build"
+        "held build"
     )
     if over:
         lines.append(f"over: {', '.join(over)}")
     if unread:
         lines.append(f"not measured: {', '.join(unread)}")
-    if over or too_small:
+    if over or held:
         return Check(CACHE, FAIL, lines)
     reads = sum(r.searches + r.build_reads for r in replicas)
     return Check(CACHE, PASS if ready and reads and not unread else UNMEASURED, lines)

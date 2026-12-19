@@ -16,15 +16,17 @@ text), all of them or those of the documents a call names, `put` writes one docu
 as the source's copy at the source's own address (`assigned_uri`), and a commit's
 `observations` retire the copies of documents the upstream no longer serves
 (`domain.source_worker_observations`). A copy is the sync's document: its actor is
-`SYNC_WORKER_ACTOR`, set here from the proved turn, and its metadata names the calling
-subject.
+`SYNC_WORKER_ACTOR`, set here from the proved turn, its metadata names the calling
+subject, and it carries its card's tags beside the worker's own (`card_tags.stamp`).
 
 The source's exclusion list (`source_exclusions`) is read by two of them. `put` answers
 `unchanged` for a listed document and stores nothing: a worker that does not know the
 list takes that answer as any other. `claim` retires the copies the source still holds
 of listed documents before it starts a turn, and answers the turn the upstream ids of
 the list it read, which the worker drops from its listing. A list that cannot be read
-starts no turn and ends the one an upload belongs to.
+starts no turn and ends the one an upload belongs to. `put` answers `unchanged` too for
+a version a person erasure's keep-out holds, and retires the copy
+(docs/architecture/speaker-erasure.md#upstream-ids-forms-and-change-history).
 
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
@@ -62,7 +64,7 @@ from typing import Any, NamedTuple
 
 from server.auth import agents, authz
 from server.auth.context import current_auth, current_caller
-from server.core import leases
+from server.core import leases, source_context
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
@@ -79,6 +81,7 @@ from server.core.ratelimit import Slot, admit_route, caller_slot, org_charged
 from server.core.shielded import finish_cleanup, shielded
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import (
+    READER_OPTIONS_MAX_BYTES,
     KnowledgeSourceWorkerAttention,
     KnowledgeSourceWorkerClaimInput,
     KnowledgeSourceWorkerClaimOutput,
@@ -93,18 +96,21 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerTurn,
 )
 from server.knowledge.app import (
+    catalog_tags,
     copy_freshness,
+    coverage_sources,
     document_effects,
     document_gate,
     source_claims,
     source_exclusions,
     source_retirements,
+    suppression,
     writes,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
-from server.knowledge.domain import convert
+from server.knowledge.domain import card_tags, convert
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
@@ -380,6 +386,7 @@ async def handle_knowledge_source_worker_claim(
         # turn starts, and is the one the answer is built from.
         started = await _under_lease(found, claim, claimable, waiting)
         if started is not None:
+            source_context.note(src.source_id)
             return _claimed(started[0], claim, now, *started[1:])
         # No longer due, and nobody was told this claim: a request cancelled here still
         # gives the lease back.
@@ -546,6 +553,7 @@ async def current(
         # The state decides, not the lease row: a release that failed leaves the row
         # until it lapses, and a turn that ended lists and uploads nothing.
         if ended_ok:
+            source_context.note(src.source_id)
             return Turn(src, config, holder, None, stored)
         raise _lost()
     try:
@@ -555,6 +563,8 @@ async def current(
         raise _lost() from None
     if row is None or row.holder != holder or row.stale:
         raise _lost()
+    # The call's ledger row books to the source whose turn it proved.
+    source_context.note(src.source_id)
     return Turn(src, config, holder, row.acquired_at, stored)
 
 
@@ -574,6 +584,27 @@ def _next_due_s(after: dict[str, Any], version: int, interval: int, now: datetim
     return max(0, math.ceil(wait.total_seconds()))
 
 
+def _reader_report(input: KnowledgeSourceWorkerCommitInput) -> dict[str, Any]:
+    """What the reader reports of itself, stored with the turn's end; a field a worker
+    leaves out keeps what the last turn sent. Options over their bound refuse the commit
+    before anything is written."""
+    options = input.reader_options
+    if options is not None and len(json.dumps(options).encode("utf-8")) > READER_OPTIONS_MAX_BYTES:
+        raise ValidationError(f"reader_options: at most {READER_OPTIONS_MAX_BYTES:,} bytes")
+    if not input.done:
+        return {}
+    report = {"reader_options": options, "reader_stats": input.reader_stats}
+    return {key: value for key, value in report.items() if value is not None}
+
+
+def _verified(src: KnowledgeSource) -> None:
+    """A turn that ended without an error verified the source: this process reads the
+    new stamp and state on its next request, serves the copies again and lists the
+    source by its new state."""
+    copy_freshness.forget(src.org, src.namespace)
+    coverage_sources.forget(src.org, src.namespace)
+
+
 async def handle_knowledge_source_worker_commit(
     input: KnowledgeSourceWorkerCommitInput,
 ) -> KnowledgeSourceWorkerCommitOutput:
@@ -581,6 +612,7 @@ async def handle_knowledge_source_worker_commit(
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
+    report = _reader_report(input)
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
     most = min(
         int(settings.knowledge_source_retire_documents_per_pass), source_retirements.ASSIGNED_PAGE
@@ -616,8 +648,11 @@ async def handle_knowledge_source_worker_commit(
         full = schedule.claimed_full(
             state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
         )
-        whole = _whole_listing(turn, input, full=full)
         same_turn = state.turn == turn_id
+        _refuse_absence_cut(
+            turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
+        )
+        whole = _whole_listing(turn, input, full=full)
         absent = await _absent_share(
             turn,
             input,
@@ -643,6 +678,7 @@ async def handle_knowledge_source_worker_commit(
                 full_interval=full_interval,
                 claimed_at=turn.claimed_at,
                 now=now,
+                absence_cut=input.absence_cut,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -656,7 +692,9 @@ async def handle_knowledge_source_worker_commit(
             counts=input.counts.model_dump(),
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
+            # A listing whose absence check was cut is not whole: it clears no held count.
             **_absent_state(absent, turn_id, listed_all=input.done and whole),
+            **report,
         )
         await store.write_state(
             src.org,
@@ -667,9 +705,7 @@ async def handle_knowledge_source_worker_commit(
             detail=after,
         )
         if input.done:
-            # A turn that ended without an error verified the source: this process
-            # reads the new stamp on its next request and serves the copies again.
-            copy_freshness.forget(src.org, src.namespace)
+            _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)
@@ -690,9 +726,19 @@ def _retirement(src: KnowledgeSource, reason: str) -> retirement_queue.Retiremen
 def _whole_listing(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool) -> bool:
     """Whether the commit's listing is evidence about every copy of the source: a full,
     complete listing of a `listed` source, without an error, that names at least one
-    document. A commit that carries an `absent` observation without it is refused
+    document, and whose absence check the turn's time did not cut (`absence_cut`). A
+    commit that carries an `absent` observation without such a listing is refused
     whole."""
-    refusal = observations.absent_refusal(
+    refusal = _listing_refusal(turn, input, full=full)
+    if refusal and any(seen.kind == observations.ABSENT for seen in input.observations):
+        raise ValidationError(refusal)
+    return not refusal and not input.absence_cut
+
+
+def _listing_refusal(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool) -> str:
+    """Why the commit's listing can be no evidence that a copy is `absent`, '' when it
+    can be."""
+    return observations.absent_refusal(
         [observations.ABSENT],
         full=full,
         selection=turn.config.selection,
@@ -700,9 +746,24 @@ def _whole_listing(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full:
         error=input.error,
         listed=input.counts.listed,
     )
-    if refusal and any(seen.kind == observations.ABSENT for seen in input.observations):
-        raise ValidationError(refusal)
-    return not refusal
+
+
+def _refuse_absence_cut(
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool, absent_before: int
+) -> None:
+    """Refuse a commit whose `absence_cut` cannot hold, before anything is written. The
+    flag says that the turn's time cut the absence check of a listing that can be
+    evidence of absence (`_listing_refusal`), before the check reported any copy: so it
+    comes only on such a listing's `done` commit, of a turn whose commits carried no
+    `absent` observation (`absent_before` counts those of its earlier commits)."""
+    if not input.absence_cut:
+        return
+    if not input.done or _listing_refusal(turn, input, full=full):
+        raise ValidationError(
+            "absence_cut: only with `done`, where an `absent` observation is accepted"
+        )
+    if absent_before or any(seen.kind == observations.ABSENT for seen in input.observations):
+        raise ValidationError("absence_cut: not from a turn that reported a copy `absent`")
 
 
 class _Absent(NamedTuple):
@@ -789,8 +850,9 @@ async def _retire_observed(
     if not held:
         return 0
     await _still_current(turn)
+    decided = source_retirements.decided_of(item, src)
     await source_retirements.retire_listed(
-        item, held, records=source_retirements.Deferrals.of(item)
+        item, held, decided=decided, records=source_retirements.Deferrals.of(item, decided)
     )
     return len(held)
 
@@ -820,7 +882,11 @@ async def _retire_revoked(turn: Turn, before: int) -> int:
     deadline = time.monotonic() + REVOKED_RETIRE_SECONDS
     try:
         try:
-            await source_retirements.retire_copies(item, lambda: time.monotonic() >= deadline)
+            await source_retirements.retire_copies(
+                item,
+                lambda: time.monotonic() >= deadline,
+                source_retirements.decided_of(item, src),
+            )
         finally:
             left = await source_retirements.copies_left(item)
     except Exception as e:  # noqa: BLE001 — the entry is queued; the worker retires the rest
@@ -914,6 +980,31 @@ async def _excluded(turn: Turn, uri: str) -> bool:
     except exclusions.ExclusionsUnreadable:
         await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
         raise _lost() from None
+
+
+async def _kept_out(turn: Turn, uri: str, title: str, text: str) -> bool:
+    """Whether a person erasure's keep-out holds this version of the document at `uri`
+    (`suppression.kept_out_by_store`: an entry of the namespace erased it whole and the
+    title or text writes one of the person's forms). The source's copy is then retired
+    under the turn, as a reported one is, a legal hold keeping it with a deferral. A
+    keep-out list that cannot be read ends the turn (CLAIM_LOST, its lease given back), as
+    an unreadable exclusion list does: nothing is stored that could bring the person's
+    words back."""
+    src = turn.src
+    try:
+        if await suppression.kept_out_by_store(src.org, src.namespace, uri, title, text) is None:
+            return False
+    except suppression.SuppressionUnreadable:
+        await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
+        raise _lost() from None
+    item = _retirement(src, retirement_queue.KEPT_OUT)
+    if held := await source_retirements.copies_at(item, [uri]):
+        await _still_current(turn)
+        decided = source_retirements.decided_of(item, src)
+        await source_retirements.retire_listed(
+            item, held, decided=decided, records=source_retirements.Deferrals.of(item, decided)
+        )
+    return True
 
 
 def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str]:
@@ -1011,8 +1102,8 @@ async def handle_knowledge_source_worker_put(
         raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
     link, modified_at, title = _checked_upload(input)
     uri = assigned_uri(src.source_id, input.document_id)
-    if await _excluded(turn, uri):
-        # No status of its own: a worker that does not know one fails its turn on it.
+    # No status of its own for either: a worker that does not know one fails its turn on it.
+    if await _excluded(turn, uri) or await _kept_out(turn, uri, title, text):
         await _admitted(turn, uri)
         return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
     tags = [
@@ -1033,6 +1124,10 @@ async def handle_knowledge_source_worker_put(
     }
     if modified_at:
         metadata[DATE_KEY] = modified_at
+    # The card's tags: the worker's own put tags stay, whatever the card holds.
+    tags, metadata = card_tags.stamp(
+        await catalog_tags.wanted_for(src), tags, uri=uri, metadata=metadata
+    )
     with sequential_reads():  # a replica behind a person's write would say free
         held = await store.document_at(src.org, src.namespace, uri)
         if held is not None and held["actor"] != SYNC_WORKER_ACTOR:
@@ -1077,6 +1172,7 @@ async def handle_knowledge_source_worker_put(
                 commit_guard=functools.partial(_commit_guard, turn),
                 duplicate_hints=False,  # no caller reads a sync write's answer
                 review_route="knowledge.source.worker.put",
+                embed_path="worker_put",
             )
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put

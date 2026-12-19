@@ -190,7 +190,7 @@ async def handle_context_fetch(input: ContextFetchInput) -> ContextFetchOutput:
         try:
             rx = compile_caller_regex(input.pattern, case_sensitive=False)
         except ValidationError as e:
-            raise ValidationError(e.message, code="BAD_PATTERN") from None
+            raise ValidationError(e.message, code="BAD_PATTERN", **e.extra) from None
     stored = await _stored(input)
     if stored is None:
         return ContextFetchOutput(found=False, blob_key=input.blob_key)

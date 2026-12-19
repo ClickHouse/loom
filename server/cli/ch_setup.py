@@ -25,7 +25,13 @@ import re
 import sys
 from typing import Any, Literal, NamedTuple
 
-from server.cli._ch import OrgNotHeld, check_setup_stores, run_connected, writes
+from server.cli._ch import (
+    ClickHouseUnreachable,
+    OrgNotHeld,
+    check_setup_stores,
+    run_connected,
+    writes,
+)
 from server.core.ch_errors import error_code, error_line
 from server.core.ch_names import DEFAULT_READER, database, quote, telemetry_database
 from server.core.retirement import unfinished
@@ -433,10 +439,11 @@ def _write_analyst() -> None:
         run_connected(
             lambda _ch: rewrite(), org_free=writes("ClickHouse users and grants, no tenant rows")
         )
-    except OrgNotHeld as e:
+    except (OrgNotHeld, ClickHouseUnreachable) as e:
         # `check_setup_stores` checked these stores before the reader was written; a state
-        # read that fails now leaves this optional step unwritten, never the setup.
-        print(f"· loom_analyst (insights.query): not written ({e})")
+        # read or a connect that fails now leaves this optional step unwritten, never the
+        # setup. The connect refusal is an exit, which `except Exception` would not catch.
+        print(f"· loom_analyst (insights.query): not written ({str(e).strip().removeprefix('✗ ')})")
         return
     except Exception as e:  # insights.query is optional; the rest of setup stands
         if unfinished(e):

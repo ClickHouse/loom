@@ -6,13 +6,14 @@ authority, from the rows of its one read), each row that names an org that refus
 caller (an org admin removal there, a row whose subject is an end user of that org) and
 each row of a bot registered there or of one of its agents, so `limit` counts listed
 rows; it lists every other row, an `sa:` subject that is no registered bot's among them.
+`tenant_quota.list` lists the limits of each named org that admits the caller.
 `workers.status` lists under `code_doc_anchors.repositories` the repositories of the
 orgs that admit the caller, its cap counting listed rows, and serves the text a pass
 wrote only where every org of the namespace directory, and on a cell every org the cell
 holds, admits the caller. `ratelimit.set` sets a namespace's limit, which applies to that
 name in every org, only for such a caller. With no org to ask the caller is admitted. A
 decision that cannot be read in one org answers 503 for `bots.list`,
-`revocations` and the namespace limit, and leaves `repositories` and the pass text out
+`revocations`, `tenant_quota.list` and the namespace limit, and leaves `repositories` and the pass text out
 of a `workers.status` that still answers. A read that names no org keeps the rows of a
 suspended org that admits the caller. With auth off nothing is left out."""
 
@@ -147,6 +148,47 @@ def test_with_auth_off_the_bot_listing_is_whole(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: False)
     _refusing(monkeypatch, "globex")
     assert _bots(_client().post("/v1/admin/bots.list")) == [name for name, _ in _BOTS]
+
+
+# ---- tenant_quota.list -----------------------------------------------------------
+
+
+def _quota_orgs(monkeypatch: pytest.MonkeyPatch, orgs: list[str]) -> Any:
+    from server.code.app.index import repo_registry
+    from server.core import org_quota
+
+    async def counted(named: list[str]) -> dict[tuple[str, str], int | None]:
+        return {}
+
+    async def repos(named: list[str]) -> dict[str, int]:
+        return dict.fromkeys(named, 0)
+
+    async def stored() -> dict[tuple[str, str], int]:
+        return {}
+
+    monkeypatch.setattr(org_quota, "counted_usages", counted)
+    monkeypatch.setattr(repo_registry, "active_counts", repos)
+    monkeypatch.setattr(org_quota, "stored_limits", stored)
+    return _client().post("/v1/admin/tenant_quota.list", json={"orgs": orgs}, headers=_as_admin())
+
+
+def test_the_quota_listing_leaves_out_an_org_that_refuses_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _refusing(monkeypatch, "globex")
+    answer = _quota_orgs(monkeypatch, ["globex", "acme"])
+    assert answer.status_code == 200, answer.text
+    assert [o["org"] for o in answer.json()["orgs"]] == ["acme"]
+    assert asked == [None, "acme", "globex"]
+
+
+def test_the_quota_listing_answers_503_when_one_orgs_decision_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _refusing(monkeypatch, unreadable="globex")
+    answer = _quota_orgs(monkeypatch, ["acme", "globex"])
+    assert answer.status_code == 503, answer.text
+    assert "orgs" not in answer.json()
 
 
 # ---- revocations -----------------------------------------------------------------

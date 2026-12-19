@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from google.auth import transport
 
-from server.core import shielded
+from server.core import hosts, shielded
+from server.core.errors import EgressRefused
+from server.settings.catalog import url_host
 
 if TYPE_CHECKING:
     from google.auth.credentials import Credentials
@@ -41,6 +43,8 @@ class _BoundedRequest(transport.Request):
         remaining = self._deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Vertex AI credential refresh exceeded its request deadline")
+        if refused := hosts.egress_check(url_host(url)):
+            raise EgressRefused(refused)
         return self._request(
             url,
             method=method,

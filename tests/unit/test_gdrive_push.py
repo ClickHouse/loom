@@ -11,6 +11,8 @@ from server.clients import _http
 from server.clients import gdrive_push as client
 from server.clients._vendor import VendorError
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(

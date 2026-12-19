@@ -28,7 +28,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import jobs, pg
+from server.core import governance_journal, jobs, pg
 from server.core.hashing import sha256_text
 from server.settings import settings
 
@@ -135,7 +135,8 @@ async def find_open(
 async def close(check: Mapping[str, Any]) -> int:
     """Delete the check's ready jobs no run may still send under, once the check has run
     to its end after its tombstone committed, whichever caller enqueued them; how many."""
-    return int(await pg.fetchval(_CLOSE, check["org"], pg.insert_bound_s(), dedup_key(check)))
+    with governance_journal.not_journalled("store.settled"):
+        return int(await pg.fetchval(_CLOSE, check["org"], pg.insert_bound_s(), dedup_key(check)))
 
 
 async def carry(checks: Sequence[Mapping[str, Any]]) -> int:

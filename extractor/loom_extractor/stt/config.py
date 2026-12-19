@@ -25,6 +25,8 @@ class SttConfig:
     max_media_seconds: int = 7_200
     max_bytes: int = 2 * 1024**3
     model_memory_mb: int = 6_144  # the model process's address space
+    # An operator's qualification record, read in place of the image's (`qualify.load`).
+    qualification_file: Path | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> SttConfig | None:
@@ -49,6 +51,9 @@ class SttConfig:
                 "LOOM_EXTRACTOR_STT_MODELS_DIR and LOOM_EXTRACTOR_STT_WORK_DIR"
                 " must be absolute paths"
             )
+        record = env.get("LOOM_EXTRACTOR_STT_QUALIFICATION_FILE", "")
+        if record and not os.path.isabs(record):
+            raise SystemExit("LOOM_EXTRACTOR_STT_QUALIFICATION_FILE must be an absolute path")
         config = cls(
             profile=cast(Literal["cpu"], profile),
             models_dir=Path(models),
@@ -61,6 +66,7 @@ class SttConfig:
             model_memory_mb=number(
                 env, "LOOM_EXTRACTOR_STT_MODEL_MEMORY_MB", d.model_memory_mb, int
             ),
+            qualification_file=Path(record) if record else None,
         )
         config.check()
         return config

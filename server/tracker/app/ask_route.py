@@ -29,6 +29,7 @@ import re
 from typing import Any
 
 from server.observability import degradations
+from server.tracker.domain.current import counted_text
 
 logger = logging.getLogger("loom.tracker.ask_route")
 
@@ -186,10 +187,11 @@ async def _flaky(source: Any, org: str, ns: str, test: str) -> tuple[list[str], 
 
 async def _release(source: Any, org: str, ns: str, version: str) -> tuple[list[str], str]:
     rows = await source.release_items(org, ns, version)
-    if not rows:
-        return [], ""
-    health = next((r for r in rows if _s(r.get("item_kind")) == "health"), None)
+    # without a current snapshot, the health row is what the read counted alone
+    health: dict[str, Any] = next((r for r in rows if _s(r.get("item_kind")) == "health"), {})
     blockers = [r for r in rows if _s(r.get("item_kind")) == "blocker"]
+    if not blockers and not health.get("snapshot_date"):
+        return [], ""
     active = [
         r
         for r in blockers
@@ -202,25 +204,28 @@ async def _release(source: Any, org: str, ns: str, version: str) -> tuple[list[s
     for r in active[:8]:
         fix = f" (fix version {_s(r.get('fix_version'))})" if r.get("fix_version") else ""
         lines.append(f"- {_s(r.get('item_ref'))}: blocker, open{fix}")
-    if health:
+    if health.get("snapshot_date"):
         lines.append(
             f"Health snapshot {_date(health.get('snapshot_date'))}: "
             f"{int(health.get('open_blockers') or 0)} open blockers, "
             f"{int(health.get('critical_untested') or 0)} critical items shipped without a test, "
             f"{int(health.get('total_items') or 0)} items in the project."
         )
+    elif health.get("counted"):
+        lines.append(f"No health snapshot (counted: {counted_text(health['counted'])}).")
     return lines, f"tracker_release:{ns}:{version}"
 
 
 async def _component(source: Any, org: str, ns: str, component: str) -> tuple[list[str], str]:
+    # without a current snapshot, what the risk read counted alone
     risk = (await source.component_risk_latest(org, ns, [component], unknown_lacks=True)).get(
-        component
+        component, {}
     )
     issues = await source.open_issues_by_component(org, ns, component, limit=5)
-    if not risk and not issues:
+    if not risk.get("snapshot_date") and not issues:
         return [], ""
     lines: list[str] = []
-    if risk:
+    if risk.get("snapshot_date"):
         lines.append(
             f"{component} (risk snapshot {_date(risk.get('snapshot_date'))}): "
             f"{int(risk.get('total_bugs') or 0)} bugs in two years, "
@@ -229,6 +234,8 @@ async def _component(source: Any, org: str, ns: str, component: str) -> tuple[li
             f"(bugs fixed without a test), risk score {float(risk.get('risk_score') or 0.0):.1f}, "
             f"trend {float(risk.get('trend_delta') or 0.0):+.2f}."
         )
+    elif risk.get("counted"):
+        lines.append(f"{component}: no risk snapshot (counted: {counted_text(risk['counted'])}).")
     if issues:
         lines.append(f"Open issues, most severe first ({len(issues)} shown):")
         for r in issues:

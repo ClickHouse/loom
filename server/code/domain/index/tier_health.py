@@ -17,7 +17,12 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
 from server.code.domain.index.compiler_tiers import TIERS as COMPILER_TIER_SPECS
-from server.code.domain.index.state import GIT_PROXY_REFUSAL, GIT_PROXY_REFUSED, IndexState
+from server.code.domain.index.state import (
+    EGRESS_REFUSAL,
+    GIT_PROXY_REFUSAL,
+    GIT_PROXY_REFUSED,
+    IndexState,
+)
 from server.core.datetimes import parse_iso_dt, to_naive_utc
 from server.settings import settings
 
@@ -309,10 +314,11 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "egress",
         re.compile(
             # a proxy's refusal in git's words, the fixed sentence a clone and the add's
-            # ls-remote show for one by the operator's git proxy, and Loom's own refusal
-            # of a job that cannot go through that proxy
+            # ls-remote show for one by the operator's git proxy, Loom's own refusal of a
+            # job that cannot go through that proxy, and its refusal of a plain job under
+            # outbound_hosts_mode=enforce
             rf"{_CONNECT_REFUSED.pattern}|{re.escape(GIT_PROXY_REFUSED)}"
-            rf"|{re.escape(GIT_PROXY_REFUSAL)}",
+            rf"|{re.escape(GIT_PROXY_REFUSAL)}|{re.escape(EGRESS_REFUSAL)}",
             re.IGNORECASE,
         ),
     ),
@@ -606,6 +612,13 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
         return (
             f"A pinned commit is gone upstream{at}: the submodule's history was rewritten. "
             "Point the pin at a commit that exists, or mirror the submodule."
+        )
+    if kind == "egress" and EGRESS_REFUSAL in text:
+        return (
+            "Loom refused the job: outbound_hosts_mode is enforce, and without the sandbox "
+            "a job reaches only a remote on outbound_hosts_allowlist (the egress_refused "
+            "Health problem names the host) and no job that names no remote runs. List "
+            "the host, or run the workers where the sandbox runs."
         )
     if kind == "egress" and GIT_PROXY_REFUSAL in text:
         return (

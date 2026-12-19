@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
 
-from server.core import org_registry, pg_registry
+from server.core import governance_journal, org_registry, pg_registry
 from server.core.datetimes import naive_utc_now
 from server.memory.app import graph_support, identity
 from server.memory.store import graph_reads
@@ -300,10 +300,12 @@ async def retire_passes(ch: _CHClient, org: str, ns: str) -> None:
     the namespace found none a live row names. The rows are the pass's own and name
     entities only. It waits for the delete: the pass is no request, and a read after it
     lists none of them."""
-    await ch.execute(
-        "DELETE FROM loom.entity_communities WHERE org = {org:String} AND namespace = {ns:String}",
-        params={"org": org, "ns": ns},
-    )
+    with governance_journal.not_journalled("store.derived"):
+        await ch.execute(
+            "DELETE FROM loom.entity_communities "
+            "WHERE org = {org:String} AND namespace = {ns:String}",
+            params={"org": org, "ns": ns},
+        )
 
 
 async def _remove_unnamed(

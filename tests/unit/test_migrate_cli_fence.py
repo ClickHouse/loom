@@ -329,6 +329,8 @@ def runner(monkeypatch: pytest.MonkeyPatch, tmp_path):
     applied: dict[str, str] = {}
     monkeypatch.setattr(migrate, "applied_migrations", lambda ch: applied)
     monkeypatch.setattr(migrate, "_apply_pending", Mock(return_value=0))
+    # the table holds the wanted merge exclusion (test_chunks_text_index_merges.py)
+    monkeypatch.setattr(migrate.chunks_text_index_merges, "pending", lambda ch: None)
 
     def files(*args: object) -> int:
         order.append("files")

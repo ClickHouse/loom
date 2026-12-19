@@ -7,6 +7,7 @@ import pytest
 from server.auth import authz, scim
 from server.cli import cell_scim
 from server.settings import settings
+from tests.unit.test_scim_people import arm as arm
 from tests.unit.test_scim_people import people as people
 
 
@@ -109,7 +110,7 @@ async def test_invalid_primary_refuses_before_memo_or_reads(people, monkeypatch,
     ids=["none", "list", "dict", "number", "characters", "utf8", "nul", "surrogate"],
 )
 async def test_an_invalid_token_org_refuses_before_memo_or_reads(
-    people, monkeypatch, home, required
+    people, arm, monkeypatch, home, required
 ):
     monkeypatch.setattr(settings, "cell", "first" if required else "")
 

@@ -225,7 +225,9 @@ same endpoints for the formats `audio` and `video` alone, and turns speech into 
 times. How the transcriber runs a job is in
 [document extraction](../architecture/document-extraction.md#the-transcriber).
 
-Each format in its capabilities carries a `media` block of what its transcripts hold:
+It lists a format, and sets `speakers` and `word_times`, only when its qualification record passes the floors in
+[transcriber qualification](../architecture/document-extraction.md#transcriber-qualification); with no record its
+`formats` list is empty. Each format in its capabilities carries a `media` block of what its transcripts hold:
 
 ```json
 {

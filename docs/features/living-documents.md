@@ -1128,8 +1128,9 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
 - **Panels.** Under the text, **Open outdated reports (n)** lists the first 20 of the
   document's open `outdated` reports, each linking to the Review queue, and counts them
   as 20+ when more are open (**Your open outdated reports** for someone who does not
-  administer the namespace, who sees only their own). **Rests on**, read-only, lists each
-  decision the frontmatter names with its key, its scenario when the caller reads it,
+  administer the namespace, who sees only their own). **Rests on**, read-only and drawn
+  only when the frontmatter names a decision, lists each decision with its key, its
+  scenario when the caller reads it,
   **Undecided** for one not yet chosen, and its state as
   [the Rests on list](#the-rests-on-list) words it; a changed one ends with **see Possibly
   stale**, which moves the focus to the decision mark's callout, and a decision the caller
@@ -1143,7 +1144,8 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   document**, which sends `auto_anchors` with `knowledge.update_metadata` at the revision
   read and reads the outline again; a document written since says what is live now and
   offers **Reload**. A known viewer sees it disabled with the writer role they need.
-  **Built from** lists each source with the revision used and its state (**Current**,
+  **Built from**, drawn only for a page built from other documents, lists each source
+  with the revision used and its state (**Current**,
   **Revised to n**, **Deleted**, **No longer available**, **Back to the text used**), a
   source the caller cannot read as **A source you can't read** with no name, and opens a
   source on the Documents page. **Built into**, read when it first opens (`knowledge.inspect`),
@@ -1154,7 +1156,8 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   open episode carries a trust word. A history the server did not serve is said to be
   unread, never shown as empty. Built into and Stale history opened together share one
   `knowledge.inspect` read. **Properties** lists the frontmatter properties
-  `knowledge.get` serves; a copy of a source serves none and shows no panel.
+  `knowledge.get` serves; a document without any, and a copy of a source, which serves
+  none, show no panel.
 - **Replaces….** The document view's **Replaces…** lists what the document's frontmatter
   declares it replaces, read-only, and edits the list its `replaces` field holds: a
   document of the namespace picked by its address, or any address typed as

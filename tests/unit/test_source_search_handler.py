@@ -34,7 +34,7 @@ def world(monkeypatch):
     phases, collected, counts = [], [], []
     pending = {"strong": False}
     final = [[hit("private")], [hit("public")]]
-    plan = SimpleNamespace(org="acme", marked=True)
+    plan = SimpleNamespace(org="acme", marked=True, discovery_sources={}, searched_sources={})
 
     class Embedder:
         model_name = "fake"
@@ -47,8 +47,8 @@ def world(monkeypatch):
         phases.append("namespaces")
         return ["private", "public"]
 
-    async def prepare(_org, selected):
-        assert selected == ["private", "public"]
+    async def prepare(_org, selected, *, keeps_stale=False):
+        assert selected == ["private", "public"] and keeps_stale
         phases.append("prepare")
         return plan
 

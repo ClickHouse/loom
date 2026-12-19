@@ -305,26 +305,33 @@ async def test_team_ids_come_from_the_row_and_the_sync_state_copy(
     assert read.params["lim"] == 20
 
 
-async def test_in_postgres_mode_the_sync_state_copies_are_read_from_postgres(
+async def test_in_postgres_mode_the_source_rows_and_sync_state_copies_are_read_from_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The source rows are the Postgres registry's, every one active or removed:
+    ClickHouse's registry table is not written in that mode."""
     from server.core import pg, pg_cursors
+    from server.knowledge.store import pg_sources
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
     async def done(record: str) -> None:
         return None
 
+    async def configs(org: str, namespace: str) -> list[str]:
+        assert (org, namespace) == (ORG, NS)
+        return [f'{{"team_id": "{TEAM}"}}', "{}", "not json"]
+
     async def details(consumer: str, org: str, namespace: str) -> list[str]:
         assert (consumer, org, namespace) == ("knowledge_source", ORG, NS)
         return ['{"slack_config": {"team_id": "T0999WXYZ"}}', "{}", "not json"]
 
     monkeypatch.setattr(pg_cursors, "require_done", done)
+    monkeypatch.setattr(pg_sources, "configs", configs)
     monkeypatch.setattr(pg_cursors, "details", details)
-    fake = RecordingCH().on("team_id", [{"team_id": TEAM}])
+    fake = RecordingCH()
     assert await sources_store.slack_team_ids(ORG, NS, ch=fake) == (TEAM, "T0999WXYZ")
-    [read] = fake.calls
-    assert "code_index_state" not in read.sql
+    assert fake.calls == []
 
 
 def test_the_store_matches_the_ten_event_types() -> None:

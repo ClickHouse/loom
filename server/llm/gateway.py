@@ -176,12 +176,14 @@ async def _renew() -> None:
         }
         if settings.inference_token_scope:
             form["scope"] = settings.inference_token_scope
-        # Never followed: a redirect would carry the identity token elsewhere.
+        # Never followed: a redirect would carry the identity token elsewhere. It carries
+        # the deployment's identity, never a tenant's content (`endpoint_posture`).
         r = await http().post(
             settings.inference_token_url,
             data=form,
             timeout=settings.inference_token_exchange_timeout_s,
             follow_redirects=False,
+            extensions={"loom_posture": "no_content"},
         )
         if r.status_code != 200:
             raise ValueError(f"{r.status_code} {_error_code(r)}".strip())

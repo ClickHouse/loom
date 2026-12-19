@@ -23,6 +23,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.pg_documents import HeadMoved
+from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.source_claims_fake import FakeLeases, from_another_request
 
 pytestmark = pytest.mark.overtaken_check
@@ -30,7 +31,7 @@ pytestmark = pytest.mark.overtaken_check
 LINK = "https://pages.example.com/page-1"
 
 
-class _Embedder:
+class _Embedder(CountsTokens):
     model_name = "fake"
     dim = 4
 

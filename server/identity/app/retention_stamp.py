@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core.repo_base import _CHClient
-from server.core.retention_stamps import STAMP_COLUMNS
+from server.core.retention_stamps import STAMP_COLUMNS, row_key
 from server.core.ttl_cache import TtlCache
 from server.identity.store import retention as retention_repo
 from server.settings import settings
@@ -117,16 +117,12 @@ async def stamp_rows(ch: Any, table: str, rows: list[dict[str, Any]]) -> float:
     """The row stamper `ch.insert` calls (`server.wiring.wire`): sets the stamps of every
     row from its own (org, namespace), and answers when the oldest read it used
     started."""
-    found = await stamps({_key(row) for row in rows}, ch=ch)
+    found = await stamps({row_key(row) for row in rows}, ch=ch)
     for row in rows:
-        stamp = found[_key(row)]
+        stamp = found[row_key(row)]
         values = (stamp.retention_days, stamp.org_retention_days, stamp.warm_days)
         row.update(zip(STAMP_COLUMNS, values, strict=True))
     return min(stamp.read_at for stamp in found.values())
-
-
-def _key(row: dict[str, Any]) -> Key:
-    return (str(row.get("org") or ""), str(row.get("namespace") or ""))
 
 
 def forget(org: str, namespace: str) -> None:

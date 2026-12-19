@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
+import itertools
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,7 +13,7 @@ from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import VendorError
 from server.core.ch import sequential_reads, set_query_tag
-from server.knowledge.app import crawl_authority, mirrors, private_sync
+from server.knowledge.app import crawl_authority, document_removals, mirrors, private_sync
 from server.knowledge.app import source_gdrive_items as items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_mirror as mirror_sync
@@ -30,9 +31,13 @@ from server.knowledge.store import crawl_publication, documents
 from server.knowledge.store import mirrors as mirror_store
 from server.knowledge.store import sources as store
 from server.settings import settings
+from server.workers import pass_context
 
 # The time the checks closing a cut turn and its listing guard need past the pass's budget.
 _CLOSE_S = 30.0  # not a setting: a fixed margin for the turn's own closing checks
+# The part of that margin the listing guard and the closing checks keep from the
+# retirements a complete listing confirmed, which may run past the budget.
+_LISTING_S = 20.0  # not a setting: a fixed share of the closing margin
 
 
 async def observe(
@@ -59,7 +64,7 @@ async def observe(
             token,
             source.items,
             source.config.get("include", []),
-            fields=gdrive.LISTED_WITH_PERMISSIONS + ",owners(me,emailAddress)",
+            fields=gdrive.CRAWL_LISTED,
             out_of_time=run.budget.exhausted,
             limit=maximum_files,
         )
@@ -240,7 +245,7 @@ async def _publish(
     owed = await documents.publications_owed(source.org, source.mirror, suffix)
     with sequential_reads():
         copies = await store.every_copy(source.org, *home(source))
-    stored = sync.index_with_room(result, [c for c in copies if c["searchable"]])
+    stored = sync.index_with_room(result, copies)
     people = {person.id: person for person in expansion.people}
     listed = {
         mirror_uri(sync.source_uri_of(file.metadata), source.source_id): file for file in files
@@ -282,23 +287,17 @@ async def _publish(
         return
     if not result.complete or result.status != "ok":
         return
-    # Every unlisted copy already reads `unread`, so retirement that the pass cuts short
-    # resumes next pass and never holds back the completed listing. With no eligible
-    # presenter nobody can confirm an absence, and the copies stay unread.
-    for copy in copies if expansion.people else ():
-        if copy["source_uri"] in listed:
-            continue
-        if bound := run.cut_by():
-            result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
-            break
-        run.left -= 1
-        gone = await _gone(authority, expansion, observations, copy["file_id"], result, run)
-        if gone is None:
-            break
-        if gone:
-            async with sync.publication_guard(source):
-                if await sync.retire(source, copy["source_uri"]):
-                    result.removed += 1
+    await _retire_unlisted(
+        source,
+        authority=authority,
+        expansion=expansion,
+        files=files,
+        listed=listed,
+        observations=observations,
+        copies=copies,
+        run=run,
+        result=result,
+    )
     if result.status != "ok":
         return
     held_back = await documents.publications_owed(source.org, source.mirror, suffix) or owed
@@ -315,6 +314,69 @@ async def _publish(
             started,
             crawl_generation=source.crawl_generation,
         )
+
+
+async def _retire_unlisted(
+    source: KnowledgeSource,
+    *,
+    authority: crawl_authority.Authority,
+    expansion: Expansion,
+    files: tuple[File, ...],
+    listed: dict[str, File],
+    observations: dict[str, items.Listing],
+    copies: list[dict[str, str]],
+    run: sync.Pass,
+    result: sync.TurnResult,
+) -> None:
+    """Retire the copies a complete listing lacks that a lookup confirms gone. Every
+    unlisted copy already reads `unread`, so retirement that the pass cuts short resumes
+    next pass and never holds back the completed listing. With no eligible presenter
+    nobody can confirm an absence, and the copies stay unread. The copies confirmed gone
+    are retired a page at a time once the lookups end, each record naming the listing,
+    even when the lookups spent the pass's time (each counted in its document bound), but
+    never into the authority's last `_LISTING_S`, which the listing guard and the turn's
+    closing checks keep: the turn reads cut and the rest wait for a later turn. A stop
+    asked for ends them (`PassStopped`)."""
+    retiring: list[str] = []
+    for copy in copies if expansion.people else ():
+        if copy["source_uri"] in listed:
+            continue
+        if bound := run.cut_by():
+            result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
+            break
+        run.left -= 1
+        gone = await _gone(authority, expansion, observations, copy["file_id"], result, run)
+        if gone is None:
+            break
+        if gone:
+            retiring.append(copy["source_uri"])
+    if not retiring:
+        return
+    decided = document_removals.decided_for(source, "listing", listed=[file.id for file in files])
+    cut = False
+
+    def out_of_time() -> bool:
+        # Asked only before a copy's retirement: its last answer says whether one was left.
+        nonlocal cut
+        cut = authority.time_left() <= _LISTING_S
+        return cut
+
+    for page in itertools.batched(retiring, document_removals.MAX_ADDRESSES):
+        pass_context.check_stop()
+        if out_of_time():
+            break
+        done = await sync.retire_page(
+            source,
+            page,
+            cause="store_retired",
+            decided=decided,
+            pass_id=run.pass_id,
+            guard=functools.partial(sync.publication_guard, source),
+            out_of_time=out_of_time,
+        )
+        result.removed += len(done)
+    if cut:
+        result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
 
 
 async def _gone(

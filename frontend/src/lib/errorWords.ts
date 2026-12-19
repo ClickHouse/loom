@@ -239,8 +239,9 @@ export const CONDITIONAL_SENTENCES = {
 };
 
 /** Refusals about the token itself, not the caller's role (the assistant's, in
- *  `server/assistant/app/runtime.py`; docs/reference/errors.md). */
-const TOKEN_REASONS = new Set(["org_wide", "narrowed", "token_expires_soon"]);
+ *  `server/assistant/app/runtime.py`, and a coding-agent token asked for from a session that
+ *  is no password or SSO sign-in; docs/reference/errors.md). */
+const TOKEN_REASONS = new Set(["org_wide", "narrowed", "token_expires_soon", "sign_in_required"]);
 
 /** The code's own sentence, when it says more than its category or status. */
 function codeSentence(err: ApiError): string | undefined {

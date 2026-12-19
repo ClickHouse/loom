@@ -141,6 +141,13 @@ def _remote_parts(value: str) -> tuple[str, int | None, str] | None:
     return parsed.hostname, port, parsed.path
 
 
+def remote_host(remote: str) -> str:
+    """The host a URL or `user@host:path` remote names, '' for a local path or anything
+    else: the host a git job talking to it connects to."""
+    parts = _remote_parts((remote or "").strip())
+    return parts[0] if parts else ""
+
+
 def _host_key(host: str) -> str:
     host = host.lower()
     try:
@@ -234,6 +241,17 @@ def pr_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) -> st
     `git_remote`, the API's own; GitHub's `/pull/N` for an `owner/name` GitHub entry.
     '' for any other source, whose server's link form is not known, and without a
     repository or number."""
+    page = "pulls" if pr_source == "forgejo" else "pull"
+    return _web_url(repo, number, page, git_remote=git_remote, pr_source=pr_source)
+
+
+def issue_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) -> str:
+    """The web page of issue `number`, `/issues/N` where `pr_web_url` finds a pull
+    request's page, and '' where it finds none."""
+    return _web_url(repo, number, "issues", git_remote=git_remote, pr_source=pr_source)
+
+
+def _web_url(repo: str, number: int, page: str, *, git_remote: str, pr_source: str) -> str:
     if not number:
         return ""
     if pr_source == "forgejo" and git_remote:
@@ -241,10 +259,10 @@ def pr_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) -> st
             origin, owner, name = _forgejo_repo_url(git_remote)
         except ValueError:
             return ""
-        return f"{origin}/{owner}/{name}/pulls/{number}"
+        return f"{origin}/{owner}/{name}/{page}/{number}"
     if pr_source != "github" or not repo or "." in repo.split("/", 1)[0]:
         return ""
-    return f"https://github.com/{repo}/pull/{number}"
+    return f"https://github.com/{repo}/{page}/{number}"
 
 
 def without_user_info(remote: str) -> str:
