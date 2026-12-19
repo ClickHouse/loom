@@ -400,10 +400,10 @@ class Settings(
         check at boot (`boot.require_local_rerank_package`), so a script that only reads
         the settings runs without the package."""
         why = self.gateway_required_by()
+        served = self.local_reranker_aliases()
         for env, name in self.rerank_defaults().items():
             if why and is_builtin_cohere(name):
                 raise ValueError(f"{why} refuses {env}=builtin:cohere: rerank through the gateway")
-            served = self.local_reranker_aliases()
             if refusal := local_rerank_refusal(name, served, package=False):
                 raise ValueError(f"{env}={name}: {refusal}")
         return self

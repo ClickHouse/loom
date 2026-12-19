@@ -251,6 +251,32 @@ def test_the_server_refuses_to_start_with_a_builtin_local_default_and_no_fastemb
     boot.require_local_rerank_package()
 
 
+def test_startup_refuses_a_builtin_local_default_with_no_fastembed(
+    monkeypatch: pytest.MonkeyPatch, not_installed: None
+) -> None:
+    """The lifespan runs the boot step before it connects to anything, as the startup
+    refusals in `test_web_exposure.py` do: fails with the step left out of
+    `server.main.lifespan`."""
+    from server import main
+
+    monkeypatch.setenv("LOOM_INSTANCE_LABEL", "test")
+    monkeypatch.setattr(settings, "knowledge_search_rerank_default", "builtin:local")
+
+    def past_the_check(*_a: object, **_k: object) -> None:
+        raise AssertionError("startup went past the rerank check")
+
+    monkeypatch.setattr("server.core.object_store.require_client", past_the_check)
+    monkeypatch.setattr(main.boot, "require_clickhouse_ready", past_the_check)
+
+    async def start() -> None:
+        async with main.lifespan(main.app):
+            pass
+
+    refusal = "refusing to start: LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT=builtin:local: .*fastembed"
+    with pytest.raises(RuntimeError, match=refusal):
+        asyncio.run(start())
+
+
 def test_a_search_default_of_builtin_local_loads_behind_the_gateway(
     monkeypatch: pytest.MonkeyPatch, installed: None
 ) -> None:
@@ -349,6 +375,13 @@ def stub_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> type[_StubCro
     monkeypatch.setattr(R, "_LOCAL_LOAD_FAILED_LOGGED", R.LogOnce())
     monkeypatch.setattr(R, "_LOCAL_UNSERVED_LOGGED", R.LogOnce())
     return _StubCrossEncoder
+
+
+def _warned(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The messages caught at WARNING or above. A worker that imported `server.main`
+    (`configure_logging`) keeps the root logger at INFO, so the load's INFO line is caught
+    too."""
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 async def _loaded(alias: str = "minilm-l6") -> None:
@@ -679,7 +712,7 @@ async def test_a_load_the_outbound_host_check_refused_marks_no_provider_failing(
         " (EGRESS_REFUSED: huggingface.co is not an allowed outbound host)"
     ]
     assert failures == [] and len(attempts) == 1
-    assert [r.getMessage() for r in caplog.records] == [
+    assert _warned(caplog) == [
         "builtin:local:minilm-l6 failed to load (EgressRefused('huggingface.co is not an allowed"
         " outbound host')); searches keep their input order and the load is tried again"
         " after 60 s"
@@ -729,7 +762,7 @@ async def test_an_inference_error_keeps_the_input_order_and_says_so(
         assert await _local(cands) is cands
     assert any(n.startswith("rerank:local: input_order_kept") for n in degradations.current())
     # its caller still waited: logged once, by the rerank
-    assert [r.getMessage() for r in caplog.records] == [
+    assert _warned(caplog) == [
         "builtin:local rerank failed (RuntimeError('onnx went away')); falling back to input order"
     ]
 
@@ -796,7 +829,7 @@ async def test_an_inference_that_fails_after_its_caller_left_is_logged_once(
         for _ in range(3):
             await asyncio.sleep(0)
         gc.collect()
-    messages = [r.getMessage() for r in caplog.records]
+    messages = _warned(caplog)
     assert not [m for m in messages if "never retrieved" in m]
     assert messages == [
         "builtin:local:minilm-l6 inference failed after its caller left "
@@ -1393,7 +1426,7 @@ async def test_knowledge_search_cutting_an_inference_at_its_own_deadline_is_no_f
         out, reranked = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
     assert reranked is False and out == hits
     assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
-    assert failures == [] and caplog.records == []
+    assert failures == [] and _warned(caplog) == []
     assert span_errors() == [False]
     await _until(lambda: not local_rerank._turns().slot.locked())
     cands = _cands("a 1", "b 2")
