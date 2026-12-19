@@ -11288,12 +11288,22 @@ in ClickHouse as before.
      one that holds such an escape included: the code registry stores an entry's
      remote, and no entry changes its id, its tag or its key. An operation that is
      sent such a reference resolves it on N by the name the code index holds, as both
-     builds resolve an `owner/name`. The Python SDK and the coding-agent plugins
+     builds resolve an `owner/name`: it is matched by its owner and name among the
+     entries of the caller's org, whatever host it wrote. The Python SDK and the
+     coding-agent plugins
      reduce by N's rule from the release and the plugin version that carry it. A
      memory, a run, a legal hold and an instruction ref keep what they stored. For a
      document whose `loom-repo:` is such a reference, a record parsed on N-1 holds
      the id N-1 derives until the document is parsed again, and N resolves the
-     reference by the name the code index holds, or to no repository. A capture by a
+     reference by the name the code index holds, or to no repository. A `%` is a
+     character of a `loom-repo:` reference on N and none on N-1, so the builds read
+     two more values apart: one that N-1 derives no id from and that holds a `%`
+     beside letters, digits, `_`, `.`, `@`, `:`, `/`, `+`, `~` and `-` alone
+     (`acme/api%20team`) is resolved on N in the same way, where N-1 reads it as no
+     reference and leaves the document to its namespace's default repository; and
+     one that N-1 derives an id from and that holds one of the three escapes and a
+     character outside that set, such as `=`, is no reference on N, which leaves the
+     document to that default. A capture by a
      client with the rule, in a checkout whose remote is such a reference, carries
      its `project:` tag and no `repo:` tag, as one captured in a checkout before it
      had a remote: a read that filters by the repository tag does not find it, and
@@ -11314,7 +11324,8 @@ in ClickHouse as before.
      copies the name. No fleet gate, and no stored row is rewritten. After a rollback
      N-1 derives its own values again, and a memory captured by a plugin with the
      rule keeps its `project:` tag alone. `tests/unit/test_checkout.py`,
-     `tests/unit/test_code_remote_spec.py` and `tests/unit/test_repo_ref.py` check
+     `tests/unit/test_code_remote_spec.py`, `tests/unit/test_repo_ref.py` and
+     `tests/unit/test_anchor_grammar.py` check
      N's side, and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the
      plugins; the mixed-version gate does not check this rule.
 

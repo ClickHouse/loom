@@ -783,8 +783,10 @@ its repository id and its `owner/name` from the value only when the value has an
 identity. A value with none (`https://host/owner/name@v2` and `/srv/git/acme/api.git` are
 two) leaves the run with no
 repository; and a run's stored name that holds an `@`, a `?`, a `#` or a `\` is answered
-as an empty text. A refusal
-for a repository this server does not know, or the caller cannot read, names a value
+as an empty text. The refusal of `code.draft_doc`, `code.draft_targets`, a namespace's
+`document_repo` or a source's `repo`
+for a repository this server does not know, or the caller cannot read, and that of a
+legal hold whose repository target names none, names a value
 that holds neither `://` nor an `@` as written and any other as `host/owner/name`, or as
 much of that as the value holds. Of the others it names no reference for one with no
 identity, a `file` URL and an `@` in a part past the three shown included; and it names

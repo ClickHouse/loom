@@ -325,6 +325,47 @@ async def test_a_reference_that_names_no_id_is_resolved_by_the_registrys_name(
     assert await repo_ref_app.resolve("o", ref) == NO_REPO
 
 
+def test_a_reference_with_an_escape_is_matched_by_owner_and_name_in_the_callers_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reference that names no id, because a part of it holds a
+    percent-encoded `@`, is matched otherwise than an owner/name is: by its last two
+    parts among the entries of the caller's org, whatever host it wrote. Where two
+    entries of the org share that owner and name, the first answers for the remote of
+    either, and an entry of another org answers for none. The registry here is the real
+    resolver over three entries."""
+    elsewhere = code_registry_fake.entry(
+        "code-other", "corp/acme/api%40team", "https://corp/acme/api%40team.git", org="p"
+    )
+    first = code_registry_fake.entry(
+        "code-team", "git.example/acme/api%40team", "https://git.example/acme/api%40team.git"
+    )
+    second = code_registry_fake.entry(
+        "code-team-corp", "corp/acme/api%40team", "https://corp/acme/api%40team.git"
+    )
+    code_registry_fake.configure(monkeypatch, elsewhere, first, second)
+    by_id = repo_scope.repositories_by_id("acme")
+    assert sorted(r.code_namespace for r in by_id.values()) == ["code-team", "code-team-corp"]
+    refs = (
+        "https://git.example/acme/api%40team.git",
+        "https://corp/acme/api%40team.git",
+        "mirror.example/acme/api%40team",
+        "acme/api%40team",
+    )
+    for ref in refs:
+        assert parse(ref) == NO_REPO, ref
+        found = repo_scope.resolve_repository("acme", ref)
+        assert found is not None and found.code_namespace == "code-team", ref
+        other = repo_scope.resolve_repository("p", ref)
+        assert other is not None and other.code_namespace == "code-other", ref
+        assert repo_scope.resolve_repository("q", ref) is None, ref
+    # The second entry is named by its id and by its code namespace.
+    (second_id,) = (rid for rid, r in by_id.items() if r.code_namespace == "code-team-corp")
+    for ref in (f"repo:{second_id}", "code-team-corp"):
+        found = repo_scope.resolve_repository("acme", ref)
+        assert found is not None and found.code_namespace == "code-team-corp", ref
+
+
 @pytest.mark.asyncio
 async def test_a_path_on_the_machine_is_resolved_by_the_registrys_name(
     monkeypatch: pytest.MonkeyPatch,

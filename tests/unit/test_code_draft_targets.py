@@ -240,7 +240,7 @@ async def test_a_missing_repository_named_by_a_path_on_the_machine_is_not_named(
 
 
 # References that hold a percent-encoded `@`, `?` or `#`, with a scheme and without one.
-ESCAPED = (
+ESCAPED_REFS = (
     "ssh://ci:made-up%40git.example/acme/nothing.git",
     "ci%40git.example:acme/nothing.git",
     "git.example/acme/nothing%3Fmade-up",
@@ -248,7 +248,7 @@ ESCAPED = (
 )
 
 
-@pytest.mark.parametrize("sent", ESCAPED)
+@pytest.mark.parametrize("sent", ESCAPED_REFS)
 async def test_a_missing_repository_named_with_a_percent_encoded_character_is_not_named(
     world: World, sent: str
 ) -> None:

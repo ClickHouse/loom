@@ -692,6 +692,8 @@ test("the could-not-run rows exit 2: another repository, gh missing, an older se
     "ci%40git.example:acme/api.git",
     "git.example/acme/api%3Fmade-up",
     "git.example/acme/api%23made-up",
+    // An escape split by a character that renders as nothing is the escape as read.
+    "ci:made-up%4\u200b0git.example/acme/api",
     "/srv/git/acme/api.git",
     "C:\\Users\\ci\\acme\\api",
     "git.example/acme/api\\1234",

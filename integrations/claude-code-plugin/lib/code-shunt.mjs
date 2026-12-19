@@ -159,7 +159,8 @@ const LOCAL_PATH = new RegExp(
 // What no part of a reduction with a repository identity holds: an `@`, a `?`,
 // a `#` or a `\`, or one of the first three percent-encoded, which is that
 // character in another spelling. The hex letter is written in both cases: the
-// reduction lower-cases its parts, and the PR helper tests a value as typed.
+// reduction lower-cases its parts, and the PR helper tests a value as
+// `withoutUserInfo` reads it, in the letter case it was typed in.
 export const NO_IDENTITY = /[@?#\\]|%(?:40|3[fF]|23)/;
 // The characters that render as nothing, as the body of a character class
 // for a pattern with the `u` flag.
