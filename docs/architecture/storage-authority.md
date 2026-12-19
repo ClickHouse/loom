@@ -1240,8 +1240,9 @@ or whose stage row is a stub, waits for its documents. Nothing else is waited fo
 copy's memory row, as the measure reads none, and not a retirement of older vectors, which
 tombstones only the versions below its own, never a newer document's vectors. A key whose
 newest revision is a delete or serves no document is not looked up on the stage: it is read
-from ClickHouse once its other gap revisions' documents are there, and its answer cannot
-make it a peer. Other keys' revisions are not waited for, so another writer's unpublished
+from ClickHouse once its other gap revisions' documents are there. Only a batch measures
+such a key, for an earlier revision of it, and that answer can at most start the batch over,
+never add a peer. Other keys' revisions are not waited for, so another writer's unpublished
 write to another key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the
 write's admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from
 a batch's first commit).

@@ -310,7 +310,8 @@ async def _measure(
     keys = list(dict.fromkeys(key_in_namespace(r) for r in rows))
     # A delete, a 'high' or a redacted revision serves no document, so its key is not looked
     # up on the stage: it is read from ClickHouse once its other gap revisions' documents
-    # are there, and its answer cannot make the row a peer.
+    # are there. Only a batch measures such a key, for an earlier revision of it, and that
+    # answer can at most start the batch over, never add a peer.
     served = [
         k for k in keys if newest[k].get("tombstoned_at") is None and pg_memory.embedded(newest[k])
     ]

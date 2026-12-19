@@ -10367,8 +10367,8 @@ def _gap_publication(
         return gap
 
     def _targets(seq: int) -> int:
-        searched = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW | pg_memory.SEARCH_DOC
-        return (owes or {}).get(seq, searched)
+        written = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW | pg_memory.SEARCH_DOC
+        return (owes or {}).get(seq, written)
 
     async def _backlog(org: str, ns: str, through: int, owed: int, *, seqs: Any = None) -> bool:
         return any(
