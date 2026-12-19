@@ -5,13 +5,28 @@ real Postgres (LOOM_PG_DSN), each test in a database of its own."""
 from __future__ import annotations
 
 import math
+import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
 
-from server.auth import aliases, jit, login, pg_sso_links, scim_people, sso_links
+from server.auth import (
+    aliases,
+    delegation,
+    jit,
+    login,
+    pg_scim,
+    pg_sso_links,
+    scim,
+    scim_people,
+    self_signup,
+    sso_links,
+)
 from server.core import grant_cache, mode_steps, pg
+from server.identity.app import account_admin, namespace_membership, password_link
+from server.identity.store import namespaces
+from server.knowledge.store import connected_accounts
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._pg_plans import Statement, plan_nodes, record_statements
@@ -95,12 +110,45 @@ Read = tuple[Callable[[], Awaitable[Any]], set[str]]
 def _reads(person: str) -> dict[str, Read]:
     """Each per-person read, with the indexes its statements read by."""
     owner, contact = "namespaces_owner_folded", "namespaces_contact_folded"
-    grants = "namespace_grants_by_subject"
+    active, grants = "namespaces_contact_active", "namespace_grants_by_subject"
+    owners = "namespaces_owner_active"
     return {
         "password sign-in": (lambda: login._head_credentials(person, ORG), {contact}),
         "identity provider sign-in": (
             lambda: pg_sso_links.reaching(person, DEPLOYMENT_IDP),
-            {"namespaces_contact_active"},
+            {active},
+        ),
+        "unlinked accounts": (lambda: pg_sso_links.unlinked(person, DEPLOYMENT_IDP), {active}),
+        "reached emails": (lambda: pg_sso_links.reached([person], DEPLOYMENT_IDP), {active}),
+        "SSO accounts": (lambda: password_link.sso_accounts(person), {active}),
+        "account naming": (lambda: account_admin._account_naming(person), {active}),
+        "verified elsewhere": (
+            lambda: account_admin._verified_elsewhere(ORG, "other", person),
+            {contact},
+        ),
+        "reader": (lambda: pg_sso_links.reader_rows(ORG, person, person), {owner, contact}),
+        "account handle": (lambda: namespaces.account_handle(ORG, person), {owner}),
+        "account held": (lambda: namespaces.holds_account(ORG, person), {owner}),
+        "owned memberships": (
+            lambda: pg.fetch(
+                namespace_membership._PG_MEMBERSHIP_OWNED_SQL, ORG, [person], person, "tag"
+            ),
+            {owner, grants},
+        ),
+        "passwordless accounts": (lambda: sso_links._passwordless(ORG, person, person), {owner}),
+        "orgs beyond": (lambda: scim._orgs_beyond(person, {ORG}), {owners, grants}),
+        "inactive users": (lambda: pg_scim.inactive_reaching("uid", person), {owners}),
+        "login email": (lambda: namespaces.holds_login_email(ORG, person), {contact}),
+        "login emails": (lambda: namespaces.login_emails(ORG, [person]), {owner, contact}),
+        "sign-up email": (lambda: self_signup.email_in_use(None, ORG, person), {contact}),
+        "sign-up names": (lambda: pg.fetchval(self_signup._HEADS_HELD, ORG, person), {owner}),
+        "delegation account": (
+            lambda: pg.fetch(delegation._PG_ACCOUNT, ORG, [person]),
+            {owner, grants},
+        ),
+        "connected account": (
+            lambda: connected_accounts.account_active(ORG, [person]),
+            {owner, grants},
         ),
         "refresh": (lambda: login.refreshed_roles(person, ORG, ["writer"]), {owner}),
         "aliases": (lambda: aliases.read_aliases(ORG, person, None), {owner, contact}),
@@ -157,7 +205,13 @@ async def test_the_folded_match_keeps_a_person_held_in_many_orgs_in_one_org(
     person = await _seed(admin, 10_000)
     await admin.execute(_ELSEWHERE, person)
     await admin.execute("ANALYZE loom.namespaces")
-    exact = ("password sign-in", "refresh", "JIT accounts")
+    exact = (
+        "password sign-in",
+        "refresh",
+        "JIT accounts",
+        "verified elsewhere",
+        "passwordless accounts",
+    )
     every = _reads(person)
     reads = {name: every[name] for name in exact}
     await _assert_indexed(admin, record_statements(admin, monkeypatch), reads)
@@ -179,3 +233,28 @@ async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_k
     # The folded reads match in any case, as ClickHouse's lower() does.
     rows = await aliases._rows(ORG, shouted, None)
     assert [(r["owner_email"], r["contact_email"]) for r in rows] == [(person, person)]
+
+
+async def test_an_email_longer_than_an_index_entry_is_stored_and_told_apart(admin: Any) -> None:
+    """The indexes key an email by its first 256 characters and each read compares the
+    whole value: an account whose email is past what an index entry holds is written, and
+    one whose email shares those characters is told apart from it."""
+    long = secrets.token_hex(2000)  # past 2.7 kB, in text compression does not shrink
+    email, twin = f"{long}@example.com", f"{long}-twin@example.com"
+    await admin.execute(
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, released_aliases)"
+        " SELECT $1, ns, e, e, 'hash', ARRAY[e || '.old']"
+        " FROM unnest($2::text[], $3::text[]) AS t(ns, e)",
+        ORG,
+        ["long", "twin"],
+        [email, twin],
+    )
+    assert [r["namespace"] for r in await login._head_credentials(email, ORG)] == ["long"]
+    assert [r["namespace"] for r in await jit.accounts_naming(ORG, email)] == ["long"]
+    unlinked = await pg_sso_links.unlinked(email, DEPLOYMENT_IDP)
+    assert [r["namespace"] for r in unlinked] == ["long"]
+    rows = await aliases._rows_in_postgres(ORG, email.upper(), verified=False)
+    assert [r["contact_email"] for r in rows] == [email]
+    released = f"{email}.old"
+    assert await grant_cache._ties(ORG, released) == ([released], [released])

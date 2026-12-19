@@ -385,11 +385,30 @@ def folded_or_wide(column: str, param: str) -> str:
     return f"({folded(column)} = {param} OR octet_length({column}) > length({column}))"
 
 
+def index_key(expr: str) -> str:
+    """`expr` as the head's indexes key an email: its first 256 characters
+    (`loom.scim_key`). An index entry holds about 2.7 kB and an email may be longer, so a
+    read compares the whole value beside the key (`equals`)."""
+    return f"loom.scim_key({expr})"
+
+
+def equals(expr: str, value: str) -> str:
+    """`expr = value`, with their keys compared too, so the read can use an index on
+    `index_key(expr)`."""
+    return f"({index_key(expr)} = {index_key(value)} AND {expr} = {value})"
+
+
+def equals_any(expr: str, values: str) -> str:
+    """`expr = ANY(values)` (a text array), with their keys compared too, as `equals`."""
+    return f"({index_key(expr)} = ANY(loom.scim_keys({values})) AND {expr} = ANY({values}))"
+
+
 def exactly(column: str, param: str) -> str:
-    """`column = param` for a read of one org. The folded half lets the read use the
-    `(org, lower(column COLLATE "C"))` index; the exact half keeps the case-sensitive
-    match ClickHouse-only makes."""
-    return f"({folded(column)} = {folded(param + '::text')} AND {column} = {param})"
+    """`column = param` for a read of one org. The folded key lets the read use the
+    `(org, index_key(folded(column)))` index; the exact match keeps the case-sensitive one
+    ClickHouse-only makes."""
+    folded_key = index_key(folded(param + "::text"))
+    return f"({index_key(folded(column))} = {folded_key} AND {column} = {param})"
 
 
 def _column(name: str) -> str:

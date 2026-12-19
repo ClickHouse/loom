@@ -677,17 +677,20 @@ async def _ties(org: str, subject: str) -> tuple[list[str], list[str]]:
     """The spellings that tie to a person's `subject`, from the registry's and the links'
     heads, as `_TIES` reads them: those that set its rank, `subject` first, and those that
     only cap it. `released_aliases <> '{}'` is the predicate of the index that holds the
-    released spellings."""
-    from server.core import pg, pg_grants, pg_registry
+    released spellings' keys."""
+    from server.core import pg, pg_grants
+    from server.core.pg_registry import equals, folded, index_key
 
-    owner, contact = pg_registry.folded("n.owner_email"), pg_registry.folded("n.contact_email")
+    owner, contact = folded("n.owner_email"), folded("n.contact_email")
     rows = await pg.fetch_rows(
         f"SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,"
         f" n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,"
         f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
         " FROM loom.namespaces AS n WHERE n.org = $1"
-        f" AND ((n.contact_email <> '' AND ({owner} = $2 OR {contact} = $2))"
-        " OR (n.released_aliases <> '{}' AND n.released_aliases @> ARRAY[$2::text]))",
+        f" AND ((n.contact_email <> '' AND ({equals(owner, '$2')} OR {equals(contact, '$2')}))"
+        " OR (n.released_aliases <> '{}'"
+        f" AND loom.scim_keys(n.released_aliases) @> ARRAY[{index_key('$2::text')}]"
+        " AND n.released_aliases @> ARRAY[$2::text]))",
         org,
         subject,
     )

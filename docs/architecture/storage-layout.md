@@ -2212,16 +2212,18 @@ read it within one org (`refuse_empowered` in `server/auth/self_signup.py`, `_re
 `namespaces` keys by `(org, namespace)`, with indexes for the reads of one person's
 accounts, so sign-in, a refresh, the alias and grant-map reads and SCIM's owner checks read
 that person's rows, never the whole org
-(`schemas/pg_migrations/121_namespaces_person_indexes.sql`): `contact_email` over the active
-rows, for the deployment IdP's sign-in, which names no org;
-`(org, lower(owner_email COLLATE "C"))` and `(org, lower(contact_email COLLATE "C"))` on the
-expressions the reads compare (`folded` in `server/core/pg_registry.py`: ASCII letters
-folded alone, as ClickHouse's `lower()` does), each read keeping its exact match beside the
-folded one where ClickHouse-only matches exactly (`exactly`); and a GIN index over the rows
-that keep a released spelling. Erasure deletes the org's replay answers in Postgres
-`idempotency` (its `idempotency_revisions` rows cascading) and sets the org's
-`idempotency_fences` row, as `server/erasure/store/steps_pg.py` does today: by org, since
-the table has no user column.
+(`schemas/pg_migrations/121_namespaces_person_indexes.sql`). Each index keys an email by its
+first 256 characters (`loom.scim_key`), since an index entry holds about 2.7 kB and
+ClickHouse holds an email of any length, and each read compares the whole value beside the
+key (`equals` in `server/core/pg_registry.py`). The indexes: `contact_email` and
+`owner_email` over the active rows, for the deployment IdP's sign-in and SCIM's
+deactivation, which name no org; `owner_email` and `contact_email` folded within an org, on
+the expression the reads compare (`folded`: ASCII letters folded alone, as ClickHouse's
+`lower()` does), each read keeping its exact match beside the folded key where
+ClickHouse-only matches exactly (`exactly`); and a GIN index over the released spellings of
+the rows that keep one. Erasure deletes the org's replay answers in Postgres `idempotency`
+(its `idempotency_revisions` rows cascading) and sets the org's `idempotency_fences` row, as
+`server/erasure/store/steps_pg.py` does today: by org, since the table has no user column.
 
 ## Waves
 
