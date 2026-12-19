@@ -1039,7 +1039,7 @@ python scripts/codegen/docs_reference.py
 | `loom reconcile` | After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) republish in bulk… | `--restored`, `--point`, `--allow-live`, `--json`, `--apply`, `--dry-run` |
 | `loom restore-cleanup` | After a restore of a ClickHouse-only deployment or a Loom Lite directory, end the connected-account and crawl-source authority the restored copy brought back. | `--apply`, `--dry-run` |
 | `loom restore-carry` | On a ClickHouse-only deployment or a Loom Lite directory: record the deletes, sweeps, redactions, refusals, erasures, blacklist patterns and grant revocations before a restore, and issue them again… |  |
-| `loom restore-carry export` | Write the record of removals from the current store into a new owner-only file. | `--out` |
+| `loom restore-carry export` | Write the record of removals from the current store into a new owner-only file. | `--out`, `--older-commands-stopped` |
 | `loom restore-carry apply` | Issue again in the restored copy every removal of the record it lacks, and every erasure completed from the backup's time on. | `--file`, `--point`, `--backup-end`, `--other-deployment`, `--past-erasure-window`, `--checkpoints-after-point`, `--apply`, `--dry-run` |
 | `loom authority` | The deployment's memory authority. |  |
 | `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |

@@ -63265,7 +63265,8 @@
            "description": null,
            "dests": [
             "help",
-            "out"
+            "out",
+            "older_commands_stopped"
            ]
           }
          ],
@@ -63300,6 +63301,21 @@
            "type": "pathlib:Path",
            "required": true,
            "help": "the file to write; must not exist",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--older-commands-stopped"
+           ],
+           "dest": "older_commands_stopped",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "when the last `loom` command of a build before the erasure receipts' migration that the deployment ran stopped (ISO 8601, UTC when no offset): such a command, `loom erasure-re-verify --resume` among them, writes an erasure's receipt best effort and beats into no `loom.instances` row. Required once a process of such a build beat into the store; the record's erasures hold from no earlier",
            "metavar": null
           }
          ]

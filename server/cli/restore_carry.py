@@ -671,6 +671,14 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "given for redactions and patterns. Stop every server and worker first. Reads only.",
     )
     e.add_argument("--out", required=True, type=Path, help="the file to write; must not exist")
+    e.add_argument(
+        "--older-commands-stopped",
+        help="when the last `loom` command of a build before the erasure receipts' migration "
+        "that the deployment ran stopped (ISO 8601, UTC when no offset): such a command, "
+        "`loom erasure-re-verify --resume` among them, writes an erasure's receipt best "
+        "effort and beats into no `loom.instances` row. Required once a process of such a "
+        "build beat into the store; the record's erasures hold from no earlier",
+    )
     e.set_defaults(func=_cmd_export)
     a = csub.add_parser(
         "apply",
@@ -749,12 +757,22 @@ def _refused_under_postgres() -> bool:
 
 def _cmd_export(args: argparse.Namespace) -> int:
     from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
+    from server.cli.restore import _parse_point
 
     if _refused_under_postgres():
         return 2
+    stopped = args.older_commands_stopped
+    try:
+        commands_stopped = None if stopped is None else _parse_point(stopped)
+    except ValueError:
+        print(
+            f"loom restore-carry: --older-commands-stopped {stopped!r} is not an ISO 8601 time",
+            file=sys.stderr,
+        )
+        return 2
 
     async def _go(ch: Any) -> int:
-        return await cancel_on_sigterm(export(ch, args.out))
+        return await cancel_on_sigterm(export(ch, args.out, commands_stopped=commands_stopped))
 
     try:
         return run_connected(_go, org_free=reads("records the removals a restore would lose"))
@@ -1565,15 +1583,19 @@ async def _starts_from(ch: Any, record: tuple[int, list[audit_retention.Note]]) 
     return audit_retention.kept_from(changes, audited, at)
 
 
-async def _receipts_from(ch: Any) -> datetime:
+async def _receipts_from(ch: Any, commands_stopped: datetime | None) -> datetime | None:
     """From when no saga runs that may have written its receipt best effort: the last beat
     of a process that may have (`_BEST_EFFORT_BEAT`; the leader keeps the newest beat of
     each schema version for good, `instances._prune`), plus how long it may have taken
     requests after it, a live window while its beats failed, then its shutdown drain; or
     when the receipts' migration was applied, when that is later: a process of an older
-    build that ran on after it beat after it too. A session such a saga erased
-    may have neither row once the ledger drops the saga, and another erasure it completed
-    no receipt, which names one requested before the ledger the export reads. One it
+    build that ran on after it beat after it too; or when the last `loom` command of such a
+    build stopped, `commands_stopped`, when that is later. A command beats into no row, and
+    one that resumes an erasure (`erasure-re-verify --resume`) runs its saga in its own
+    process. None when a process of such a build beat and `commands_stopped` is not given:
+    only the operator knows when those commands stopped. A session such a saga erased may
+    have neither row once the ledger drops the saga, and another erasure it completed no
+    receipt, which names one requested before the ledger the export reads. One it
     requested that this build runs again writes its start row first (`saga.run_saga`),
     and its receipt before its completed row."""
     from server.core import instances
@@ -1586,9 +1608,12 @@ async def _receipts_from(ch: Any) -> datetime:
     row = await ch.query_one(_BEST_EFFORT_BEAT, params)
     if row is None:
         raise ValueError("loom.instances returned no row")
+    if int(row["newest_ms"]) and commands_stopped is None:
+        return None
     after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
     beat = UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after)
-    return max(beat, UNIX_EPOCH + timedelta(seconds=int(row["applied_s"])))
+    applied = UNIX_EPOCH + timedelta(seconds=int(row["applied_s"]))
+    return max(beat, applied, commands_stopped or UNIX_EPOCH)
 
 
 def _start_line(r: dict[str, Any]) -> str:
@@ -1611,10 +1636,17 @@ def _created(out: Path) -> TextIO:
     return os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w")
 
 
-async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> int:
+async def export(
+    ch: Any,
+    out: Path,
+    *,
+    orgs: Collection[str] | None = None,
+    commands_stopped: datetime | None = None,
+) -> int:
     """The export's body: the record written to `out`; returns the exit code. `orgs`
     keeps the entries of those orgs alone, for a test that shares its store; a restore
-    needs every org's, global patterns included."""
+    needs every org's, global patterns included. `commands_stopped` is when the last
+    command of a build before the receipts' migration stopped (`_receipts_from`)."""
     from server.core.ch import sequential_reads
     from server.core.ch_stream import stream_rows
     from server.core.shielded import in_thread
@@ -1684,6 +1716,17 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         # landed, may have deleted until `SESSION_RUN_DAYS` after the bound.
         run_on = timedelta(days=SESSION_RUN_DAYS)
         sessions_from = bound + run_on
+        # Read last, as the bounds above: a beat that lands meanwhile counts.
+        if (receipts_from := await _receipts_from(ch, commands_stopped)) is None:
+            print(
+                "loom restore-carry: refused: a process of a build before the erasure "
+                "receipts' migration beat into the store, and a `loom` command of such a "
+                "build, which beats into no row, may have resumed an erasure since and "
+                "written its receipt best effort: pass --older-commands-stopped with when "
+                "the last one stopped",
+                file=sys.stderr,
+            )
+            return 2
         header = {
             "format": FORMAT,
             "version": VERSION,
@@ -1691,7 +1734,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             "exported_at": now.isoformat(),
             "erasures_from": (read - timedelta(days=LIVE_LEDGER_DAYS)).isoformat(),
             "sessions_from": sessions_from.isoformat(),
-            "receipts_from": (await _receipts_from(ch)).isoformat(),
+            "receipts_from": receipts_from.isoformat(),
         }
         try:
             f = _created(out)
@@ -1835,7 +1878,8 @@ async def _apply_refusal(
     if point < receipts_from and not past_window:
         return (
             f"the point {point.isoformat()} is older than the last run of a build that "
-            f"wrote an erasure's receipt best effort ({receipts_from.isoformat()}): a session "
+            "wrote an erasure's receipt best effort, or of a command of one "
+            f"({receipts_from.isoformat()}): a session "
             "it erased may have neither audit row, and another erasure it completed, "
             "requested before the record's erasures, no receipt. Pass --past-erasure-window "
             "to carry every other kind, then send `erasure.request` again for each session "

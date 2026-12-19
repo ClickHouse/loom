@@ -3871,8 +3871,8 @@
   "options: -h, --help show this help message and exit"
  ],
  "loom restore-carry export": [
-  "usage: loom restore-carry export [-h] --out OUT",
-  "options: -h, --help show this help message and exit --out OUT the file to write; must not exist"
+  "usage: loom restore-carry export [-h] --out OUT [--older-commands-stopped OLDER_COMMANDS_STOPPED]",
+  "options: -h, --help show this help message and exit --out OUT the file to write; must not exist --older-commands-stopped OLDER_COMMANDS_STOPPED when the last `loom` command of a build before the erasure receipts' migration that the deployment ran stopped (ISO 8601, UTC when no offset): such a command, `loom erasure-re-verify --resume` among them, writes an erasure's receipt best effort and beats into no `loom.instances` row. Required once a process of such a build beat into the store; the record's erasures hold from no earlier"
  ],
  "loom restore-carry apply": [
   "usage: loom restore-carry apply [-h] --file FILE --point POINT --backup-end BACKUP_END [--other-deployment] [--past-erasure-window] [--checkpoints-after-point] [--apply | --dry-run]",

@@ -561,8 +561,9 @@ completed row of the apply writes nothing. A build from migration
 `205_session_erasure.sql` to 295 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds erasures from the last time any build before migration `296_erasure_receipts.sql`
-ran, or from when that migration was applied when that is later: a later build writes the
-start row of a session saga such a build requested before running it again.
+ran, a `loom` command of one included, which the operator names, or from when that
+migration was applied when that is later: a later build writes the start row of a session
+saga such a build requested before running it again.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).

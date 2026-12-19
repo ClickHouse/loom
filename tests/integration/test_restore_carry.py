@@ -620,7 +620,11 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     )
     try:
         mixed = tmp_path / "mixed.jsonl"
-        assert await restore_carry.export(store, mixed, orgs={o.org}) == 0
+        assert await restore_carry.export(store, mixed, orgs={o.org}) == 2
+        assert "--older-commands-stopped" in capsys.readouterr().err
+        stopped = point - timedelta(days=1)  # its commands stopped before its servers
+        carried = await restore_carry.export(store, mixed, orgs={o.org}, commands_stopped=stopped)
+        assert carried == 0
         since = json.loads(mixed.read_text().splitlines()[0])["receipts_from"]
         assert datetime.fromisoformat(since) > point
         with pipeline_actor(cli_actor("restore-carry")):

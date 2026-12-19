@@ -3306,13 +3306,28 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
 
     out = tmp_path / "carry.jsonl"
     store = _store(older_build=timedelta(days=10))  # the audit log kept for good
-    assert asyncio.run(restore_carry.export(store, out)) == 0
+    # A command of such a build beats into no row: the export needs told when the last
+    # one stopped, here before that build's last beat.
+    assert asyncio.run(restore_carry.export(store, out)) == 2
+    assert "pass --older-commands-stopped with when the last one stopped" in (
+        capsys.readouterr().err
+    )
+    assert not out.exists()
+    commands = NOW - timedelta(days=20)
+    assert asyncio.run(restore_carry.export(store, out, commands_stopped=commands)) == 0
     header = json.loads(out.read_text().splitlines()[0])
     assert datetime.fromisoformat(header["sessions_from"]) == PROVED + timedelta(days=7)
     after = _after_beat(instances)
     cutover = NOW - timedelta(days=10) + after
     assert datetime.fromisoformat(header["receipts_from"]) == cutover
-    assert len(store.statements("WHERE schema_version <")) == 1
+    assert len(store.statements("WHERE schema_version <")) == 2
+    # One that stopped after that beat, as one resuming an erasure (`erasure-re-verify
+    # --resume`) after every server of its build stopped, is the bound.
+    resumed = tmp_path / "resumed.jsonl"
+    commands = cutover + timedelta(days=3)
+    assert asyncio.run(restore_carry.export(store, resumed, commands_stopped=commands)) == 0
+    since = json.loads(resumed.read_text().splitlines()[0])["receipts_from"]
+    assert datetime.fromisoformat(since) == commands
     # A store no older build ever ran on holds them all.
     fresh = tmp_path / "fresh.jsonl"
     assert asyncio.run(restore_carry.export(_store(), fresh)) == 0
@@ -3325,7 +3340,7 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     err = capsys.readouterr().err
     assert "older than the last run of a build that wrote an erasure's receipt" in err
     assert (
-        f"best effort ({cutover.isoformat()}): a session it erased" in err
+        f"or of a command of one ({cutover.isoformat()}): a session it erased" in err
         and "--past-erasure-window" in err
     )
     assert copy.issued == []
@@ -3342,6 +3357,8 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
         "receipt or its ledger row still held it" in captured.out
     )
     assert "the record may lack session erasures since the point" in captured.err
+    assert _run(resumed, apply=True, ch=copy.ch, point=commands - timedelta(seconds=1)) == 2
+    assert f"or of a command of one ({commands.isoformat()})" in capsys.readouterr().err
     # From the cutover on, the record holds them all.
     assert _run(out, apply=False, ch=copy.ch, point=cutover) == 0
     captured = capsys.readouterr()
@@ -3351,12 +3368,12 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     # reads, not before `NOW`, which is as old as the module's collection.
     recent = tmp_path / "recent.jsonl"
     store = _store(older_build=timedelta(seconds=1), clock=[datetime.now(UTC)])
-    assert asyncio.run(restore_carry.export(store, recent)) == 0
+    assert asyncio.run(restore_carry.export(store, recent, commands_stopped=EPOCH)) == 0
     header = json.loads(recent.read_text().splitlines()[0])
     bound = datetime.fromisoformat(header["receipts_from"])
     assert bound > datetime.fromisoformat(header["exported_at"])
     assert _run(recent, apply=True, ch=copy.ch, point=NOW - timedelta(hours=1)) == 2
-    assert f"best effort ({bound.isoformat()}): a session" in capsys.readouterr().err
+    assert f"or of a command of one ({bound.isoformat()}): a session" in capsys.readouterr().err
 
 
 def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> None:
@@ -3380,7 +3397,7 @@ def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> 
         audit_days=30,
         clock=clock,
     )
-    assert asyncio.run(restore_carry.export(store, out)) == 0
+    assert asyncio.run(restore_carry.export(store, out, commands_stopped=EPOCH)) == 0
     header = json.loads(out.read_text().splitlines()[0])
     after = _after_beat(instances)
     assert datetime.fromisoformat(header["receipts_from"]) == NOW - timedelta(days=10) + after
@@ -5170,9 +5187,10 @@ def test_the_best_effort_beat_is_of_any_older_build_or_the_receipts_migration() 
         row = {"instance_id": instance, "schema_version": schema, "heartbeat_at": at}
         return _insert("instances", json.dumps(row))
 
-    def bound(*setup: str, beat: bool = True) -> datetime:
+    def bound(*setup: str, beat: bool = True, commands: datetime | None = EPOCH) -> Any:
         ch = clickhouse_local.LocalCH(*ledger, *setup)
-        return asyncio.run(restore_carry._receipts_from(ch)) - (after if beat else timedelta())
+        at = asyncio.run(restore_carry._receipts_from(ch, commands))
+        return at if at is None else at - (after if beat else timedelta())
 
     def exactly(at: datetime, want: str) -> bool:  # the beat's own time, to the millisecond
         return at == datetime.fromisoformat(want).replace(tzinfo=UTC)
@@ -5186,6 +5204,12 @@ def test_the_best_effort_beat_is_of_any_older_build_or_the_receipts_migration() 
     migrated = applied("2026-01-02 00:00:00")
     assert exactly(bound(migrated, old, this, beat=False), "2026-01-02 00:00:00")
     assert exactly(bound(migrated, old, session_build, this), "2026-01-03 12:00:00.123")
+    # A command of an older build beats into no row: once one of its processes beat, the
+    # operator names when the last stopped, which is the bound when it is later.
+    assert bound(old, this, commands=None) is None
+    assert exactly(bound(this, commands=None), "1970-01-01 00:00:00")
+    stopped = datetime(2026, 1, 5, tzinfo=UTC)
+    assert bound(migrated, old, this, beat=False, commands=stopped) == stopped
 
 
 @pytest.mark.skipif(

@@ -1118,7 +1118,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   time it may have run on after it, or from when migration `296_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
-  each saga it completes before its completed row. Any other erasure requested before
+  each saga it completes before its completed row. A `loom` command of such a build beats
+  into no row, and `loom erasure-re-verify --resume` runs its saga in its own process, so
+  once a process of such a build beat into the store the export refuses without
+  `--older-commands-stopped <time>`, when the last such command stopped; the file holds
+  erasures from that time when it is later. Any other erasure requested before
   those 89 days is not in it: restore a backup younger than that less the longest an
   erasure runs. It holds no memory value,
   but it holds unsalted SHA-256 digests of the deleted and redacted values, of the value
