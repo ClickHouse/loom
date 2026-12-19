@@ -463,13 +463,7 @@ async def _reconcile(
     if store == "clickhouse":
         await _print_republication(after)
     if not apply:
-        with _timed(steps, "source_cleanup"):
-            failed = await _private_sources(ch, apply=False, restored=store)
-        if store == "postgres" and not failed:
-            await _source_requests(after, apply=False, ch=ch, steps=steps)
-        if not await _legal_holds(ch, store, apply=False, steps=steps):
-            return 1
-        return failed
+        return await _dry_run(ch, store, after, steps)
     from server.code.app.index import repo_registry
 
     await _code_repos_mirror(ch, steps)
@@ -540,6 +534,19 @@ async def _reconcile(
     offloads = 0 if failed else await _context_offloads(ch, store, live=live, steps=steps)
     conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
     return max(shared, offloads, conversations)
+
+
+async def _dry_run(ch: Any, store: Restored, after: datetime, steps: list[StepTime]) -> int:
+    """What a dry run lists past the erasures and redactions: the source cleanup, after a
+    Postgres restore the sources to list in full again, and the legal holds the restored
+    store is behind on. Its exit code."""
+    with _timed(steps, "source_cleanup"):
+        failed = await _private_sources(ch, apply=False, restored=store)
+    if store == "postgres" and not failed:
+        await _source_requests(after, apply=False, ch=ch, steps=steps)
+    if not await _legal_holds(ch, store, apply=False, steps=steps):
+        return 1
+    return failed
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
