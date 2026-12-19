@@ -1332,7 +1332,9 @@ async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps
     document of the user's both name. It keeps the held document with its waiting
     row, deletes again the restored heads of the user's other documents, and deletes
     the restored upload record of an original no held document names. The release leg
-    then erases the user's held document."""
+    then erases the user's held document with its original, the bytes, the catalog row
+    and the user's upload record, and the original the other writer's document names
+    stays whole."""
     from tests.integration.test_erasure_legal_holds import (
         _admin,
         _bytes_of,
@@ -1398,6 +1400,13 @@ async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps
     _release(api, "H-1")
     assert await _leg(org, ns) == 1
     await stores.connect()  # `_leg` left this process's stores closed
+    after = await _originals(ch_client, org)
+    mine, theirs = (ns, _sha(_bytes_of(own))), (ns, _sha(shared))
+    # The user's held original is in none of the three tables, the other writer's in each.
+    assert mine not in after["bytes"] | after["catalog"]
+    assert (user, *mine) not in after["records"]
+    assert theirs in after["bytes"] & after["catalog"]
+    assert (other, *theirs) in after["records"]
     assert _waits(ch_client, org) == {(own, "done")}
     assert set(await _protectors(org, "knowledge_heads")) == {kept}
 
