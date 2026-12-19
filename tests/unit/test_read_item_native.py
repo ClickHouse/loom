@@ -24,6 +24,7 @@ from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack, refused
 CHANNEL = "C0123ABCD"
 PARENT = "1700000000.000100"
 REPLY = "1700000300.000200"
+EARLIER = "1690000000.000100"
 THREAD = slack_domain.thread_address(TEAM, CHANNEL, PARENT)
 PROJECT = "0f3c2b1a-1111-4222-8333-444455556666"
 DOC_ID = "9a8b7c6d-1111-4222-8333-444455556666"
@@ -99,10 +100,37 @@ async def test_a_thread_outside_the_sources_channels_reads_no_access(fake: FakeS
 
 
 async def test_a_deleted_thread_reads_gone(fake: FakeSlack) -> None:
-    """Not found, and its parent is gone from the channel's history too."""
+    """Not found, its parent gone from the channel's history too, and Slack still returns
+    an older message of the channel: the evidence a turn removes the copy on."""
+    fake.messages[CHANNEL] = [{"ts": EARLIER, "text": "before"}]
     got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
     assert got == ItemRead(state="gone", status="deleted")
-    assert fake.methods() == ["conversations.replies", "conversations.history"]
+    assert fake.methods() == [
+        "conversations.replies",
+        "conversations.history",
+        "conversations.history",
+    ]
+
+
+async def test_a_thread_below_slacks_history_reads_unknown(fake: FakeSlack) -> None:
+    """Slack stopped returning the channel's history from before a later time: no message
+    older than the thread comes back, and the sync keeps the copy, so never `gone`."""
+    fake.threads[(CHANNEL, PARENT)] = [{"ts": PARENT, "text": "question"}]
+    fake.messages[CHANNEL] = [{"ts": EARLIER, "text": "before"}, {"ts": PARENT, "text": "q"}]
+    fake.history_floor[CHANNEL] = "1710000000.000000"
+    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    assert got == ItemRead(state="unknown")
+
+
+async def test_a_thread_whose_channel_is_gone_reads_unknown(fake: FakeSlack) -> None:
+    """A channel Slack no longer finds is the channel's failure, never the thread's
+    deletion, as a turn takes it."""
+    elsewhere = "C0999ZZZZ"
+    items = [{"type": "channel", "id": elsewhere}]
+    src = KnowledgeSource("acme", "team", "slack-docs", "slack", "src-1", items=items)
+    address = slack_domain.thread_address(TEAM, elsewhere, PARENT)
+    got = await native.slack_thread_item(src, address, _opts(credential=TOKEN))
+    assert got == ItemRead(state="unknown")
 
 
 async def test_a_thread_whose_parent_stays_reads_unknown(fake: FakeSlack) -> None:

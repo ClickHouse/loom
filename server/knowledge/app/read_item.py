@@ -9,7 +9,8 @@ a shared source's own or the owner's connected account, and never writes the cop
 
 The live plane calls these through `server.live.app.fresh`, which runs each read as one
 leg of the live broker and imports the knowledge app inside its functions. It reads no
-knowledge store itself, so the source a fresh read re-reads with is read here (`source`).
+knowledge store itself, so the source a fresh read re-reads with is read here (`source`),
+and so is whether one of the source's exclusion rules keeps the copy out (`excluded`).
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from server.clients._checked_access import CheckedAccess, Credential
 from server.core.ch import sequential_reads
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.fresh import FreshState
-from server.knowledge.app import connected_accounts, sources
+from server.knowledge.app import connected_accounts, source_rules, sources
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as source_store
@@ -114,6 +115,17 @@ async def source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
     """The active source of that name, as a fresh read re-reads its item."""
     with sequential_reads():
         return await source_store.get_source(org, namespace, name)
+
+
+async def excluded(src: KnowledgeSource, address: str) -> bool:
+    """Whether one of `src`'s exclusion rules removes its copy at `address` whole, judged
+    on the copy as governance's sweep judges it (`source_rules.copies_matched`): a fresh
+    read reads nothing of a copy governance removes. One rules read, and only with a rule
+    one read of the copy and, for a kind that judges by one, its turn map.
+    RulesUnreadable when a rule does not decode or the rules read fails; a failed read of
+    the copy raises."""
+    rules = await source_rules.rules_of(src)
+    return address in await source_rules.copies_matched(src, rules.rules, [address])
 
 
 async def read_once(

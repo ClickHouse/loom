@@ -4,9 +4,11 @@ with `read_item` when this module is imported.
 
 A reader maps only the client's typed errors: an upstream message never becomes a state,
 a field or a log line, and no reader logs. `gone` stands only on the evidence the kind's
-sync retires a copy on (`thread_gone`, `file_gone`, `_document_gone`, `_lookup`); a
-not-found that evidence does not confirm reads `unknown`. A copy whose upstream id is no
-id its client could ask about reads `unknown` too: there is no evidence either way.
+sync retires a copy on (`thread_removed`, `file_gone`, `_document_gone`, `_lookup`); a
+not-found that evidence does not confirm reads `unknown`, as does a slack thread that may
+be below the oldest history Slack returns, whose copy the sync keeps. A copy whose
+upstream id is no id its client could ask about reads `unknown` too: there is no evidence
+either way.
 """
 
 from __future__ import annotations
@@ -68,7 +70,7 @@ async def slack_thread_item(
         try:
             page = await slack.replies(token, cid, ts, limit=1)
         except (slack.ThreadNotFound, slack.ChannelNotFound):
-            return _GONE if await source_sync_slack.thread_gone(token, cid, ts) else _UNKNOWN
+            return _GONE if await source_sync_slack.thread_removed(token, cid, ts) else _UNKNOWN
     except slack.Throttled as e:
         return ReadUnavailable("rate_limited", float(e.retry_after_s))
     except (slack.CredentialRefused, slack.NotInChannel):

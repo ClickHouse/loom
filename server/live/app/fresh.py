@@ -11,6 +11,9 @@ can re-read. `verify` reads it:
   under the owner's own account; any other source, a kind with no reader, an address its
   reader does not bind and a copy of an earlier source of the same name read
   `no_binding`;
+- a copy one of the source's exclusion rules removes, judged on the copy as governance's
+  sweep judges it, reads `excluded`, and its upstream is not read: a fresh read reads
+  nothing of a copy governance removes. Rules that cannot be read answer `unavailable`;
 - a copy in a mirror is shown only when the item's current access list, as read now,
   admits the caller; else it reads `no_access` and nothing else;
 - an item that is gone, moved or changed asks its source's sync to run, once a source
@@ -206,9 +209,17 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
 async def _verify(
     item: FreshItem, src: KnowledgeSource, entry: ReaderEntry, reach: LiveReach, deadline: float
 ) -> Fresh | FreshUnavailable:
-    """One `verify` leg on the budget `src`'s sync turns draw on."""
+    """One `verify` leg on the budget `src`'s sync turns draw on, for a copy none of
+    `src`'s exclusion rules removes."""
     from server.knowledge.app import read_item, source_draw
 
+    try:
+        excluded = await read_item.excluded(src, item.source_uri)
+    except Exception as e:  # noqa: BLE001 — rules that cannot be read refuse the read, as they block a sync turn
+        log.warning("fresh read: the exclusion rules could not be read: %s", type(e).__name__)
+        return _done(item, FreshUnavailable(reason="unavailable"))
+    if excluded:
+        return _done(item, FreshUnavailable(reason="excluded"))
     box: list[ItemRead] = []
 
     async def runner(leg: Leg, ctx: LegContext) -> EngineAnswer:

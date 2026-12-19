@@ -1,13 +1,14 @@
 """A fresh read re-reads one cited copy through its source's own credential, in one live
 leg: it answers the item's current state and whether it changed, never writes the copy,
 and asks the source's sync to run when the item is gone, moved or changed. A mirrored
-item the caller may no longer read answers `no_access` with nothing else."""
+item the caller may no longer read answers `no_access` with nothing else, and a copy one
+of the source's exclusion rules removes answers `excluded` with no upstream call."""
 
 from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -35,9 +36,14 @@ from server.knowledge.app import (
 from server.knowledge.app.read_item import ItemRead, ReaderEntry, ReadOptions, ReadUnavailable
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.source_rules import parse_rule
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import discussion_turns
 from server.knowledge.store import source_access as access_store
+from server.knowledge.store import source_governance as gov_store
+from server.knowledge.store import source_rules as rules_store
 from server.knowledge.store import sources as source_store
+from server.knowledge.store.source_governance import StoredItem
 from server.live.app import broker, fresh
 from server.observability import metrics
 from server.operations.base import Role
@@ -58,7 +64,7 @@ URI = "https://issues.example.com/ISSUE-7"
 
 class _Statements:
     """A ClickHouse client that refuses and records every statement: a fresh read sends
-    none of its own, its audit row aside."""
+    none of its own, its audit row and its rules read (`rule_rows`) aside."""
 
     def __init__(self) -> None:
         self.sent: list[str] = []
@@ -76,6 +82,37 @@ def statements(monkeypatch: pytest.MonkeyPatch) -> _Statements:
     client = _Statements()
     monkeypatch.setattr(ch, "_ch", client)
     return client
+
+
+@pytest.fixture(autouse=True)
+def rule_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The active exclusion rule rows the rules read answers: none unless a test adds
+    one."""
+    held: list[dict[str, Any]] = []
+
+    async def read_active(
+        org: str, namespace: str, names: Sequence[str], **kwargs: Any
+    ) -> list[dict[str, Any]]:
+        return [dict(row) for row in held]
+
+    monkeypatch.setattr(rules_store, "read_active", read_active)
+    return held
+
+
+def _rule_row(kind: str, value: dict[str, str], *, source_kind: str) -> dict[str, Any]:
+    """An active rule row of the registry's source, its keys as set_rules writes them."""
+    _, stored, keys = parse_rule(source_kind, kind, value, "")
+    return {
+        "source_id": SOURCE_ID,
+        "rule_id": "r_1",
+        "version": 1,
+        "kind": kind,
+        "value": stored,
+        "match_keys": list(keys),
+        "note": "",
+        "created_by": "human:ana@example.com",
+        "created_at": datetime(2026, 12, 1, tzinfo=UTC),
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -377,6 +414,9 @@ async def test_a_deleted_thread_reads_gone_and_asks_its_sync_once(
 ) -> None:
     slack = FakeSlack().install(monkeypatch)
     slack.channel(CHANNEL, "eng")
+    # Slack still returns an older message of the channel: the thread's absence is
+    # evidence, not the end of the history Slack returns.
+    slack.messages[CHANNEL] = [{"ts": "1690000000.000100", "text": "before"}]
     registry["chat"] = _source(
         "chat", kind="slack", items=[{"type": "channel", "id": CHANNEL, "read_from": ""}]
     )
@@ -429,6 +469,96 @@ async def test_a_failed_sync_request_never_fails_the_read(
     got = await _verify(_item())
     assert isinstance(got, Fresh) and (got.state, got.changed) == ("moved", True)
     assert "ConnectionError" in caplog.text and "store detail" not in caplog.text
+
+
+# --- exclusion rules ---------------------------------------------------------------------
+
+
+def _thread_copy(monkeypatch: pytest.MonkeyPatch, uri: str) -> list[tuple[str, str]]:
+    """The chat source's stored copy of the thread at `uri`, with no turn map, as the
+    rules judge it; the (namespace, tag) of each copies read."""
+    reads: list[tuple[str, str]] = []
+    copy = StoredItem(
+        uri,
+        "#eng thread",
+        2,
+        {
+            "source_channel_id": CHANNEL,
+            "source_thread_ts": PARENT,
+            "source_item_type": "slack_thread",
+            "ingested_from": f"{CHANNEL}/{PARENT}",
+        },
+        "",
+        False,
+    )
+
+    async def stored_copies(
+        org: str, namespace: str, tag: str, uris: Sequence[str], **kwargs: Any
+    ) -> dict[str, StoredItem]:
+        reads.append((namespace, tag))
+        return {u: copy for u in uris if u == uri}
+
+    async def turn_maps_many(org: str, keys: Sequence[Any], **kwargs: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(gov_store, "stored_copies", stored_copies)
+    monkeypatch.setattr(discussion_turns, "turn_maps_many", turn_maps_many)
+    return reads
+
+
+async def test_a_copy_an_exclusion_rule_removes_reads_excluded_and_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, KnowledgeSource],
+    rule_rows: list[dict[str, Any]],
+    asked: list[tuple[str, bool]],
+    rows: list[dict[str, Any]],
+) -> None:
+    """A fresh read reads nothing of a copy governance removes: the copy is judged as
+    governance's sweep judges it, a container rule on its channel, and no upstream call
+    is made."""
+    slack = FakeSlack().install(monkeypatch)
+    slack.channel(CHANNEL, "eng")
+    slack.threads[(CHANNEL, PARENT)] = [{"ts": PARENT, "text": "question"}]
+    registry["chat"] = _source(
+        "chat", kind="slack", items=[{"type": "channel", "id": CHANNEL, "read_from": ""}]
+    )
+    uri = slack_domain.thread_address(TEAM, CHANNEL, PARENT)
+    reads = _thread_copy(monkeypatch, uri)
+    item = _item(
+        source_name="chat", kind="slack", upstream_id=f"{CHANNEL}/{PARENT}", source_uri=uri
+    )
+    # A rule on another channel leaves the copy, and the thread is read.
+    rule_rows.append(_rule_row("container", {"container_id": "C0999ZZZZ"}, source_kind="slack"))
+    got = await _verify(item)
+    assert isinstance(got, Fresh) and got.state == "present"
+    assert slack.methods() == ["conversations.replies"]
+    rule_rows[:] = [_rule_row("container", {"container_id": CHANNEL}, source_kind="slack")]
+    assert await _verify(item) == FreshUnavailable(reason="excluded")
+    assert slack.methods() == ["conversations.replies"]
+    assert reads == [("team", "source:chat")] * 2
+    # One leg, the first read's: an excluded read runs none, and asks no sync.
+    assert len(rows) == 1 and asked == [("chat", False)]
+
+
+async def test_rules_that_cannot_be_read_refuse_the_read(
+    upstream: _Upstream,
+    registry: dict[str, KnowledgeSource],
+    rule_rows: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rule this build does not read, or a rules read that fails, refuses the read as
+    it blocks a sync turn: never taken for no rule."""
+    registry["issues"] = _source()
+    unread = _rule_row("document", {"address": URI}, source_kind="linear")
+    rule_rows.append({**unread, "kind": "future_kind"})
+    assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
+
+    async def down(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(rules_store, "read_active", down)
+    assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == 0
 
 
 # --- rate limits and the budget ----------------------------------------------------------
