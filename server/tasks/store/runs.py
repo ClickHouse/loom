@@ -23,7 +23,7 @@ from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists
 from server.core.repo_base import query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.memory.domain.read_receipts import DOCUMENT, MEMORY
+from server.memory.domain.read_receipts import CODE_CATCH_UP, DOCUMENT, MEMORY, SKILL
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.tasks.domain.reliance import Reported, Served
@@ -36,6 +36,9 @@ log = logging.getLogger(__name__)
 
 # Cap on the keys a derived read returns.
 DERIVED_LIMIT = 500
+# The receipt kinds a run's read lists: an item an answer recalled and a kept catch-up
+# position. A list read's entries, a source's copy and a live leg's rows are not.
+RECALLED_KINDS = (MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP)
 # The recorded (hash, version) pairs of one item an answer keeps.
 RECEIPT_PAIRS = 32
 
@@ -960,11 +963,12 @@ async def receipted_items(
         "reported": [entry.key for entry in reported],
         "named": [entry.version for entry in reported],
         "memory": MEMORY,
+        "recalled": list(RECALLED_KINDS),
         "pairs": RECEIPT_PAIRS + 1,
         "lim": DERIVED_LIMIT + 1,
     }
     narrow = f"fewer namespaces, or {label.narrow}" if others else label.narrow
-    where = [label.sql]
+    where = ["kind IN {recalled:Array(String)}", label.sql]
     if label.window is not None:
         where.insert(0, f"(namespace = {{ns:String}} OR ({_IN_WINDOW}))")
     if keys:

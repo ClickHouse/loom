@@ -325,6 +325,10 @@ OpName = Literal[
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.source.add",
+    "live.source.list",
+    "live.source.remove",
+    "live.source.rotate",
     "memory.agents_list",
     "memory.aggregate",
     "memory.amend",
@@ -878,6 +882,10 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.source.add",
+    "live.source.list",
+    "live.source.remove",
+    "live.source.rotate",
     "memory.agents_list",
     "memory.aggregate",
     "memory.amend",
@@ -4479,6 +4487,56 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "live.source.add": OpSpec(
+        "live.source.add",
+        "LiveSourceAddInput",
+        "LiveSourceAddBody",
+        "LiveSourceRow",
+        False,
+        "admin",
+        "experimental",
+        45000,
+        True,
+        False,
+        client_timeout_s=60,
+    ),
+    "live.source.list": OpSpec(
+        "live.source.list",
+        "LiveSourceListInput",
+        "LiveSourceListBody",
+        "LiveSourceListOutput",
+        True,
+        "viewer",
+        "experimental",
+        250,
+        False,
+        True,
+    ),
+    "live.source.remove": OpSpec(
+        "live.source.remove",
+        "LiveSourceRemoveInput",
+        "LiveSourceRemoveBody",
+        "LiveSourceRemoveOutput",
+        False,
+        "admin",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
+    "live.source.rotate": OpSpec(
+        "live.source.rotate",
+        "LiveSourceRotateInput",
+        "LiveSourceRotateBody",
+        "LiveSourceRow",
+        False,
+        "admin",
+        "experimental",
+        45000,
+        True,
+        False,
+        client_timeout_s=60,
+    ),
     "memory.agents_list": OpSpec(
         "memory.agents_list",
         "MemoryAgentsListInput",
@@ -7987,7 +8045,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
     },
     "memory.for_file": {"include_documents": ""},
-    "memory.search": {"since": "", "until": ""},
+    "memory.search": {"exclude_tags": "", "since": "", "tags_every": "", "until": ""},
+    "memory.search_trace": {"exclude_tags": "", "tags_every": ""},
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
@@ -20996,6 +21055,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     "Options of a shared source of a native kind."
 
     author_tags: NotRequired[Optional[bool]]
+    include_comments: NotRequired[Optional[bool]]
 
 
 class SourceRetentionInput(TypedDict, total=False):
@@ -21363,6 +21423,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     removed: NotRequired[int]
     unconverted: NotRequired[int]
     unconverted_reasons: NotRequired[dict[str, int]]
+    too_large: NotRequired[int]
+    comments_cut: NotRequired[int]
+    comments_unread: NotRequired[int]
     skipped: NotRequired[int]
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
@@ -23484,6 +23547,171 @@ class LearningsReviewOutput(TypedDict, total=False):
     knowledge_source_uri: NotRequired[str]
     decided_at: Required[str]  # date-time as ISO-8601 text
     report_id: NotRequired[str]
+
+
+class LiveSourceAddInput(TypedDict, total=False):
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    engine: NotRequired[Literal["clickhouse"]]
+    credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
+    host: NotRequired[Optional[str]]
+    port: NotRequired[Optional[int]]
+    secure: NotRequired[bool]
+    database: NotRequired[Optional[str]]
+    login: NotRequired[Optional[str]]
+    credential: NotRequired[Optional[str]]
+    objects: NotRequired[list[str]]
+    replica_hosts: NotRequired[list[str]]
+    cluster_reads: NotRequired[bool]
+    limits: NotRequired["LiveLimits"]
+    attested_objects: NotRequired[Optional[list[str]]]
+    value_columns: NotRequired[Optional[list[str]]]
+    required_filters: NotRequired[Optional[dict[str, str]]]
+
+
+class LiveLimits(TypedDict, total=False):
+    "A live source's limits; an approved operation may only narrow them."
+
+    estimate_max_rows: NotRequired[int]
+    max_execution_s: NotRequired[float]
+    max_range_s: NotRequired[float]
+    min_step_s: NotRequired[float]
+    max_points_per_series: NotRequired[int]
+    max_series: NotRequired[int]
+    max_in_flight: NotRequired[int]
+    permission_lag_s: NotRequired[float]
+
+
+class LiveSourceAddBody(TypedDict, total=False):
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    engine: NotRequired[Literal["clickhouse"]]
+    credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
+    host: NotRequired[Optional[str]]
+    port: NotRequired[Optional[int]]
+    secure: NotRequired[bool]
+    database: NotRequired[Optional[str]]
+    login: NotRequired[Optional[str]]
+    credential: NotRequired[Optional[str]]
+    objects: NotRequired[list[str]]
+    replica_hosts: NotRequired[list[str]]
+    cluster_reads: NotRequired[bool]
+    limits: NotRequired["LiveLimits"]
+    attested_objects: NotRequired[Optional[list[str]]]
+    value_columns: NotRequired[Optional[list[str]]]
+    required_filters: NotRequired[Optional[dict[str, str]]]
+
+
+class LiveSourceRow(TypedDict, total=False):
+    name: Required[str]
+    source_id: Required[str]
+    engine: Required[str]
+    credential_mode: Required[str]
+    generation: Required[int]
+    check_state: Required[Literal["pending", "ready", "refused"]]
+    checked_at: NotRequired[Optional[str]]
+    check_ok_at: NotRequired[Optional[str]]
+    objects: NotRequired[list[str]]
+    cluster_reads: NotRequired[bool]
+    active_spec: NotRequired[str]
+    pending_spec: NotRequired[str]
+    checks: NotRequired[Optional[list["LiveCheckItem"]]]
+    host: NotRequired[Optional[str]]
+    login: NotRequired[Optional[str]]
+    port: NotRequired[Optional[int]]
+    secure: NotRequired[Optional[bool]]
+    database: NotRequired[Optional[str]]
+    replica_hosts: NotRequired[Optional[list[str]]]
+    limits: NotRequired[Optional["LiveLimits"]]
+    attested_objects: NotRequired[Optional[list[str]]]
+    value_columns: NotRequired[Optional[list[str]]]
+    required_filters: NotRequired[Optional[dict[str, str]]]
+
+
+class LiveCheckItem(TypedDict, total=False):
+    "One check a registration ran."
+
+    item: Required[int]
+    code: Required[str]
+    ok: Required[bool]
+    sentence: Required[str]
+    statement: NotRequired[str]
+    operation: NotRequired[str]
+    subject: NotRequired[str]
+
+
+class LiveSourceListInput(TypedDict, total=False):
+    "List the namespace's live sources. Connection details and checks are shown to"
+
+    fields: NotRequired[Optional[list[str]]]
+    org: Required[str]
+    namespace: Required[str]
+    limit: NotRequired[int]
+
+
+class LiveSourceListBody(TypedDict, total=False):
+    "List the namespace's live sources. Connection details and checks are shown to"
+
+    fields: NotRequired[Optional[list[str]]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class LiveSourceListOutput(TypedDict, total=False):
+    sources: NotRequired[list["LiveSourceRow"]]
+
+
+class LiveSourceRemoveInput(TypedDict, total=False):
+    "Remove a live source and its stored credential; without `apply`, say what would be"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    apply: NotRequired[bool]
+
+
+class LiveSourceRemoveBody(TypedDict, total=False):
+    "Remove a live source and its stored credential; without `apply`, say what would be"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    apply: NotRequired[bool]
+
+
+class LiveSourceRemoveOutput(TypedDict, total=False):
+    removed: Required[bool]
+    dry_run: Required[bool]
+    name: Required[str]
+    operations: NotRequired[int]
+    summary: Required[str]
+
+
+class LiveSourceRotateInput(TypedDict, total=False):
+    "Replace a live source's credential. Loom checks the login with the new credential"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    credential: Required[str]
+    login: NotRequired[Optional[str]]
+
+
+class LiveSourceRotateBody(TypedDict, total=False):
+    "Replace a live source's credential. Loom checks the login with the new credential"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    credential: Required[str]
+    login: NotRequired[Optional[str]]
 
 
 class MemoryAgentsListInput(TypedDict, total=False):
@@ -28314,6 +28542,8 @@ class MemorySearchInput(TypedDict, total=False):
         ]
     ]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
@@ -28420,6 +28650,8 @@ class MemorySearchBody(TypedDict, total=False):
         ]
     ]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
@@ -28585,6 +28817,8 @@ class MemorySearchTraceInput(TypedDict, total=False):
         ]
     ]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     search_mode: NotRequired[
@@ -28691,6 +28925,8 @@ class MemorySearchTraceBody(TypedDict, total=False):
         ]
     ]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     search_mode: NotRequired[

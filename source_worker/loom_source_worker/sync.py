@@ -398,6 +398,8 @@ class _Turn:
         copies: dict[str, _Copy] = {}
         after = ""
         while True:
+            if ids is None and self._now() >= self._deadline:
+                raise _Spent
             page = await self._loom.stored({**self._scope(), "after": after, **named})
             for item in _read(page, "items", list):
                 if not isinstance(item, dict):
@@ -412,8 +414,6 @@ class _Turn:
                 break
             if following == after:
                 raise LoomError("UNREADABLE")
-            if ids is None and self._now() >= self._deadline:
-                raise _Spent
             after = following
         if ids is None:
             self._whole = copies
@@ -474,7 +474,8 @@ class _Turn:
                             observed.append((item.id, kind))
                     await self._page(observed, page.checkpoint)
                     observed = []
-                    if self._now() >= self._deadline:
+                    # Past the last page the deadline cuts only the absence check.
+                    if more and self._now() >= self._deadline:
                         raise _Spent
         except _Spent:
             # The page that was cut is listed again by the next turn: its checkpoint is
@@ -492,22 +493,21 @@ class _Turn:
         # Absence is evidence only after a full listing that the reader read whole, and
         # that named every document of the scope and at least one. Finding it reads
         # every copy the source holds, once, and asks a mover where the documents it
-        # stored nothing for live; a turn whose time ends inside either reports none.
+        # stored nothing for live.
         if self._full and complete and self._binding.selection == "listed" and seen:
             try:
                 copies = await self._stored()
-            except _Spent:
-                return "partial"
-            # An excluded document was dropped from the listing, so the listing is no
-            # evidence about it.
-            unnamed = {held for held in copies if held not in seen and held not in self._excluded}
-            try:
+                # An excluded document was dropped from the listing, so the listing is
+                # no evidence about it.
+                unnamed = {
+                    held for held in copies if held not in seen and held not in self._excluded
+                }
                 await self._locate(unnamed)
+                if unnamed and self._now() >= self._deadline:
+                    raise _Spent  # no time is left to report them
             except _Spent:
-                # The listing named every document, so the turn ends `complete` and the
-                # source waits its interval: a turn due again at once would ask the same
-                # questions and run out of time again. The server keeps a retirement it
-                # holds and answers the turn's request, an acceptance included.
+                # The listing named every document: end `complete` and wait the interval, as
+                # a turn due at once would be cut at the same place; a held retirement stays.
                 self._absence_cut = True
                 return "complete"
             absent = [(held, "absent") for held in sorted(unnamed)]

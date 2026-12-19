@@ -1266,6 +1266,8 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_BREAKER_FAILURES` | `int` | `3` | live | Consecutive failures that open a live registration's breaker in a process. |
 | `LOOM_LIVE_BREAKER_COOLDOWN_S` | `float` | `60.0` | live | Seconds an open live breaker refuses before it lets one probe through. |
 | `LOOM_LIVE_LEG_MIN_MS` | `int` | `200` | live | A live leg with less than this many milliseconds left is not started (cut_off: deadline). |
+| `LOOM_LIVE_SOURCES_MAX_PER_NAMESPACE` | `int` | `50` | live | Most live sources one namespace may hold; another add is refused. |
+| `LOOM_LIVE_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address). |
 
 ## Mcp
 
@@ -2149,6 +2151,7 @@ Process shape, deployment, event stream and cost budgets.
 | `LOOM_COST_UNIT_PRICE_STORAGE_GIB_MONTH` | `float \| None` | `None` | live | Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. |
 | `LOOM_COST_UNIT_PRICE_INDEX_MEMORY_GIB_MONTH` | `float \| None` | `None` | live | Estimated price of one GiB-month of loaded vector index memory, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. |
 | `LOOM_COST_UNIT_PRICE_CPU_S` | `float \| None` | `None` | live | Estimated price of one ClickHouse CPU second, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. |
+| `LOOM_COST_GROUP_MEMBERS_CEILING_ROWS` | `int` | `2000000` | live | Member rows of an org's identity-provider groups, a deleted group's included, past which cost.summary grouped by idp_group answers 422 SCOPE_TOO_LARGE under the Postgres authority; 0 = off. The read sends them all with its statement, about 45 bytes of text a row, and a request's peak in the process is about 100 bytes a row: about 190 MiB at the default. |
 | `LOOM_BUDGET_SPEND_CACHE_SECONDS` | `float` | `60.0` | live | Seconds a namespace's caps and spend, read in one statement, answer this process's cost checks before they are read again; also the longest a failed read backs off before the next. 0 reads on every check. |
 | `LOOM_BUDGET_SPEND_STALE_SECONDS` | `float` | `600.0` | live | Seconds the last read still answers a check that goes ahead uncapped when its read fails (a request's paid call) while the next reads fail; at least budget_spend_cache_seconds. |
 | `LOOM_READS_LLM_FREE` | `bool` | `False` |  | True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and set-expansion embeddings, and rerank only as named, since a reranker is a model call. |

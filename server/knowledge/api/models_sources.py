@@ -782,6 +782,26 @@ class KnowledgeSourceSync(BaseModel):
     # over_budget (the model gateway refused the embedding call for the namespace's
     # identity).
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
+    too_large: int = Field(
+        default=0,
+        description="How many of the source's files are given up for their size: past "
+        "LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES, a Drive spreadsheet whose export passes "
+        "10 MiB, or a Drive document or spreadsheet whose export the store refuses for size. "
+        "Each is tried again as any file given up is: when it changes, or on a full sync "
+        "request. 0 when none is.",
+    )
+    comments_cut: int = Field(
+        default=0,
+        description="Drive only, with `kind_options.include_comments`: the files the last "
+        "sync pass wrote with only their first 500 comments, the section's last line "
+        "saying more are not shown. 0 otherwise.",
+    )
+    comments_unread: int = Field(
+        default=0,
+        description="Drive only, with `kind_options.include_comments`: the files the last "
+        "sync pass wrote without their comments, because the store refused or failed to "
+        "list them; each gets them at its next change. 0 otherwise.",
+    )
     # Files not written because a live document at their address is another writer's
     # or another source's.
     skipped: int = 0
@@ -811,9 +831,11 @@ class KnowledgeSourceSync(BaseModel):
         default="",
         description="Which bound cut the last sync pass short: documents (the worker "
         "pass's document limit), time (the worker pass's time limit), rate_limited (the "
-        "source limited the requests) or reader_bound (the reader stopped before the end of "
-        "its listing); empty when the sync pass ran to its end, for one written by a build "
-        "without the field, and for a source whose copies are in a mirror.",
+        "source limited the requests), reader_bound (the reader stopped before the end of "
+        "its listing) or absence_check (an assigned source's worker ran out of time while it "
+        "checked which copies a full listing no longer names); empty when the sync pass ran "
+        "to its end, for one written by a build without the field, and for a source whose "
+        "copies are in a mirror.",
     )
     # Documents whose stored revision is not yet mined for decisions, as of the last pass.
     pending_extract: int = 0
@@ -968,6 +990,13 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "choice stored and answered that no sync writes a tag from; null keeps the stored value "
         "on update.",
     )
+    include_comments: bool | None = Field(
+        default=None,
+        description="gdrive only: whether each file's copy ends with a Comments section, "
+        "each comment's author name, time and text with its replies, at most 500 comments; "
+        "a file takes a change at its next write. Default false; null keeps the stored "
+        "value on update.",
+    )
 
 
 _KIND_OPTIONS = (
@@ -984,8 +1013,9 @@ _AUTHOR_TAG_TYPES = (
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
-    # The source's kind (`gdrive`: a shared folder of docs, slides, PDFs, .pptx decks
-    # and .docx documents; `linear`: a project tracker's project documents; `notion`: a
+    # The source's kind (`gdrive`: a shared folder of docs, slides, spreadsheets, PDFs,
+    # .pptx decks, .docx documents, .xlsx workbooks and Markdown, text, CSV and HTML
+    # files; `linear`: a project tracker's project documents; `notion`: a
     # page store's pages and databases; `recording`: the transcripts of a meeting
     # store's recordings; `mcp`: a source worker's registration, or a source assigned to a
     # worker subject, which this build lists, inspects, pauses, resumes, refreshes and
@@ -1297,14 +1327,16 @@ class KnowledgeSourceAddInput(BaseModel):
         None,
         description="What the source reads in the form that names ids per kind, instead of "
         "items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, "
-        "pptx, docx] (default all but docx)}; linear: {project_ids: [1-20 project ids, "
+        "pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}; "
+        "linear: {project_ids: [1-20 project ids, "
         "UUIDs]}; notion: {page_ids: [...], database_ids: [...]} (1-20 ids in all); "
         "recording (config only): {provider: zoom, ids: [1-20 meeting ids]}.",
     )
     include: list[str] | None = Field(
         None,
         description="gdrive with items or links: the file kinds read, of docs, slides, pdf, "
-        "pptx, docx (default all but docx).",
+        "pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html "
+        "(default docs, slides, pdf, pptx).",
         fail_fast=True,
     )
     credential_mode: Literal["shared", "connected", "crawl"] = Field(
@@ -1495,8 +1527,8 @@ class KnowledgeSourceUpdateInput(BaseModel):
     )
     include: list[str] | None = Field(
         None,
-        description="gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; "
-        "default unchanged.",
+        description="gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, "
+        "sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged.",
         fail_fast=True,
     )
     mine_decisions: bool | None = Field(

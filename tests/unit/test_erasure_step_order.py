@@ -797,6 +797,15 @@ async def test_namespace_saga_trace(
                 (D, "loom._migration_lock"),
             ),
         ),
+        (
+            "live_sources.delete",
+            (
+                ("OTHER", "INSERT"),
+                (D, "loom.live_sources"),
+                (D, "loom.live_specs"),
+                (D, "loom._migration_lock"),
+            ),
+        ),
         *_with_tail(_claims(NS_TRACE, 1 if scope_type == "namespace" else 2), backends),
     ]
     assert await run(scope_type, scope_value) == want

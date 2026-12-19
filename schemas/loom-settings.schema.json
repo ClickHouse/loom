@@ -3005,6 +3005,12 @@
           "type": "number",
           "description": "Fraction of a cap that warns its namespace's configured inbox on the next check."
         },
+        "cost_group_members_ceiling_rows": {
+          "default": 2000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Member rows of an org's identity-provider groups, a deleted group's included, past which cost.summary grouped by idp_group answers 422 SCOPE_TOO_LARGE under the Postgres authority; 0 = off. The read sends them all with its statement, about 45 bytes of text a row, and a request's peak in the process is about 100 bytes a row: about 190 MiB at the default."
+        },
         "cost_unit_price_cpu_s": {
           "anyOf": [
             {
@@ -4683,6 +4689,17 @@
           "minimum": 1,
           "type": "integer",
           "description": "Live legs one org may run at once across the deployment. Each process takes its share (this divided by the processes), never below the lower of this and 4, so the deployment runs at most the larger of this and (the lower of this and 4) times the processes. A leg past the share waits for a slot until its deadline nears, then reads skipped: budget."
+        },
+        "live_private_hosts": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address)."
+        },
+        "live_sources_max_per_namespace": {
+          "default": 50,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most live sources one namespace may hold; another add is refused."
         },
         "llm_anthropic_effort": {
           "default": "",
