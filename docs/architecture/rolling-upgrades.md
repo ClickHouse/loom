@@ -11149,16 +11149,16 @@ in ClickHouse as before.
      keyed by agent is bound to the agent of the call's validated input on both builds.
      Bound to an agent other than `*`, it counts the rows N filed under it for such a
      call and none of those N-1 filed, which leave its window as time passes (at most
-     `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops). Bound to `*` (a
-     `memory.search` or a `memory.ask` that names no agent, a call that names `*`), it
-     counts the `*` rows N-1 filed for those calls until they leave its window, and of
-     the rows N files for them only those of a call whose own agent is `*`. For a call
-     of a token pinned to a user on an op that takes no user (such as `search.query`,
-     the one of them that files exposure rows), N binds a leaf keyed by user to the pin
-     and N-1 to `-`; the rows carry the pin on both builds, and a call is judged by the
-     build of the replica it reaches. For that call N reads the marked calls recorded
-     under the pin (rule 433), and N-1 those recorded under `-` and the pin.
-     `memory.exposure_summary` and `memory.owner_report` list a call such as a
+     `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops). Bound to `*`
+     (such as a `memory.search` or a `memory.ask` that names no agent, or a call that
+     names `*`), it counts the `*` rows N-1 filed for those calls until they leave its
+     window, and of the rows N files for them only those of a call whose own agent is
+     `*`. For a call of a token pinned to a user on an op that takes no user (such as
+     `search.query`, the one of them that files exposure rows), N binds a leaf keyed by
+     user to the pin and N-1 to `-`; the rows carry the pin on both builds, and a call
+     is judged by the build of the replica it reaches. For that call N reads the marked
+     calls recorded under the pin (rule 433), and N-1 those recorded under `-` and the
+     pin. `memory.exposure_summary` and `memory.owner_report` list a call such as a
      `context.pack` or a `search.query` under two agents while their window holds rows
      of both builds. Nothing is stored in a new shape (the column already holds agent
      names and `-`), and a rollback needs no step. `tests/unit/test_exposure_ledger.py`,
