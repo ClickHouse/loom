@@ -4,9 +4,11 @@ announced on `loom_generation` once it commits; why it waits for the commit:
 docs/architecture/storage-layout.md#cache-generations.
 
 A notice is `kind:generation:org[:namespace]`, the namespace last so a reserved name that
-holds ':' still parses. The deployment's `config` and `providers` kinds, on org '', are
-poll-only: their bumps send no notice, and a process reads them with `current` (why: the
-same page).
+holds ':' still parses. `kind_rows` reads a kind's rows on the pool: every process reads the
+deployment's `config` and `providers` kinds, on org '', that way with `current`, since their
+bumps send no notice, and the `blacklist` kind is read that way by a write that captured the
+policy and by a process with no fresh listener, such as the workers child or the CLI (why:
+the same page).
 """
 
 from __future__ import annotations
@@ -40,7 +42,6 @@ _NOTIFY = (
     "FROM unnest($2::text[]) AS n"
 )
 READ_ALL = "SELECT org, kind, generation FROM loom.cache_generations"
-_READ = "SELECT generation FROM loom.cache_generations WHERE org = $1 AND kind = $2"
 _KIND = "SELECT org, generation FROM loom.cache_generations WHERE kind = $1"
 _KIND_OF = f"{_KIND} AND org = ANY($2::text[])"
 
@@ -59,12 +60,6 @@ async def bump(conn: Any, org: str, kinds: Iterable[str], namespace: str = "") -
         generation = await conn.fetchval(_BUMP, org, kind)
         notices.append(notice(kind, int(generation), org, namespace))
     return notices
-
-
-async def current(kind: str, org: str = "") -> int:
-    """`org`'s generation of `kind` now, 0 before its first bump: a poll-only kind's reader
-    reads its rows again only when this is not the generation it last read them at."""
-    return int(await pg.fetchval(_READ, org, kind) or 0)
 
 
 async def send(notices: Sequence[str]) -> None:
@@ -101,3 +96,9 @@ async def kind_rows(kind: str, orgs: Sequence[str] | None = None) -> dict[str, i
     else:
         rows = await pg.fetch(_KIND_OF, kind, list(orgs))
     return {str(r["org"]): int(r["generation"]) for r in rows}
+
+
+async def current(kind: str, org: str = "") -> int:
+    """`org`'s generation of `kind` now, 0 before its first bump: a poll-only kind's reader
+    reads its rows again only when this is not the generation it last read them at."""
+    return (await kind_rows(kind, [org])).get(org, 0)

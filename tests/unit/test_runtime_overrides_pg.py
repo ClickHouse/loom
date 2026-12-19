@@ -47,12 +47,12 @@ class _Postgres:
         self.log: list[Any] = []
         self.clock = 10**18
 
-    async def fetchval(self, sql: str, *args: Any) -> Any:
-        assert sql == pg_generations._READ
-        self.log.append(("generation", args[1]))
-        return self.generations.get((args[0], args[1]))
-
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        if sql == pg_generations._KIND_OF:
+            kind, orgs = args
+            self.log.append(("generation", kind))
+            held = [(org, self.generations.get((org, kind))) for org in orgs]
+            return [{"org": org, "generation": g} for org, g in held if g is not None]
         assert sql == pg_overrides._ROWS
         self.log.append("rows")
         return [dict(r) for r in self.rows.values()]
@@ -112,7 +112,6 @@ class _Conn:
 def db(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
     db = _Postgres()
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetchval", db.fetchval)
     monkeypatch.setattr(pg, "fetch", db.fetch)
     monkeypatch.setattr(pg, "transaction", db.transaction)
     return db
@@ -194,9 +193,11 @@ async def test_a_failed_generation_read_reads_no_row_and_raises(
     assert await ro.load() == {ro.SETTING: {("k",): 1}}
 
     async def down(sql: str, *args: Any) -> Any:
-        raise pg.PostgresUnavailableError("Postgres did not answer")
+        if sql == pg_generations._KIND_OF:
+            raise pg.PostgresUnavailableError("Postgres did not answer")
+        return await db.fetch(sql, *args)
 
-    monkeypatch.setattr(pg, "fetchval", down)
+    monkeypatch.setattr(pg, "fetch", down)
     db.log.clear()
     with pytest.raises(pg.PostgresUnavailableError):
         await ro.load()
