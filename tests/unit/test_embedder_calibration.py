@@ -395,7 +395,7 @@ async def test_an_unfinished_branch_writes_no_calibration(monkeypatch, seed_cont
     insert = AsyncMock()
     monkeypatch.setattr("server.core.ch.get_client", lambda: SimpleNamespace(insert=insert))
 
-    with pytest.raises(BackendUnavailableError, match="team is being built"):
+    with pytest.raises(BackendUnavailableError, match="'team' is being built"):
         await admin.handle_code_calibrate(CodeCalibrateInput(org="org", namespace="team"))
     insert.assert_not_awaited()
 

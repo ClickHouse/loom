@@ -449,7 +449,7 @@ def test_a_base_namespace_mid_seed_is_refused_with_the_gates_error() -> None:
     repo = _repo()
     _SEEDING.add("base")
     try:
-        with pytest.raises(BackendUnavailableError, match="base is being built"):
+        with pytest.raises(BackendUnavailableError, match="'base' is being built"):
             _run(repo, "#101", base_namespace="base")
     finally:
         _SEEDING.discard("base")
