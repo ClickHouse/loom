@@ -634,36 +634,19 @@ ClickHouse-only, and with the workers on a web pod, the leader runs every entry.
 
 ### Shard groups
 
-By default the member pods form one pool, and every entry may land on any pod. Name groups
-to run entries on pods of their own: a heavy repository apart from the rest, a toolchain
-only some pods carry, a different cadence. A namespace runs in one group, and a pod serves
-one or more groups. Only the choice of pod is configured; nothing about a group is stored.
+By default the member pods form one pool, and every entry may land on any pod. To run
+entries on pods of their own, list them per group:
 
-- **One setting lists the namespaces of each group.** `LOOM_CODE_SHARD_GROUP_NAMESPACES` is
-  a JSON object of group name to the code namespaces it runs, for example
-  `{"heavy": ["code-loom"], "other": ["code-a", "code-b"]}`. It is the same on every
-  process (the chart renders it from `workers.groups[].repos`) and restart-only. A namespace
-  that no group lists is in the default group, which `default` also names. A namespace listed
-  in two groups, or a group name outside the pattern below, is refused at startup.
-- **A pod names the groups it serves.** `LOOM_CODE_SHARD_GROUPS` is a comma list of names
-  (lower-case letters, digits, `.`, `_` and `-`, at most 32 characters each; `default`
-  names the default group; empty serves the default group alone; restart-only). The pod
-  renews one presence row per group: `code_shard/<host>` for the default group, as without
-  groups, and `code_shard_group/<group>/<host>` for another. A build that knows no groups
-  reads the default group's rows alone.
-- **A pod owns an entry when the entry's namespace is in a group it serves and it wins the
-  rendezvous hash among that group's members.** A group of one pod is therefore a plain pin.
-  The grace and the forming window count per group: a group forms on its own pods, and a
-  group of one pod sets `LOOM_CODE_SHARD_FORMING_S` to 0, as any single workers pod does.
-- **A pod keeps the mirrors of its groups' entries only.** The warm-up clones those, and
-  the sweep removes the others after the grace.
+- `LOOM_CODE_SHARD_GROUP_NAMESPACES` is a JSON object of group name to the code namespaces
+  it runs, for example `{"heavy": ["code-loom"]}`. It is the same on every process and
+  restart-only. A namespace no group lists is in the default group. A namespace in two groups
+  or a bad group name is refused at startup.
+- A pod serves one group, `LOOM_CODE_SHARD_GROUP` (empty is the default group). It runs the
+  entries its group lists that it wins by the rendezvous hash among the pods of that group,
+  so a group of one pod is a pin. Its presence rows are `code_shard_group/<group>/<host>`;
+  the default group keeps `code_shard/<host>`.
 
-With no group listed every entry is the default group's and the pods place entries as they
-do without the setting.
-
-Changing the list and restarting moves an entry's owner and its mirror on the next pass of
-the pods of both groups, as a change of members does: the new owner clones the mirror and
-continues from the entry's watermarks, and the old owner sweeps its mirror after the grace.
+Changing the list and restarting moves an entry to the pods of its new group.
 
 ## Compiler tier
 

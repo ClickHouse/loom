@@ -1714,32 +1714,26 @@ class CodeSettings(BaseModel):
     # 0 = every pod warms up before it joins, as a single workers pod should; the chart sets
     # 0 with workers.replicaCount 1 (0 to 3600).
     code_shard_forming_s: int = Field(default=300, ge=0, le=3600)
-    # Postgres mode, with workers pods: the shard groups this workers pod serves, a comma
-    # list; empty = the default group alone, which `default` also names. A pod runs the
-    # entries of the groups it serves that it wins among that group's pods. Each name is 1 to
-    # 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only.
-    code_shard_groups: Annotated[
-        str, Field(pattern=r"^(?:[a-z0-9][a-z0-9._-]{0,31}(?:,[a-z0-9][a-z0-9._-]{0,31})*)?$")
-    ] = ""
+    # Postgres mode, with workers pods: the shard group this workers pod serves ("" = the
+    # default group). A pod runs the entries whose namespace `code_shard_group_namespaces`
+    # lists in its group, by the rendezvous hash among the pods of that group. 1 to 32
+    # lower-case letters, digits, `.`, `_` or `-`. Restart-only.
+    code_shard_group: Annotated[str, Field(pattern=r"^(?:[a-z0-9][a-z0-9._-]{0,31})?$")] = ""
     # The same on every process: a JSON object of shard group -> the code namespaces it runs,
-    # e.g. {"heavy": ["code-loom"], "other": ["code-a", "code-b"]}. A namespace no group lists
-    # is in the default group; one listed twice, or a bad group name, is refused at startup.
-    # Restart-only.
+    # e.g. {"heavy": ["code-loom"]}. A namespace no group lists is in the default group; one
+    # listed twice, or a bad group name, is refused at startup. Restart-only.
     code_shard_group_namespaces: Annotated[str, JsonObject] = ""
 
     @field_validator("code_shard_group_namespaces")
     @classmethod
     def _check_shard_group_namespaces(cls, value: str) -> str:
-        """A group name the pattern of `code_shard_groups` allows (or `default`), a list of
-        names for each, and no namespace in two groups."""
-        listed: dict[str, str] = {}
-        for group, names in (json.loads(value) if value.strip() else {}).items():
-            ok = isinstance(names, list) and all(isinstance(n, str) and n for n in names)
-            if not (ok and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", group)):
-                raise ValueError("each shard group must be a valid name listing code namespaces")
-            for ns in names:
-                if listed.setdefault(ns, group) != group:
-                    raise ValueError("a code namespace is listed in two shard groups")
+        groups = json.loads(value or "{}")
+        listed = [n for names in groups.values() for n in names]
+        ok = all(isinstance(names, list) for names in groups.values())
+        if not ok or len(listed) != len(set(listed)):
+            raise ValueError("each shard group lists code namespaces, each in one group only")
+        if not all(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", g) for g in groups):
+            raise ValueError("a shard group is 1 to 32 lower-case letters, digits, '.', '_' or '-'")
         return value
 
     # TypeScript compiler-tier deltas: scip-typescript over an entry with

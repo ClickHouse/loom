@@ -479,18 +479,11 @@ workers:
   pgPoolMaxSize: 8
   pgDedicatedMax: 2
   pgDedicatedLongMax: 2
-  # Further workers StatefulSets, each serving the shard group of its name: the code
-  # namespaces a group lists in `repos` run on its pods, by the workers' hash among them (a
-  # group of one pod is a pin); a namespace no group lists runs on the workers StatefulSet
-  # below, the default group (docs/operations/code-index-operations.md#shard-groups). A group
-  # is a StatefulSet `<release>-workers-<name>` with its own claim per pod. Needs `enabled`;
-  # refused with `claim.existingClaim`. An entry of a group:
-  #   name: heavy             # required; lower-case letters, digits and '-', at most 20
-  #   replicaCount: 1         # at least 1; with 1 the group forms no cell (shard forming 0)
-  #   resources: {}           # `workers.resources` when empty
-  #   env: {}                 # more env for its pods; the chart's own names are refused
-  #   repos: []               # the code namespaces it runs, each in one group only
-  #   claim: {}               # storageClassName and size, `workers.claim`'s when empty
+  # Further workers StatefulSets, each serving the shard group of its `name`: the code
+  # namespaces in its `repos` run on its pods (a group of one pod is a pin), the others on the
+  # workers StatefulSet (docs/operations/code-index-operations.md#shard-groups). `replicaCount`
+  # (1), `resources` and `claim` default to the workers'; `env` adds to its pods' env.
+  #   groups: [{name: heavy, replicaCount: 2, repos: [code-loom]}]
   groups: []
 
 # A daily CronJob that runs `loom export-analytics`: the previous UTC day's

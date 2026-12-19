@@ -433,6 +433,17 @@ leaves the StatefulSet, the chart refuses more than one `workers.replicaCount`, 
 StatefulSet replaces its pod one ordinal at a time, so the claim is never on two pods. It is
 fixed at install with the rest of the template.
 
+`workers.groups` adds a StatefulSet per [shard group](code-index-operations.md#shard-groups),
+`<release>-workers-<name>`, from the workers' template, each serving the group of its name and
+running the code namespaces in its `repos`; `replicaCount`, `resources` and `claim` default to
+the workers':
+
+```yaml
+workers:
+  groups:
+    - { name: heavy, replicaCount: 2, repos: [code-loom] }
+```
+
 With the workers pods on (`workers.enabled`), `cache.cloneMirrors: false` leaves the
 cloning to them: the web pods run with `LOOM_CODE_MIRROR_WARMUP` and
 `LOOM_CODE_HISTORY_CLONE_ON_READ` off and clone no mirror, at boot or on a read, while the
@@ -777,40 +788,6 @@ Under the Postgres authority every workers pod also runs the code workers that r
 mirrors over the code entries it owns and keeps only their mirrors, so those workers scale
 with the pods: `max(2, ceil(entries / 250))`
 ([entry shards](code-index-operations.md#entry-shards)).
-To run some entries on pods of their own, name shard groups: the namespaces a group lists
-and a pod's `LOOM_CODE_SHARD_GROUPS` decide which pods run an entry
-([shard groups](code-index-operations.md#shard-groups)). `workers.groups` adds a StatefulSet
-per group of pods, `<release>-workers-<name>`, beside the workers one, which serves the default
-group:
-
-```yaml
-workers:
-  enabled: true
-  groups:
-    - name: heavy # StatefulSet loom-workers-heavy, serving the shard group `heavy`
-      replicaCount: 2
-      resources: { requests: { cpu: "4", memory: 16Gi }, limits: { cpu: "8", memory: 32Gi } }
-      env: { LOOM_CODE_INGEST_INTERVAL_SECONDS: "900" }
-      repos: [code-loom] # the code namespaces the group runs
-```
-
-Every pod of the release carries the one `LOOM_CODE_SHARD_GROUP_NAMESPACES` the groups'
-`repos` make; a namespace no group lists runs on the workers StatefulSet. A group takes
-`replicaCount` (default 1), `resources` and `claim` from the workers values when it names
-none, and gets a claim per pod, a headless Service and, with two pods or more, a
-PodDisruptionBudget of its own. A group of one pod sets `LOOM_CODE_SHARD_FORMING_S` to 0, as
-the workers StatefulSet does. The chart refuses a group without `workers.enabled`, a second
-group of the same name or named `default`, an `env` name the
-chart sets (`LOOM_CODE_SHARD_GROUPS`, `LOOM_CODE_SHARD_GROUP_NAMESPACES`, the OTel service
-name, the TLS files, the embedding settings, the JWT secret) and `workers.claim.existingClaim`,
-which one pod alone can mount. The pods of every group carry the label
-`app.kubernetes.io/component: workers`, so the selectors and policies that read it cover them,
-and `loom.clickhouse.com/workers-group`; the workers StatefulSet's own selector is immutable
-and also matches them, which its controller ignores since they have an owner. Its
-PodDisruptionBudget, with two pods or more, excludes them (it selects pods without the
-workers-group label), so draining a group's pod spends only that group's budget. With
-`postgres.connectionBudget` the groups' pods count as workers pods. Without `workers.groups`
-the chart renders what it did.
 
 The StatefulSet replaces its pods one at a time, highest ordinal first, and stops each old
 pod before it starts the replacement, so a claim is never attached on two nodes. With

@@ -120,14 +120,9 @@ def check_spread_never_blocks() -> None:
         assert constraint["whenUnsatisfiable"] == "DoNotSchedule", constraint
 
 
-def check_claim(
-    sts: dict[str, Any],
-    size: str = "100Gi",
-    storage_class: str = "",
-    labels: dict[str, str] = POD_LABELS,
-) -> None:
+def check_claim(sts: dict[str, Any], size: str = "100Gi", storage_class: str = "") -> None:
     (claim,) = sts["spec"]["volumeClaimTemplates"]
-    assert claim["metadata"] == {"name": "cache", "labels": labels}, claim["metadata"]
+    assert claim["metadata"] == {"name": "cache", "labels": POD_LABELS}, claim["metadata"]
     spec = claim["spec"]
     assert spec["accessModes"] == ["ReadWriteOnce"], spec
     assert spec["resources"] == {"requests": {"storage": size}}, spec
@@ -244,7 +239,6 @@ def check_hosted() -> None:
         guaranteed = {"cpu": "13", "memory": "64Gi"}
         assert resources["limits"] == guaranteed, (overlays, resources)
         assert resources["requests"] == {**guaranteed, "ephemeral-storage": "4Gi"}, resources
-        check_claim(sts, size="1Ti", storage_class="gp3")
     check_claim(workers(render(*KIND, *WORKERS)), size="10Gi")
 
 
@@ -274,123 +268,27 @@ def groups(*items: dict[str, Any]) -> tuple[str, ...]:
 
 def check_groups() -> None:
     """Each entry of `workers.groups` is a StatefulSet of its own that serves the shard group
-    of its name, with its own replicas, resources and env; every pod carries the one map of
-    group -> code namespaces, and with no group nothing is added."""
-    heavy = {
-        "name": "heavy",
-        "replicaCount": 2,
-        "env": {"LOOM_CODE_INGEST_INTERVAL_SECONDS": "900"},
-        "repos": ["code-a", "code-b"],
-    }
-    found = objects(render(*CLOUD, *groups(heavy, {"name": "solo", "repos": ["code-c"]})))
+    of its name, from the workers' template; every pod carries the one map of group -> code
+    namespaces, and the workers StatefulSet keeps its selector."""
+    heavy = {"name": "heavy", "replicaCount": 2, "env": {"LOOM_X": "1"}, "repos": ["code-a"]}
+    found = objects(render(*CLOUD, *groups(heavy)))
     sts = found["StatefulSet/loom-workers-heavy"]
-    assert sts["spec"]["replicas"] == 2
     labels = {**POD_LABELS, "loom.clickhouse.com/workers-group": "heavy"}
-    assert sts["spec"]["selector"]["matchLabels"] == labels, sts["spec"]["selector"]
-    assert sts["spec"]["template"]["metadata"]["labels"] == labels
-    pod = loom_container(sts["spec"]["template"])
-    env = {e["name"]: e.get("value") for e in pod["env"]}
-    names = [e["name"] for e in pod["env"]]
-    assert len(names) == len(set(names)), "an env name twice"
-    assert env["LOOM_CODE_SHARD_GROUPS"] == "heavy"
-    assert env["LOOM_CODE_INGEST_INTERVAL_SECONDS"] == "900"
-    want = {"heavy": ["code-a", "code-b"], "solo": ["code-c"]}
-    assert json.loads(env["LOOM_CODE_SHARD_GROUP_NAMESPACES"]) == want
-    assert FORMING not in env, "two pods form a cell"
-    check_claim(sts, size="1Ti", storage_class="gp3", labels=labels)
-    solo = loom_container(found["StatefulSet/loom-workers-solo"]["spec"]["template"])
-    solo_env = {e["name"]: e.get("value") for e in solo["env"]}
-    assert solo_env["LOOM_CODE_SHARD_GROUPS"] == "solo" and solo_env[FORMING] == "0"
+    assert sts["spec"]["replicas"] == 2 and sts["spec"]["selector"]["matchLabels"] == labels
+    env = {e["name"]: e.get("value") for e in loom_container(sts["spec"]["template"])["env"]}
+    assert env["LOOM_CODE_SHARD_GROUP"] == "heavy" and env["LOOM_X"] == "1", env
     for kind in ("StatefulSet/loom-workers", "Deployment/loom"):
-        pods = found[kind]["spec"]["template"]
-        carried = {e["name"]: e.get("value") for e in loom_container(pods)["env"]}
-        assert json.loads(carried["LOOM_CODE_SHARD_GROUP_NAMESPACES"]) == want, kind
-    plain = objects(render(*CLOUD))
-    for obj in plain.values():
-        assert "LOOM_CODE_SHARD_GROUP" not in json.dumps(obj), "no group, no setting"
-    assert "PodDisruptionBudget/loom-workers-heavy" in found
-    assert "PodDisruptionBudget/loom-workers-solo" not in found
-    for bad, message in (
-        ({"name": "Bad Name"}, "must be 1 to 20 lower-case letters"),
-        ({"name": "default"}, "must be 1 to 20 lower-case letters"),
-        ({"name": "a", "replicaCount": 0}, "must be at least 1"),
-        ({"name": "a", "env": {"LOOM_CODE_SHARD_GROUPS": "x"}}, "is set by the chart"),
-        ({"name": "a", "env": {"LOOM_JWT_SECRET": "x"}}, "is set by the chart"),
-        ({"name": "a", "env": {"LOOM_OTEL_SERVICE_NAME": "x"}}, "is set by the chart"),
-        ({"name": "a", "env": {"LOOM_TLS_CERT_FILE": "/x"}}, "is set by the chart"),
-    ):
-        refused(message, *CLOUD, *groups(bad))
-    refused("is used twice", *CLOUD, *groups({"name": "a"}, {"name": "a"}))
-    refused("needs workers.enabled", *groups({"name": "a"}))
-    refused("existingClaim", *CLOUD, *sets("workers.claim.existingClaim=c"), *groups({"name": "a"}))
-
-
-def check_group_env_cannot_override_what_the_chart_counts_or_set() -> None:
-    """A group's env cannot override a connection size the budget counts (beside
-    postgres.host), replaces rather than
-    repeats the defaults of the same name, and the names the objects render under cannot
-    collide with the workers' or another group's."""
-    budget = sets("postgres.host=pg.example", "postgres.connectionBudget=195", "webWorkers=2")
-    for name in ("LOOM_PG_POOL_MAX_SIZE", "LOOM_PG_DEDICATED_MAX_SESSIONS", "LOOM_PG_DSN"):
-        refused(
-            "through postgres.* and workers.pg*",
-            *CLOUD,
-            *budget,
-            *groups({"name": "heavy", "env": {name: "64"}}),
-        )
-    own = {"LOOM_CODE_SHARD_FORMING_S": "60", "LOOM_CODE_SCIP_CLANG_JOBS": "9"}
-    found = objects(
-        render(*CLOUD, *sets("postgres.host=pg.example"), *groups({"name": "a", "env": own}))
-    )
-    pod = loom_container(found["StatefulSet/loom-workers-a"]["spec"]["template"])
-    seen = [(e["name"], e.get("value")) for e in pod["env"]]
-    for name, value in own.items():
-        assert [v for n, v in seen if n == name] == [value], (name, seen)
-    refused(
-        "renders the name",
-        *CLOUD,
-        *sets(f"fullnameOverride={'z' * 36}-workers"),
-        *groups({"name": "workers", "replicaCount": 2}),
-    )
-
-
-def selects(selector: dict[str, Any], labels: dict[str, str]) -> bool:
-    """Whether a label selector (matchLabels and matchExpressions) selects `labels`."""
-    if any(labels.get(k) != v for k, v in selector.get("matchLabels", {}).items()):
-        return False
-    for e in selector.get("matchExpressions", []):
-        present, op = e["key"] in labels, e["operator"]
-        value = labels.get(e["key"])
-        ok = {
-            "Exists": present,
-            "DoesNotExist": not present,
-            "In": value in e.get("values", []),
-            "NotIn": value not in e.get("values", []),
-        }[op]
-        if not ok:
-            return False
-    return True
-
-
-def check_main_workers_budget_ignores_group_pods() -> None:
-    """The workers PodDisruptionBudget selects the workers pods and none of a group's:
-    draining a group's pod does not spend the workers' one unavailable pod. With no group
-    the budget is as it always was."""
-    two = sets("workers.replicaCount=2")
-    plain = objects(render(*CLOUD, *two))["PodDisruptionBudget/loom-workers"]
-    assert "matchExpressions" not in plain["spec"]["selector"], plain["spec"]["selector"]
-    found = objects(render(*CLOUD, *two, *groups({"name": "heavy", "replicaCount": 2})))
-    main = found["PodDisruptionBudget/loom-workers"]["spec"]["selector"]
-    own = found["PodDisruptionBudget/loom-workers-heavy"]["spec"]["selector"]
-    main_pod = found["StatefulSet/loom-workers"]["spec"]["template"]["metadata"]["labels"]
-    group_pod = found["StatefulSet/loom-workers-heavy"]["spec"]["template"]["metadata"]["labels"]
-    assert selects(main, main_pod) and not selects(main, group_pod), (main, group_pod)
-    assert selects(own, group_pod) and not selects(own, main_pod)
-    # the workers StatefulSet's selector is immutable and stays as it was: its pods are
-    # the ones it owns, and a controller adopts no pod another controller owns
+        carried = loom_container(found[kind]["spec"]["template"])["env"]
+        mapped = {e["name"]: e.get("value") for e in carried}
+        assert json.loads(mapped["LOOM_CODE_SHARD_GROUP_NAMESPACES"]) == {"heavy": ["code-a"]}
     assert (
         found["StatefulSet/loom-workers"]["spec"]["selector"]
-        == objects(render(*CLOUD, *two))["StatefulSet/loom-workers"]["spec"]["selector"]
+        == (objects(render(*CLOUD))["StatefulSet/loom-workers"]["spec"]["selector"])
+    )
+    refused(
+        "is set by the chart",
+        *CLOUD,
+        *groups({"name": "a", "env": {"LOOM_CODE_SHARD_GROUP": "x"}}),
     )
 
 
@@ -420,8 +318,6 @@ def main() -> None:
     check_hosted()
     check_single_pod_forms_no_cell()
     check_groups()
-    check_group_env_cannot_override_what_the_chart_counts_or_set()
-    check_main_workers_budget_ignores_group_pods()
     print("workers: a StatefulSet with a claim per pod; web cache unchanged; refusals hold")
 
 

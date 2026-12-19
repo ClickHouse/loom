@@ -1958,16 +1958,16 @@ settings:
   # chart sets 0 with workers.replicaCount 1 (0 to 3600). [restart]
   # code_shard_forming_s: 300
 
-  # Postgres mode, with workers pods: the shard groups this workers pod serves, a comma
-  # list; empty = the default group alone, which `default` also names. A pod runs the
-  # entries of the groups it serves that it wins among that group's pods. Each name is 1
-  # to 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only. [restart]
-  # code_shard_groups: ""
+  # Postgres mode, with workers pods: the shard group this workers pod serves ("" = the
+  # default group). A pod runs the entries whose namespace `code_shard_group_namespaces`
+  # lists in its group, by the rendezvous hash among the pods of that group. 1 to 32
+  # lower-case letters, digits, `.`, `_` or `-`. Restart-only. [restart]
+  # code_shard_group: ""
 
   # The same on every process: a JSON object of shard group -> the code namespaces it
-  # runs, e.g. {"heavy": ["code-loom"], "other": ["code-a", "code-b"]}. A namespace no
-  # group lists is in the default group; one listed twice, or a bad group name, is
-  # refused at startup. Restart-only. [restart]
+  # runs, e.g. {"heavy": ["code-loom"]}. A namespace no group lists is in the default
+  # group; one listed twice, or a bad group name, is refused at startup. Restart-only.
+  # [restart]
   # code_shard_group_namespaces: ""
 
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`

@@ -145,9 +145,7 @@ async def _run(
         # A workers pod in Postgres mode reports the trunks its shard owns: it holds their
         # mirrors, which the history leg reads.
         owned = await shards.owned(
-            trunks(),
-            key=lambda t: shards.mirror_key(t[0]),
-            group_of=lambda t: shards.entry_group(t[0]),
+            trunks(), key=lambda t: shards.mirror_key(t[0]), namespace=lambda t: t[0].namespace
         )
         for cfg, sibs in org_registry.taken(owned, refused, lambda t: t[0].org):
             try:
