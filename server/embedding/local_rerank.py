@@ -54,7 +54,7 @@ _RECHECK_S = 0.25
 # symbols) makes every pair in its batch cost as much, in time and memory. On four threads
 # batches of four gain nothing and lose when one dense passage sits among prose; on eight and
 # sixteen they score 5 to 7% and 10 to 13% faster than one pair at a time, for about 80 MB
-# more at the peak, where one batch of every pair would let one dense passage slow them all.
+# more at the peak on dense text, and one dense passage slows only the three pairs beside it.
 ONE_PAIR_MAX_THREADS = 6
 MANY_THREADS_BATCH = 4
 # not a setting: the characters a pair's fixed cost in an inference is worth, counted per
