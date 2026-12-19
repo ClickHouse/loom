@@ -5,6 +5,7 @@ checks for that text; a write that serves no new text is never held."""
 from __future__ import annotations
 
 import ast
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -18,6 +19,7 @@ from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError, ChecksRequiredError, error_class
 from server.core.hashing import sha256_value
 from server.knowledge.app import suite_checks
+from server.knowledge.domain.suite_pins import Current
 from server.memory import store
 from server.memory.app import suite_holds
 from server.memory.domain import suite_gate as gate
@@ -482,6 +484,60 @@ def test_a_held_entry_serves_its_drifted_cases_beside_the_counts() -> None:
         3,
         0,
         2,
+    )
+
+
+@pytest.mark.suite_gate
+async def test_a_write_whose_only_passing_set_has_a_drifted_case_is_held_naming_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the write gate counts the outcome of a case whose pinned evidence
+    changed, and so writes on a set that is no evidence, or holds the write without
+    naming the drifted case."""
+    head = _row(value=_OLD)
+    new = _next(head, value=_NEW)
+    org, ns, key, sha = gate._pair(new)
+    pin = {"kind": "memory_version", "namespace": "", "key": "deploy/freeze", "path": ""}
+    pinned = {"case_id": "c-1", "pins": [{**pin, "revision": "7", "digest": "1" * 64}]}
+
+    async def _selections(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "suite": _SUITE,
+                "revision": _REVISION,
+                "required": 1,
+                "memory_keys": [key],
+                "memory_key_prefixes": [],
+            }
+        ]
+
+    async def _pinned(_org: str, _ns: str, revisions: Any, **_k: Any) -> dict[str, list[str]]:
+        assert revisions == {_SUITE: _REVISION}
+        return {_SUITE: [json.dumps(pinned)]}
+
+    async def _counts(_org: str, _ns: str, keys: Any, *, cases: bool, **_k: Any) -> list[Any]:
+        assert cases is True  # a covering case drifted: the counts read takes the case ids
+        group = {"memory_key": key, "suite": _SUITE, "content_sha256": sha, "sets": 1}
+        outcomes = {"case_ids": ["c-1", "c-2"], "candidate": ["pass", "pass"]}
+        counts = {"passed": 2, "failed": 0, "unavailable": 0}
+        return [{**group, "suite_revision": _REVISION, **outcomes, **counts}]
+
+    async def _changed(org: str, namespace: str, keys: list[str]) -> dict[str, Current]:
+        return {"deploy/freeze": Current("8", "2" * 64)}
+
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "pinned_cases", _pinned)
+    monkeypatch.setattr(suite_checks.suite_stores.suite_results, "newest_counts", _counts)
+    monkeypatch.setattr(suite_checks.suite_pins, "_READS", {"memory_version": _changed})
+    answer = await suite_holds.read_required(org, ns, [(key, sha)], ch=None)
+    with pytest.raises(ChecksRequiredError) as refused:
+        admit([new], _heads(head), writer="human:test", rules={}, suite=answer)
+    (entry,) = refused.value.to_detail()["held"]
+    assert (entry["state"], entry["passed"], entry["failed"], entry["drifted"]) == (
+        "missing",
+        1,
+        0,
+        1,
     )
 
 

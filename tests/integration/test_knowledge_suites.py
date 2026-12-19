@@ -989,8 +989,8 @@ def test_a_memory_pin_drifts_when_the_key_changes_until_a_publish_pins_it_again(
     url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when a pin is stored without the item's version and digest, when a changed
-    key does not drift the case, when a drifted outcome still counts, or when a republish
-    of what `get` served clears the drift without pinning again."""
+    or deleted key does not drift the case, when a drifted outcome still counts, or when
+    a republish of what `get` served clears the drift without pinning again."""
     org, ns = unique_org("suite-pins"), "support"
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="maintainer")
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="writer-bot")
@@ -1059,6 +1059,10 @@ def test_a_memory_pin_drifts_when_the_key_changes_until_a_publish_pins_it_again(
     assert _drifted(url, admin, base, [])["revision"] == 2
     assert _rows(ch_client, org, ns) == [(1, 1), (2, 1)]
 
+    # A deleted key drifts the case as a changed one does.
+    _ok(url, writer, "memory.delete", wrote)
+    _drifted(url, admin, base, ["refund-window"])
+
 
 def test_a_document_pin_drifts_when_the_document_is_rewritten(
     url: str, mint_test_token: Any
@@ -1081,15 +1085,19 @@ def test_a_document_pin_drifts_when_the_document_is_rewritten(
 def test_a_pin_of_another_namespace_or_of_no_item_is_refused_alike(
     url: str, mint_test_token: Any
 ) -> None:
-    """Fails when a refusal tells a key another namespace holds from a key nobody holds,
-    or names the other namespace."""
+    """Fails when a refusal tells a key another namespace holds, or a key the suite's
+    namespace holds only for a user, from a key nobody holds, or names the other
+    namespace."""
     org, ns, other = unique_org("suite-pins"), "support", "finance-desk"
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="maintainer")
     elsewhere = mint_test_token(org=org, namespaces=[other], roles=["writer"], subject="writer-bot")
-    key = "policy/payroll-dates"
+    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="writer-bot")
+    key, users_key = "policy/payroll-dates", "policy/my-refund-window"
     held = {"org": org, "namespace": other, "agent": "bot", "memory_key": key}
     _ok(url, elsewhere, "memory.set", {**held, "value": "Payroll runs on the 25th."})
     base = {"org": org, "namespace": ns}
+    users = {**base, "agent": "bot", "user_id": "u-7", "memory_key": users_key}
+    _ok(url, writer, "memory.set", {**users, "value": "My refund window is sixty days."})
 
     def refused(pin: dict[str, str]) -> dict[str, Any]:
         r = _post(
@@ -1105,6 +1113,7 @@ def test_a_pin_of_another_namespace_or_of_no_item_is_refused_alike(
     held_there = refused({"kind": "memory_version", "key": key})
     nowhere = refused({"kind": "memory_version", "key": "policy/no-such-key"})
     assert held_there == nowhere
+    assert refused({"kind": "memory_version", "key": users_key}) == nowhere
     assert (nowhere["reason"], nowhere["field"], nowhere["case_id"]) == (
         "pin_not_found",
         "pins[0].key",
@@ -1112,6 +1121,5 @@ def test_a_pin_of_another_namespace_or_of_no_item_is_refused_alike(
     )
     assert _ok(url, admin, "knowledge.suites.get", {**base, "suite": "billing"})["found"] is False
     # A writer may not publish, pins or not.
-    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="writer-bot")
     body = {**base, **_document([_case(pins=[{"kind": "memory_version", "key": key}])])}
     assert _post(url, writer, "knowledge.suites.publish", body).status_code == 403

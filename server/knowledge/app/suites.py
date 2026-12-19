@@ -235,17 +235,18 @@ async def _with_pins(
     """`cases` as the revision stores them. With a pin, each is kept as the revision the
     publish edits (`expected_revision`) stores it or resolved to its item's current
     revision and digest, read before the claim: a head that moved meanwhile answers
-    `conflict` under it, and nothing resolved here is stored."""
+    `conflict` under it, and nothing resolved here is stored. Every read is sequentially
+    consistent, so an item written just before the publish is pinned at that write."""
     if not any(case["pins"] for case in cases):
         return [pin_rules.stored(case) for case in cases]
-    head = None
-    if input.expected_revision:
-        with own_write_reads():
+    with own_write_reads():
+        head = None
+        if input.expected_revision:
             head = await suite_stores.head(
                 input.org, input.namespace, input.suite, input.expected_revision
             )
-    head_cases = suites.parse_cases(head["cases"]) if head else []
-    return await suite_pins.resolve(input.org, input.namespace, cases, head_cases)
+        head_cases = suites.parse_cases(head["cases"]) if head else []
+        return await suite_pins.resolve(input.org, input.namespace, cases, head_cases)
 
 
 def _fleet_gate(input: KnowledgeSuitesPublishInput) -> tuple[int, str]:

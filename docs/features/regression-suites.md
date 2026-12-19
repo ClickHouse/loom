@@ -525,7 +525,8 @@ per case. A case whose [pinned evidence](#evidence-pins) drifted is left out of 
 counts and counted in `drifted`, and its row says `drifted: true`; its outcome stays in
 the row. The counts of the current revision leave drifted cases out wherever they are
 read: the state on each pending proposal, a refusal that holds a write, and the
-acceptance of a required suite.
+acceptance of a required suite. [A comparison of two
+revisions](#result-sets-in-a-comparison-of-two-revisions) shows the counts as recorded.
 
 | `change`      | Meaning                                                               |
 | ------------- | --------------------------------------------------------------------- |
@@ -637,8 +638,10 @@ A set is matched to a revision by the content hash the read record stored when t
 revision was served. A runner records a set under the hash it was served, and for some
 values (an object with a null member, an empty nested object, a number with no
 fraction) that hash differs from the stored one: such a set is not shown, and the
-answer's `suites_note` says so. The comparison shows counts only.
-`knowledge.suites.results` names the cases that changed.
+answer's `suites_note` says so. The comparison shows counts only, as the newest set
+recorded them: a case whose [pinned evidence](#evidence-pins) drifted is counted there,
+where `knowledge.suites.results` leaves it out. `knowledge.suites.results` names the
+cases that changed.
 
 ## Read the results of a document
 

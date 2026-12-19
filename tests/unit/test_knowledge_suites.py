@@ -22,6 +22,7 @@ import pytest
 
 from server.auth import machines
 from server.core import instances
+from server.core.ch import sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -1495,18 +1496,21 @@ _PINNED_SHA, _CHANGED_SHA = "1" * 64, "2" * 64
 
 class _Items:
     """The current revision and digest of each item a pin may name, by kind and name, as
-    the pin reads find them; `asked` records each read."""
+    the pin reads find them; `asked` records each read, and `sequential` whether it ran
+    with sequential consistency."""
 
     def __init__(self) -> None:
         self.held: dict[str, dict[str, Current]] = {
             "memory_version": {_PIN_KEY: Current("7", _PINNED_SHA)}
         }
         self.asked: list[tuple[str, list[str]]] = []
+        self.sequential: list[bool] = []
 
     def reads(self) -> dict[str, Any]:
         def read(kind: str) -> Any:
             async def answer(org: str, namespace: str, names: list[str]) -> dict[str, Current]:
                 self.asked.append((kind, sorted(names)))
+                self.sequential.append(sequential_reads_active())
                 return {
                     n: self.held.get(kind, {})[n] for n in names if n in self.held.get(kind, {})
                 }
@@ -1587,6 +1591,18 @@ def test_a_changed_item_reads_drifted_until_a_publish_pins_it_again(
     assert _get().drifted == ["refund-window"]
     # an earlier revision reads its own pins
     assert _get(revision=1).drifted == ["refund-window"]
+
+
+def test_a_publish_reads_the_items_it_pins_sequentially(stored: _Suites, items: _Items) -> None:
+    """Fails when a pin is resolved outside `own_write_reads()`: on a replica behind the
+    item's last write, the publish would store the previous version and digest, or
+    refuse a key written just before."""
+    _publish(0, [_case(pins=[_pin()])])
+    items.held["memory_version"][_PIN_KEY] = Current("8", _CHANGED_SHA)
+    # from a head: the head read and the pin reads share the scope
+    assert _publish(1, [_case(pins=[_pin()])]).revision == 2
+    assert items.sequential == [True, True]
+    assert not sequential_reads_active()
 
 
 def test_a_pin_of_no_item_or_of_a_past_revision_is_refused(stored: _Suites, items: _Items) -> None:

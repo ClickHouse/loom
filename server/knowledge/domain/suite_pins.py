@@ -43,6 +43,11 @@ def ref(pin: Mapping[str, Any]) -> PinRef:
     return str(pin["kind"]), str(pin["key"]), str(pin["path"])
 
 
+def named_by(kind: str) -> str:
+    """The field a pin of `kind` names its item by: `key` or `path`."""
+    return _ITEM[kind][1]
+
+
 def pinned(cases: Iterable[Case]) -> set[PinRef]:
     """Every item the pins of `cases` name."""
     return {ref(pin) for case in cases for pin in case.get("pins") or ()}
@@ -73,14 +78,14 @@ def check_pins(cases: Sequence[Case], namespace: str) -> None:
                     f"pins[{i}].namespace",
                 )
             kind = pin["kind"]
-            named_by = _ITEM[kind][1]
-            unused = "key" if named_by == "path" else "path"
-            if not pin[named_by]:
+            field = named_by(kind)
+            unused = "key" if field == "path" else "path"
+            if not pin[field]:
                 raise _refused(
                     case_id,
-                    f"`pins[{i}].{named_by}` is required for kind {kind!r}",
+                    f"`pins[{i}].{field}` is required for kind {kind!r}",
                     "pin_shape",
-                    f"pins[{i}].{named_by}",
+                    f"pins[{i}].{field}",
                 )
             if pin[unused]:
                 raise _refused(
@@ -141,13 +146,13 @@ def resolved(
     """The pin as stored at the item's current revision and digest, or a refusal: the
     namespace holds no such item (`pin_not_found`), or the pin asks for a revision that
     is not the current one (`pin_not_current`)."""
-    noun, named_by = _ITEM[str(pin["kind"])]
+    noun, field = _ITEM[str(pin["kind"])]
     if current is None:
         raise _refused(
             case_id,
-            f"`pins[{index}].{named_by}` names no {noun} of this namespace",
+            f"`pins[{index}].{field}` names no {noun} of this namespace",
             "pin_not_found",
-            f"pins[{index}].{named_by}",
+            f"pins[{index}].{field}",
         )
     asked = str(pin["revision"])
     if asked and asked != current.revision:

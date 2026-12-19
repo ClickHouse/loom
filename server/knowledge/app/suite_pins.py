@@ -13,7 +13,6 @@ find its version and the digest of its value: no value is kept, logged or served
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Collection, Mapping, Sequence
 from itertools import batched
 
@@ -57,31 +56,25 @@ _READS = {"document_revision": _documents, "memory_version": _memories, "commit"
 
 
 def _name(item: PinRef) -> str:
-    """What a ref names its item by in the item's store: a file by its path, any other
-    item by its key."""
+    """What a ref names its item by in the item's store."""
     kind, key, path = item
-    return path if kind == "commit" else key
+    return path if suite_pins.named_by(kind) == "path" else key
 
 
 async def current_of(org: str, namespace: str, refs: Collection[PinRef]) -> dict[PinRef, Current]:
     """The current revision and digest of each of `refs` in the suite's namespace; a
     ref that names no item of the namespace's own is absent. One read a kind and batch,
-    all of them together."""
+    one after another: a revision's pins hold up to 1,600 items, and the reads run
+    inside a write's gate."""
     by_kind: dict[str, dict[str, PinRef]] = {}
     for item in refs:
         by_kind.setdefault(item[0], {})[_name(item)] = item
-    parts = [
-        (kind, part) for kind, items in by_kind.items() for part in batched(sorted(items), _BATCH)
-    ]
-    answers = await asyncio.gather(
-        *(_READS[kind](org, namespace, list(part)) for kind, part in parts)
-    )
-    return {
-        by_kind[kind][name]: now
-        for (kind, _), found in zip(parts, answers, strict=True)
-        for name, now in found.items()
-        if name in by_kind[kind]
-    }
+    current: dict[PinRef, Current] = {}
+    for kind, items in by_kind.items():
+        for part in batched(sorted(items), _BATCH):
+            found = await _READS[kind](org, namespace, list(part))
+            current.update((items[name], now) for name, now in found.items())
+    return current
 
 
 async def resolve(

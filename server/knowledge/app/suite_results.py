@@ -193,7 +193,11 @@ async def handle_knowledge_suites_results(
         )
         drift = await suite_pins.drift_by_suite(input.org, input.namespace, {suite: revision})
         drifted = drift.get(suite, frozenset())
-    counts = _counts(deciding, drifted)
+    counts: suite_state.Counts | None = None
+    fields: dict[str, Any] = {}
+    if deciding is not None:
+        counts = _counts(deciding, drifted)
+        fields = _deciding_fields(deciding, head, counts, drifted)
     return KnowledgeSuitesResultsOutput(
         covered=True,
         suite=suite,
@@ -203,7 +207,7 @@ async def handle_knowledge_suites_results(
         drifted=len(drifted),
         kinds={case_kind: 0 for case_kind in get_args(CaseKind)}
         | suites.kind_counts(head["case_kinds"]),
-        **(_deciding_fields(deciding, head, counts, drifted) if deciding and counts else {}),
+        **fields,
     )
 
 
@@ -224,10 +228,8 @@ async def sets_for_contents(
     return [row for row in rows if row["content_sha256"] in hashes]
 
 
-def _counts(deciding: dict[str, Any] | None, drifted: frozenset[str]) -> suite_state.Counts | None:
+def _counts(deciding: dict[str, Any], drifted: frozenset[str]) -> suite_state.Counts:
     """The deciding set's counts, a case of `drifted` counted in `drifted` alone."""
-    if deciding is None:
-        return None
     if drifted:
         return suite_state.counts_excluding(deciding["case_ids"], deciding["candidate"], drifted)
     return suite_state.Counts(

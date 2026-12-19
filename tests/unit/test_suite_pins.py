@@ -4,7 +4,9 @@ which cases drifted."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pydantic
@@ -284,11 +286,81 @@ async def test_a_document_pin_reads_the_served_heads_of_the_namespace_alone(
 
 
 @pytest.mark.asyncio
-async def test_items_are_read_in_bounded_batches(monkeypatch: pytest.MonkeyPatch) -> None:
-    asked = _reads(monkeypatch, {})
+async def test_items_are_read_in_bounded_batches_one_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a batch is cut past the bound, or when two reads run at once: the pins
+    of one revision reach 1,600 items, read inside a write's gate."""
+    held = {
+        "memory_version": {"k0000": Current("1", _SHA_A)},
+        "commit": {"a.py": Current(_COMMIT, "d" * 40)},
+    }
+    asked: list[tuple[str, int]] = []
+    running = 0
+
+    def _read(kind: str) -> Any:
+        async def read(org: str, namespace: str, names: list[str]) -> dict[str, Current]:
+            nonlocal running
+            running += 1
+            assert running == 1, "two item reads ran at once"
+            await asyncio.sleep(0)
+            running -= 1
+            asked.append((kind, len(names)))
+            return {name: held[kind][name] for name in names if name in held.get(kind, {})}
+
+        return read
+
+    monkeypatch.setattr(pin_reads, "_READS", {kind: _read(kind) for kind in pin_reads._READS})
     refs = {("memory_version", f"k{i:04d}", "") for i in range(pin_reads._BATCH + 1)}
-    assert await pin_reads.current_of("acme", "team", refs) == {}
-    assert sorted(len(names) for *_, names in asked) == [1, pin_reads._BATCH]
+    refs.add(("commit", "", "a.py"))
+    assert await pin_reads.current_of("acme", "team", refs) == {
+        ("memory_version", "k0000", ""): Current("1", _SHA_A),
+        ("commit", "", "a.py"): Current(_COMMIT, "d" * 40),
+    }
+    batches = [("commit", 1), ("memory_version", 1), ("memory_version", pin_reads._BATCH)]
+    assert sorted(asked) == batches
+
+
+@pytest.mark.asyncio
+async def test_a_memory_pin_reads_the_namespaces_own_served_rows_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the memory read behind a pin keeps a row of a user or of a session, a
+    row graded `high` or a row no read serves, in either store: a pin's answer would then
+    depend on rows a reader of the namespace is not served."""
+    from server.core import pg
+    from server.memory import store as memory_repo
+    from server.memory.app.handlers import namespace_rows_by_keys
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", []).install(monkeypatch)
+    assert await namespace_rows_by_keys("acme", "team", ["billing/refunds"]) == []
+    for locate in ch.statements("FROM loom.memory FINAL"):
+        assert "user_id = {scope_uid:String}" in locate.sql
+        assert "session_id = {scope_sid:String}" in locate.sql
+        assert (locate.params["scope_uid"], locate.params["scope_sid"]) == ("-", "-")
+        assert "sensitivity != 'high'" in locate.sql and "{agent:String}" not in locate.sql
+
+    fetched: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def _fetch(sql: str, *args: Any) -> list[Any]:
+        fetched.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    assert await namespace_rows_by_keys("acme", "team", ["billing/refunds"]) == []
+    ((sql, args),) = fetched
+    assert "user_id = $4 AND session_id = $5" in sql and args[3:5] == ("-", "-")
+    assert "row->>'sensitivity' IS DISTINCT FROM 'high'" in sql and "agent = $" not in sql
+
+    async def _rows(*_a: Any, **_k: Any) -> list[Any]:
+        statuses = {"a": "active", "b": "proposed", "c": "conflicted", "d": "superseded"}
+        return [SimpleNamespace(memory_key=k, status=s) for k, s in statuses.items()]
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _rows)
+    served = await namespace_rows_by_keys("acme", "team", ["a", "b", "c", "d"])
+    assert [row.memory_key for row in served] == ["a", "c"]
 
 
 def test_a_stored_case_parses_back_with_its_pins() -> None:

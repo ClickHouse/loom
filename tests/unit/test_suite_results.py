@@ -608,6 +608,114 @@ def test_a_drifted_case_leaves_the_counts_and_the_set_reads_missing(
     ]
 
 
+# The case `card-number` of `HEAD` pins a memory value, stored at revision 7.
+_PINNED_CASE = json.dumps(
+    {
+        "case_id": "card-number",
+        "pins": [
+            {
+                "kind": "memory_version",
+                "namespace": "",
+                "key": "policy/cards",
+                "path": "",
+                "revision": "7",
+                "digest": "1" * 64,
+            }
+        ],
+    }
+)
+# The newest set of each content and revision recorded for `KEY` and for `ADDRESS`, its
+# outcomes in the order of `HEAD["case_ids"]`.
+_GROUPS = [
+    (SHA, 5, ["fail", "pass", "pass"]),
+    (OTHER_SHA, 5, ["pass", "unavailable", "pass"]),
+    (SHA, 4, ["fail", "fail", "fail"]),
+]
+
+
+def _group_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`_GROUPS` as the result table's statements answer them: one row a group for each
+    asked key, with the case ids only when the statement selects them, or the asked
+    group first and one other."""
+    rows = [
+        {
+            "content_sha256": sha,
+            "suite_revision": revision,
+            "sets": 1,
+            "case_ids": HEAD["case_ids"],
+            "candidate": candidate,
+            "passed": candidate.count("pass"),
+            "failed": candidate.count("fail"),
+            "unavailable": candidate.count("unavailable"),
+        }
+        for sha, revision, candidate in _GROUPS
+    ]
+    if "{keys:Array(String)}" in sql:
+        cut = () if "AS case_ids" in sql else ("case_ids", "candidate")
+        return [
+            {"memory_key": key, "suite": "billing"}
+            | {name: value for name, value in row.items() if name not in cut}
+            for key in params["keys"]
+            for row in rows
+        ]
+    asked = (params["sha"], params["rev"])
+    rows.sort(key=lambda r: (r["content_sha256"], r["suite_revision"]) != asked)
+    deciding = {
+        "failed_sets": 0,
+        "baseline": ["", "", ""],
+        "config": {"model": "m-1"},
+        "runner": "process:suite-runner",
+        "recorded_at": datetime(2026, 10, 22, 9, 30, 0),
+    }
+    return [{**deciding, **row} for row in rows[:2]]
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize("pinned", [[_PINNED_CASE], []], ids=["drifted", "no pins"])
+def test_the_checks_count_a_drifted_case_as_the_results_read_does(
+    monkeypatch: pytest.MonkeyPatch, pinned: list[str]
+) -> None:
+    """Fails when the listing, a held write or an acceptance (`for_keys`,
+    `for_documents`) answers another state or other counts than `knowledge.suites.results`
+    for the same rows, or when a set at an earlier revision is counted again without the
+    case that drifted at the current one."""
+    fake = RecordingCH().on("FROM loom.knowledge_suites", [{**HEAD, "pinned": pinned}])
+    fake.on("FROM loom.knowledge_suite_results", _group_rows)
+    fake.install(monkeypatch, "server.knowledge.app.suite_results")
+
+    async def _changed(org: str, namespace: str, keys: list[str]) -> dict[str, Current]:
+        return {"policy/cards": Current("8", "2" * 64)}
+
+    monkeypatch.setattr(app.suite_pins, "_READS", {"memory_version": _changed})
+    recounted: list[list[str]] = []
+    excluding = suite_checks.suite_state.counts_excluding
+
+    def _recount(case_ids: Any, candidate: Any, drifted: Any) -> Any:
+        recounted.append(list(candidate))
+        return excluding(case_ids, candidate, drifted)
+
+    monkeypatch.setattr(suite_checks.suite_state, "counts_excluding", _recount)
+    # (state, passed, failed, unavailable, drifted) of each content at the revision
+    expected = {
+        SHA: ("missing", 2, 0, 0, 1) if pinned else ("failed", 2, 1, 0, 0),
+        OTHER_SHA: ("missing", 1, 0, 1, 1) if pinned else ("missing", 2, 0, 1, 0),
+    }
+    for target, read in ((KEY, suite_checks.for_keys), (ADDRESS, suite_checks.for_documents)):
+        checks = asyncio.run(read("o", "ns", [(target, sha) for sha in expected]))
+        for sha, answer in expected.items():
+            out = _results(None, sha, source_uri=target) if target == ADDRESS else _results(sha=sha)
+            got = checks[(target, sha)]
+            assert (got.state, got.passed, got.failed, got.unavailable, got.drifted) == answer
+            assert (out.state, out.passed, out.failed, out.unavailable, out.drifted) == answer
+            assert [c.case_id for c in out.cases if c.drifted] == ["card-number"] * answer[4]
+    # Only the sets at the current revision are counted again, and none without a pin:
+    # the counts statement then selects no case id.
+    assert ["fail", "fail", "fail"] not in recounted
+    assert bool(recounted) == bool(pinned)
+    counted = [c.sql for c in fake.statements("{keys:Array(String)}")]
+    assert counted and all(("AS case_ids" in sql) == bool(pinned) for sql in counted)
+
+
 def test_a_set_for_other_content_alone_reads_outdated(monkeypatch: pytest.MonkeyPatch) -> None:
     other = {"content_sha256": OTHER_SHA, "suite_revision": 5, "sets": 1, "failed_sets": 0}
     earlier = {"content_sha256": SHA, "suite_revision": 4, "sets": 1, "failed_sets": 0}
