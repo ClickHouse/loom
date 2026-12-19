@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from types import FrameType
 from typing import Any, Final, cast
 
+import aiohttp
 import clickhouse_connect
 from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
@@ -608,20 +609,31 @@ def statement_timeout(seconds: float) -> Iterator[None]:
         statement_timeout_var.reset(token)
 
 
-# The check each attempt of an insert or statement in a `checked_attempts` block runs
-# before it is sent: the client retries inside one call, so a check made before the call
-# does not cover a retry sent later.
+# The check a `checked_attempts` block runs for the statements it sends. It runs in two places:
+# `_check_attempt()` before an attempt is built (chDB has no HTTP layer, so a refusal there
+# happens before any work), and at the HTTP session before every send the driver makes
+# (`_install_send_fence`), the resend the driver makes on its own after a connection timeout
+# or a dropped connection included, which no call of ours sees. A send already on the wire
+# when a lease ends is not recalled. A lease that ends while the connection is being opened
+# (a pool wait, a connect) is seen at the next send only: aiohttp's connection hooks cannot
+# refuse without leaking the connection they have already taken from its pool.
 _attempt_check: ContextVar[Callable[[], None] | None] = ContextVar("ch_attempt_check", default=None)
+# Set only around a driver call that sends a fenced write (`_wire_fence`), so a read in the same
+# block (a read-back after a refused write) is never refused by the HTTP hook.
+_wire_check: ContextVar[Callable[[], None] | None] = ContextVar("ch_wire_check", default=None)
 
 
 @contextmanager
 def checked_attempts(check: Callable[[], None]) -> Iterator[None]:
-    """Run `check` before every attempt of each insert and statement the block sends; what
-    it raises ends the call without sending that attempt. Nested blocks COMPOSE: a block
-    inside another `checked_attempts` block (a write-deadline fence inside a seeder's
+    """Run `check` before every attempt of each insert and statement the block sends, and at
+    the HTTP session before every send the driver makes for it, its own resends included; what
+    it raises comes out of the call unchanged and sends nothing more. `check` runs more than
+    once per send, so it must be repeatable, quick and synchronous. Nested blocks COMPOSE: a
+    block inside another `checked_attempts` block (a write-deadline fence inside a seeder's
     entry-lease fence) runs the outer check first on every attempt, so an inner fence
-    never drops the outer one — a retry that passes the deadline check still refuses to
-    send once the caller's lease has moved."""
+    never drops the outer one: a retry that passes the deadline check still refuses to
+    send once the caller's lease has moved. Where the driver's session cannot be hooked
+    (`_install_send_fence`), a fenced write refuses with `SendFenceUnavailable`."""
     outer = _attempt_check.get()
     if outer is not None:
 
@@ -641,6 +653,90 @@ def checked_attempts(check: Callable[[], None]) -> Iterator[None]:
 def _check_attempt() -> None:
     if (check := _attempt_check.get()) is not None:
         check()
+
+
+class SendFenceUnavailable(BackendUnavailableError):
+    """A fenced write on a driver that cannot run the check at each HTTP send: refused
+    rather than sent unfenced."""
+
+
+_SEND_FENCE_MISSING = "_loom_send_fence_missing"
+
+
+def _driver_version() -> str:
+    return str(getattr(clickhouse_connect, "__version__", "unknown"))
+
+
+def _wire_trace_config() -> aiohttp.TraceConfig:
+    async def on_request_start(*_: Any) -> None:
+        # Runs in the sending task, so the ContextVar is the caller's. It fires before the
+        # connection is taken, so a refusal leaves aiohttp's pool and the driver's session
+        # lease as they were.
+        if (check := _wire_check.get()) is not None:
+            check()
+
+    trace = aiohttp.TraceConfig()
+    trace.on_request_start.append(on_request_start)
+    trace.freeze()
+    return trace
+
+
+def _install_send_fence(driver: Any) -> None:
+    """Make the HTTP driver run the `checked_attempts` check before every send it makes.
+
+    clickhouse-connect resends a request inside one call (after a connection timeout, a
+    dropped connection, a retryable status or an auth refresh) whatever `query_retries` says,
+    and takes no session, connector or trace argument, so a check made before the call never
+    sees the resend. The one seam is the aiohttp session the driver builds: this adds a trace
+    config to the session the driver holds and wraps the backend's `_new_session`, which the
+    driver calls again on each connection rotation and reopen. `_backend` and `_new_session`
+    are private names of clickhouse-connect (present in 1.7 to 1.14). If either is gone or the
+    driver holds no session, the driver is marked and `_wire_fence` refuses each fenced write
+    on it with `SendFenceUnavailable` naming the driver version; reads and ordinary writes
+    are unaffected. Called once per driver, from `_make_driver`."""
+    try:
+        backend = driver._backend
+        session = backend.session
+        new_session = backend._new_session
+        if session is None or not callable(new_session):
+            raise AttributeError("no session")
+        session.trace_configs  # noqa: B018 - must exist
+    except AttributeError:
+        setattr(driver, _SEND_FENCE_MISSING, _driver_version())
+        log.warning(
+            "clickhouse-connect %s: its session cannot be hooked; fenced writes are refused",
+            _driver_version(),
+        )
+        return
+    trace = _wire_trace_config()
+    session.trace_configs.append(trace)
+
+    def hooked_session() -> Any:
+        fresh = new_session()
+        fresh.trace_configs.append(trace)
+        return fresh
+
+    backend._new_session = hooked_session
+
+
+@contextmanager
+def _wire_fence(client: Any) -> Iterator[None]:
+    """Around a driver call that sends a statement: inside a `checked_attempts` block the
+    HTTP hook runs the check before each send of it. Refuses when the driver is not hooked."""
+    check = _attempt_check.get()
+    if check is None:
+        yield
+        return
+    if (version := getattr(client, _SEND_FENCE_MISSING, None)) is not None:
+        raise SendFenceUnavailable(
+            f"clickhouse-connect {version} cannot run the write fence at each send; "
+            "this fenced write was not sent"
+        )
+    token = _wire_check.set(check)
+    try:
+        yield
+    finally:
+        _wire_check.reset(token)
 
 
 def _leading_keyword(sql: str) -> str:
@@ -1451,6 +1547,7 @@ async def _make_driver(
         settings=client_settings,
     )
     try:
+        _install_send_fence(driver)
         client = cast(AsyncClient, NamedClient(driver))
         # The configured database aliases and bare DateTimes retain their normal meaning.
         client.server_tz = UTC
@@ -2147,12 +2244,14 @@ class CHClient:
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
-            res = await self._statement_client().command(
-                sql,
-                parameters=bound,
-                settings=statement_settings(sql, extra, cls=cls),
-                **payload,
-            )
+            driver = self._statement_client()
+            with _wire_fence(driver):
+                res = await driver.command(
+                    sql,
+                    parameters=bound,
+                    settings=statement_settings(sql, extra, cls=cls),
+                    **payload,
+                )
             note_result_summary(res)
 
         await self._guard_schema("execute", sql, cls)
@@ -2350,7 +2449,7 @@ class CHClient:
             # deployment. Measure its receiver before the send holds a slot.
             send_clock = await rmt_carry.measure_send_clock(self)
 
-        async def _q() -> None:
+        async def _send() -> None:
             from server.core import retention_stamps
 
             # Every attempt, a retry's included: a plain insert has no start fence.
@@ -2418,6 +2517,12 @@ class CHClient:
                         f"rmt carry: {table} changed under this write; retry"
                     ) from None
             note_result_summary(res)
+
+        async def _q() -> None:
+            # Inside a `checked_attempts` block every send the driver makes for this attempt
+            # runs the block's check at the HTTP session.
+            with _wire_fence(self.client):
+                await _send()
 
         async def _run() -> None:
             nonlocal settings
@@ -2627,6 +2732,7 @@ class ExternalCHClient(CHClient):
             connector_limit_per_host=2,
             settings={"session_timezone": "UTC", "async_insert": 0, "wait_for_async_insert": 1},
         )
+        _install_send_fence(client)
         client.server_tz = UTC
         self._client = client
 

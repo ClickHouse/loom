@@ -3225,6 +3225,19 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
    (the `control_state` migration in `schemas/pg_migrations`) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
    `pg.enabled()`.
 
+A write that carries a lease or a deadline (`mutate` with `before_write`, a seeder's entry
+lease, the write deadline) runs that check before every HTTP send of the statement under
+ClickHouse authority, the driver's own resends included: clickhouse-connect sends a request
+again after a connection timeout or a dropped connection whatever `query_retries` says, so
+`server/core/ch.py` hooks the driver's aiohttp session (`_install_send_fence`, one place, for
+every client it builds) and the check's own error comes out of the call with nothing more sent.
+A driver whose session cannot be hooked refuses a fenced write with a 503 naming its version;
+reads and ordinary writes are unaffected. What remains: a send already on the wire when the
+lease ends is not recalled, and a lease that ends while the connection is being opened (a pool
+wait or a connect) is seen at the next send only. Ordinary inserts under the write deadline
+(`write_deadline.check`) and the retention stamp check run once per attempt of ours, not per
+driver send.
+
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and
 races two writers on each. A deployment that moves from the ClickHouse authority to Postgres
 with documents in the KeeperMap table has them in neither the mover's copy (`authority_copy`
