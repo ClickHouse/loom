@@ -1465,7 +1465,7 @@ async def _add_shared(
     if not input.dry_run:
         # The probe only turns a recursive folder into a drive, neither of which the
         # id-list form holds; a dry run stores nothing.
-        await source_gates.require_fleet(source_gates.gate_of(kind, items, options))
+        await source_gates.require_fleet(source_gates.gate_of(kind, items, options, config))
         await _require_governance_fleet(controls, rules)
     card_sent = catalog_admin.card_fields_sent(input)
     card = (
@@ -2018,7 +2018,9 @@ async def _update(
     options = kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
     if sent:
         # The items a change writes are gated in `_update_plan`, after it builds them.
-        await source_gates.require_fleet(source_gates.gate_of(src.kind, src.items, sent))
+        await source_gates.require_fleet(
+            source_gates.gate_of(src.kind, src.items, sent, src.config)
+        )
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     if repo not in (None, src.repo):
         # The sync retags the source's documents: an agent may not close marks on
@@ -2394,7 +2396,9 @@ async def _update_plan(
     pending, new = change.source, change.added
     if pending.items == src.items and include is None:
         return None  # every added item is held as it is, as a retried call sends them
-    await source_gates.require_fleet(source_gates.gate_of(pending.kind, pending.items, {}))
+    await source_gates.require_fleet(
+        source_gates.gate_of(pending.kind, pending.items, {}, pending.config)
+    )
     probe = KnowledgeSourceProbe()
     options = {"include": include} if include is not None else src.config
     probed = new

@@ -721,7 +721,7 @@ async def update(
     options = kinds.parse_kind_options("slack", sent, prior={})
     # The shapes the call writes: the channels it adds and the options it sends.
     added = source_ops._items_of("slack", input.add_items, input.add_links, "add_")
-    gate = source_gates.gate_of("slack", [*src.items, *added], sent)
+    gate = source_gates.gate_of("slack", [*src.items, *added], sent, src.config)
     controls = SOURCE_CONTROLS_MIGRATION if name is not None else 0
     await source_gates.require_fleet(max(gate, controls))
     change = await _change(src, input, added, options)

@@ -10721,7 +10721,8 @@ type KnowledgeSourceInspectOutput struct {
 
 // KnowledgeSourceKindOptions is a model used by Loom operations.
 type KnowledgeSourceKindOptions struct {
-	AuthorTags Optional[bool] `json:"author_tags,omitempty"`
+	AuthorTags      Optional[bool] `json:"author_tags,omitempty"`
+	IncludeComments Optional[bool] `json:"include_comments,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -10967,6 +10968,9 @@ type KnowledgeSourceSync struct {
 	Removed                       *int64                `json:"removed,omitempty"`
 	Unconverted                   *int64                `json:"unconverted,omitempty"`
 	UnconvertedReasons            *map[string]int64     `json:"unconverted_reasons,omitempty"`
+	TooLarge                      *int64                `json:"too_large,omitempty"`
+	CommentsCut                   *int64                `json:"comments_cut,omitempty"`
+	CommentsUnread                *int64                `json:"comments_unread,omitempty"`
 	Skipped                       *int64                `json:"skipped,omitempty"`
 	Error                         *string               `json:"error,omitempty"`
 	ChecksHeld                    *[]DocumentChecksHeld `json:"checks_held,omitempty"`

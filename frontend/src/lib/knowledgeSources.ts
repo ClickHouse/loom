@@ -434,6 +434,8 @@ export const MINE_DECISIONS_HELP =
 export interface KnowledgeSourceKindOptions {
   /** Whether the source's documents are to be tagged `author:<name>`: the stored choice. */
   author_tags?: boolean | null;
+  /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
+  include_comments?: boolean | null;
 }
 
 /** The author-tag choice on the add form and the item editor: `default` sends nothing and
@@ -462,6 +464,17 @@ export function authorTagsChoice(options: KnowledgeSourceKindOptions | null | un
 /** The `kind_options` a choice sends: none for the kind's default. */
 export function authorTagsBody(choice: AuthorTagsChoice): { kind_options?: { author_tags: boolean } } {
   return choice === "default" ? {} : { kind_options: { author_tags: choice === "on" } };
+}
+
+export const COMMENTS_LABEL = "Comments";
+export const COMMENTS_HELP =
+  "Each file's copy ends with its comments and their replies, at most 500. A file takes the change at its next write.";
+
+/** A shared Drive source's comments choice as stored; null: no checkbox, for another kind,
+ *  a source that takes no options, or a server that does not answer the choice. */
+export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">): boolean | null {
+  const stored = s.kind === "gdrive" ? s.kind_options?.include_comments : undefined;
+  return typeof stored === "boolean" ? stored : null;
 }
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
@@ -1969,10 +1982,17 @@ export const INCLUDE_OPTIONS = [
   { value: "pdf", label: "PDF files" },
   { value: "pptx", label: ".pptx decks" },
   { value: "docx", label: ".docx documents" },
+  { value: "sheets", label: "Spreadsheets" },
+  { value: "xlsx", label: ".xlsx workbooks" },
+  { value: "md", label: "Markdown files" },
+  { value: "txt", label: "Text files" },
+  { value: "csv", label: "CSV files" },
+  { value: "html", label: "HTML files" },
 ] as const;
 
 /** The kinds a folder takes unless its form says otherwise: the server's default
- *  `include` (GDRIVE_DEFAULT_INCLUDE), which leaves .docx out. */
+ *  `include` (GDRIVE_DEFAULT_INCLUDE), which leaves .docx, the spreadsheets and the text
+ *  files out. */
 export const DEFAULT_INCLUDE = ["docs", "slides", "pdf", "pptx"] as const;
 
 /** Each kind's id fields live side by side, so switching the kind keeps them; only the
@@ -2011,6 +2031,8 @@ export interface SourceForm {
   repo: string;
   /** Shared credential only: whether its documents are to be tagged `author:<name>`. */
   authorTags: AuthorTagsChoice;
+  /** Shared gdrive only: whether each file's copy ends with its comments. Off for a new source. */
+  comments: boolean;
   /** recording: whether citations carry each meeting's Zoom share link; on for a new source. */
   recordingLinks: boolean;
   /** Shared credential on a kind that takes retention (`RETENTION_KINDS`): Delete
@@ -2051,6 +2073,7 @@ export function emptySourceForm(): SourceForm {
     mineDecisions: true,
     repo: "",
     authorTags: "default",
+    comments: false,
     recordingLinks: true,
     retentionOn: false,
     retentionDays: "30",
@@ -2347,6 +2370,16 @@ export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
 }
 
+/** A shared add's `kind_options`: the author tags chosen and, on gdrive, the comments ticked;
+ *  none when both take the kind's default. */
+function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOptions } {
+  const options: KnowledgeSourceKindOptions = {
+    ...authorTagsBody(f.authorTags).kind_options,
+    ...(f.kind === "gdrive" && f.comments ? { include_comments: true } : {}),
+  };
+  return Object.keys(options).length ? { kind_options: options } : {};
+}
+
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
   const retention = addRetention(f);
   // A slack source: its channels as items, the bare token, the window and the person's
@@ -2381,7 +2414,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           credential: f.credential.trim(),
           ...(f.mineDecisions ? {} : { mine_decisions: false }),
           ...(f.repo ? { repo: f.repo } : {}),
-          ...authorTagsBody(f.authorTags),
+          ...addKindOptions(f),
           ...(retention ? { retention } : {}),
         }),
     ...(f.kind === "recording" ? { recording_links: f.recordingLinks } : {}),
@@ -2392,7 +2425,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
 /** A fingerprint of everything the check read: Add stays off until the form it would
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
-  // Neither the statement, the links switch nor the author tags are what was checked:
+  // Neither the statement, the links switch nor the source's options are what was checked:
   // changing them keeps the check.
   const {
     members_notified: _,
@@ -2629,7 +2662,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   mine_decisions: MINE_DECISIONS_LABEL,
   backfill_days: "the days of earlier threads to read",
   include: "the file kinds to pull",
-  kind_options: "the author tags",
+  kind_options: "the author tags and comments choices",
 };
 
 /** An add's words: it sends the mining switch only to turn mining off. */
@@ -2645,7 +2678,7 @@ export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
 export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
-  kind_options: "Set the author tags in Edit items after the upgrade.",
+  kind_options: "Set the author tags and comments in Edit items after the upgrade.",
 };
 
 /** The keys every add carries, which any server reads: where the source goes, its name and

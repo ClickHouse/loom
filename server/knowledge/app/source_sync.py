@@ -26,19 +26,22 @@ still holds its pictures' bytes and that the sync state has not recorded as chec
 this revision. A changed file is fetched, turned into Markdown and written with
 `knowledge.upsert` as `worker:knowledge-source-sync`, `imported`, tagged `source:<name>`
 (and, in a mirror, `source-id:<id>`). A native document is exported as Markdown, a
-presentation converted slide by slide, and a PDF, `.pptx` or `.docx` file sent to the
-extractor service its format is routed to (the server parses no original itself); the
-bytes are kept as the document's original. A file that cannot be stored is counted
-`unconverted` with its reason and not written. One the store or the extractor refuses,
-one over the size bound and one whose write is refused are also given up on their
-revision at once, so later passes skip them without a fetch; one with no https link or a
-format no extractor declares costs no fetch and is counted again each pass. A file whose
-fetch, extraction or write fails in a way that may pass (a 5xx or a timeout on that
-file, its extractor call, the write) waits: the turn stays incomplete for `_WAIT_PASSES`
-passes on the same revision, then the file is given up on. A given-up file is tried
-again when it changes, once after each completed full listing, and on a full sync
-request. What fails for every file stays the turn's: the token exchange, the listing, a
-401, a rate limit, an extractor whose capabilities cannot be read.
+presentation converted slide by slide, a native spreadsheet exported as XLSX (every tab:
+a CSV export holds the first alone) and an uploaded PDF, `.pptx`, `.docx`, `.xlsx`,
+Markdown, text, CSV or HTML file sent to the extractor service its format is routed to
+(the server parses no original itself); an upload's bytes are kept as the document's
+original, an export's are not. With the source's `include_comments`, the text of every
+file but a meeting export ends with the file's comments. A file that cannot be stored is
+counted `unconverted` with its reason and not written. One the store or the extractor
+refuses, one over the size bound and one whose write is refused are also given up on
+their revision at once, so later passes skip them without a fetch; one with no https
+link or a format no extractor declares costs no fetch and is counted again each pass. A
+file whose fetch, extraction or write fails in a way that may pass (a 5xx or a timeout
+on that file, its extractor call, the write) waits: the turn stays incomplete for
+`_WAIT_PASSES` passes on the same revision, then the file is given up on. A given-up
+file is tried again when it changes, once after each completed full listing, and on a
+full sync request. What fails for every file stays the turn's: the token exchange, the
+listing, a 401, a rate limit, an extractor whose capabilities cannot be read.
 
 The source and the address are read again before each write. A source removed or
 replaced during its turn stops the turn, which records nothing. A document another
@@ -168,7 +171,14 @@ from server.knowledge.app import (
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
-from server.knowledge.domain import access_list, convert, hidden_text, source_fields, transcripts
+from server.knowledge.domain import (
+    access_list,
+    convert,
+    hidden_text,
+    kinds,
+    source_fields,
+    transcripts,
+)
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import SATISFIED, held_record
@@ -262,11 +272,20 @@ SLACK_TOKEN_LANES = 16
 # all end at the pass's start window, so their state writes queue together.
 # not a setting: sized to SLACK_TOKEN_LANES turns queueing on one lease
 SLACK_LANE_LEASE_WAIT_S = 30.0
+# Uploaded files the extractor reads from their bytes, by the store's type.
 _FORMAT_OF_MIME = {
     GDRIVE_MIME_TYPES["pdf"]: "pdf",
     GDRIVE_MIME_TYPES["pptx"]: "pptx",
     GDRIVE_MIME_TYPES["docx"]: "docx",
+    GDRIVE_MIME_TYPES["xlsx"]: "xlsx",
+    GDRIVE_MIME_TYPES["md"]: "markdown",
+    GDRIVE_MIME_TYPES["txt"]: "text",
+    GDRIVE_MIME_TYPES["csv"]: "csv",
+    GDRIVE_MIME_TYPES["html"]: "html",
 }
+# Native files exported to a format the extractor reads: a spreadsheet as XLSX, which
+# holds every tab (a CSV export holds the first tab only).
+_EXPORTED = {GDRIVE_MIME_TYPES["sheets"]: "xlsx"}
 # Namespaces whose model calls are held, each until its hold ends: the extraction leg
 # leaves their documents pending.
 _HELD: Held[tuple[str, str]] = Held()
@@ -369,6 +388,9 @@ class TurnResult:
     deferred: int = 0
     unconverted: int = 0
     skipped: int = 0
+    # Files written with their comments cut at the bound, or without them unread.
+    comments_cut: int = 0
+    comments_unread: int = 0
     error: str = ""
     # Why the turn stopped short (the pass bound, an incomplete listing, a lost item),
     # each once; they lead the error text.
@@ -2152,7 +2174,7 @@ async def _fetch_and_write(
     `start_waits` says when it is tried again) or `stop` (the turn's own failure: a rate
     limit, a refused credential)."""
     try:
-        fetched = await _fetch(token, f)
+        fetched = await _fetch(token, f, comments=kinds.option(src, "include_comments") is True)
     except gdrive.RateLimited:
         turn.fail("rate_limited", "rate_limited")
         return "stop"
@@ -2238,6 +2260,9 @@ async def _fetch_and_write(
         if not mirror_synced(src):
             log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return wait(f, turn, f"write_failed:{type(e).__name__}", type(e).__name__)
+    if written:
+        turn.comments_cut += fetched.comments_cut
+        turn.comments_unread += fetched.comments_unread
     return counted(turn, written)
 
 
@@ -2358,6 +2383,10 @@ class _Fetched:
     # The passages an extracted file hid, and whether the extractor checked it; None for
     # text no extraction checks.
     hidden: hidden_text.HiddenMarks | None = None
+    # The text ends with the file's first COMMENTS_MAX comments, more left out; or the
+    # comments could not be read, and the text holds none.
+    comments_cut: bool = False
+    comments_unread: bool = False
 
 
 async def _servable(f: dict[str, Any], run: Pass) -> bool:
@@ -2368,7 +2397,7 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
     mime = str(f.get("mimeType") or "")
     if mime in (GDRIVE_MIME_TYPES["docs"], GDRIVE_MIME_TYPES["slides"]):
         return True
-    fmt = _FORMAT_OF_MIME.get(mime)
+    fmt = _FORMAT_OF_MIME.get(mime) or _EXPORTED.get(mime)
     if fmt is None:
         return False
     if fmt not in run.formats:
@@ -2386,8 +2415,29 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
     return supported
 
 
-async def _fetch(token: Credential, f: dict[str, Any]) -> _Fetched:
-    """The file as Markdown, with its bytes when it is an uploaded file (`_servable`)."""
+async def _fetch(token: Credential, f: dict[str, Any], *, comments: bool = False) -> _Fetched:
+    """The file as Markdown, with its bytes when it is an uploaded file (`_servable`).
+    With `comments`, the text of any file but a meeting export ends with the file's
+    comments (`convert.comments_section`), after the converted text so its passages
+    keep their offsets. A rate limit on the comments stops the turn as the file's own
+    would; any other failure leaves them out, and the file is written without them."""
+    fetched = await _converted(token, f)
+    if not comments or fetched.ingested_format == "transcript":
+        return fetched
+    try:
+        found, more = await gdrive.comments(token, str(f["id"]))
+    except gdrive.RateLimited:
+        raise
+    except gdrive.VendorError:
+        return dataclasses.replace(fetched, comments_unread=True)
+    section = convert.comments_section(found, cut=more)
+    return dataclasses.replace(fetched, content=fetched.content + section, comments_cut=more)
+
+
+async def _converted(token: Credential, f: dict[str, Any]) -> _Fetched:
+    """The file's own text: a native document's or deck's, else what the extractor reads
+    of an export (`_EXPORTED`, kept as no original: its type would be the native one) or
+    of an upload's bytes."""
     file_id, mime = str(f["id"]), str(f.get("mimeType") or "")
     max_bytes = int(settings.knowledge_source_sync_max_file_bytes)
     if mime == GDRIVE_MIME_TYPES["docs"]:
@@ -2398,18 +2448,29 @@ async def _fetch(token: Credential, f: dict[str, Any]) -> _Fetched:
     if mime == GDRIVE_MIME_TYPES["slides"]:
         deck = await gdrive.presentation(token, file_id, max_bytes=max_bytes)
         return _Fetched(convert.presentation_markdown(deck), "slides")
-    fmt = _FORMAT_OF_MIME[mime]
+    if exported := _EXPORTED.get(mime):
+        cap = min(max_bytes, gdrive.SHEETS_EXPORT_MAX_BYTES)
+        data = await gdrive.export_xlsx(token, file_id, max_bytes=cap)
+        return await _extracted(f, data, exported, GDRIVE_MIME_TYPES["xlsx"], original=b"")
     data = await gdrive.download(token, file_id, max_bytes=max_bytes)
+    return await _extracted(f, data, _FORMAT_OF_MIME[mime], mime, original=data)
+
+
+async def _extracted(
+    f: dict[str, Any], data: bytes, fmt: str, media_type: str, *, original: bytes
+) -> _Fetched:
+    """The extractor's reading of `data`, a file of format `fmt`, as Markdown with its
+    coverage and hidden passages, `original` kept as its bytes."""
     from server.core.diagnostics import codes_only
 
-    name = f"source.{fmt}" if codes_only() else str(f.get("name") or file_id)
-    artifact = await extractors.extract(data, name=name, media_type=mime, declared_format=fmt)
+    name = f"source.{fmt}" if codes_only() else str(f.get("name") or f["id"])
+    artifact = await extractors.extract(data, name=name, media_type=media_type, declared_format=fmt)
     rendered = convert.artifact_markdown(artifact)
     checked = artifact.attrs.get("hidden_checked") is True
     return _Fetched(
         rendered.content,
         fmt,
-        data,
+        original,
         convert.coverage_of(artifact),
         hidden_text.HiddenMarks(rendered.spans, checked),
     )
@@ -2777,6 +2838,8 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         unconverted=turn.unconverted,
         unconverted_reasons=turn.reasons,
         skipped=turn.skipped,
+        comments_cut=turn.comments_cut,
+        comments_unread=turn.comments_unread,
         error=turn.error or turn.state_error,
         paused_until=turn.paused_until,
     )
@@ -2792,6 +2855,8 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         detail.pop("blocked", None)
     if turn.waits_read:
         detail["file_waits"] = turn.waits
+        # The files given up for their size, kept with the waits until each changes.
+        detail["too_large"] = sum(_spent(w) and w[2] == "too_large" for w in turn.waits.values())
         if turn.waits_reset_for:
             detail["waits_reset_for"] = turn.waits_reset_for
         if turn.retry_granted_for is not None:

@@ -12,6 +12,7 @@ since its content is not in the text.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.knowledge.domain import hidden_text
@@ -23,6 +24,8 @@ NUMBER_RUN = 8  # not a setting: a property of the conversion, the same for ever
 IMAGE_ONLY_CHARS = 120  # not a setting: a property of the conversion
 # Characters of a document's first paragraph kept as its description.
 DESCRIPTION_CHARS = 300  # not a setting: a description is a line, not a summary
+# Characters of one comment's text kept in a file's comments section.
+COMMENT_CHARS_MAX = 4000  # not a setting: a bound on one comment, the same for every source
 
 _NUMBER = re.compile(r"[-+]?\d+(?:[.,]\d+)*%?")
 _TITLE_TYPES = {"TITLE", "CENTERED_TITLE"}
@@ -568,6 +571,41 @@ def exported_markdown(markdown: str) -> str:
     return "\n".join(out)
 
 
+def comments_section(comments: Sequence[Mapping[str, Any]], *, cut: bool) -> str:
+    """A file's comments as the section its copy ends with: '' for none, else a
+    `# Comments` heading and one list item a comment (its author's name, time and text),
+    each reply one level under it. With `cut`, a last line says more were left out. The
+    section starts on a line of its own, so the text before it keeps its offsets."""
+    if not comments:
+        return ""
+    lines = ["", "", "# Comments", ""]
+    for comment in comments:
+        lines.extend(_comment_lines(comment, ""))
+        for reply in comment.get("replies") or ():
+            lines.extend(_comment_lines(reply, "  "))
+    if cut:
+        lines.extend(["", "_More comments on this file are not shown._"])
+    return "\n".join(lines) + "\n"
+
+
+def _comment_lines(comment: Mapping[str, Any], pad: str) -> list[str]:
+    """One comment as a list item indented by `pad`: `**<author>** (<time>): <text>`, a
+    later line of the text under the item and none opening a section."""
+    author = comment.get("author")
+    name = author.get("displayName") if isinstance(author, Mapping) else ""
+    name = " ".join(str(name or "").split()) or "unknown"
+    text = str(comment.get("content") or "")[:COMMENT_CHARS_MAX]
+    body = [_unheaded(ln.rstrip()) for ln in text.splitlines() if ln.strip()] or [""]
+    head = f"{pad}- **{name}** ({comment.get('createdTime') or ''}): {body[0]}".rstrip()
+    return [head, *(f"{pad}  {ln}" for ln in body[1:])]
+
+
+def _unheaded(line: str) -> str:
+    """`line` with a leading `#` escaped, so it reads as text, not a heading."""
+    bare = line.lstrip()
+    return line[: len(line) - len(bare)] + "\\" + bare if bare.startswith("#") else line
+
+
 def description_of(markdown: str) -> str:
     """A document's first paragraph that is neither a heading nor a marker, cut short."""
     for paragraph in markdown.split("\n\n"):
@@ -580,6 +618,7 @@ def description_of(markdown: str) -> str:
 __all__ = [
     "artifact_markdown",
     "child_page_ids",
+    "comments_section",
     "coverage_of",
     "description_of",
     "drop_number_runs",

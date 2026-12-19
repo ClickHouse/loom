@@ -638,7 +638,8 @@ def _include(p: argparse.ArgumentParser) -> None:
         "--include",
         action="append",
         default=None,
-        help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx); repeatable",
+        help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, "
+        "txt, csv, html), replacing the stored file kinds; repeatable",
     )
 
 
