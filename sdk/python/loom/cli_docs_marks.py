@@ -85,6 +85,7 @@ from loom.cli_docs import (
     resolve_document,
     say,
     say_text,
+    sent_reference,
     warn,
 )
 from loom.cli_docs_review import stale_draft_lines
@@ -334,9 +335,9 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
     if args.repo and args.namespace:
         warn("cli.scope_usage", cmd="stale")
         return EXIT_FAILED
-    repo, row, start = args.repo or "", None, agent.org
+    repo, row, start = sent_reference(args.repo or "", cmd="stale"), None, agent.org
     if repo:
-        row = await one_repository(agent, repo)
+        row = await one_repository(agent, args.repo)
     elif not args.namespace and (origin := _checkout.origin_repo()):
         row = await checkout_repository(agent, origin)
         repo = row["namespace"] if row is not None else ""
@@ -1035,11 +1036,12 @@ def _row_entries(row: StaleListingRow) -> list[dict[str, Any]]:
 async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
     """Confirm, document by document, each section the commit marked whose every open
     part is of the kind named; a document the caller cannot write is left out."""
-    repo = args.repo or _checkout.origin_repo()
+    named = args.repo or _checkout.origin_repo()
+    repo = sent_reference(named, cmd="confirm")
     if not repo:
         warn("cli.repo_needed", cmd="confirm")
         return EXIT_FAILED
-    row = await one_repository(agent, repo)
+    row = await one_repository(agent, named)
     if row is not None:
         in_repository_org(agent, row)
     listed, roles = await asyncio.gather(

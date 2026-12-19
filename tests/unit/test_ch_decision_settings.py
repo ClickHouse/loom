@@ -28,6 +28,7 @@ from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import census
 from server.erasure.store.org_deletions import Deletion
+from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.knowledge.app import source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
@@ -174,10 +175,15 @@ async def _fresh_access_check(client: _SettingsRecorder) -> None:
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded."""
+
+    async def recorded(kind: str, namespace: str | None, **_: Any) -> AsyncIterator[list[Item]]:
+        if kind == "decision":
+            yield [decision_item(("docs", "notes", "-", "-", "decision-1"))]
+
     run = SimpleNamespace(
         org="acme",
         scope=SimpleNamespace(namespaces=()),
-        items=SimpleNamespace(decisions={("docs", "notes", "-", "-", "decision-1"): None}),
+        recorded=recorded,
         person=HashedPerson("acme", frozenset(), frozenset(), frozenset()),
         principals={},
     )

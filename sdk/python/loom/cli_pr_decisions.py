@@ -85,6 +85,11 @@ _FIELDS: Final = "body,url,headRefName,files,changedFiles"
 # Degraded parts of the sent description, each with a line of its own.
 _BODY_PARTS: Final = frozenset({"block_markers_broken", "body_too_long"})
 _PR_PATH = re.compile(r"/pull/\d+/?$")
+# What the command says of a `--repo`, and of an origin, that `_checkout.unnamed` holds
+# back: neither line holds a part of the value, and each names what `--repo` takes here.
+_TAKEN: Final = f"a {_checkout.HOSTED}; loom pr decisions takes no other name."
+REPO_NOT_NAMED: Final = f"--repo names no repository: pass {_TAKEN}"
+ORIGIN_NOT_NAMED: Final = f"this checkout's origin names no repository: pass --repo with {_TAKEN}"
 
 
 def _pr_number(text: str) -> int:
@@ -229,8 +234,13 @@ def _gh(
 def _repository(args: argparse.Namespace, checkout: _checkout.Checkout | None) -> str:
     """The repository to act on, host/owner/name: `--repo`, else gh's default repository
     of a checkout of a github.com repository (a fork's names its upstream), else the
-    checkout's origin; '' with not_readable printed when none is named."""
+    checkout's origin; '' with a line printed when none is named: not_readable, or for a
+    `--repo` or an origin that `_checkout.unnamed` holds back the line that prints none
+    of it."""
     if args.repo:
+        if _checkout.unnamed(args.repo):
+            _fail(REPO_NOT_NAMED)
+            return ""
         repo = _checkout.canonical_remote(args.repo)
         named = args.repo
     else:
@@ -244,6 +254,9 @@ def _repository(args: argparse.Namespace, checkout: _checkout.Checkout | None) -
         )
         repo = full or (checkout.remote if checkout else "")
         named = viewed or PR_LINES["this_directory"]
+        if not repo and checkout and _checkout.unnamed(_checkout.origin_repo(checkout.root)):
+            _fail(ORIGIN_NOT_NAMED)
+            return ""
     if not repo:
         _fail(PR_LINES["not_readable"].format(repo=named))
     return repo

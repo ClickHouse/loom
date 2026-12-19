@@ -2636,7 +2636,7 @@
         "code_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank."
+          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no fastembed the server refuses to start."
         },
         "code_search_rerank_excerpt_chars": {
           "default": 300,
@@ -2651,7 +2651,7 @@
         "code_search_rerank_top": {
           "default": 20,
           "type": "integer",
-          "description": "How many fused units the default rerank reads."
+          "description": "How many fused units the default rerank reads; builtin:local scores at most the first 30, the rest keeping their fused order."
         },
         "code_search_rrf_lexical_weight_responsibility": {
           "default": 1.0,
@@ -3465,6 +3465,13 @@
           "default": 3600,
           "type": "integer",
           "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation."
+        },
+        "erasure_preview_org_max_namespaces": {
+          "default": 100000,
+          "maximum": 1000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "Namespaces with meetings or chats an org-wide person preview accepts, counted over the requester's view; more are refused 422 preview_org_too_large."
         },
         "erasure_reclaim_enabled": {
           "default": true,
@@ -4309,7 +4316,7 @@
         "knowledge_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank."
+          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there. With no fastembed the server refuses to start, and a live change to builtin:local is logged once as not used."
         },
         "knowledge_search_rerank_excerpt_chars": {
           "default": 800,
@@ -4329,7 +4336,7 @@
           "maximum": 100,
           "minimum": 2,
           "type": "integer",
-          "description": "How many fused hits a rerank reads (the legs fetch at least this many)."
+          "description": "How many fused hits a rerank reads (the legs fetch at least this many); builtin:local scores at most the first 30, the rest keeping their fused order."
         },
         "knowledge_source_absent_share_max": {
           "default": 0.1,
@@ -4848,12 +4855,17 @@
         "local_embedding_model_dir": {
           "default": "var/models",
           "type": "string",
-          "description": "Where `local` models live (relative: under the working directory), one directory per alias and revision; a missing file is fetched there. The image sets it by env."
+          "description": "Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live (relative: under the working directory), one directory per alias and revision; a missing file is fetched there. The image sets it by env."
         },
         "local_llm_base_url": {
           "default": "http://localhost:11434/v1",
           "type": "string",
           "description": "LOOM_LLM_PROVIDER=local's chat-completions root, called with no key (Ollama's <host>:11434/v1, llama.cpp's server <host>:8080/v1)."
+        },
+        "local_rerankers": {
+          "default": "minilm-l6",
+          "type": "string",
+          "description": "The `builtin:local` aliases this deployment serves, comma-separated (minilm-l6, minilm-l12); a name outside it is refused, and \"\" turns builtin:local off."
         },
         "log_format": {
           "default": "text",
@@ -6475,7 +6487,7 @@
         "memory_search_pool_multiplier_rerank": {
           "default": 6,
           "type": "integer",
-          "description": "Rerank gets the widest pool: a reranker only reorders what the first stage surfaced (measured: items it should promote sat at rank 11-30). Affects rerank-enabled searches only."
+          "description": "Rerank gets the widest pool: a reranker only reorders what the first stage surfaced (measured: items it should promote sat at rank 11-30). Affects rerank-enabled searches only; builtin:local scores at most the first 30, the rest keeping their fused order."
         },
         "memory_search_pool_multiplier_standard": {
           "default": 3,
@@ -6527,7 +6539,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere or builtin:openai) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`."
+          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere, builtin:openai or builtin:local) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`. It also bounds builtin:local for code.search."
         },
         "memory_search_scan_max_threads": {
           "default": 0,
