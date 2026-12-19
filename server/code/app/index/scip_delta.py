@@ -992,8 +992,10 @@ async def mark_window_unbuilt(
     """Mark stale each file `window_unbuilt` found, `MARKS_PAGE` at a time: a file whose
     bytes the window changed, if it holds compiler rows, at the batch's commit, and a file a
     build input reached with its window. A file with a mark in force keeps it, but for one
-    holding another window's `WINDOW_MARK`, which this batch marks at its commit: the batch
-    of that window would end it, though this window is still unbuilt. A delta of the tier
+    holding another window's `WINDOW_MARK` or a `REVISION_MARK`, which this batch marks at
+    its commit: the batch of that window, or a move whose read ties the file's row to the
+    mark's commit (`end_tied_marks`), would end it, though this window is still unbuilt.
+    A delta of the tier
     that applies or deletes the file ends the mark, as the late batch of the window does,
     and the batch of that window ends a window's mark of a file it does not name but for
     the Go tier (`end_window_marks`). The marks in force are read in lists that each fit
@@ -1017,7 +1019,7 @@ async def mark_window_unbuilt(
             standing = standing_marks.get(prefix + p, "")
             if not standing:
                 rows[prefix + p] = marks[p]
-            elif standing.startswith(WINDOW_MARK) and standing != marks[p]:
+            elif standing.startswith((WINDOW_MARK, REVISION_MARK)) and standing != marks[p]:
                 rows[prefix + p] = unbuilt.commit
         if rows:
             check_held()

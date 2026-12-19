@@ -2571,8 +2571,9 @@ async def _stage_and_apply(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("seed_unread", [False, True], ids=["mirror-read", "seed-unread"])
 async def test_a_batch_past_a_window_that_changed_a_config_marks_the_files_it_does_not_list(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, seed_unread: bool
 ) -> None:
     """`a` changes only `web/tsconfig.json`, so `web/app.ts`, whose bytes stay, calls
     `lib.g` from `a` on; `b` changes only another project's file. The batch of `b`, built
@@ -2580,7 +2581,10 @@ async def test_a_batch_past_a_window_that_changed_a_config_marks_the_files_it_do
     lists the config alone. The config may move the rows of any file of the tier, so `b`'s
     move marks each one it does not list, `web/app.ts` and `lib/c.ts`, with that window.
     The batch of `a`, late, applies `web/app.ts` with the call, and ends the mark of
-    `lib/c.ts`, which its build over that window left as it was."""
+    `lib/c.ts`, which its build over that window left as it was. Where the seed applied
+    with no mirror here, each file starts with a revision mark, which a move whose read
+    ties the row's bytes ends (`end_tied_marks`): `b`'s move replaces it with a mark at `b`,
+    which the batch of `a` ends only for the file it applies."""
     other, third, config = "pkg/b.ts", "lib/c.ts", "web/tsconfig.json"
     root = tmp_path / "mirror"
     c = _commits(
@@ -2600,26 +2604,31 @@ async def test_a_batch_past_a_window_that_changed_a_config_marks_the_files_it_do
         ],
     )
     org, ns = unique_org("scip-ts-config-gap"), "code-ts-config-gap"
-    _entry(monkeypatch, org, ns, str(root / ".git"))
+    _entry(monkeypatch, org, ns, str(tmp_path / "no-mirror-here" if seed_unread else root / ".git"))
     repo = await _repo()
     paths = [TS, other, third]
     blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
     _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
     seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths])
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
+    if seed_unread:
+        revision = f"revision:{c['base']}"
+        assert await repo.scip_stale_marks(org, ns, "typescript", value=revision) == set(paths)
+        _entry(monkeypatch, org, ns, str(root / ".git"))
     later = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(other, "b.b")])
     await _stage_and_apply(repo, org, ns, monkeypatch, later, 120)
     assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
     assert await repo.scip_stale_paths(org, ns, paths) == {TS, third}
-    window = f"window:{c['base']}..{c['a']}"
+    window = c["b"] if seed_unread else f"window:{c['base']}..{c['a']}"
     assert await repo.scip_stale_marks(org, ns, "typescript", value=window) == {TS, third}
     call = ScipEdge(from_qualified_name=TS, to_qualified_name="lib.g", line=1)
     caller = ScipFile(path=TS, symbols=_symbol_file(TS, TS).symbols, edges=[call])
     built = ScipDelta(commit=c["a"], base=c["base"], files=[caller])
     await _stage_and_apply(repo, org, ns, monkeypatch, built, 60)
     assert len(await repo.live_edges_for_path(org, ns, TS, "scip")) == 1
-    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
-    assert await repo.scip_stale_paths(org, ns, paths) == set()
+    left = {third} if seed_unread else set()
+    assert await repo.scip_stale_marks(org, ns, "typescript") == left
+    assert await repo.scip_stale_paths(org, ns, paths) == left
 
 
 @pytest.mark.asyncio

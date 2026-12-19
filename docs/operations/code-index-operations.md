@@ -2854,7 +2854,9 @@ batch of exactly that window ends each one of a file it does not name; a delta t
 the file, or the tier's next full run, ends the rest, and so the marks of a window two
 batches built and of a Go window, whose producer uploads a batch per module. A later
 unbuilt window that changes the file's bytes or reaches it replaces such a mark with one
-at its batch's commit. A config a tsconfig extends under another name is not counted. Each delta
+at its batch's commit, and so it does a `revision:` mark, which a move ends once the
+file's row holds the bytes of the mark's commit, whatever the window. A config a tsconfig
+extends under another name is not counted. Each delta
 records each file it deletes that holds no compiler row (`scip_dropped:<tier>:<path>` in
 `loom.code_index_state`, holding its commit), a late one only where no later build recorded
 the file, and a late batch of an earlier commit leaves such a file, marked stale at its
