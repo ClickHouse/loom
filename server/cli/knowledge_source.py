@@ -80,6 +80,7 @@ from server.cli._client import (
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
+from server.knowledge.domain.removals import REASONS
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
 _NO_MINING = "Do not mine decisions from this source's documents."
@@ -178,8 +179,10 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_remove.add_argument(
         "--delete-documents",
         action="store_true",
-        help="Also retire the documents a namespace source wrote; they stay by default",
+        help="Remove the source's documents for good, every copy, which cannot be restored; "
+        "a namespace source's documents stay by default",
     )
+    _removal_options(p_remove, "privacy, with --delete-documents only")
     p_remove.set_defaults(func=_cmd_remove)
     _register_exclude(ssub)
     _register_push(ssub)
@@ -223,7 +226,23 @@ def _register_exclude(ssub: Any) -> None:
     p_exclude.add_argument(
         "--remove", action="store_true", help="Let the named documents back into the source"
     )
+    _removal_options(p_exclude, "other")
     p_exclude.set_defaults(func=_cmd_exclude)
+
+
+def _removal_options(p: Any, default: str) -> None:
+    """--reason and --requester, which a removal records."""
+    p.add_argument(
+        "--reason",
+        choices=REASONS,
+        help=f"Why the documents go (default {default})",
+    )
+    p.add_argument(
+        "--requester",
+        default="",
+        metavar="EMAIL_OR_PRINCIPAL",
+        help="Who asked: an email address or a Loom principal (user:<id>); default you",
+    )
 
 
 def _register_push(ssub: Any) -> None:
@@ -1225,6 +1244,32 @@ def _paused_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _reader_option_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose worker reported its reader's options: each option
+    that is set, a nested one as its first value with the rest in parentheses. An
+    answer without the field, an older server's, names none."""
+
+    def shown(value: Any) -> str:
+        if isinstance(value, dict):
+            head, *rest = [shown(one) for one in value.values()] or [""]
+            return f"{head} ({', '.join(rest)})" if rest else head
+        return json.dumps(value) if isinstance(value, bool) else str(value)
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        options = source.get("reader_options")
+        if not isinstance(options, dict):
+            return []
+        name = _one_line(str(source.get("name") or ""))
+        words = [
+            f"{key}={shown(value)}"
+            for key, value in options.items()
+            if value is not None and value is not False
+        ]
+        return [_one_line(f"{name}: reader options: {', '.join(words) or 'none set'}")]
+
+    return _source_lines(out, lines_of)
+
+
 def _utc_minute(raw: Any) -> str:
     """An ISO time of an answer as `2026-12-13 15:05 UTC`; as sent when it does not read."""
     try:
@@ -1297,6 +1342,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             + _slack_lines(args, out)
             + _revoked_lines(args, out)
             + _paused_lines(out)
+            + _reader_option_lines(out)
             + _governance_lines(args, out)
         )
 
@@ -1736,14 +1782,25 @@ def _cmd_assign(args: argparse.Namespace) -> int:
 def _cmd_remove(args: argparse.Namespace) -> int:
     # The op compares `confirm` with the name and refuses a mismatch; the answer printed
     # carries `documents_pending` and, for a worker source, `copies`.
-    body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
+    body = {
+        "name": args.name,
+        "confirm": args.confirm,
+        "delete_documents": args.delete_documents,
+        **_asked_by(args),
+    }
     return _call(args, "knowledge.source.remove", body, show=_show_removed, whole=True)
+
+
+def _asked_by(args: argparse.Namespace) -> dict[str, str]:
+    """The reason and requester given; the server's defaults for the rest."""
+    given = {"reason": args.reason or "", "requester": args.requester}
+    return {k: v for k, v in given.items() if v}
 
 
 def _cmd_exclude(args: argparse.Namespace) -> int:
     # The answer printed carries `excluded`, the list's size, and `retired`, the
     # addresses of the copies the call retired.
-    body = {"name": args.name, "remove" if args.remove else "add": args.id}
+    body = {"name": args.name, "remove" if args.remove else "add": args.id, **_asked_by(args)}
     return _call(args, "knowledge.source.exclude", body)
 
 
@@ -1824,15 +1881,8 @@ def _pairs(values: list[str], flag: str) -> list[tuple[str, str]] | None:
 def _stored_card(args: argparse.Namespace) -> dict[str, Any] | None:
     """The source's card as `knowledge.source.inspect` answers it, or None once it has
     printed why there is none."""
-    principal = _principal(args)
-    if principal is None:
-        return None
-    token, org = principal
-    body = {"org": org, "namespace": args.namespace, "name": args.name}
-    status, out = post_op(args.server_url, "knowledge.source.inspect", body, token)
-    if status != 200:
-        line = detail_line(status, _phrase(status), answered_detail(out))
-        print(f"knowledge.source.inspect → {line}", file=sys.stderr)
+    out: dict[str, Any] = {}
+    if _call(args, "knowledge.source.inspect", {"name": args.name}, show=out.update):
         return None
     card = out.get("card")
     if isinstance(card, dict):

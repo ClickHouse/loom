@@ -160,23 +160,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
-    # The ties of the grant map a search over the caller's namespaces takes their grants
-    # from, sent by the request that finds the map cold: the account rows that tie the
-    # person's spellings. The map's ranks come from the grants' head.
-    *_allowed(
-        ("knowledge.search",),
-        _seq("core.grant_cache._ties", "namespaces", "sso_links"),
-        _SETTINGS,
-        sent_by="some_request",
-    ),
-    # What a user erasure reads of the user's identity and documents.
-    *_allowed(
-        (_USER_ERASURE,),
-        [
-            *_seq("auth.aliases.spellings", "namespaces"),
-        ],
-        _SETTINGS,
-    ),
+    # What a user erasure reads of the user's documents.
     *_allowed(
         (_USER_ERASURE,),
         [
@@ -197,7 +181,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ANY,
         [
             *_seq("identity.app.retention_stamp._read", "org_retention"),
-            # The namespace registry's mirror reads, behind its barrier.
+            # The namespace registry's mirror read, behind its barrier.
             *_seq("observability.capture_consent._read", "namespaces"),
         ],
         _SETTINGS,
@@ -715,10 +699,11 @@ _SPELLING_SETTINGS = (
 
 # Scans a process caches, named by statement: whichever request first finds the cache
 # cold sends them, whatever its op, and another FINAL read of their tables is flagged.
-# They read ClickHouse's own rows (the org's memory vector index state, for
-# `STATE_CACHE_SECONDS`), or the copy of the memory rows that search and advice read in
-# both modes: an agent's mentor profile (for `mentor_ttl_seconds`) and the spellings of a
-# search's words (for a minute).
+# They read ClickHouse's own rows, the copy of the memory rows that search and advice read
+# in both modes, or both: the org's memory vector index state (ClickHouse's, for
+# `STATE_CACHE_SECONDS`), an agent's mentor profile (its runs and the memory copy, for
+# `mentor_ttl_seconds`) and the spellings of a search's words (the memory copy, for a
+# minute).
 CACHED_SCANS: frozenset[str] = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (

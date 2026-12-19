@@ -194,6 +194,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.worker_unlink",
             "knowledge.source.worker_disconnect",
             "knowledge.source.worker_register",
+            "knowledge.source.import_archive",
             "knowledge.vector_search_set",
             "knowledge.ingest_cancel",
         ),

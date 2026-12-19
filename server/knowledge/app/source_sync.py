@@ -156,6 +156,7 @@ from server.knowledge.app import (
     document_removals,
     extractors,
     legal_holds,
+    mirrors,
     private_sync,
     source_draw,
     source_gate,
@@ -173,7 +174,7 @@ from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap
 from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
-from server.knowledge.domain.source_controls import RULES_UNREADABLE, merge_blocked
+from server.knowledge.domain.source_controls import RULES_UNREADABLE, Change, merge_blocked
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_rules import RulesUnreadable
@@ -189,6 +190,8 @@ from server.knowledge.domain.sources import (
     TURN_LEASE_TTL_S,
     KnowledgeSource,
     checks_held_in,
+    governed,
+    has_home,
     home,
     include_in,
     is_worker_source,
@@ -1119,8 +1122,8 @@ async def _kind_turn(
             from server.knowledge.app.source_sync_connected import ensure_current
 
             await ensure_current(src)
-        if served(src):  # retention and holds read first: unread, nothing is listed
-            gate = await source_gate.open_gate(src, state)
+        if governed(src):  # retention, holds and rules read first: unread, nothing is listed
+            gate = await _opened_gate(src, state)
         with source_gate.bound(gate), discussion_writes.pass_reads(run.suppressors, run.holds):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
             await revalidation.run_phase(src, state, run, turn)
@@ -1140,6 +1143,14 @@ async def _kind_turn(
         turn = TurnResult()
         turn.fail("failed", type(e).__name__)
     return turn, gate
+
+
+async def _opened_gate(src: KnowledgeSource, state: dict[str, str]) -> source_gate.Gate | None:
+    """The gate of a governed source's turn, opened where its copies live. None for a
+    mirrored source whose namespace has no mirror yet: it holds no copy, so nothing is on
+    its list or under its rules, and its turn makes the mirror."""
+    homed = await mirrors.homed(src)
+    return await source_gate.open_gate(homed, state) if has_home(homed) else None
 
 
 def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.DrawScope) -> None:
@@ -1326,6 +1337,7 @@ async def _read_held(src: KnowledgeSource, state: dict[str, str]) -> dict[str, s
                 passed=check.passed,
                 failed=check.failed,
                 unavailable=check.unavailable,
+                drifted=check.drifted,
             )
     detail["checks_held"] = records
     if released:
@@ -2430,8 +2442,8 @@ async def _may_write(src: KnowledgeSource, uri: str) -> bool:
     and its turn does not complete."""
     if not await _free(src, uri):
         return False
-    if not served(src):
-        return True  # only a source this build serves has a list (`source_exclusions`)
+    if not governed(src):
+        return True  # only a served or mirrored source has a list (`source_exclusions`)
     from server.knowledge.app import source_exclusions  # it imports this module
 
     return not await source_exclusions.refuses(src, uri)
@@ -2888,6 +2900,14 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
         latest = await store.latest_source(src.org, src.namespace, src.name)
     if latest is not None and latest.source_id == src.source_id and is_worker_source(latest):
         return
+    from server.knowledge.app import source_retirements  # it imports this module
+
+    # Unread, it raises: the source fails this pass and its documents wait, never retired
+    # restorably in place of a removal for good.
+    change = await source_retirements.removal_change_of(src)
+    if change is not None:
+        await _remove_all_for_good(src, change, run, result)
+        return
     held = await _held_or_none(src)
     if held is None:
         return
@@ -2910,6 +2930,31 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
     with sequential_reads():
         if await store.count_documents(src.org, *home(src)) > len(kept):
             return
+    await _clear_delete_request(src)
+
+
+async def _remove_all_for_good(
+    src: KnowledgeSource, change: Change, run: Pass, result: PassResult
+) -> None:
+    """`_retire_all` for a source removed with its documents for good: every live copy
+    removed for privacy (`source_retirements.remove_for_good`, inside the pass's bounds),
+    then the request cleared once each copy left is one a legal hold keeps, with its
+    deferred record."""
+    from server.knowledge.app import source_retirements  # it imports this module
+
+    out = await source_retirements.remove_for_good(src, change, run=run)
+    result.retired += out.removed
+    if not out.done:
+        result.cut_on(run.cut_by())
+        return
+    with sequential_reads():
+        if await store.count_documents(src.org, *home(src)) > out.held:
+            return
+    await _clear_delete_request(src)
+
+
+async def _clear_delete_request(src: KnowledgeSource) -> None:
+    """Clear the delete request of the removed source `src`, under the sources lease."""
     try:
         async with source_ops.sources_lease(src.org, src.namespace):
             with sequential_reads():

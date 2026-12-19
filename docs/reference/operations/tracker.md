@@ -84,12 +84,14 @@ The record contract as the register page shows it before anyone connects: every 
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org. |
 | `database` | `str` | `'<database>'` | The database the templates name (default a placeholder). |
+| `source` | `str` | `''` | A tracker source whose readiness to report; empty reports declared inputs only. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `database` | `str` | The database name the templates use (the placeholder `<database>` when none valid was given). |
 | `tables` | `list[dict[str, Any]]` | [{table, required, note, columns: [{name, family, type, must_map, note}]}] |
 | `templates` | `dict[str, str]` | Table name -> a `CREATE OR REPLACE VIEW` template with every column at its typed default. |
+| `readiness` | `list[TemplateReadiness]` | Each tracker.answer template's inputs; with `source`, its readiness on that source. |
 
 ## `tracker.duplicate_check`
 
@@ -308,6 +310,7 @@ Run the record-contract check on a configured tracker source now: the same read 
 | `contract` | `dict[str, Any]` | The record-contract report; `{ok: None, summary}` when unreachable. |
 | `view_templates` | `dict[str, str]` | The view drafts for each required table the schema fails on |
 | `audiences` | `list[AudienceCheck]` | One audience check per restricted namespace that reads the source. |
+| `readiness` | `list[TemplateReadiness]` | Each tracker.answer template's readiness on the source; `unchecked` when unreachable. |
 
 ## `tracker.source.inspect`
 

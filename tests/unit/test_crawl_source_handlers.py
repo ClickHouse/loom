@@ -72,7 +72,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def queued(src: KnowledgeSource) -> Retirement:
+    async def queued(src: KnowledgeSource, **_: Any) -> Retirement:
         return Retirement(src.org, src.namespace, src.name, src.source_id, src.kind, "mirror")
 
     async def state(_src: KnowledgeSource) -> dict[str, str]:

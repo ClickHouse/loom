@@ -87,7 +87,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def _cmd_import(args: argparse.Namespace) -> int:
-    from server.auth import revocation, scim
+    from server.auth import revocation, scim, sso_links
     from server.cli._ch import check_acceptance, run_connected
     from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
     from server.cli.instance_import import apply, plan_import
@@ -108,9 +108,11 @@ def _cmd_import(args: argparse.Namespace) -> int:
 
     async def _run(ch: Any) -> int:
         # Its check of the bundle's people against the target's revocations and SCIM
-        # deactivations would miss one not yet copied.
+        # deactivations would miss one not yet copied, and its grants' match of a person
+        # by a verified email a link not yet copied.
         await revocation.require_copied()
         await scim.require_copied()
+        await sso_links.require_copied()
         # Every read sees the target's latest writes, on whichever replica it lands: what a
         # rerun must not write again is decided by them. No request waits on the run, so
         # the blacklist checks each value whole rather than within a request's budget.

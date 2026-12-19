@@ -250,7 +250,8 @@ tracker_source_set_audience = Operation(
     audit=True,
     maturity="experimental",
 )
-# Pure — the contract module's own tables, rendered.
+# The contract module's own tables, rendered; with `source`, the handler reads that
+# source's report for a caller who views one of its namespaces.
 tracker_contract = Operation(
     name="tracker.contract",
     input_model=TrackerContractInput,
@@ -260,7 +261,8 @@ tracker_contract = Operation(
     required_role=Role.VIEWER,
     skip_namespace_authz=True,
     # The contract is a fact of the deployment — any token
-    # that reads anywhere may read it, scoped or not
+    # that reads anywhere may read it, scoped or not; a source's readiness
+    # only through a namespace of it the caller's map reaches
     deployment_scoped=True,
     maturity="experimental",
 )

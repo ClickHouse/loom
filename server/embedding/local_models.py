@@ -241,7 +241,7 @@ def check_listing() -> None:
                 raise ModelFileMismatch(f"{family.label}:{alias} pins no {missing}")
 
 
-def _fetch(repo: str, model: PinnedModel, name: str, dest: Path) -> None:
+def _fetch(repo: str, model: PinnedModel, name: str, dest: Path, staging: Path | None) -> None:
     """Download one file at the pinned revision; it lands only once its hash matches. A
     name may hold a directory (`onnx/model.onnx`), made as needed. Its URL and each
     redirect's pass the outbound host check first (`_EgressChecked`)."""
@@ -249,23 +249,23 @@ def _fetch(repo: str, model: PinnedModel, name: str, dest: Path) -> None:
     digest = hashlib.sha256()
     dest.parent.mkdir(parents=True, exist_ok=True)
     # Named so a fetch killed mid-download leaves a file plainly not the model.
-    with tempfile.NamedTemporaryFile(
-        dir=dest.parent, prefix=f".{dest.name}.", suffix=".partial", delete=False
-    ) as tmp:
-        partial = Path(tmp.name)
-        try:
-            with _OPENER.open(url, timeout=_DOWNLOAD_TIMEOUT_S) as resp:
-                for block in iter(lambda: resp.read(1 << 20), b""):
-                    digest.update(block)
-                    tmp.write(block)
-        except BaseException:
-            partial.unlink(missing_ok=True)
-            raise
-    if digest.hexdigest() != model.files[name]:
-        partial.unlink()
-        raise ModelFileMismatch(f"{url} is not the pinned file (sha256 differs)")
-    partial.chmod(0o644)  # a temp file is the owner's alone
-    partial.replace(dest)
+    tmp = tempfile.NamedTemporaryFile(
+        dir=staging or dest.parent, prefix=f".{dest.name}.", suffix=".partial", delete=False
+    )
+    partial = Path(tmp.name)
+    try:
+        with tmp, _OPENER.open(url, timeout=_DOWNLOAD_TIMEOUT_S) as resp:
+            for block in iter(lambda: resp.read(1 << 20), b""):
+                digest.update(block)
+                tmp.write(block)
+        if digest.hexdigest() != model.files[name]:
+            raise ModelFileMismatch(f"{url} is not the pinned file (sha256 differs)")
+        partial.chmod(0o644)  # a temp file is the owner's alone
+        partial.replace(dest)
+    except BaseException:
+        # Windows needs the file closed before it can be removed.
+        partial.unlink(missing_ok=True)
+        raise
 
 
 def pinned_dir(alias: str, family: Family = EMBEDDERS) -> Path:
@@ -275,7 +275,9 @@ def pinned_dir(alias: str, family: Family = EMBEDDERS) -> Path:
     return root / alias / family.pins[alias].revision
 
 
-def _checked(alias: str, names: Iterable[str], family: Family = EMBEDDERS) -> Path:
+def _checked(
+    alias: str, names: Iterable[str], family: Family = EMBEDDERS, staging: Path | None = None
+) -> Path:
     """The directory of `alias`'s files with `names` checked, fetching any that are missing.
     Raises ModelFileMismatch for a file, on disk or fetched, that is not the pinned one."""
     model = family.pins[alias]
@@ -284,15 +286,15 @@ def _checked(alias: str, names: Iterable[str], family: Family = EMBEDDERS) -> Pa
     for name in names:
         path = where / name
         if not path.exists():
-            _fetch(_source(alias, family), model, name, path)
+            _fetch(_source(alias, family), model, name, path, staging)
         elif _sha256(path) != model.files[name]:
             raise ModelFileMismatch(f"{path} is not the pinned file of {alias} (sha256 differs)")
     return where
 
 
-def model_dir(alias: str, family: Family = EMBEDDERS) -> Path:
+def model_dir(alias: str, family: Family = EMBEDDERS, *, staging: Path | None = None) -> Path:
     """The checked directory of every one of `alias`'s files."""
-    return _checked(alias, family.pins[alias].files, family)
+    return _checked(alias, family.pins[alias].files, family, staging)
 
 
 def tokenizer_dir(alias: str) -> Path:
@@ -353,7 +355,7 @@ _CHECKS: dict[str, tuple[Family, Callable[[str, Path], None]]] = {
 }
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, staging: Path | None = None) -> int:
     """`fetch <alias>...` (embedders) or `fetch-reranker <alias>...` (rerankers): check every
     alias's pins against fastembed, then fetch, check and load each model named, check its
     pinned input limit against its files and run it once, as the image build does."""
@@ -369,7 +371,7 @@ def main(argv: list[str]) -> int:
         if alias not in family.pins:
             print(f"unknown {family.label} alias {alias!r}: {sorted(family.pins)}", file=sys.stderr)
             return 2
-        where = model_dir(alias, family)
+        where = model_dir(alias, family, staging=staging)
         check_input_limit(alias, where, family)
         runs(alias, where)
         print(where)

@@ -2,18 +2,31 @@
 and the sync writes a mirrored source's documents into one
 (docs/architecture/document-sources.md, The mirror)."""
 
+import dataclasses
 from collections.abc import Awaitable, Callable
 
 from server.auth.directory import directory
 from server.core.ch import sequential_reads
 from server.core.naming import new_mirror_name
 from server.knowledge.app.sources import sources_lease
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store.mirrors import (
     add_mirror,
     forget_frozen,
     forget_mirrors,
     mirrors_of,
 )
+
+
+async def homed(src: KnowledgeSource) -> KnowledgeSource:
+    """`src` naming its namespace's live mirror, where a mirrored source's copies live
+    (`domain.home` reads it): a registry row stores none, and the sync sets it for a turn.
+    Unchanged for any other source, and in a namespace with no mirror, which holds no copy
+    of it."""
+    if src.access != MIRRORED_ACCESS or src.mirror:
+        return src
+    mirror = await live_mirror(src.org, src.namespace)
+    return dataclasses.replace(src, mirror=mirror) if mirror else src
 
 
 async def live_mirror(org: str, namespace: str) -> str:

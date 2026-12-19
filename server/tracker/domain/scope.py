@@ -32,6 +32,7 @@ from pydantic import Field, field_validator, model_validator
 from server.core.input_bounds import ClosedModel
 from server.settings import settings
 from server.tracker.domain.columns import INSTANCES
+from server.tracker.domain.contract import SETTING_INPUT
 
 if TYPE_CHECKING:
     from server.tracker.domain.namespaces import TrackerNamespace
@@ -125,6 +126,14 @@ def restricted_repo(kind: str) -> str:
     except ValueError:
         return ""
     return str(repos.get(kind) or "").strip() if isinstance(repos, dict) else ""
+
+
+def settings_held() -> frozenset[str]:
+    """The template inputs Loom's own setting holds: each kind whose restricted
+    repository `tracker_restricted_repos_json` names, as `SETTING_INPUT + kind`."""
+    return frozenset(
+        SETTING_INPUT + kind for kind in ("incident", "escalation") if restricted_repo(kind)
+    )
 
 
 def _container(alias: str) -> str:
@@ -244,4 +253,5 @@ __all__ = [
     "restricted_repo",
     "scope_digest",
     "scope_sql",
+    "settings_held",
 ]

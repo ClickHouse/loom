@@ -5273,6 +5273,9 @@ type SuiteHead = wire.SuiteHead
 // SuiteOrigin is a model used by Loom operations.
 type SuiteOrigin = wire.SuiteOrigin
 
+// SuitePin is a model used by Loom operations.
+type SuitePin = wire.SuitePin
+
 // SupersedeSkipped is a model used by Loom operations.
 type SupersedeSkipped = wire.SupersedeSkipped
 
@@ -5440,6 +5443,9 @@ type TaxonomyCommunity = wire.TaxonomyCommunity
 
 // TaxonomyEntry is a model used by Loom operations.
 type TaxonomyEntry = wire.TaxonomyEntry
+
+// TemplateReadiness is a model used by Loom operations.
+type TemplateReadiness = wire.TemplateReadiness
 
 // TestedHypothesis is a model used by Loom operations.
 type TestedHypothesis = wire.TestedHypothesis

@@ -1399,8 +1399,8 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` | `float` | `2.0` |  | Blacklist cache invalidation: in-process invalidate_cache(), a one-row CH version watermark (loom.blacklist_version) polled at most every check interval (bounds cross-replica lag), and a hard TTL backstop. No Redis. |
-| `LOOM_BLACKLIST_CACHE_TTL_SECONDS` | `int` | `300` |  | Seconds after which the blacklist cache reloads regardless of the version watermark. |
+| `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` | `float` | `2.0` |  | Seconds between reads of the blacklist's change marker (bounds cross-replica lag): under ClickHouse-only, the one-row version watermark (loom.blacklist_version); under Postgres, how often a process without a fresh listener reads the blacklist cache generations. |
+| `LOOM_BLACKLIST_CACHE_TTL_SECONDS` | `int` | `300` |  | Seconds after which the blacklist cache reads every pattern again, whatever its change marker says. |
 
 ### Workers
 
@@ -2527,6 +2527,7 @@ The tracker plane: records, duplicate checks, bisect.
 | `LOOM_TRACKER_PATCH_LINE_TIMEOUT_S` | `float` | `3.0` | live | Seconds one git call of the patch-history check may run. |
 | `LOOM_TRACKER_SNAPSHOT_TTL_S` | `float` | `60.0` | live | Seconds a tracker source's status snapshot is reused. |
 | `LOOM_TRACKER_CONTRACT_CHECK_BUDGET_S` | `float` | `3.0` | live | Seconds the tracker source contract check may take when a listing reports it. |
+| `LOOM_TRACKER_FEATURE_SAMPLE_ROWS` | `int` | `1000` | live | Rows of each feature table a contract check samples to tell real data from empty or all-zero values; the first rows read, in no order, within half the check's budget. |
 | `LOOM_TRACKER_DUPCHECK_FIT_TTL_S` | `float` | `300.0` | live | Seconds a namespace's stored duplicate-check fit is cached. |
 | `LOOM_TRACKER_DUPCHECK_LINKS_BUDGET_S` | `float` | `1.5` | live | Seconds the duplicate check's links and release reads may take together (measured p50 about 0.3 s). |
 | `LOOM_TRACKER_DUPCHECK_PR_WAIT_S` | `float` | `3.0` | live | Seconds the duplicate check waits for its related-PR search, which starts with the checks, once they finish. |

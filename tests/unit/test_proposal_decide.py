@@ -823,6 +823,37 @@ async def test_a_requirement_published_during_an_accept_answers_per_key(
     assert inserts == [["held", "free"], ["free"]]
 
 
+async def test_an_accept_held_midway_by_drift_words_the_repin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an accept held at the commit because a pinned item changed during the
+    call words its reason without the drift: it would ask for results, which cannot
+    clear drift, instead of the re-pin."""
+    from server.core.errors import ChecksRequiredError
+    from server.memory import store as memory_repo
+    from server.memory.domain.suite_gate import Held
+    from tests.unit.test_memory_verify import _row as head
+
+    heads = [head(memory_key="held", status="proposed", requires_review=True)]
+    rows = [memory_repo.build_memory_version_row(heads[0], status="active", version=101)]
+    out = [p.DecideResult("held", True, "active")]
+    identity = memory_repo.identity_key(rows[0])
+    held = Held("held", "deploys", 4, "missing", 1, 0, 0, "c" * 64, False, identity, drifted=2)
+    refusal = ChecksRequiredError([held])
+    inserts: list[int] = []
+
+    async def insert(batch: list[dict[str, Any]], _heads: Any, **_k: Any) -> None:
+        inserts.append(len(batch))
+        if len(inserts) == 1:
+            raise refusal
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
+    assert await p._write_unrefused(rows, heads, "accept", out, ch=None) == ([], [])
+    assert (out[0].decided, out[0].code) == (False, "checks_required")
+    assert out[0].reason == triage.checks_reason("deploys", 4, "missing", 0, 0, drifted=2)
+    assert "2 cases drifted" in out[0].reason
+
+
 class _Rule:
     """The namespace's review rule as `review_routes.rule_on` reads it, and each read."""
 

@@ -7447,7 +7447,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "experimental",
-        50,
+        3500,
         False,
         True,
     ),
@@ -17323,6 +17323,7 @@ class DocumentChecksHeld(TypedDict, total=False):
     passed: NotRequired[Optional[int]]
     failed: NotRequired[Optional[int]]
     unavailable: NotRequired[Optional[int]]
+    drifted: NotRequired[Optional[int]]
     content_sha256: NotRequired[str]
 
 
@@ -20474,6 +20475,7 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
             "optout",
             "erasure",
             "credential_revoked",
+            "source_removed",
         ]
     ]
     purged_at: NotRequired[Optional[str]]
@@ -21012,6 +21014,8 @@ class RuleInput(TypedDict, total=False):
     ]
     value: Required[dict[str, str]]
     note: NotRequired[str]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
@@ -21147,6 +21151,9 @@ class KnowledgeSourceExcludeInput(TypedDict, total=False):
     name: Required[str]
     add: NotRequired[list[str]]
     remove: NotRequired[list[str]]
+    mode: NotRequired[Literal["restorable", "privacy"]]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceExcludeBody(TypedDict, total=False):
@@ -21157,6 +21164,9 @@ class KnowledgeSourceExcludeBody(TypedDict, total=False):
     name: Required[str]
     add: NotRequired[list[str]]
     remove: NotRequired[list[str]]
+    mode: NotRequired[Literal["restorable", "privacy"]]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceExcludeOutput(TypedDict, total=False):
@@ -21281,6 +21291,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     permission_evidence: NotRequired[str]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
+    reader_options: NotRequired[Optional[dict[str, Any]]]
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
@@ -21341,6 +21352,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     outside_bound: NotRequired[str]
     next_due_at: NotRequired[str]
     paused_until: NotRequired[str]
+    reader_stats: NotRequired[dict[str, int]]
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
     slack_old_reply_edits_reflected_at: NotRequired[str]
@@ -21520,6 +21532,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
+    reader_options: NotRequired[Optional[dict[str, Any]]]
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
@@ -21715,6 +21728,8 @@ class KnowledgeSourceRemoveInput(TypedDict, total=False):
     name: Required[str]
     confirm: Required[str]
     delete_documents: NotRequired[bool]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceRemoveBody(TypedDict, total=False):
@@ -21725,6 +21740,8 @@ class KnowledgeSourceRemoveBody(TypedDict, total=False):
     name: Required[str]
     confirm: Required[str]
     delete_documents: NotRequired[bool]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceRemoveOutput(TypedDict, total=False):
@@ -21732,6 +21749,8 @@ class KnowledgeSourceRemoveOutput(TypedDict, total=False):
     documents_pending: NotRequired[int]
     documents_on_hold: NotRequired[int]
     copies: NotRequired[str]
+    documents_withheld: NotRequired[bool]
+    change_id: NotRequired[str]
 
 
 class KnowledgeSourceRotateInput(TypedDict, total=False):
@@ -22080,6 +22099,11 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
+    absence_cut: NotRequired[bool]
+    reader_options: NotRequired[
+        Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
+    ]
+    reader_stats: NotRequired[Optional[dict[str, int]]]
 
 
 class KnowledgeSourceWorkerCounts(TypedDict, total=False):
@@ -22116,6 +22140,11 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
+    absence_cut: NotRequired[bool]
+    reader_options: NotRequired[
+        Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
+    ]
+    reader_stats: NotRequired[Optional[dict[str, int]]]
 
 
 class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
@@ -22764,6 +22793,7 @@ class KnowledgeSuitesGetOutput(TypedDict, total=False):
     written_at: NotRequired[Optional[str]]
     drafts: NotRequired[list["SuiteDraft"]]
     required: NotRequired[bool]
+    drifted: NotRequired[list[str]]
 
 
 class SuiteCase(TypedDict, total=False):
@@ -22773,6 +22803,16 @@ class SuiteCase(TypedDict, total=False):
     expectation: NotRequired[str]
     withdrawn: NotRequired[str]
     origin: NotRequired[list["SuiteOrigin"]]
+    pins: NotRequired[list["SuitePin"]]
+
+
+class SuitePin(TypedDict, total=False):
+    kind: Required[Literal["document_revision", "memory_version", "commit"]]
+    namespace: NotRequired[str]
+    key: NotRequired[str]
+    path: NotRequired[str]
+    revision: NotRequired[str]
+    digest: NotRequired[str]
 
 
 class SuiteDraft(TypedDict, total=False):
@@ -22872,6 +22912,7 @@ class KnowledgeSuitesResultsOutput(TypedDict, total=False):
     passed: NotRequired[int]
     failed: NotRequired[int]
     unavailable: NotRequired[int]
+    drifted: NotRequired[int]
     runner: NotRequired[str]
     config: NotRequired[dict[str, str]]
     recorded_at: NotRequired[Optional[str]]
@@ -22887,6 +22928,7 @@ class SuiteCaseResult(TypedDict, total=False):
     baseline: Required[Literal["pass", "fail", "unavailable", ""]]
     candidate: Required[Literal["pass", "fail", "unavailable"]]
     change: Required[Literal["fixed", "regressed", "same", "unavailable", "no_baseline"]]
+    drifted: NotRequired[bool]
 
 
 class KnowledgeSuitesSubmitResultsInput(TypedDict, total=False):
@@ -22928,6 +22970,7 @@ class KnowledgeSuitesSubmitResultsOutput(TypedDict, total=False):
     passed: Required[int]
     failed: Required[int]
     unavailable: Required[int]
+    drifted: NotRequired[int]
 
 
 class KnowledgeSynthesizeInput(TypedDict, total=False):
@@ -23636,6 +23679,7 @@ class ChecksHeld(TypedDict, total=False):
     passed: NotRequired[Optional[int]]
     failed: NotRequired[Optional[int]]
     unavailable: NotRequired[Optional[int]]
+    drifted: NotRequired[Optional[int]]
     content_sha256: NotRequired[str]
 
 
@@ -27739,6 +27783,7 @@ class ProposalChecks(TypedDict, total=False):
     failed: Required[int]
     unavailable: Required[int]
     required: NotRequired[bool]
+    drifted: NotRequired[int]
 
 
 class ProposalSource(TypedDict, total=False):
@@ -35923,6 +35968,7 @@ class TrackerContractInput(TypedDict, total=False):
 
     org: Required[str]
     database: NotRequired[str]
+    source: NotRequired[str]
 
 
 class TrackerContractBody(TypedDict, total=False):
@@ -35930,12 +35976,26 @@ class TrackerContractBody(TypedDict, total=False):
 
     org: NotRequired[str]
     database: NotRequired[str]
+    source: NotRequired[str]
 
 
 class TrackerContractOutput(TypedDict, total=False):
     database: Required[str]
     tables: NotRequired[list[dict[str, Any]]]
     templates: NotRequired[dict[str, str]]
+    readiness: NotRequired[list["TemplateReadiness"]]
+
+
+class TemplateReadiness(TypedDict, total=False):
+    "Whether a source provides what one `tracker.answer` template decides on."
+
+    template: Required[str]
+    access: Required[Literal["public", "restricted"]]
+    status: Required[Literal["ready", "not_provided", "unchecked"]]
+    not_provided: NotRequired[list[str]]
+    parts_not_provided: NotRequired[dict[str, list[str]]]
+    when_not_provided: NotRequired[dict[str, list[str]]]
+    inputs: NotRequired[list[str]]
 
 
 class TrackerDuplicateCheckInput(TypedDict, total=False):
@@ -36260,6 +36320,7 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     contract: NotRequired[dict[str, Any]]
     view_templates: NotRequired[dict[str, str]]
     audiences: NotRequired[list["AudienceCheck"]]
+    readiness: NotRequired[list["TemplateReadiness"]]
 
 
 class TrackerSourceInspectInput(TypedDict, total=False):
