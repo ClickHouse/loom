@@ -18,6 +18,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core import governance_journal, org_quota, pg
@@ -81,12 +82,14 @@ from server.knowledge.app import (
     marks_confirm,
     protection,
     source_claims,
+    vector_reuse,
     window_settings,
 )
 from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.vector_reuse import ReusePath
 from server.knowledge.domain import (
     access_list,
     document_review,
@@ -444,14 +447,6 @@ async def _resolve_blob(
     return blob_path, blob_size, blob_content_type, original_filename
 
 
-async def _embed_inline_batch(embedder: Embedder, contents: list[str]) -> list[list[float]]:
-    """One upstream call for all of a document's chunks. Each window fits the embedder's
-    limit by its own count, so none is cut; one past it is refused (422)."""
-    if not contents:
-        return []
-    return await embedder.embed_many(contents)
-
-
 def embedding_texts(chunks: Sequence[Chunk]) -> list[str]:
     """Each chunk's embedding input: its context (stored on its row, the one its window was
     counted with), then its text, which stays unchanged so search snippets read
@@ -527,6 +522,22 @@ async def plan_text(
     are counted by the one that embeds them."""
     return await asyncio.to_thread(
         chunk_text, content, what=what, marks=marks, shape=shape, counter=counter
+    )
+
+
+def rewrite_plan(
+    body: KnowledgeAddInput, head: DocumentRow, turn_map: TurnMap | None, counter: TokenCounter
+) -> list[Chunk]:
+    """The windows a write of `body`, `head`'s own text sent again (`loom rechunk`), cuts,
+    as `prepare_text` plans them: with the media type and file name of `head`'s original,
+    the hidden passages the same text keeps (`_marks`), and `turn_map`, the map
+    `discussion_writes.carried_maps` carries. A plan equal to the live chunks' embedding
+    inputs means the write would change nothing. CPU work, as `chunk_text`."""
+    return chunk_text(
+        body.content,
+        marks=_marks(None, head, body.content),
+        shape=shape_of(body, head, turn_map),
+        counter=counter,
     )
 
 
@@ -654,7 +665,8 @@ def settle_text(
     """`write_outcome.settle` for writing `body` over `head` as `stamp`: `unchanged` only
     for a guarded write or one that sends `derived_from` or `replaces` (its list still
     applies), since an unguarded one that sends the text the document holds means to store
-    it again (a reindex, a rechunk, a new embedding)."""
+    it again (a reindex, a rechunk): a window whose embedding input is unchanged keeps its
+    stored vector, so only a new embedding model embeds it again."""
     # `replaces: []` counts: it ends the links the document's field declares.
     sends_link_fields = body.derived_from is not None or body.replaces is not None
     decides = body.expected_revision is not None or sends_link_fields
@@ -685,10 +697,33 @@ class _Embedded:
     vectors: list[list[float]]
 
 
-async def _embedded(embedder: Embedder, chunks: list[Chunk]) -> _Embedded:
+async def _embedded(
+    embedder: Embedder,
+    chunks: list[Chunk],
+    *,
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    copies_of: Sequence[str],
+    path: ReusePath,
+    reuse: bool = True,
+) -> _Embedded:
+    """A document's chunks and their vectors, in one upstream call for the windows whose
+    stored vector is not reused (`vector_reuse.embed_reusing`, which reads `source_uris`
+    and, in a mirror, the other sources' copies of `copies_of` first). Each window fits
+    the embedder's limit by its own count, so none is cut; one past it is refused (422)."""
     with traced("embed.chunks", model=embedder.model_name, chunk_count=len(chunks)):
-        vectors = await _embed_inline_batch(embedder, embedding_texts(chunks))
-    return _Embedded(chunks, vectors)
+        got = await vector_reuse.embed_reusing(
+            org,
+            namespace,
+            embedder,
+            embedding_texts(chunks),
+            source_uris=source_uris,
+            copies_of=copies_of,
+            path=path,
+            reuse=reuse,
+        )
+    return _Embedded(chunks, got.vectors)
 
 
 def _version_rows(
@@ -846,6 +881,8 @@ async def prepare_text(
     publish: DraftPublish | None = None,
     carry_original: bool = True,
     turn_map: TurnMap | None = None,
+    embed_path: ReusePath = "upsert",
+    reuse_vectors: bool = True,
 ) -> PreparedText | write_outcome.Settled:
     """What a text write does before its source's claim, and takes none for: it reads the
     source (the read under the claim decides; this one refuses early), judges the write
@@ -858,8 +895,10 @@ async def prepare_text(
     text a required regression suite holds (409 `CHECKS_REQUIRED`) and a source past the
     org's documents limit, then stores the original's new bytes (inside `commit_guard`)
     and chunks and embeds the text, its windows snapped to the turns of `turn_map`, or of
-    the prior's map when the write stores the prior's own discussion text again. A write
-    judged a draft is checked as storable and goes no further. A refusal stores nothing."""
+    the prior's map when the write stores the prior's own discussion text again, as the
+    write path `embed_path` and reusing stored vectors unless `reuse_vectors` is false
+    (`vector_reuse.embed_reusing`). A write judged a draft is checked as storable and goes
+    no further. A refusal stores nothing."""
     # not served: a write's prior row; the write serves no text
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
@@ -902,7 +941,19 @@ async def prepare_text(
             carried,
             uploader=stamp["user_id"],  # the writer's, even when the document keeps its author
         )
-    text = await _embedded(embedder, chunks)
+    # Only a live document's address holds chunks to reuse; a new one would cost a read.
+    # In a mirror, the other sources' copies of the item are read whether or not this
+    # address holds a live document.
+    text = await _embedded(
+        embedder,
+        chunks,
+        org=body.org,
+        namespace=body.namespace,
+        source_uris=[body.source_uri] if _live_id(prior) else [],
+        copies_of=[body.source_uri],
+        path=embed_path,
+        reuse=reuse_vectors,
+    )
     return PreparedText(
         route=route,
         review_route=review_route,
@@ -1527,6 +1578,8 @@ async def handle_knowledge_upsert(
     stamp: dict[str, str] | None = None,
     carry_original: bool = True,
     moved_from: DocumentRow | None = None,
+    embed_path: ReusePath = "upsert",
+    reuse_vectors: bool = True,
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -1595,6 +1648,11 @@ async def handle_knowledge_upsert(
     caller leaves out a document that was under legal hold, or that an erasure waited
     on, when it read the namespace's holds, and sends no `hidden`. Never a field of the
     op, so no request copies another document's settings.
+
+    `embed_path`: the write path an in-process writer embeds as (`vector_reuse.ReusePath`,
+    a metric label). `reuse_vectors`: false for a writer that must embed its text again
+    whatever its chunks hold; by default a window whose embedding input the namespace's
+    live chunks hold under the same model keeps that vector. Neither is a field of the op.
     """
     if stamp is not None and author:
         raise ValueError("stamp and author are exclusive")
@@ -1629,6 +1687,8 @@ async def handle_knowledge_upsert(
         links=links,
         carry_original=carry_original,
         turn_map=turn_map,
+        embed_path=embed_path,
+        reuse_vectors=reuse_vectors,
     )
     duplicate_of_uri, superseded_count = "", 0
     if isinstance(p, PreparedText) and p.text is not None:  # a draft publishes nothing
@@ -2117,6 +2177,46 @@ async def _store_edit(
                 _drop_own_chunks(
                     org, ns, [(uri, version)], e, naive_utc_now_ms(), get_embedder().model_name
                 )
+            )
+        raise
+
+
+async def store_edits(
+    lives: Sequence[DocumentRow], rows: Sequence[DocumentInsertRow], admission: DocumentAdmission
+) -> None:
+    """One namespace's tag rewrites of sync and repository copies, each row over its head
+    in `lives` (the same order), under the sources' claims: every revision's chunks copied
+    to its row's version with the row's tags first, in one statement, then the rows in one
+    insert that retires the older chunk versions. No text is embedded. No head is an
+    ingested document, whose edit carries its datasets (`_carry_and_edit`): the caller
+    leaves one out. The copies of a write that did not land go again."""
+    if not rows:
+        return
+    org, ns = lives[0].org, lives[0].namespace
+    moves = [
+        knowledge_repo.RevisionMove(
+            live.source_uri, live.revision, live.version, int(row["version"]), list(row["tags"])
+        )
+        for live, row in zip(lives, rows, strict=True)
+    ]
+    try:
+        if not await chunk_writes.copy_revisions(org, ns, moves):
+            raise BackendUnavailableError(
+                "the retagged chunks did not all land", operation="knowledge.catalog.retag"
+            )
+        await documents_repo.insert_many(
+            list(rows),
+            admission=admission,
+            over={live.source_uri: live.version for live in lives},
+            retire_older={live.source_uri for live in lives},
+            chunked=True,
+        )
+    except BaseException as e:
+        if not published_anyway(e):
+            own = [(m.source_uri, m.to_version) for m in moves]
+            # Shielded: a cancelled pass's cleanup still runs.
+            await asyncio.shield(
+                _drop_own_chunks(org, ns, own, e, naive_utc_now_ms(), get_embedder().model_name)
             )
         raise
 
@@ -2884,6 +2984,8 @@ async def _hold_drafts(
 
 
 async def _embed_entries(
+    org: str,
+    namespace: str,
     entries: list[_KnowledgeBulkEntry],
     embedder: Embedder,
     priors: Mapping[str, DocumentRow],
@@ -2891,7 +2993,11 @@ async def _embed_entries(
     carried: Mapping[str, TurnMap],
 ) -> list[tuple[_KnowledgeBulkEntry, _Embedded]]:
     """Every entry chunked before any is embedded, so one past the chunk cap refuses the
-    batch, then embedded, before any version is stamped. An entry that sends its head's
+    batch, then every entry's windows embedded in one call before any version is stamped,
+    a window whose stored vector is reused left out (`vector_reuse.embed_reusing`). Only
+    the addresses that hold a live document are read for stored vectors: a new address
+    holds none, and reading it would still cost a granule. In a mirror, the copies the
+    other sources keep of every entry's item are read too. An entry that sends its head's
     text keeps its hidden passages apart (`_marks`) and its windows snap to the head's
     turns (`carried`, by source_uri), and it is windowed by the original it carries
     (`_bulk_version`)."""
@@ -2911,8 +3017,20 @@ async def _embed_entries(
                 counter=embedder,
             )
         )
+    held = [e.source_uri for e in entries if _live_id(priors.get(e.source_uri))]
+    with traced("embed.chunks", model=embedder.model_name, chunk_count=sum(map(len, cut))):
+        got = await vector_reuse.embed_reusing(
+            org,
+            namespace,
+            embedder,
+            [text for chunks in cut for text in embedding_texts(chunks)],
+            source_uris=held,
+            copies_of=[e.source_uri for e in entries],
+            path="bulk_add",
+        )
+    vectors = iter(got.vectors)
     return [
-        (entry, await _embedded(embedder, chunks))
+        (entry, _Embedded(chunks, list(islice(vectors, len(chunks)))))
         for entry, chunks in zip(entries, cut, strict=True)
     ]
 
@@ -3195,7 +3313,7 @@ async def handle_knowledge_bulk_add(
     carried = await discussion_writes.carried_maps(
         [(priors.get(e.source_uri), e.content, e.metadata) for e in writing]
     )
-    embedded = await _embed_entries(writing, embedder, priors, plans, carried)
+    embedded = await _embed_entries(org, ns, writing, embedder, priors, plans, carried)
     now = datetime.now(UTC).replace(tzinfo=None)
     b = _Bulk(input, stamp, embedder, now, priors, plans, admission, outcomes, links, carried)
     rebuilding = [e for e in input.entries if _rebuilds_entry(b, e.source_uri)]

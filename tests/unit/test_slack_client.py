@@ -142,6 +142,22 @@ async def test_each_refused_answer_is_its_error_with_the_method_and_code_only(
     assert str(raised.value) == f"conversations.info: {code}"
 
 
+@pytest.mark.parametrize("error", sorted(slack._REFUSED_TOKEN))
+async def test_a_refused_token_carries_slack_s_word(fake: FakeSlack, error: str) -> None:
+    """The revoked-token clock reads the word: only some of them start it."""
+    fake.queue("auth.test", refused(error))
+    with pytest.raises(slack.TokenRefused) as raised:
+        await slack.auth_test(TOKEN)
+    assert (raised.value.reason, raised.value.code) == ("refused", error)
+
+
+async def test_a_token_refused_for_its_scopes_carries_no_word(fake: FakeSlack) -> None:
+    fake.scopes = "channels:history,channels:read,chat:write"
+    with pytest.raises(slack.TokenRefused) as raised:
+        await slack.auth_test(TOKEN)
+    assert (raised.value.reason, raised.value.code) == ("scope_refused", "")
+
+
 async def test_a_redirect_is_refused_and_never_followed(fake: FakeSlack) -> None:
     fake.queue(
         "conversations.info", httpx.Response(302, headers={"Location": "https://example.com/"})

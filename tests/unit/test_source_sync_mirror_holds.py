@@ -29,7 +29,6 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
-    source_id_tag,
 )
 from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
@@ -61,10 +60,6 @@ def mirrored(world: HoldsWorld, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     world.mirrors[MIRROR] = NS
     world.doc(COPY, "drive", ns=MIRROR)
     seen: dict[str, Any] = {"deleted": [], "rows": [], "audits": [], "emitted": []}
-
-    async def revisions(org: str, ns: str, tag: str, **_: Any) -> list[dict[str, str]]:
-        assert (ns, tag) == (MIRROR, source_id_tag("id-drive"))  # the source's home
-        return [{"source_uri": COPY, "file_id": "f-notes"}]
 
     async def delete(input: Any, **_: Any) -> Any:
         await legal_holds.assert_not_held(
@@ -99,7 +94,6 @@ def mirrored(world: HoldsWorld, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     async def nothing(*_: Any, **__: Any) -> None:
         return None
 
-    monkeypatch.setattr(source_sync.store, "source_revisions", revisions)
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", delete)
     monkeypatch.setattr(source_sync, "_free", free)
     monkeypatch.setattr(source_sync, "require_current", nothing)
@@ -120,7 +114,8 @@ def _turn() -> source_sync.TurnResult:
 
     now = time.monotonic()
     run = source_sync.Pass(budget=PassBudget(started=now, stop_after=now + 600), left=100)
-    turn = source_sync.TurnResult()
+    # The turn's read of every copy in the source's home, which absence is found in.
+    turn = source_sync.TurnResult(copies=[{"source_uri": COPY, "file_id": "f-notes"}])
     asyncio.run(source_sync.retire_absent(_drive(), {}, gone, run, turn))
     return turn
 

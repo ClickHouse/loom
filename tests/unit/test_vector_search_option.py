@@ -751,7 +751,6 @@ async def test_the_status_of_an_index_holds_what_the_build_and_the_parts_say(
     ("build", "over"),
     [
         (vi.FAILED, {"reason": vi.CACHE_TOO_SMALL, "cache_bytes": 1000}),
-        (vi.FAILED, {"reason": vi.CACHE_TOO_SMALL, "loaded_by": budget.OBSERVED}),
         (vi.READY, {}),
     ],
 )
@@ -759,9 +758,9 @@ async def test_a_row_of_the_release_before_reports_the_namespaces_own_model(
     world: _World, monkeypatch: pytest.MonkeyPatch, build: str, over: dict[str, Any]
 ) -> None:
     """The release before this one recorded a graph's serialized bytes, and in a row it
-    failed for the index cache the sum of every org's graphs, keeping any key a build of
-    this release wrote. The status reports the block model of the namespace's own parts
-    at the declared width in place of that figure."""
+    failed for the index cache the sum of every org's graphs. The status reports the
+    block model of the namespace's own parts at the declared width in place of that
+    figure."""
     deployment = 9_876_543_210
     world.indexed(build, graph_bytes=deployment, **over)
     world.parts = {"parts": 2, "n": 500, "estimate": 9, "disk_bytes": 1, "part_rows": [300, 200]}

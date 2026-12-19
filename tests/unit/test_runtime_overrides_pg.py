@@ -47,12 +47,15 @@ class _Postgres:
         self.log: list[Any] = []
         self.clock = 10**18
 
-    async def fetchval(self, sql: str, *args: Any) -> Any:
-        assert sql == pg_generations._READ
-        self.log.append(("generation", args[1]))
-        return self.generations.get((args[0], args[1]))
-
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        if sql == pg_generations._KIND_OF:
+            kind, orgs = args
+            self.log.append(("generation", kind))
+            return [
+                {"org": o, "generation": self.generations[(o, kind)]}
+                for o in orgs
+                if (o, kind) in self.generations
+            ]
         assert sql == pg_overrides._ROWS
         self.log.append("rows")
         return [dict(r) for r in self.rows.values()]
@@ -112,7 +115,6 @@ class _Conn:
 def db(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
     db = _Postgres()
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetchval", db.fetchval)
     monkeypatch.setattr(pg, "fetch", db.fetch)
     monkeypatch.setattr(pg, "transaction", db.transaction)
     return db
@@ -177,6 +179,15 @@ async def test_a_write_from_another_process_is_read_at_the_next_load(db: _Postgr
     assert await ro.load() == {ro.SETTING: {("k",): 7}}
 
 
+async def test_a_providers_bump_alone_reads_no_override_row(db: _Postgres) -> None:
+    db.generations[("", "providers")] = 7
+    await ro.load()
+    db.generations[("", "providers")] = 8  # a rebuild checkpoint
+    db.log.clear()
+    await ro.load()
+    assert db.log == [("generation", "config")]
+
+
 async def test_a_failed_generation_read_reads_no_row_and_raises(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -185,9 +196,11 @@ async def test_a_failed_generation_read_reads_no_row_and_raises(
     assert await ro.load() == {ro.SETTING: {("k",): 1}}
 
     async def down(sql: str, *args: Any) -> Any:
-        raise pg.PostgresUnavailableError("Postgres did not answer")
+        if sql == pg_generations._KIND_OF:
+            raise pg.PostgresUnavailableError("Postgres did not answer")
+        return await db.fetch(sql, *args)
 
-    monkeypatch.setattr(pg, "fetchval", down)
+    monkeypatch.setattr(pg, "fetch", down)
     db.log.clear()
     with pytest.raises(pg.PostgresUnavailableError):
         await ro.load()
@@ -211,16 +224,20 @@ async def test_the_own_write_overlay_changes_no_postgres_answer(db: _Postgres) -
     assert ro._own == {}  # the read showed both
 
 
-def test_the_listeners_whole_read_of_config_reaches_no_namespace_hook(
+def test_the_listeners_whole_read_of_the_deployment_kinds_moves_no_grant_mark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A listen session that opens reads every generation row, `config` on org '' among
-    them, and no registry hook hears of it."""
+    """A listen session that opens reads every generation row, `config` and `providers`
+    on org '' among them: no grant-cache entry reads those marks, and no registry hook
+    hears of them."""
     monkeypatch.setattr(grant_cache, "_seen", {})
     monkeypatch.setattr(grant_cache, "_marks", {})
     heard: list[Any] = []
     monkeypatch.setattr(grant_cache, "_namespace_hooks", [lambda *a: heard.append(a)])
-    grant_cache.generations_read([("", "config", 3)])
+    grant_cache.generations_read([("", "config", 3), ("", "providers", 7)])
+    kinds = (grant_cache.GRANTS, grant_cache.GROUPS, grant_cache.COLLECTIONS)
+    assert all(grant_cache.mark("", kind) == 0 for kind in kinds)
+    assert all(kind not in kinds for _org, kind in grant_cache._marks)
     assert heard == []
 
 

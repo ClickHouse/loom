@@ -17,12 +17,14 @@ of it wait (`at least N` when the read stopped at a scan cap) and, for `upstream
 on how many changed upstream keys or, for `conflict`, in how many open conflicts, and the
 role and the operation that settle it; why its rows wait; and the command to run next.
 That is the command that reads one row of the kind (for `duplicate`, the listing that
-holds the ids its settling operation takes), or `loom call <operation>` on its settling
-operation where no command reads one, to which `--help` adds the operation's fields.
-Nothing is listed. One line counts the kinds with nothing waiting, `nothing waiting in
-the other N kinds`, or, when nothing waits at all, `nothing waiting in the N kinds read
-in <namespace>`; `-v` prints them as the others, each with its reason, and `--kind`
-prints the kind it names either way.
+holds the ids its settling operation takes; for `link_suggestion`, the listing that holds
+the hash an accept takes), or `loom call <operation>` on its settling operation where no
+command reads one, to which `--help` adds the operation's fields. When no new suggestions
+are being made, a fourth line under `link_suggestion` says why: they are off, or their
+cost limit is reached. Nothing is listed. One line counts the kinds with
+nothing waiting, `nothing waiting in the other N kinds`, or, when nothing waits at all,
+`nothing waiting in the N kinds read in <namespace>`; `-v` prints them as the others,
+each with its reason, and `--kind` prints the kind it names either way.
 
 In a printed command `REF` stands for the first cell of a row as `--kind` lists it,
 `KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for
@@ -52,9 +54,11 @@ other writers at its key the same settle covers. Under it a `settle:` line is th
 `call memory.link` the server sent as the entry's `keep_call`, which keeps the memory
 resting on the upstream, moved to the key that replaced it when one did. Under a memory
 whose upstream was retired or expired, a `remove:` line is the `call memory.link` that
-removes the link, for when the memory no longer rests on that upstream. Both are
-printed as the kind's command is. `--upstream KEY` lists the memories resting on that
-one key.
+removes the link, for when the memory no longer rests on that upstream. Under a memory set
+aside for its premise whose upstream holds again (`reinstated`), the `settle:` line keeps
+it set aside and a `restore:` line is the `call memory.set_aside` that brings it back.
+Each is printed as the kind's command is. `--upstream KEY` lists the memories resting on
+that one key.
 
 `--window-days` sets the UTC days, today included, the served reads and the runs are
 counted over (1 to 90; default: the operation's).
@@ -101,6 +105,8 @@ OP = "namespace.worklist"
 UPSTREAM = "upstream_changed"
 # An upstream that left, or whose claim ended, may no longer hold what rests on it.
 _REMOVABLE = ("retired", "expired")
+# The change a memory set aside for its premise reads when that premise holds again.
+_RESTORABLE = "reinstated"
 
 # The command that reads one row of a kind: its words after the program, with `{ns}` for
 # the namespace, and what its header says about the placeholders besides REF, or, for a
@@ -125,6 +131,14 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         " `memory.dedup_resolve` takes",
     ),
     "proposal": ("proposals show REF --namespace {ns}", ""),
+    # An accept takes the hash of what its reviewer read, which no worklist row carries:
+    # the list holds it, at most 100 suggestions in the worklist's order.
+    "link_suggestion": (
+        "call memory.suggestions limit:=100 --namespace {ns}",
+        "it lists each suggestion by its id, a row's first cell listed with"
+        " `--kind link_suggestion`, with the content_sha256 `memory.suggestion_decide`"
+        " takes as approved_sha256 to accept it",
+    ),
     # Among the seeder's newest candidates, which the kind lists.
     "learning": (
         "learnings show REF --source-kind SEEDER --namespace {ns}",
@@ -134,6 +148,18 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "skill_draft": ("skill show {ns}/REF --revision N", "; N: its revision"),
     "suite_draft": ("suites show REF --namespace {ns}", ""),
 }
+
+# Under `link_suggestion`, why no new suggestions are being made, by the kind's
+# `paused_reason`; another value prints `PAUSED_ANY`.
+PAUSED_LINES: Mapping[str, str] = {
+    "cost_cap": (
+        "Suggestions are paused: this namespace's spend over the last 24 hours, by"
+        " suggestions or other work, has reached the limit for suggestions. They resume as"
+        " that spend ages out; a namespace admin can raise daily_cost_cap_usd."
+    ),
+    "off": "Suggestions are off here, for this namespace or for this deployment.",
+}
+PAUSED_ANY = "Suggestions are paused."
 
 
 def _between(low: int, high: int) -> Callable[[str], int]:
@@ -221,7 +247,7 @@ def _kind_lines(
     """One kind: its name, its total and, under `upstream_changed`, on how many changed
     upstream keys or, under `conflict`, in how many open conflicts, who settles it with
     which operation, why its rows wait, then the command that reads one of them or, with
-    none, settles one."""
+    none, settles one, and why no new suggestions are made when the kind says so."""
     name, settle_op = _line(kind.get("kind")), str(kind.get("settle_op") or "")
     floor = "at least " if kind.get("capped") else ""
     total = f"{floor}{_line(kind.get('total', 0))} waiting"
@@ -247,6 +273,8 @@ def _kind_lines(
             f"  settle one with `{_command_line(program, namespace, session, words)}`"
             " (add `--help` for its fields; this command's `--json` prints each row's ids)"
         )
+    if paused := kind.get("paused_reason"):
+        lines.append(f"  {PAUSED_LINES.get(str(paused), PAUSED_ANY)}")
     return lines
 
 
@@ -395,14 +423,18 @@ def _listed_lines(answer: Mapping[str, Any], kind: str, total: object) -> list[s
     return lines
 
 
-def _link_command(
-    fields: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
+def _call_command(
+    op: str,
+    fields: Mapping[str, Any],
+    program: Sequence[str],
+    namespace: str,
+    session: Sequence[str],
 ) -> str:
-    """A `call memory.link` in `namespace` that sends `fields`, printed as the kind's
-    command is; a field that is None is left out. The fields follow the session flags,
-    out of the reach of `{ns}`, so a key is sent as it is. `true` is sent as JSON, and so
-    is a text that starts with `@`, which `loom call` would read as a file to send, and
-    one that holds a control character, which a terminal line shows escaped (`_line`)."""
+    """A `call <op>` in `namespace` that sends `fields`, printed as the kind's command is;
+    a field that is None is left out. The fields follow the session flags, out of the reach
+    of `{ns}`, so a key is sent as it is. `true` is sent as JSON, and so is a text that
+    starts with `@`, which `loom call` would read as a file to send, and one that holds a
+    control character, which a terminal line shows escaped (`_line`)."""
     words = [
         f"{name}:={json.dumps(value)}"
         if value is True or str(value).startswith("@") or not str(value).isprintable()
@@ -410,8 +442,7 @@ def _link_command(
         for name, value in fields.items()
         if value is not None
     ]
-    link = ["call", "memory.link", "--namespace", "{ns}"]
-    return _command_line(program, namespace, session, link, words)
+    return _command_line(program, namespace, session, ["call", op, "--namespace", "{ns}"], words)
 
 
 def _member_lines(
@@ -419,19 +450,22 @@ def _member_lines(
 ) -> list[str]:
     """One memory under its upstream: its key, its link's relation and its writer, then
     the `settle:` command its entry's `keep_call` holds and, when its upstream left or
-    expired, a `remove:` command."""
+    expired, a `remove:` command or, when the memory is set aside for its upstream and that
+    holds again, a `restore:` command."""
     change = entry["upstream"]
     line = f"    {_line(entry.get('target_key'))}  {_line(change.get('relation'))}"
     # Two copies at one key are two entries, told apart by the user and the session.
     line += f"  by {_writer(entry)}"
     if others := change.get("also_settles_other_writers"):
         line += f"  (+{_line(others)} rows of other writers at this key)"
-    lines = [line]
-    if isinstance(call := change.get("keep_call"), Mapping):
-        keep = dict(call.get("arguments") or {})
-        # The call names the namespace the row lives in.
-        home = str(keep.pop("namespace", namespace))
-        lines.append(f"      settle: {_link_command(keep, program, home, session)}")
+    # Each command under the memory: its label, its op, its fields and its namespace.
+    commands: list[tuple[str, str, Mapping[str, Any], str]] = []
+    call = change.get("keep_call")
+    keep = dict(call.get("arguments") or {}) if isinstance(call, Mapping) else {}
+    # The call names the namespace the row lives in.
+    home = str(keep.pop("namespace", namespace))
+    if isinstance(call, Mapping):
+        commands.append(("settle", "memory.link", keep, home))
     if change.get("change") in _REMOVABLE:
         remove = {
             "from_key": entry.get("target_key"),
@@ -439,8 +473,20 @@ def _member_lines(
             "relation": change.get("relation"),
             "tombstone": True,
         }
-        lines.append(f"      remove: {_link_command(remove, program, namespace, session)}")
-    return lines
+        commands.append(("remove", "memory.link", remove, namespace))
+    if change.get("change") == _RESTORABLE:
+        # A user's row is restored by a call that acts as that user.
+        user = entry.get("user_id")
+        restore = {
+            "memory_key": entry.get("target_key"),
+            "user_id": None if user in (None, "-") else user,
+            "restore": True,
+        }
+        commands.append(("restore", "memory.set_aside", restore, home))
+    return [line] + [
+        f"      {label}: {_call_command(op, fields, program, ns, session)}"
+        for label, op, fields, ns in commands
+    ]
 
 
 def _change_words(value: object) -> str:

@@ -94,7 +94,6 @@ def serve_probe(
 
     monkeypatch.setattr(settings, "code_org", "acme")
     monkeypatch.setattr(settings, "code_namespace", "code-acme")
-    monkeypatch.setattr(settings, "tracker_org", "")
     monkeypatch.setattr(member_writes, "authorize_op", _authorize_op)
     monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)

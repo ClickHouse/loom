@@ -620,7 +620,7 @@ class _CostCH:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self, sql: str, params: dict[str, Any] | None = None, *, external_data: Any = None
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, params or {}))
         return [

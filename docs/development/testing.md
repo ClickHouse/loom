@@ -502,6 +502,7 @@ Each names what to run when it fails.
 | Migration numbers               | `tests/unit/test_migration_numeric_order.py`                                                                           | two migration files share a number                                                                                                                                                                                                                                           |
 | Schema check                    | `schema-check` job: strict dry run, then `make schema-check`                                                           | the ledger holds a file the repository lacks, or `schemas/schema.sql` differs from a replay of every migration                                                                                                                                                               |
 | CLI surface snapshot            | `tests/unit/test_cli_surface_snapshot.py`, `snapshots/cli_tree.json`, `cli_help.json`                                  | any `loom` parser, argument, default or `--help` text changes, the Python SDK's commands (`sdk/python/loom/cli.py` and the modules beside it) included                                                                                                                       |
+| SDK surface snapshot            | `tests/unit/test_sdk_surface_contract.py`, `snapshots/sdk_public_api.json`                                             | an op is added, renamed or removed, or `loom.__all__`, a constructor keyword of `Agent` / `SyncAgent` / `Datapack`, or a public method of `Agent` or of a client, or its parameters, change                                                                                  |
 | Op reach census                 | `tests/unit/test_op_reach_census.py`, `op_reach_census.py --check`                                                     | an op has no reach path other than raw HTTP and is not experimental, an op has neither a dashboard call site nor an entry in `server/operations/dashboard.py`, or `reach_manifest.py` is stale                                                                               |
 | Op surfaces                     | `tests/unit/test_op_surfaces.py`                                                                                       | an op's MCP routing, its hidden-op refusal or its entry in `server/operations/dashboard.py` disagrees with its reach                                                                                                                                                         |
 | MCP listing budget              | `tests/unit/test_mcp_listing_budget.py`                                                                                | the default `tools/list` grows past its token ceiling or points a model at a tool it cannot call                                                                                                                                                                             |
@@ -514,6 +515,7 @@ To regenerate a snapshot for an intended change:
 ```bash
 LOOM_UPDATE_CLI_SNAPSHOT=1 python -m pytest tests/unit/test_cli_surface_snapshot.py
 LOOM_UPDATE_WORKER_SNAPSHOT=1 python -m pytest tests/unit/test_worker_registry_snapshot.py
+LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py
 python scripts/gates/function_length_gate.py --update   # only ever lowers the baselines
 python scripts/gates/mypy_gate.py --update
 ```
@@ -525,9 +527,10 @@ between files.
 
 `.github/workflows/ci.yml` runs on every pull request into `main` or a `release/X.Y` line
 and on pushes to either, with Python 3.12 (`sdk-python-package` adds other versions) and
-Node 22. A newer push to a pull request cancels that pull request's running workflow; every
-push to `main` or a release line runs to completion in its own concurrency group, so a
-failure on one merge commit is never hidden by the next. Every action is pinned to a full
+Node 22. A newer push to a pull request cancels that pull request's running workflow. On
+`main` or a release line one run at a time runs to completion, and the newest waiting push
+replaces an older waiting one, so CI keeps pace with the merge rate and a failure names the
+merges since the last finished run. Every action is pinned to a full
 commit SHA (its version in a comment), and the workflow grants its jobs read-only
 repository access (`permissions: contents: read`).
 

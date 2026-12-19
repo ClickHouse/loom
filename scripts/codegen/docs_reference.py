@@ -20,6 +20,8 @@ table it carries. A region's name picks its renderer:
   `maturity`), and every boolean setting in `server/settings/catalog.py` that loads false
 - `journalled_removals`: every delete path on a content table and its class, from
   `server.core.governance_journal.REMOVAL_PATHS`
+- `journalled_fields`: every governed field of a governance table and setting, its rule and
+  where its record is filed, from `server.core.governance_fields`
 
 It also writes one fully generated page per op group, `docs/reference/operations/<group>.md`,
 with every op's input and output fields (type, default, and the comment written above the
@@ -41,7 +43,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
@@ -132,16 +134,17 @@ def _mcp_address(op: Operation) -> str:
 
 
 NO_REPLAY_KIND = "idempotent, no replay"
+WRITE_NO_REPLAY_KIND = "write, no replay"
 
 
 def _kind(op: Operation) -> str:
     """An op's kind, the same text in the index's Kind cell and on its address line.
-    `idempotent` alone is an op whose answer the replay cache keeps
+    `idempotent` and `write` alone are ops whose answer the replay cache keeps
     (`gates.idempotency_check`)."""
     if op.read_only:
         return "read"
     if not op.idempotent:
-        return "write"
+        return "write" if op.replays else WRITE_NO_REPLAY_KIND
     return "idempotent" if op.replays else NO_REPLAY_KIND
 
 
@@ -174,8 +177,9 @@ def render_operations() -> str:
         "Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < "
         "`org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, "
         "unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), "
-        f"`{NO_REPLAY_KIND}` (safe to retry, and the server stores no answer of it) or "
-        "`write`; only an `idempotent` op answers a call repeated with one "
+        f"`{NO_REPLAY_KIND}` (safe to retry, and the server stores no answer of it), "
+        f"`write` or `{WRITE_NO_REPLAY_KIND}` (the server stores no answer of it); an "
+        "`idempotent` or `write` op answers a call repeated with one "
         "[idempotency key](http-api.md#idempotency) from its stored answer, and an op of "
         "any other kind runs again; **Listed under `all`** says whether an MCP "
         "connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with "
@@ -765,6 +769,85 @@ def render_journalled_removals() -> str:
     )
 
 
+def render_journalled_fields() -> str:
+    """Every governed field, from `governance_fields.GOVERNED_FIELDS`, `OVERRIDE_LIMITS`,
+    `QUOTA_UNIT_RULES` and `GOVERNED_SETTINGS`: the rule that gives a change its effect,
+    where its record is filed, the op or route that makes a widening change again (or why
+    none does), and the migration from which it is journalled."""
+    from server.core.governance_fields import (
+        GOVERNANCE_TABLES,
+        GOVERNED_FIELDS,
+        GOVERNED_SETTINGS,
+        ORDINARY_FIELDS,
+        OVERRIDE_LIMITS,
+        QUOTA_UNIT_RULES,
+        FieldRule,
+    )
+
+    def rule_text(rule: FieldRule) -> str:
+        notes = []
+        if rule.kind == "per_value" and rule.values:
+            named = ", ".join(f"{v} {e or 'nothing'}" for v, e in sorted(rule.values.items()))
+            notes.append(f"{named}; another value both")
+        if rule.kind == "limit":
+            notes.append("lower restricts" if rule.lower_restricts else "higher restricts")
+            if 0 in rule.unlimited:
+                notes.append("0 is no limit")
+        if rule.kind == "presence":
+            notes.append("set restricts" if rule.set_restricts else "set widens")
+        if rule.kind == "set_diff":
+            notes.append(
+                "an added item restricts" if rule.added_restricts else "an added item widens"
+            )
+
+        def held(value: Any) -> str:
+            if value is None:
+                return "empty"
+            if isinstance(value, str):
+                return "= " + _code(value)
+            return "one of " + ", ".join(_code(str(v)) for v in value)
+
+        if rule.live_when:
+            notes.append(
+                "while " + ", ".join(f"`{k}` {held(v)}" for k, v in rule.live_when.items())
+            )
+        return f"`{rule.kind}`" + (f" ({'; '.join(notes)})" if notes else "")
+
+    def row(table: str, name: str, rule: FieldRule) -> str:
+        if rule.redo:
+            redo = _code(rule.redo)
+        else:
+            redo = f"none: {rule.no_redo}" if rule.no_redo else "never widens"
+        return (
+            f"| {table} | {name} | {_cell(rule_text(rule))} | {rule.filed_on} "
+            f"| {_cell(redo)} | {rule.since} |"
+        )
+
+    rows = [
+        row(f"`{table}`", "the row" if not field else f"`{field}`", rule)
+        for (table, field), rule in sorted(GOVERNED_FIELDS.items())
+        if table != "loom.runtime_overrides"  # by kind and setting, below
+    ]
+    for kind, (parts, rule) in sorted(OVERRIDE_LIMITS.items()):
+        value = ", ".join(f"`value.{p}`" for p in parts) or "`value`"
+        rows.append(row("`loom.runtime_overrides`", f"{value} of `{kind}`", rule))
+    rows += [
+        row("`loom.runtime_overrides`", f"`value.limit` of `tenant.quota` in `{unit}`", rule)
+        for unit, rule in sorted(QUOTA_UNIT_RULES.items())
+    ]
+    rows += [row("setting", f"`{name}`", rule) for name, rule in sorted(GOVERNED_SETTINGS.items())]
+    return "\n".join(
+        [
+            f"{len(GOVERNANCE_TABLES)} governance tables, {len(GOVERNED_FIELDS)} governed fields, "
+            f"{len(OVERRIDE_LIMITS)} override kinds, {len(GOVERNED_SETTINGS)} governed settings "
+            f"and {len(ORDINARY_FIELDS)} ordinary columns.\n",
+            "| Table | Field | Rule | Filed on | Made again by | Since migration |",
+            "| --- | --- | --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
 RENDERERS: dict[str, Callable[[], str]] = {
     "operations": render_operations,
     "workers": render_workers,
@@ -775,6 +858,7 @@ RENDERERS: dict[str, Callable[[], str]] = {
     "schema": render_schema,
     "admin_routes": render_admin_routes_table,
     "journalled_removals": render_journalled_removals,
+    "journalled_fields": render_journalled_fields,
 }
 
 

@@ -638,6 +638,30 @@ WITH named AS (
 )
 SELECT left_s FROM locked
 """
+# The open jobs of kind $2 carrying memory $4 of namespace $3 (`job_memories`), locked in
+# id order, its entry in each payload merged with $5 after the keys $6 are dropped, and
+# their tokens raised, so a run in flight sends the new entry again; with the lease each
+# run may still send the old one under, read before the rewrite.
+_REWRITE_MEMORY = f"""
+WITH named AS (
+    SELECT m.job_id, m.user_id FROM loom.job_memories m
+    WHERE m.org = $1 AND m.namespace = $3 AND m.memory_id = $4::uuid
+), locked AS (
+    SELECT j.org, j.id, n.user_id, {_LEFT_S} AS left_s FROM loom.jobs j
+    JOIN named n ON n.job_id = j.id
+    WHERE j.org = $1 AND j.kind = $2 AND {_OPEN}
+    ORDER BY j.id FOR UPDATE OF j
+), rewritten AS (
+    UPDATE loom.jobs j SET token = j.token + 1, updated_at = clock_timestamp(),
+        payload = jsonb_set(j.payload, ARRAY['memories', $3, locked.user_id, $4::text],
+            ((j.payload #> ARRAY['memories', $3, locked.user_id, $4::text]) - $6::text[])
+            || $5::jsonb)
+    FROM locked
+    WHERE j.org = locked.org AND j.id = locked.id
+      AND j.payload #> ARRAY['memories', $3, locked.user_id, $4::text] IS NOT NULL
+)
+SELECT left_s FROM locked
+"""
 # The jobs of kind $2 an erasure found by id through what they name elsewhere (an instance
 # transfer, through ClickHouse's org index), locked in id order and cancelled, with the
 # lease each run may still send under, read before the cancel.
@@ -1691,6 +1715,26 @@ async def scrub_memories(conn: Any, org: str, pairs: Sequence[tuple[str, UUID]])
         return []
     rows = await conn.fetch(
         _SCRUB_MEMORIES, org, [ns for ns, _ in pairs], [mid for _, mid in pairs]
+    )
+    return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
+
+
+async def rewrite_memory(
+    conn: Any,
+    org: str,
+    kind: str,
+    namespace: str,
+    memory_id: UUID,
+    entry: Mapping[str, Any],
+    *,
+    drop: Sequence[str] = (),
+) -> list[float]:
+    """In `conn`'s transaction, the entry of `memory_id` in every open job of `kind` that
+    carries it, its keys `drop` removed and `entry`'s keys set, each job's token raised so a
+    run in flight sends it again. Returns the leases under which those runs may still send
+    the entry as it was."""
+    rows = await conn.fetch(
+        _REWRITE_MEMORY, org, kind, namespace, memory_id, dict(entry), list(drop)
     )
     return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
 

@@ -18,28 +18,41 @@ returns it as is.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import urlsplit
 
-from server.core import request_tail, request_work, scan_slots
+from server.core import cut_deadline, request_tail, request_work, scan_slots
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError, VectorInputTooLargeError
 from server.core.read_envelope import (
     SERVED_STATES,
     Coverage,
+    CoverageNotes,
     LegCoverage,
+    LegState,
     coverage_add_leg,
+    coverage_notes,
     coverage_trim,
     coverage_withhold,
     fanout_leg,
 )
 from server.identity.app.request_scope import request_scope
-from server.knowledge.app import live_search, repo_docs, source_publication
+from server.knowledge.app import (
+    coverage_sources,
+    coverage_tally,
+    live_search,
+    repo_docs,
+    source_publication,
+)
+from server.knowledge.app.knowledge_search import knowledge_leg
+from server.knowledge.app.lexical_leg import first_path
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import mark_notes
+from server.live.domain.model import LegResult
 from server.memory.api.models_loom_search import LiveSearchHit, LiveSearchResults
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
@@ -168,9 +181,9 @@ def profile_hit_matches(query: str, label: str, value: str) -> bool:
 
 def knowledge_above_floor(
     knowledge: dict[str, Any], min_similarity: float | None = None
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], int]:
     """The knowledge section with hits below `min_similarity` (default
-    `mcp_loom_search_knowledge_min_similarity`) dropped; a hit with no
+    `mcp_loom_search_knowledge_min_similarity`) dropped, and how many were; a hit with no
     similarity field stays."""
     if min_similarity is None:
         from server.settings import settings
@@ -178,7 +191,7 @@ def knowledge_above_floor(
         min_similarity = float(settings.mcp_loom_search_knowledge_min_similarity)
     hits = knowledge.get("results")
     if not isinstance(hits, list) or min_similarity <= 0:
-        return knowledge
+        return knowledge, 0
     kept = [
         h
         for h in hits
@@ -186,7 +199,7 @@ def knowledge_above_floor(
         or h.get("similarity") is None
         or float(h.get("similarity") or 0.0) >= min_similarity
     ]
-    return {**knowledge, "results": kept}
+    return {**knowledge, "results": kept}, len(hits) - len(kept)
 
 
 _FloorMode = Literal["readmit", "ids_only", "drop"]
@@ -270,34 +283,59 @@ async def _run_knowledge(
     return await repo_docs.run_repo_search(prepared, plan)
 
 
+# The key of the knowledge section that counts the hits the similarity floor dropped;
+# absent when none was.
+BELOW_FLOOR_DROPPED = "below_floor_dropped"
+
+
+class _Knowledge(NamedTuple):
+    """The knowledge section as served, how the keyword ranking of the searches it was
+    built from scored (`lexical_leg.first_path`), which its coverage leg names
+    (`knowledge_leg`), and the coverage notes of the search whose hits it serves; the
+    section carries neither."""
+
+    section: dict[str, Any]
+    lexical: str | None
+    notes: CoverageNotes
+
+
 async def _filtered_knowledge(
     first: KnowledgeSearchOutput,
     widen: Callable[[int], Awaitable[KnowledgeSearchOutput]],
     agent: str,
     top_k: int,
-) -> dict[str, Any]:
+) -> _Knowledge:
     know = first.model_dump()
+    lexical = first._lexical
+    # A dump drops the coverage notes, so they are taken from the search whose hits are
+    # served: the widened one once its hits answer.
+    notes = first._coverage_notes
 
     async def expanded(k: int) -> list[dict[str, Any]]:
-        wider = (await widen(k)).model_dump()
+        nonlocal lexical, notes
+        found = await widen(k)
+        notes = found._coverage_notes
+        wider = found.model_dump()
         # Widening changes the served reranker, and a wider ranking that read a sample
         # leaves the answer incomplete; other metadata belongs to the first pass.
         know["reranked_by"] = wider["reranked_by"]
-        if "coverage" in wider:
-            know["coverage"] = wider["coverage"]
+        lexical = first_path([lexical, found._lexical])
         return list(wider["results"])
 
     know["results"] = await served_hits(
         know["results"], expanded, lambda hit: hit["tags"], request_rule_agent(agent), top_k
     )
-    return knowledge_above_floor(know)
+    section, below = knowledge_above_floor(know)
+    if below:
+        section[BELOW_FLOOR_DROPPED] = below
+    return _Knowledge(section, lexical, notes)
 
 
 async def _ordinary_knowledge(
     first: repo_docs.RepoSearch,
     wider: repo_docs.RepoSearch | None,
     agent: str,
-) -> dict[str, Any]:
+) -> _Knowledge:
     await first.ordinary()
     served_wider = False
 
@@ -313,17 +351,15 @@ async def _ordinary_knowledge(
         ordinary = await repo_docs.run_repo_search(request, ReadPlan(request.base.input.org))
         return await ordinary.current()
 
-    section = await _filtered_knowledge(
+    knowledge = await _filtered_knowledge(
         first.output, expanded, agent, int(first.request.base.input.top_k)
     )
     if wider is not None and not served_wider:
         wider.discard()  # unused or failed: its legs' notes go with it, its renders' too
-    return section
+    return knowledge
 
 
-async def _knowledge_section(
-    first: repo_docs.RepoSearch, plan: ReadPlan, agent: str
-) -> dict[str, Any]:
+async def _knowledge_section(first: repo_docs.RepoSearch, plan: ReadPlan, agent: str) -> _Knowledge:
     wider: repo_docs.RepoSearch | None = None
     widening_error: Exception | None = None
     top_k = int(first.request.base.input.top_k)
@@ -391,12 +427,12 @@ async def _knowledge_section(
 
 async def _published_knowledge(
     first: repo_docs.RepoSearch, plan: ReadPlan, agent: str
-) -> dict[str, Any]:
+) -> _Knowledge:
     with request_tail.publication_group() as publication:
-        section = await _knowledge_section(first, plan, agent)
+        knowledge = await _knowledge_section(first, plan, agent)
         # answer_first retains section metadata and counts withheld hits.
         publication.commit()
-        return section
+        return knowledge
 
 
 # The section of a leg `reviewed_only` did not run. Its plane records no review by another
@@ -538,18 +574,38 @@ class _KnowledgeSection:
     async def run(self, plan: SearchPlan) -> SectionResult:
         assert plan.knowledge is not None  # build_plan prepares it whenever the section runs
         prepared, read = plan.knowledge
-        first = await _run_knowledge(prepared, read)
+        # The source states of the coverage are read while the search runs.
+        first, sources = await coverage_sources.beside(
+            _run_knowledge(prepared, read),
+            plan.org,
+            prepared.namespaces if isinstance(prepared, repo_docs.RepoSearchRequest) else [],
+            mirrors=read.searched_sources,
+            left=cut_deadline.left_s,
+        )
         if read.marked:
-            return _searched(self.name, first)
-        return await _knowledge_result(first, read, plan.agent)
+            return _searched(self.name, (first, sources))
+        return await _knowledge_result(first, read, plan.agent, sources)
 
 
 async def _knowledge_result(
-    first: repo_docs.RepoSearch, read: ReadPlan, agent: str
+    first: repo_docs.RepoSearch, read: ReadPlan, agent: str, sources: coverage_sources.Sources
 ) -> SectionResult:
-    """The knowledge section served from its search `first` and source access `read`."""
-    section = await _published_knowledge(first, read, agent)
-    return _searched("knowledge", section, section.get("namespaces_skipped") or [])
+    """The knowledge section served from its search `first` and source access `read`,
+    with the coverage `sources` read beside the search. Its leg is the search's
+    (`knowledge_leg`), the hits the similarity floor dropped are a trim of the answer,
+    and its notes are those of the search whose hits it serves."""
+    section, lexical, notes = await _published_knowledge(first, read, agent)
+    leg = knowledge_leg(
+        lexical,
+        section.get("namespaces_skipped") or [],
+        sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
+    )
+    result = SectionResult("knowledge", section, leg)
+    result.notes.add(notes)
+    result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
+    if not isinstance(sources, coverage_sources.SourcesUnread):
+        result.sources = list(sources)
+    return result
 
 
 class _ProfileSection:
@@ -620,10 +676,13 @@ class _TrackerSection:
 
 
 class _LiveSection:
-    """The asker's connected sources, read live and never stored. A caller with no
-    connected source to search is skipped. A failed search, or one whose hits fail their
-    publication check, raises; one whose deadline left sources unasked after others
-    answered serves their hits, partly searched."""
+    """The asker's connected sources, read live and never stored, each source its own
+    leg (`live:<name>`) listed after the section's. A caller with no connected source
+    to search is skipped. The section's leg is searched when every source's leg was,
+    partly searched when some were, and otherwise reads as its first source's leg; a
+    source whose leg failed, missed its deadline or lost its hits in the publication
+    check cuts only its own hits. Each leg carries its wait for a rate limit or a
+    breaker, and the section's leg the longest of them."""
 
     name = "live"
 
@@ -634,15 +693,19 @@ class _LiveSection:
         namespaces = (
             [*plan.namespaces, plan.repo_namespace] if plan.repo_namespace else plan.namespaces
         )
-        found = await live_search.search(plan.org, list(namespaces), plan.query, top_k=plan.top_k)
+        found = await live_search.search(
+            plan.org,
+            list(namespaces),
+            plan.query,
+            top_k=plan.top_k,
+            deadline_s=plan.live_deadline_s,
+        )
         if found is None:
             return SectionResult(self.name, None, _skipped(self.name, "not_configured"))
         if found.reason:
             return SectionResult(self.name, None, _skipped(self.name, "not_permitted"))
         with private_work() if request_work.mirror_marked() else nullcontext():
             found = await live_search.publish(found)
-            if not found.hits:
-                return _searched(self.name, None)
             bodies = plan.input.bodies != "none"
             hits = [
                 LiveSearchHit(
@@ -654,10 +717,68 @@ class _LiveSection:
                 )
                 for hit in found.hits
             ]
-            served = _searched(self.name, LiveSearchResults(results=hits))
-            if found.cut:
-                served.leg = LegCoverage(leg=self.name, state="partial", reason="timeout")
-            return served
+        legs = found.legs
+        state, reason = _live_state(legs)
+        value = LiveSearchResults(results=hits) if hits else None
+        waits = [r.retry_after_s for r in legs if r.retry_after_s is not None]
+        return SectionResult(
+            self.name,
+            value,
+            LegCoverage(
+                leg=self.name, state=state, reason=reason, retry_after_s=max(waits, default=None)
+            ),
+            withheld={"unplaceable": sum(r.withheld.get("unplaceable", 0) for r in legs)},
+            legs=[
+                LegCoverage(
+                    leg=name,
+                    state=r.state,
+                    reason=r.reason,
+                    hits=r.rows,
+                    ms=r.stats.elapsed_ms if r.stats else None,
+                    retry_after_s=r.retry_after_s,
+                )
+                for name, r in zip(_live_leg_names(legs), legs, strict=True)
+            ],
+            live_legs=legs,
+        )
+
+
+def _live_state(legs: Sequence[LegResult]) -> tuple[LegState, str | None]:
+    """The live section's state: `searched` when every source's leg searched (or there
+    was none), `partial` when some served, whose legs say why, else the state and reason
+    of the first leg."""
+    if all(r.state == "searched" for r in legs):
+        return "searched", None
+    if any(r.state in SERVED_STATES for r in legs):
+        return "partial", None
+    return legs[0].state, legs[0].reason
+
+
+# not a setting: the coverage leg name's length bound (`LegCoverage.leg`)
+_LEG_NAME_MAX = 80
+
+
+def _live_leg_names(legs: Sequence[LegResult]) -> list[str]:
+    """`live:<source name>` for each leg, or `live:<namespace>/<source name>` for names
+    two legs share, the namespace cut from the left to fit the leg name's bound. Names
+    the cut leaves equal end in `#<n>`, the n-th of them; a source name has no `#`."""
+    shared = Counter(r.source_name for r in legs)
+    names = [_live_leg_name(r, shared[r.source_name] > 1) for r in legs]
+    equal = Counter(names)
+    seen: Counter[str] = Counter()
+    for i, (r, name) in enumerate(zip(legs, names, strict=True)):
+        if equal[name] > 1:
+            seen[name] += 1
+            names[i] = _live_leg_name(r, True, f"#{seen[name]}")
+    return names
+
+
+def _live_leg_name(r: LegResult, qualified: bool, tag: str = "") -> str:
+    name = f"live:{r.source_name}"
+    if qualified:
+        room = _LEG_NAME_MAX - len(name) - len(tag) - 1
+        name = f"live:{r.namespace[-room:] if room > 0 else ''}/{r.source_name}"
+    return name[: _LEG_NAME_MAX - len(tag)] + tag
 
 
 for _section in (
@@ -717,17 +838,24 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     reviewed_only = plan.input.reviewed_only
     sections_deadline = deadline if mirrored is None else Earlier(deadline, PUBLICATION_RESERVE_S)
     # Under the Postgres authority all the sections' reads count on one scan slot claim.
-    with nullcontext() if mirrored is None else private_work(), scan_slots.counting(plan.org):
+    with (
+        nullcontext() if mirrored is None else private_work(),
+        scan_slots.counting(plan.org),
+        coverage_tally.collect() as tally,
+    ):
         results = {r.name: r for r in await run_sections(plan, sections_deadline)}
         _raise_fatal(results.values(), reviewed_only=reviewed_only)
         knowledge = results.get("knowledge")
         if mirrored is not None and knowledge is not None and knowledge.leg.state in SERVED_STATES:
-            first, read = knowledge.value, mirrored
+            (first, sources), read = knowledge.value, mirrored
             knowledge = await finish_section(
-                knowledge, lambda: _knowledge_result(first, read, plan.agent), deadline
+                knowledge, lambda: _knowledge_result(first, read, plan.agent, sources), deadline
             )
             _raise_fatal([knowledge], reviewed_only=reviewed_only)
             results["knowledge"] = knowledge
+        if knowledge is not None and knowledge.leg.state in SERVED_STATES:
+            # The copies the documents leg's reads left out for their state.
+            knowledge.withheld = tally.counts()
         note_dropped(results.values())
 
         # The QA verdict leads when the question is a defect report.
@@ -806,8 +934,10 @@ def _serve_the_others(
         else:
             payload[name] = _unserved(plan, section)
     live = results.get("live")
-    if live is not None and live.leg.state in SERVED_STATES and live.value is not None:
-        payload["live"] = live.value
+    if live is not None and live.leg.state in SERVED_STATES:
+        payload[SERVED_LIVE_LEGS] = live.live_legs
+        if live.value is not None:
+            payload["live"] = live.value
 
 
 def _coverage(
@@ -815,7 +945,8 @@ def _coverage(
 ) -> Coverage:
     """One leg per section result, in order, as its section set it: a served leg with the
     hits its section serves, and the hits the answer-first rules held back (`held`, per
-    section and reason), which count as trims of the answer."""
+    section and reason), which count as trims of the answer. Every section's coverage
+    notes join the block in the same order."""
     cov = Coverage(complete=True, summary="")
     for result in results:
         leg = result.leg
@@ -823,11 +954,14 @@ def _coverage(
             leg.hits = _hit_count(payload.get(result.name))
         leg.held_back = held_back_of(held.get(result.name, {}))
         coverage_add_leg(cov, leg)
+        for extra in result.legs:
+            coverage_add_leg(cov, extra)
         for withheld, n in result.withheld.items():
             coverage_withhold(cov, withheld, n)
         for trimmed, n in result.trimmed.items():
             coverage_trim(cov, trimmed, n)
         cov.sources.extend(result.sources)
+        coverage_notes(cov, result.notes)
     for counts in held.values():
         for why, n in counts.items():
             coverage_trim(
@@ -848,6 +982,8 @@ def _hit_count(section: Any) -> int:
 # models on the output (`SearchOutput._memory_hits`). The models ride in the payload, not
 # beside it, so a function that stands in for the fan-out returns sections alone.
 SERVED_MEMORY_HITS = "_memory_hits"
+# The same for the live legs the live section served (`SearchOutput._live_legs`).
+SERVED_LIVE_LEGS = "_live_legs"
 
 
 def _served_models(

@@ -347,10 +347,14 @@ back.
   finish for every feed repository with a sealed credential before removing the previous
   root ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)). Each
   `loom secrets reseal` refuses while a model change is pending: let a rebuild finish, and
-  retry or discard a failed one in Admin › Models first. The keyring commands and
-  `loom mint-token` refuse to run with any other root secret than the one recorded;
-  `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and `loom doctor`
-  (`signing_keyring`) flag a process that holds another.
+  retry or discard a failed one in Admin › Models first. Under the Postgres authority it
+  also refuses, `--dry-run` and `--check` included, until the upgrade's first boot or
+  `loom migrate` has copied the signing keys, the sessions' refresh grants and the model
+  provider configurations into Postgres, so the upgrade that copies them publishes no root
+  change ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). The keyring
+  commands and `loom mint-token` refuse to run with any other root secret than the one
+  recorded; `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and
+  `loom doctor` (`signing_keyring`) flag a process that holds another.
 - **`LOOM_PLATFORM_ADMINS`.** Tokens and grants carry only `viewer`, `writer` or
   `admin` on namespaces. A login handle promotes that password account; an email
   promotes only an OIDC sign-in whose provider verified it (a self-signup email never
@@ -883,6 +887,50 @@ Read what you need from a table, then run its statement. ClickHouse refuses to d
 table larger than `max_table_size_to_drop` (50 GB by default): end that table's
 statement with `SETTINGS max_table_size_to_drop = 0`.
 
+### Analyst queries apart from serving
+
+`insights.query` statements and SQL-surface reads scan wide and can hold ClickHouse's
+threads that memory reads and writes need. Three settings keep them apart:
+
+| Variable                  | Default | Set it to                                                                                         |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `LOOM_CH_PROFILE_ANALYST` | unset   | A settings profile of your own that the analyst and SQL-surface profiles inherit first.           |
+| `LOOM_CH_ANALYST_HOST`    | unset   | A second compute that shares the serving one's storage and access entities.                       |
+| `LOOM_CH_PROFILE_LIVE`    | unset   | A settings profile every [live ClickHouse](../guides/live-clickhouse-registration.md) user holds. |
+
+Create the profile as a ClickHouse admin, with the workload and priority your scheduler
+uses, and name it on every replica:
+
+```sql
+CREATE SETTINGS PROFILE analyst_work SETTINGS workload = 'analyst', priority = 5;
+```
+
+```bash
+LOOM_CH_PROFILE_ANALYST=analyst_work
+```
+
+The next write of the analyst's entities (a boot, a probe's repair or `loom ch-setup`)
+puts it first in the analyst's main profile, and the next `loom sql-access grant` puts it
+first in the two SQL-surface profiles; Loom's own pins and caps come after it and win. The
+name is a ClickHouse identifier, never one of Loom's own profiles (`loom_analyst`,
+`loom_analyst_caps`, `loom_sql_surface`, `loom_sql_surface_views`), which the server
+refuses at start. Every replica holds the same value: a replica with another rewrites the
+profile to its own. A profile that does not exist, or that pins a setting against one of
+Loom's (a `CONST` Loom cannot override), fails the write and leaves `insights.query`
+unavailable, named by `loom doctor`, until the profile is fixed.
+
+`LOOM_CH_ANALYST_HOST` sends every statement run as the analyst to that host, on the
+serving connection's port, user and TLS, and keeps every other statement on
+`LOOM_CH_HOST`. On ClickHouse Cloud that is a second compute group of the same service.
+Point SQL-surface clients at the same host. While the host does not answer,
+`insights.query` answers 503 (`BACKEND_UNAVAILABLE`, or `OVERLOADED` until a probe reaches
+the host), which a client retries; Loom never runs the analyst's statements on the serving
+compute in its place. When the host refuses the analyst's login while the serving
+ClickHouse accepts it, `loom doctor` names `LOOM_CH_ANALYST_HOST`: the host must share the
+serving one's access entities. When both refuse it, the probe writes the analyst user
+again, as it does without the setting. Loom Lite (`LOOM_STORAGE=chdb`) refuses the
+setting.
+
 ## Providers
 
 For ready-to-use configurations and the distinction between agent subscriptions and
@@ -925,7 +973,64 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   (`cache.ephemeral.dataSourceRef`). The variable moves every alias, `bge-small` too, so
   a pod set this way fetches `bge-small` instead of using the copy the image carries;
   leave it at `/app/models` to embed with `bge-small` and no network. The files come from
-  `huggingface.co` directly, with no mirror setting.
+  `huggingface.co` directly, with no mirror setting. A file it answers 429 or 503 for is
+  asked for twice more, after its `Retry-After` (at most 10 s), else after 1 s and 2 s;
+  any other error fails the fetch at once.
+- **Local reranker.** `LOOM_LOCAL_RERANKERS` lists the `builtin:local` aliases the
+  deployment serves: `jina-v1-tiny` by default, `jina-v1-tiny,jina-v1-turbo` for both, or
+  none when empty. A request or namespace naming another gets a 422 naming the setting,
+  and a code or knowledge search default naming one stops startup; a live change of the
+  knowledge default naming one is refused, and a stored override a replica cannot run is
+  ignored there. Without fastembed (the `local-embedder` extra, which the image has), a
+  request naming `builtin:local` gets a 422, a server refuses to start with either
+  default naming it, and a live change of the knowledge default to it is logged once as
+  not used; a script that only reads the settings, run from a clone with no extras, still
+  loads them. A namespace row stored before its alias left the list, or naming
+  `builtin:local` without fastembed, searches as with no reranker (no wider pool, no
+  unmatched rows) and says so in `degraded`, with no model loaded. The image carries
+  `jina-v1-tiny` (134 MB of files), beside `bge-small`: it reranks with no network,
+  under the chart's read-only root filesystem and behind a gateway with no egress. The
+  larger alias, `jina-v1-turbo` (153 MB), is fetched at its pinned revision into
+  `LOOM_LOCAL_EMBEDDING_MODEL_DIR/rerank/jina-v1-turbo/` when a search first names it,
+  which needs network and a directory the server can write. To serve it under the chart,
+  add it to `LOOM_LOCAL_RERANKERS` and either build an image from Loom's that runs
+  `python -m server.embedding.local_models fetch-reranker jina-v1-turbo` with
+  `LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models`, or set that variable to a directory
+  under `/app/var` as for another local embedding model above (every local model is then
+  fetched there). `fetch-reranker` checks each file's hash and runs the model once. While
+  a model loads, and for a minute after its load failed, each search keeps its fused
+  order at once and names the reason in `degraded`.
+- **Local reranker memory and CPU.** Each web process loads its own copy of each alias a
+  search has named. Measured on one machine, a process's resident memory grew by about
+  175 MB when `jina-v1-tiny` loaded (205 MB for `jina-v1-turbo`) and peaked about 75 MB
+  higher while it scored 30 candidates of 300 to 800 characters one at a time, as a
+  process with up to six threads does; with more threads it scores them four at a time,
+  which peaked about 155 MB higher on dense text. ONNX Runtime keeps that working
+  memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
+  inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
+  divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
+  finds both taken, whose rerank timeout passes while it waits, or whose `search.query`
+  section deadline comes within 500 ms meanwhile, keeps its fused order and names `busy`
+  in `degraded`, which counts no provider failure. So does one that waited and has less
+  time left than the alias's last inference took for as much text: it starts none, which
+  would end past its deadline and hold the slot from the next search. The inference and
+  the one wait are shared by every org the process serves, with no share per org, so one
+  org's steady stream of reranked searches can leave another org's searches in that
+  process keeping their fused order as `busy`. A `code.search`
+  `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
+  `partial_reason`. Text dense in tokens costs more than prose: hashes and symbols run to
+  a token every character or two, and code is denser than prose too. The aliases share a
+  tokenizer that reads about seven dashes a token (27 for a table rule of 190), so docs
+  with tables cost less than prose. On one thread, as in a pod of two CPUs and two web
+  workers, `jina-v1-tiny` took 1.0 s for 30 excerpts of 300 characters of prose and 0.8 s
+  for docs with tables, 2.4 s and 1.8 s for knowledge.search's 30 of 800, and 6.3 s with
+  every excerpt at the 512-token limit its tokenizer files state; `jina-v1-turbo` takes
+  about one and a half times as long (9.4 s at that limit), and four threads under a
+  third of the time. So on one thread `jina-v1-turbo` can pass knowledge.search's 8 s
+  rerank timeout when most excerpts are dense, and the search then serves its fused order
+  with a partial note in `degraded`. To serve it, give each web process more threads
+  (fewer web workers per pod, or more CPUs) or raise
+  `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then
@@ -1041,7 +1146,7 @@ Each is off until configured; `.env.example` has a commented block for each.
 | Area                     | Start with                                                                                                         | Read                                                                                                        |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | Code index               | `LOOM_CODE_REPO` or `LOOM_CODE_REPOS_JSON`, `LOOM_MCP_CODE_TOOLS`                                                  | [Repositories](../features/code-index/repositories.md), [code-index operations](./code-index-operations.md) |
-| Tracker records          | `LOOM_TRACKER_ORG`, `LOOM_TRACKER_SOURCES_JSON`, `LOOM_TRACKER_CREDENTIALS_JSON`                                   | [Tracker](../features/tracker/overview.md)                                                                  |
+| Tracker records          | `LOOM_TRACKER_SOURCES_JSON` (an `org` per namespace), `LOOM_TRACKER_CREDENTIALS_JSON`                              | [Tracker](../features/tracker/overview.md)                                                                  |
 | Telemetry                | `LOOM_OTEL_EXPORTER`: `ch` (the `otel_*` tables), `otlp` (a collector); empty picks `otlp` when an endpoint is set | [Telemetry](../features/observability/telemetry.md)                                                         |
 | Erasure in other systems | `LOOM_LANGFUSE_URL`, `LOOM_CLICKSTACK_DATABASE` and their credentials                                              | [Retention and erasure](../features/memory/retention-and-erasure.md)                                        |
 
@@ -1323,15 +1428,15 @@ serve` refuses to start with the settings set.
 
 The repository [`Dockerfile`](../../Dockerfile) builds the server image every rung uses:
 
-| Stage              | Produces                                                                                                                                                                            |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                              |
-| `local-models`     | `bge-small`'s pinned files, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`)                                                               |
-| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                             |
-| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                       |
-| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                     |
-| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                  |
-| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
+| Stage              | Produces                                                                                                                                                                                     |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                       |
+| `local-models`     | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`) |
+| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                      |
+| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                |
+| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                              |
+| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                           |
+| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models`          |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,
 over HTTPS when `LOOM_TLS_CERT_FILE` is in its environment), and

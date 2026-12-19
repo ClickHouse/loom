@@ -1300,6 +1300,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                         unmarked.add((rel, fn.name, "never"))
     never, cond = "never", "conditional"
     assert unmarked == {
+        # A live leg whose reach cannot be read is listed `unavailable: reach_unverified`
+        # in coverage, and the other legs answer.
+        ("server/live/app/reach.py", "_read", never),
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
         # ...whose grant, when it cannot be read, is named in `degraded` instead
@@ -1382,6 +1385,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/knowledge/app/discussion_hits.py", "document_discussion", never),
         # Each namespace a legal hold listing names: an unverified verdict marks.
         ("server/knowledge/app/legal_holds.py", "_named_scope", cond),
+        # Each extra namespace a catalogue call names: an unverified verdict marks.
+        ("server/knowledge/app/catalog.py", "_namespaces", cond),
+        # A source's card is served either way; this picks whether an admin's parts are
+        # shown: the names of mirrored items no list admits, the listing clocks' codes
+        # and the card's lint.
+        ("server/knowledge/app/catalog.py", "_viewer", never),
         # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
         ("server/code/app/repo_admin.py", "_tracker_or_refuse", never),
         # (the scope's protection refused the change; this picks whether it is named)
@@ -2052,7 +2061,7 @@ def test_a_mint_by_a_revoked_token_and_a_refused_scim_bearer_are_counted(monkeyp
     counter = _Counter()
     monkeypatch.setattr(metrics, "_auth_refusals", counter)
 
-    async def _cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def _cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
         return {"alice": None}
 
     monkeypatch.setattr(revocation, "cutoffs", _cutoffs)

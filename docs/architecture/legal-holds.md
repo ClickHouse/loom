@@ -52,6 +52,14 @@ Reads take no lease: they read `FINAL`.
   `place` refuses one with no document of the namespace (`detail.reason`
   `unknown_repository`).
 
+A refusal that names a target's value (`detail.reason` `unknown_source`,
+`unknown_document` or `unknown_target`) writes it as a quoted name, whole between single
+quotes with its escapes or as `(name not shown)`, by
+[the rule for a name in an error text](../reference/errors.md#the-error-envelope-over-http).
+A refusal of a `knowledge.legal_hold.*` op that names the namespace writes it by the same
+rule. A `hold_id` string that does not read as a hold's id is refused with
+`a legal hold id is H-<number>, where the number is at least 1, has no leading zero and has at most nine digits`.
+
 Coverage reads the head row of each address (`loom.documents FINAL` in SQL,
 `argMax(tags, version)` in Python), never an older version. `loom.documents` keeps one
 row per address after a merge, so an older version is not lasting evidence: a hold
@@ -137,7 +145,8 @@ The Holds and erasures page, `loom holds show` and `would_run` count these recor
 | -------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | A complete listing's retirement of a document gone from the store          | `store_retired`                                               | Retired, unless the store lists it again first (the record is cancelled then).        |
 | The old address of a renamed document                                      | `store_retired`                                               | Retired.                                                                              |
-| `knowledge.source.remove` with `delete_documents`                          | `source_retired`                                              | Retired while the source stays removed; cancelled when a source of that name is back. |
+| `knowledge.source.remove` with `delete_documents`                          | `source_removed`, change of the removal                       | Deleted for good: the source was removed with its documents for good.                 |
+| A removed source's documents retired without a removal for good            | `source_retired`                                              | Retired while the source stays removed; cancelled when a source of that name is back. |
 | An assigned source's copies retired by the retirement queue                | `source_retired` or `copy_expired`, change `retirement_queue` | Cancelled: the queue retries the copy and deletes it once the hold is gone.           |
 | A source worker's report that a copy is gone, denied or absent             | `store_retired`                                               | Retired.                                                                              |
 | The privacy purge of a removed document, and its repair of a live head     | the removal's privacy cause                                   | Deleted for good once an evaluator for the cause is registered; until then it waits.  |
@@ -200,11 +209,12 @@ records that no active hold covers any more:
    cause, which answers remove, cancel or keep. A cause with no evaluator is kept, never
    deleted. The registered evaluators:
 
-   | Kind, cause               | Verdict                                                                                                                                                                                                                                                                                                     |
-   | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `slack`, `store_deleted`  | remove: Slack answered twice that the message, thread or day is gone.                                                                                                                                                                                                                                       |
-   | `slack`, `channel_change` | cancel when the channel was read again after it stopped (its `read_from` is later than the channel's `stopped_at`) and the head is still live; remove when the channel is still stopped, was removed from the source, or the source is gone; keep when the source's sync state or the heads cannot be read. |
-   | `slack`, `optout`         | remove while the source's opt-out reaction is set, or when the source is gone or no longer active; cancel once the reaction was cleared; keep when the source's controls cannot be read.                                                                                                                    |
+   | Kind, cause                   | Verdict                                                                                                                                                                                                                                                                                                                                                          |
+   | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `slack`, `store_deleted`      | remove: Slack answered twice that the message, thread or day is gone.                                                                                                                                                                                                                                                                                            |
+   | `slack`, `channel_change`     | cancel when the channel was read again after it stopped (its `read_from` is later than the channel's `stopped_at`) and the head is still live; remove when the channel is still stopped, was removed from the source, or the source is gone; keep when the source's sync state or the heads cannot be read.                                                      |
+   | `slack`, `optout`             | remove while the source's opt-out reaction is set, or when the source is gone or no longer active; cancel once the reaction was cleared; keep when the source's controls cannot be read.                                                                                                                                                                         |
+   | `slack`, `credential_revoked` | remove while the revoked-token clock that wrote the record still runs (it began no later than the record's `changed_at`), or when the source is gone or no longer active; cancel once that clock stopped, whether a newer one runs or none, since a newer one's purge hands the document again once it is due; keep when the source's sync state cannot be read. |
 
 2. A restorable remove retires only what the sync worker wrote: a head that carries the
    source's tag, was written by the sync and is older than the deferral. A head a person
@@ -401,19 +411,20 @@ reaches namespaces whose holds the caller may not read, so both count only the o
 each document, and a release's `would_run.erasures` names the erasures it lets finish.
 
 **The release.** The release leg (`hold_release.run_pass`) walks every namespace with a
-waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers
-and runs, per erasure and page, the erasure's release runner (`RELEASE_RUNNERS`, one per
-scope type): the document steps again under the `include` filter of exactly those
-documents, then their residue per address (`census.document_residue`). The index is
-rebuilt once per call when any released document had vectors. A page whose documents
-overflow one filter runs as two halves, down to one document. A finished row is written
-`done`, with one `erasure.hold_wait.finished` audit row (an address hash, no user id); a
-document left, or a runner that fails, stays `waiting` for the next pass. A stopped pass
-writes nothing more, since another replica may hold the worker by then: the rows it
-finished stay `waiting`, and the next pass runs them again, deleting nothing new and
-finding no residue, then writes them `done` once. Done rows are
-deleted 90 days after they finished, every version at or below the `done` one, never by
-TTL: a TTL could leave an older `waiting` version for `FINAL`.
+waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers and
+runs, per erasure and page, the erasure's release runner (`RELEASE_RUNNERS`, one per scope
+type): the document steps again under the `include` filter of exactly those documents, their
+namespace's removal from a `loom authority migrate` pre-copy under the ClickHouse authority
+([authority migration](authority-migration.md)), then their residue per address
+(`census.document_residue`). The index is rebuilt once per call when any released document
+had vectors. A page whose documents overflow one filter runs as two halves, down to one
+document. A finished row is written `done`, with one `erasure.hold_wait.finished` audit row
+(an address hash, no user id); a document left, or a runner that fails, stays `waiting` for
+the next pass. A stopped pass writes nothing more, since another replica may hold the worker
+by then: the rows it finished stay `waiting`, and the next pass runs them again, deleting
+nothing new and finding no residue, then writes them `done` once. Done rows are deleted 90
+days after they finished, every version at or below the `done` one, never by TTL: a TTL
+could leave an older `waiting` version for `FINAL`.
 
 **Requests and removals.** An `erasure.request` whose scope holds a held document waits
 until every server runs `HOLD_WAITS_MIGRATION` (503 `OVERLOADED`), and an unreadable hold

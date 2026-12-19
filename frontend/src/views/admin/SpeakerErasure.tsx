@@ -37,12 +37,17 @@ const ITEM_NOUNS: Record<string, [string, string]> = {
 };
 const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
   email: "email",
+  uid: "account",
   slack_id: "Slack ID",
   name_only: "name only",
 };
 const TIMED_OUT = "The preview took too long. Preview fewer namespaces, or try again.";
 const STALE =
-  "This person's words in a selected document changed since the preview. Preview again; your choices are kept.";
+  "This person's words in a selected document changed since the preview, or Loom no longer holds the preview. Preview again; your choices are kept.";
+/** An org-wide preview the server refuses for the namespaces it would search: the tab
+ *  names no `namespace.list`, so it says this and opens the Chosen namespaces picker. */
+export const ORG_TOO_LARGE_LINE =
+  "Too many namespaces for one org-wide preview; choose namespaces to preview (500 at a time).";
 const STARTED = "Erasure started; it shows below as in progress until it ends";
 const ALSO_USER = "Also erase what is filed under this email…";
 /** The word the admin types to erase. */
@@ -238,13 +243,22 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
  *  preview with the choices kept. */
 export function erasureRefusal(e: unknown): { text: string; stale: boolean } {
   if (e instanceof ApiError) {
-    const reason = typeof e.detail["reason"] === "string" ? e.detail["reason"] : "";
+    const field = (key: string): string => {
+      const v = e.detail[key];
+      return typeof v === "string" ? v : "";
+    };
+    const reason = field("reason");
     if (reason === "preview_stale") return { text: STALE, stale: true };
-    if (reason === "suppressions_full")
+    if (reason === "suppressions_full") {
+      // The bound is a live setting: the refusal names it rather than a number.
+      const setting = field("setting") || "erasure_keep_out_max_entries";
       return {
-        text: "This namespace already keeps the words of 10,000 erased people out of later syncs. Remove entries no longer needed under Words kept out, then erase again.",
+        text:
+          `${field("namespace") || "This namespace"} already keeps out of later syncs as many erased people as ${setting} allows. ` +
+          `Remove entries no longer needed under Words kept out, or have a platform admin raise ${setting}, then erase again.`,
         stale: false,
       };
+    }
     if (e.code === "OVERLOADED") return { text: e.serverMessage || e.message, stale: false };
     if (e.code === "AUTH_INSUFFICIENT") return { text: "Erasing across namespaces needs an org admin.", stale: false };
   }
@@ -303,9 +317,11 @@ export function SpeakerErasure({
     includeNamingDecisions: false,
     retitleLater: true,
   });
-  // The namespaces and names the answer's request named: Preview again sends the
-  // namespaces again, and adds the names chosen since to the narrowed documents.
+  // The namespaces and names the answer's request named, and the namespaces an earlier
+  // answer left unchecked past them: Preview again sends the namespaces again, keeps the
+  // rest unchecked, and adds the names chosen since to the narrowed documents.
   const [asked, setAsked] = useState<string[]>([]);
+  const [askedRest, setAskedRest] = useState<string[]>([]);
   const [askedNames, setAskedNames] = useState<string[]>([]);
   const [selection, setSelection] = useState<PerDocument<string[]>>({});
   const [suggested, setSuggested] = useState<string[]>([]);
@@ -326,7 +342,9 @@ export function SpeakerErasure({
   const named = where === "all" ? ["*"] : where === "chosen" ? chosen : identity.namespace ? [identity.namespace] : [];
   const ready = someone && named.length > 0 && named.length <= MAX_NAMED && busy === null;
 
-  const run = async (namespaces: string[], again: boolean) => {
+  /** `rest`: the namespaces an earlier answer left unchecked past these, kept unchecked in
+   *  the new answer so later previews reach each one once. */
+  const run = async (namespaces: string[], again: boolean, rest: string[] = []) => {
     const controller = new AbortController();
     call.current = controller;
     const searching =
@@ -344,9 +362,12 @@ export function SpeakerErasure({
     }
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(SPEAKER_PREVIEW_MS)]);
-      const next = await speakerPreview(identity.org, body, signal);
+      const answered = await speakerPreview(identity.org, body, signal);
+      const left = [...new Set([...answered.unchecked_namespaces, ...rest])];
+      const next = rest.length > 0 ? { ...answered, unchecked_namespaces: left } : answered;
       setAnswer(next);
       setAsked(namespaces);
+      setAskedRest(rest);
       setAskedNames(identifiers.speaker_names);
       setSelection(selectionOf(next));
       setChanged(false);
@@ -361,7 +382,10 @@ export function SpeakerErasure({
       if (controller.signal.aborted) return;
       const name = typeof e === "object" && e !== null && "name" in e ? String(e.name) : "";
       if (name === "TimeoutError") setFailure(TIMED_OUT);
-      else if (e instanceof ApiError && e.code === "HOLDS_UNREADABLE") setFailure(e.serverMessage || e.message);
+      else if (e instanceof ApiError && e.detail["reason"] === "preview_org_too_large") {
+        setFailure(ORG_TOO_LARGE_LINE);
+        setWhere("chosen");
+      } else if (e instanceof ApiError && e.code === "HOLDS_UNREADABLE") setFailure(e.serverMessage || e.message);
       else setFailure(humanizeError(e, { read: true }));
     } finally {
       if (call.current === controller) {
@@ -370,6 +394,8 @@ export function SpeakerErasure({
       }
     }
   };
+
+  const previewAgain = () => void run(asked, true, askedRest);
 
   const leave = async () => {
     if (answer && !(await confirmAction({ title: "Leave this erasure?", message: "Your choices are lost." }))) return;
@@ -435,7 +461,7 @@ export function SpeakerErasure({
             type="secondary"
             htmlType="button"
             disabled={answer === null ? !ready : busy !== null}
-            onClick={() => void (answer === null ? run(named, false) : run(asked, true))}
+            onClick={() => (answer === null ? void run(named, false) : previewAgain())}
           >
             Preview again
           </Button>
@@ -516,7 +542,7 @@ export function SpeakerErasure({
           busy={busy !== null || erasing}
           erasing={erasing}
           onErase={() => void erase()}
-          onAgain={() => void run(asked, true)}
+          onAgain={previewAgain}
           onBack={() => setConfirming(false)}
         />
       ) : (
@@ -531,8 +557,14 @@ export function SpeakerErasure({
           }}
           changed={changed}
           busy={busy !== null}
-          onAgain={() => void run(asked, true)}
-          onUnchecked={() => void run(answer.unchecked_namespaces.slice(0, MAX_NAMED), false)}
+          onAgain={previewAgain}
+          onUnchecked={() =>
+            void run(
+              answer.unchecked_namespaces.slice(0, MAX_NAMED),
+              false,
+              answer.unchecked_namespaces.slice(MAX_NAMED),
+            )
+          }
           onContinue={() => setConfirming(true)}
           onBack={() => void leave()}
         />

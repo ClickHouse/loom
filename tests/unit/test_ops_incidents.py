@@ -14,7 +14,8 @@ import pytest
 from server.auth import sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo, TokenError
-from server.core import pg, readiness, ttl_cache
+from server.code.app.index import repo_registry
+from server.core import org_quota, pg, readiness, ttl_cache
 from server.core.errors import BackendUnavailableError, WrongCellError
 from server.core.principals import personal_name
 from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
@@ -67,10 +68,15 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
         "server.auth.context.restricted_hidden", AsyncMock(return_value=([], False))
     )
     monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=[]))
+    # The org's limits' usage: none counted, no repository.
+    monkeypatch.setattr(org_quota, "counted_usages", AsyncMock(return_value={}))
+    monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={}))
+    org_quota.reset()
     provider_health.reset()
     degradations.begin()
     yield
     provider_health.reset()
+    org_quota.reset()
 
 
 def _calls(slo_class: str, total: int, failed: int, **windows: int) -> dict[str, Any]:
@@ -101,12 +107,15 @@ def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
     return str(request.param)
 
 
-def _ch(monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=()) -> RecordingCH:
+def _ch(
+    monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=(), contract=()
+) -> RecordingCH:
     ch = (
         RecordingCH()
         .on("loom.worker_status", list(workers))
         .on("sli_minute", list(sli))
         .on("loom.code_index_state", list(sources))
+        .on("loom.knowledge_source_stats", contract if callable(contract) else list(contract))
         .on(PING, UP)
     )
     return ch.install(monkeypatch)
@@ -339,7 +348,8 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
 
     readiness.register("migrations", lambda: readiness.result(False, "pending: 200_x.sql"))
     down = RecordingCH().on("loom.worker_status", _down).on("sli_minute", _down)
-    down.on("loom.code_index_state", _down).on(PING, _down).install(monkeypatch)
+    down.on("loom.code_index_state", _down).on("loom.knowledge_source_stats", _down)
+    down.on(PING, _down).install(monkeypatch)
 
     out = await _incidents()
 
@@ -355,6 +365,7 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
         "ops.incidents: clickhouse_unread",
         "ops.incidents: requests_unread",
         "ops.incidents: sources_unread",
+        "ops.incidents: source_contract_unread",
     ]
     assert "Connection refused" not in " ".join(notes)  # the kind, never the driver's text
     assert provider_health.status()["providers"] == {}  # Loom's own reads, not a provider
@@ -432,7 +443,8 @@ async def test_polls_within_the_ttl_share_one_read_and_a_cached_failure_is_still
         raise server_error("Connection refused", code=210)
 
     ch = RecordingCH().on("loom.worker_status", _down).on("sli_minute", [])
-    ch.on("loom.code_index_state", []).on(PING, UP).install(monkeypatch)
+    ch.on("loom.code_index_state", []).on("loom.knowledge_source_stats", [])
+    ch.on(PING, UP).install(monkeypatch)
 
     await _incidents()
     degradations.begin()  # the next poll is another request
@@ -560,6 +572,7 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
     assert degradations.current() == [
         "ops.incidents: requests_unread (ClassificationUnavailable)",
         "ops.incidents: sources_unread (ClassificationUnavailable)",
+        "ops.incidents: source_contract_unread (ClassificationUnavailable)",
     ]
 
     degradations.begin()
@@ -580,6 +593,7 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
         assert degradations.current() == [
             f"ops.incidents: requests_unread ({kind})",
             f"ops.incidents: sources_unread ({kind})",
+            f"ops.incidents: source_contract_unread ({kind})",
         ]
     hidden.side_effect = None
     assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
@@ -609,6 +623,7 @@ async def test_an_org_admin_reading_by_its_reach_reads_counts_only_with_no_repos
     assert degradations.current() == [
         "ops.incidents: requests_unread (ClassificationUnavailable)",
         "ops.incidents: sources_unread (ClassificationUnavailable)",
+        "ops.incidents: source_contract_unread (ClassificationUnavailable)",
     ]
     assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
 
@@ -670,6 +685,115 @@ async def test_each_org_reads_its_own_sources_once_per_ttl(monkeypatch) -> None:
     assert other.sources.failing == 7  # the route answers every org alike here
 
 
+def _usage(monkeypatch: pytest.MonkeyPatch, documents: int, repos: int = 0) -> AsyncMock:
+    """The org's counted documents and its repository indexes; the counts read."""
+    counts = AsyncMock(return_value={("acme", "documents"): documents})
+    monkeypatch.setattr(org_quota, "counted_usages", counts)
+    monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={"acme": repos}))
+    return counts
+
+
+@pytest.mark.asyncio
+async def test_an_org_near_a_limit_lists_a_quota_warning_with_its_share_and_no_count(
+    monkeypatch, mode
+) -> None:
+    """Under the Postgres authority, 85% of the documents limit is a warning any viewer of
+    the org reads; its detail names the share, never the count or the limit. A
+    ClickHouse-only deployment holds no org to that limit and lists nothing."""
+    _ch(monkeypatch)
+    _usage(monkeypatch, 850)
+    org_quota.set_limit("acme", "documents", 1000)
+
+    out = await _incidents(auth=_token())
+
+    quota = [i for i in out.incidents if i.kind == "quota"]
+    if mode == "clickhouse":
+        assert quota == [] and out.status == "ok"
+        return
+    assert [(i.subject, i.severity, i.detail) for i in quota] == [
+        ("documents", "warn", "85% of the org's documents limit")
+    ]
+    assert out.status == "degraded"
+    assert "850" not in quota[0].detail and "1000" not in quota[0].detail
+    assert degradations.current() == []
+
+
+@pytest.mark.asyncio
+async def test_an_org_at_a_limit_lists_a_quota_error_and_the_repository_limit_holds_in_both_modes(
+    monkeypatch, mode
+) -> None:
+    _ch(monkeypatch)
+    _usage(monkeypatch, 1000, repos=17)
+    org_quota.set_limit("acme", "documents", 1000)
+    org_quota.set_limit("acme", "code_repos", 20)
+
+    out = await _incidents()
+
+    quota = [(i.subject, i.severity, i.detail) for i in out.incidents if i.kind == "quota"]
+    repos = ("code_repos", "warn", "85% of the org's code_repos limit")
+    if mode == "clickhouse":
+        assert quota == [repos]
+    else:
+        assert quota == [("documents", "error", "100% of the org's documents limit"), repos]
+
+
+@pytest.mark.asyncio
+async def test_another_orgs_call_reads_its_own_usage_and_lists_no_quota(monkeypatch) -> None:
+    """The read is cached per org: a call of another org within the TTL reads that org's
+    usage and is never served the first org's incident."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "org_default_max_documents", 1000)
+    _ch(monkeypatch)
+    counts = _usage(monkeypatch, 900)
+
+    acme = await _incidents()
+    other = await _incidents(org="other", auth=_token(org="other"))
+    again = await _incidents()
+
+    assert [i.kind for i in acme.incidents] == ["quota"] == [i.kind for i in again.incidents]
+    assert other.incidents == []
+    assert [c.args for c in counts.await_args_list] == [(["acme"],), (["other"],)]
+
+
+@pytest.mark.asyncio
+async def test_a_unit_whose_limit_is_0_is_not_read(monkeypatch) -> None:
+    """No memories or documents limit and a repository limit of 0: neither count is read
+    (an empty list of orgs sends no statement)."""
+    monkeypatch.setattr(settings, "code_self_service_max_repos", 0)
+    _ch(monkeypatch)
+    counts = _usage(monkeypatch, 900, repos=5)
+
+    out = await _incidents()
+
+    assert out.incidents == []
+    counts.assert_awaited_once_with([])
+    repo_registry.active_counts.assert_awaited_once_with([])
+
+
+@pytest.mark.asyncio
+async def test_an_unread_usage_lists_no_quota_and_is_named_in_degraded(monkeypatch) -> None:
+    _ch(monkeypatch)
+    org_quota.set_limit("acme", "documents", 1000)
+    monkeypatch.setattr(
+        org_quota, "counted_usages", AsyncMock(side_effect=BackendUnavailableError("down"))
+    )
+
+    out = await _incidents()
+
+    assert out.incidents == []
+    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: quota_unread"]
+
+
+@pytest.mark.asyncio
+async def test_an_org_wide_token_naming_no_org_reads_no_usage(monkeypatch) -> None:
+    _ch(monkeypatch)
+    counts = _usage(monkeypatch, 900)
+
+    await _incidents(org="*")
+
+    counts.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_each_read_carries_the_readiness_bound_to_clickhouse(monkeypatch) -> None:
     """A read past the bound stops on the server too, so a poll after its cached
@@ -691,12 +815,19 @@ async def test_each_read_carries_the_readiness_bound_to_clickhouse(monkeypatch) 
         .on("sli_minute", _at("requests", []))
     )
     ch.on("loom.code_index_state", _at("sources", _FAILING)).on(PING, _at("ping", UP))
+    ch.on("loom.knowledge_source_stats", _at("contract", []))
     ch.install(monkeypatch)
 
     await _incidents()
 
     bound = settings.readiness_check_timeout_s
-    assert seen == {"workers": bound, "requests": bound, "sources": bound, "ping": bound}
+    assert seen == {
+        "workers": bound,
+        "requests": bound,
+        "sources": bound,
+        "contract": bound,
+        "ping": bound,
+    }
 
 
 @pytest.mark.asyncio
@@ -717,7 +848,8 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
         return _FAILING
 
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
-    ch.on("loom.code_index_state", _sources).on(PING, UP).install(monkeypatch)
+    ch.on("loom.code_index_state", _sources).on("loom.knowledge_source_stats", [])
+    ch.on(PING, UP).install(monkeypatch)
 
     for step in (0, 6, 50, 11, 6, 53, 1):
         clock.advance(step)
@@ -800,7 +932,11 @@ async def test_an_unread_collection_reach_answers_unread(monkeypatch, down) -> N
 
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
     assert ch.statements("loom.code_index_state") == []
-    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: sources_unread"]
+    assert ch.statements("loom.knowledge_source_stats") == []
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: sources_unread",
+        "ops.incidents: source_contract_unread",
+    ]
 
 
 @pytest.mark.asyncio
@@ -822,7 +958,11 @@ async def test_a_collection_reach_slower_than_a_readiness_check_answers_unread(
 
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
     assert ch.statements("loom.code_index_state") == []
-    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: sources_unread"]
+    assert ch.statements("loom.knowledge_source_stats") == []
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: sources_unread",
+        "ops.incidents: source_contract_unread",
+    ]
 
 
 @pytest.mark.asyncio
@@ -845,7 +985,8 @@ async def test_an_unread_sources_read_answers_unread_and_is_named_in_degraded(
         raise server_error("Connection refused", code=210)
 
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
-    ch.on("loom.code_index_state", _down).on(PING, UP).install(monkeypatch)
+    ch.on("loom.code_index_state", _down).on("loom.knowledge_source_stats", [])
+    ch.on(PING, UP).install(monkeypatch)
 
     out = await _incidents()
 

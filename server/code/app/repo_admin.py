@@ -21,7 +21,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import authz
+from server.auth import authz, namespace_rows
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import (
     NotClaimed,
@@ -58,7 +58,7 @@ from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
-from server.core import governance_journal, leases, org_quota, pg, pg_registry, write_deadline
+from server.core import governance_journal, leases, org_quota, pg_registry, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -1199,11 +1199,12 @@ async def _write_directory_access(
 ) -> None:
     """Write `changes` onto the repository's directory row `row` (under Postgres, onto
     the head row as it stands under its lock)."""
-    if pg.enabled():
-        await pg_registry.change(cfg.org, cfg.namespace, lambda held: held and {**held, **changes})
-        return
-    with authz.identity_write(cfg.org):
-        await ch.insert("loom.namespaces", [{**row, **changes}])
+    await namespace_rows.write(
+        cfg.org,
+        [{**row, **changes}],
+        edit=lambda held: held and {**held, **changes},
+        ch=ch,
+    )
 
 
 @pg_registry.landing()
@@ -1407,7 +1408,7 @@ async def handle_code_repo_set_documents(
     from server.code.store.index import CodeRepo
 
     # the knowledge plane imports server.code.app modules
-    from server.knowledge.app import anchor_reconcile
+    from server.knowledge.app import anchor_reconcile, catalog_admin
 
     _require_same_org(input.org)
     await reg.refresh_db_repos(force=True)
@@ -1444,6 +1445,15 @@ async def handle_code_repo_set_documents(
         body_marks=input.body_marks,
     )
     await _judge_anchor_switches(input.org, input.namespace, previous, wanted)
+    # After every refusal of the option and before its write: a refused call writes
+    # neither the card nor the option.
+    card = await catalog_admin.repository_card(
+        input.org,
+        input.namespace,
+        repo_id,
+        catalog_admin.card_fields_sent(input, catalog_admin.REPO_CARD_FIELDS),
+        origins=catalog_admin.origins_for_repository(cfg.git_remote, template),
+    )
     await repo.set_state(
         input.org,
         input.namespace,
@@ -1468,6 +1478,7 @@ async def handle_code_repo_set_documents(
         previous_auto_anchor_exclude=list(previous.auto_anchor_exclude),
         body_marks=wanted.body_marks,
         previous_body_marks=previous.body_marks,
+        card=card,
     )
 
 

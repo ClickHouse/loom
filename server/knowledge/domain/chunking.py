@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Final, TypedDict
 
+from server.core.hashing import sha256_text
 from server.core.token_counter import TRUNCATION_MARK, TokenCounter, fit_text, longest_fit
 from server.knowledge.domain.content_class import ContentClass
 from server.knowledge.domain.discussion import TurnMap, speakers_of
@@ -185,6 +186,13 @@ def chunk_context(title: str, description: str, breadcrumb: str) -> str:
 def embedding_text(context: str, text: str) -> str:
     """The text a chunk's vector is computed from: its context, a blank line, its text."""
     return f"{context}\n\n{text}" if context else text
+
+
+def embed_input_digest(text: str) -> str:
+    """A chunk row's `embed_input_sha256`: the sha256 of its embedding input `text`
+    (`embedding_text`), the key a write looks a stored vector up by. A change here makes
+    every stored vector miss."""
+    return sha256_text(text)
 
 
 def fit_header(header: str, counter: TokenCounter, budget_tokens: int) -> str:

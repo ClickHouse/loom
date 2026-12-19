@@ -3,22 +3,26 @@
 A client that gets errors, or answers it cannot trust, asks here whether Loom is in an
 incident. The answer comes from the server's readiness checks, the outcome of the
 provider calls it made (`provider_health`), a `SELECT 1` of its own, the failure streaks
-of the workers this deployment runs (`loom.worker_status`) and the org's request failures
-(`loom_telemetry.sli_minute`). Beside the incidents it names the org's document sources
-whose last sync failed (their sync states), which are the org's to fix, and in the
-ClickHouse-only mode the org's request objectives from the same rollup read; neither makes
-the answer `degraded`. Nothing names another org: a provider or worker incident carries an
-error's kind, never its text, and the request counts and the sources are those of the
-org the call acts in, read only by a token over every namespace of it (the rollup keeps
-no namespace or user; a source names its namespace). In each process, each of its
-ClickHouse reads runs at most once per `_READ_TTL_S` (the ping, the worker streaks, and
-per org the request counts), and the failing sources once per `_SOURCES_TTL_S` (per org
-and collection reach), so clients polling during an outage do not add load. Each read is
-cut at a readiness check's bound (`readiness_check_timeout_s`) on both sides, and one
-that does not answer within it is named in the answer's `degraded` as long as that
-failure is cached; the others still answer, so the op answers during a
-ClickHouse outage too. The caller's collection reach, which the sources need, comes
-from the grant cache every call uses and is cut at the same bound.
+of the workers this deployment runs (`loom.worker_status`), the org's request failures
+(`loom_telemetry.sli_minute`) and the org's limits it holds `org_quota.NEAR_RATIO` or more
+of, named by share alone since any viewer of the org polls it. Beside the incidents it
+names the org's document sources whose last sync failed (their sync states), which are
+the org's to fix, and in the ClickHouse-only mode the org's request objectives from the
+same rollup read; neither makes the answer `degraded`. A source that breaks its contract
+(`source_contract`, from the catalogue's newest clocks rows) is an incident, read beside
+the failing sources. Nothing names another org: a
+provider or worker incident carries an error's kind, never its text, and the request
+counts and the sources are those of the org the call acts in, read only by a token over
+every namespace of it (the rollup keeps no namespace or user; a source names its
+namespace). In each process, each of its reads runs at most once per `_READ_TTL_S` (the
+ping, the worker streaks, and per org the request counts and the limits' usage), and the
+failing sources once per `_SOURCES_TTL_S` (per org and collection reach), so clients
+polling during an outage do not add load. Each read is cut at a readiness check's bound
+(`readiness_check_timeout_s`) on both sides, and one that does not answer within it is
+named in the answer's `degraded` as long as that failure is cached; the others still
+answer, so the op answers during a ClickHouse outage too. The caller's collection reach,
+which the sources need, comes from the grant cache every call uses and is cut at the same
+bound.
 """
 
 from __future__ import annotations
@@ -60,8 +64,8 @@ _READ_TTL_S = 5.0
 # Each read parses every one of the org's sync states, their documents' maps included.
 # not a setting: a source's sync state changes once a pass (15 minutes by default)
 _SOURCES_TTL_S = 60.0
-# (read, its key: the org, "org\nreach" for the sources, "" for the worker streaks and the
-# ping) -> (answer, failure or "").
+# (read, its key: the org, "org\nreach" for the failing sources and the contract
+# incidents, "" for the worker streaks and the ping) -> (answer, failure or "").
 _cache: TtlCache[tuple[str, str], tuple[Any, str]] = TtlCache(
     _READ_TTL_S, name="insights.incident_reads", maxsize=1024
 )
@@ -186,6 +190,39 @@ async def _workers() -> list[OpsIncident]:
     return out
 
 
+async def _quota(org: str) -> list[OpsIncident]:
+    """The org's units at `org_quota.NEAR_RATIO` or more of a limit that holds here: `warn`
+    below the limit, `error` at it. The detail is a share, never a count: the org's count
+    is no figure for a viewer of part of it."""
+    from server.code.app.index import repo_registry
+    from server.core import org_quota
+
+    # A limit of 0 holds nothing, so no unit under one is read.
+    held = {unit for unit in org_quota.UNITS if org_quota.limit(org, unit) > 0}
+    usages, repos = await asyncio.gather(
+        org_quota.counted_usages([] if held.isdisjoint(org_quota.COUNTED_UNITS) else [org]),
+        repo_registry.active_counts([org] if org_quota.CODE_REPOS in held else []),
+    )
+    return [
+        OpsIncident(
+            kind="quota",
+            subject=s.unit,
+            severity="error" if s.at_limit else "warn",
+            detail=f"{s.percent}% of the org's {s.unit} limit",
+        )
+        for s in org_quota.standings([org], usages, repos)
+        if s.near
+    ]
+
+
+async def _quota_read(org: str) -> list[OpsIncident]:
+    """`_quota` of the one org the call names; none for an org-wide token naming none."""
+    if not org or org == "*":
+        return []
+    found, _ = await _cached("quota", org, lambda: _quota(org), list[OpsIncident]())
+    return found
+
+
 async def _reads_org_whole(org: str) -> OrgRead:
     """`org_whole_read`, naming an unread restricted set, repository registry or tenancy
     check in `degraded` (`_org_unread`)."""
@@ -237,8 +274,9 @@ async def org_whole_read(org: str) -> tuple[OrgRead, str]:
 
 
 def _org_unread(kind: str) -> OrgRead:
-    """Neither org read is served: both are named in `degraded`."""
-    for read in ("requests", "sources"):
+    """No org read is served: the request counts, the failing sources and the contract
+    incidents are each named in `degraded`."""
+    for read in ("requests", "sources", "source_contract"):
         degradations.partial("ops.incidents", f"{read}_unread", kind)
     return "unread"
 
@@ -319,6 +357,38 @@ async def _requests(org: str, minutes: int) -> _OrgCalls:
     return _OrgCalls(_failing(rows, minutes), _objectives(rows))
 
 
+class _SourceReads(NamedTuple):
+    """The org's failing sources, and the incidents of its sources that break their
+    contract."""
+
+    sources: OpsIncidentSources
+    contract: list[OpsIncident]
+
+
+# A contract reason's detail, from the bound it was judged against.
+_CONTRACT_DETAIL = {
+    "deletion_lag": "no complete listing within twice its {} s deletion bound",
+}
+
+
+async def _contract(org: str, scope: str, params: dict[str, Any]) -> list[OpsIncident]:
+    """The org's sources that break their contract, in the namespaces and collections
+    `scope` admits."""
+    from server.knowledge.app.catalog import contract_incidents
+
+    rows = await contract_incidents(org, scope=scope, scope_params=params, limit=MAX_SOURCE_SAMPLE)
+    return [
+        OpsIncident(
+            kind="source_contract",
+            subject=f"{r['namespace']}/{r['source_name']}",
+            severity="warn",
+            detail=_line(f"{r['reason']}: {_CONTRACT_DETAIL[r['reason']].format(r['detail'])}"),
+            age_s=_age_s(r["computed_at"]),
+        )
+        for r in rows
+    ]
+
+
 async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentSources:
     """The org's failing document sources in the namespaces and collections `scope`
     admits: how many, and the latest few."""
@@ -334,18 +404,23 @@ async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentS
     )
 
 
-def _sources_unread(kind: str) -> OpsIncidentSources:
-    degradations.partial("ops.incidents", "sources_unread", kind)
-    return OpsIncidentSources()
+def _sources_unread(kind: str) -> _SourceReads:
+    """Neither source read runs: the failing sources and the contract incidents are each
+    named in `degraded`."""
+    for read in ("sources", "source_contract"):
+        degradations.partial("ops.incidents", f"{read}_unread", kind)
+    return _SourceReads(OpsIncidentSources(), [])
 
 
-async def _sources_read(org: str) -> OpsIncidentSources:
-    """The org's failing sources the caller may read. A collection shows only to whom its
-    grants reach, org admins included; a platform admin reads every one. The reach is
-    resolved first and keys the cache, so callers that read the same collections share
-    a read and none is served a wider one. A reach that could not be read is `unread`:
-    `sharing.readable` answers an unread tree or grant as no shared collection, which
-    would be a narrower count passed off as the whole."""
+async def _sources_read(org: str) -> _SourceReads:
+    """The org's failing sources the caller may read, and those that break their contract.
+    A collection shows only to whom its grants reach, org admins included; a platform
+    admin reads every one. The reach is resolved first and keys the cache, so callers
+    that read the same collections share a read and none is served a wider one. A reach
+    that could not be read is `unread`: `sharing.readable` answers an unread tree or grant
+    as no shared collection, which would be a narrower count passed off as the whole. The
+    two reads run side by side, each cached and bounded on its own, so a slow contract
+    read leaves only `source_contract_unread` and the failing sources still answer."""
     from server.auth import fail_closed, sharing
     from server.auth.context import collection_clause
 
@@ -362,25 +437,35 @@ async def _sources_read(org: str) -> OpsIncidentSources:
         # grants share a read.
         shared = [ns for ns in params["col_readable"] if not sharing.is_personal(ns)]
         params = {**params, "col_readable": shared}
-    # The readable collections the statement runs with; no clause reads every one.
+    # The readable collections the statements run with; no clause reads every one.
     reach = ",".join(params["col_readable"]) if scope else "*"
-    sources, _ = await _cached(
-        "sources",
-        f"{org}\n{reach}",
-        lambda: _sources(org, scope, params),
-        OpsIncidentSources(),
-        ttl=_SOURCES_TTL_S,
+    key = f"{org}\n{reach}"
+    (sources, _), (contract, _) = await asyncio.gather(
+        _cached(
+            "sources",
+            key,
+            lambda: _sources(org, scope, params),
+            OpsIncidentSources(),
+            ttl=_SOURCES_TTL_S,
+        ),
+        _cached(
+            "source_contract",
+            key,
+            lambda: _contract(org, scope, params),
+            list[OpsIncident](),
+            ttl=_SOURCES_TTL_S,
+        ),
     )
-    return sources
+    return _SourceReads(sources, contract)
 
 
-async def _org_reads(org: str, minutes: int) -> tuple[_OrgCalls, OrgRead, OpsIncidentSources]:
+async def _org_reads(org: str, minutes: int) -> tuple[_OrgCalls, OrgRead, _SourceReads]:
     """The org's request incidents and objectives, whether its counts were read, and its
-    failing sources. No single org to read (an org-wide token that named none) is
-    `not_permitted`, as is a token that may not read the whole org."""
+    failing sources and contract incidents. No single org to read (an org-wide token that
+    named none) is `not_permitted`, as is a token that may not read the whole org."""
     whole: OrgRead = await _reads_org_whole(org) if org and org != "*" else "not_permitted"
     if whole != "read":
-        return _OrgCalls([], None), whole, OpsIncidentSources(read=whole)
+        return _OrgCalls([], None), whole, _SourceReads(OpsIncidentSources(read=whole), [])
     (calls, answered), sources = await asyncio.gather(
         _cached("requests", org, lambda: _requests(org, minutes), _OrgCalls([], None)),
         _sources_read(org),
@@ -393,10 +478,11 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
     ClickHouse-only mode, its objectives; neither of the last two is an incident: a
     source's refused credential is its org's to fix, and a burn is the chart's alert."""
     minutes = settings.ops_incidents_window_minutes
-    ready, (workers, _), (calls, requests, sources), (pinged, _) = await asyncio.gather(
+    ready, (workers, _), (calls, requests, sources), quota, (pinged, _) = await asyncio.gather(
         _readiness(),
         _cached("workers", "", _workers, list[OpsIncident]()),
         _org_reads(input.org, minutes),
+        _quota_read(input.org),
         _cached("clickhouse", "", ops_store.ping, False),
     )
     # The `clickhouse` readiness check only gates startup, so once it passed the ping is
@@ -410,13 +496,20 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
                 detail="SELECT 1 failed; its kind is in degraded as clickhouse_unread",
             )
         )
-    incidents = [*ready, *_providers(minutes * 60.0), *workers, *calls.incidents]
+    incidents = [
+        *ready,
+        *_providers(minutes * 60.0),
+        *workers,
+        *calls.incidents,
+        *quota,
+        *sources.contract,
+    ]
     incidents.sort(key=lambda i: (i.severity != "error", i.kind, i.subject))
     return OpsIncidentsOutput(
         status="degraded" if incidents else "ok",
         incidents=incidents[:MAX_INCIDENTS],
         window_minutes=minutes,
         requests=requests,
-        sources=sources,
+        sources=sources.sources,
         objectives=calls.objectives,
     )

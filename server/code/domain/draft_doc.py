@@ -679,7 +679,7 @@ def next_step(
     again: bool,
     replace_edits: bool,
 ) -> Step:
-    """What a call does with a document whose inputs digest to `digest` (N3.9):
+    """What a call does with a document whose inputs digest to `digest`:
     `unchanged` when an open draft or the live document was drafted at it, so nothing is
     asked of a model and nothing is written; `skipped` when a person rejected the last
     draft at it, unless `again`; `edited_since_draft` when people edited the live text
@@ -720,7 +720,7 @@ def model_sentences(answer: str) -> tuple[list[Fact], int]:
 def cited_within(path: str, start: int, end: int, given: Sequence[Fact]) -> bool:
     """Whether a model sentence's citation copies one of the facts it was given: the same
     path, and its lines inside that fact's. A line the verifier would resolve but no given
-    fact cites does not hold: the model saw only the facts (N3.5)."""
+    fact cites does not hold: the model saw only the facts."""
     return any(f.path == path and f.start <= start and end <= f.end for f in given)
 
 

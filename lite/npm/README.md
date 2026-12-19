@@ -25,8 +25,9 @@ Press Ctrl+C to stop Lite.
 
 ## Start at login
 
-On macOS or Linux with a systemd user manager, stop the foreground process
-first. Run these commands as your own user.
+On Windows, macOS or Linux with a systemd user manager, stop the foreground
+process first. Run these commands as your own user. On Windows, install
+starts Lite immediately and adds a shortcut to your Startup folder.
 
 ```bash
 npx @clickhouse/loom-lite service install
@@ -40,6 +41,6 @@ path and port. Run `npx @clickhouse/loom-lite service uninstall` to remove the
 login entry and keep your data and settings.
 
 Lite runs on Apple silicon, Linux x86_64 or arm64 with glibc, and Windows x86_64.
-On Windows, run it in the foreground. See the
+See the
 [Loom Lite guide](https://github.com/ClickHouse/loom/blob/main/lite/README.md)
 for platform requirements, models and keys.

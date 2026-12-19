@@ -144,7 +144,15 @@ is the process that wrote the row. A bench run with a service-account token is
   A call counts in each of its caller's groups, so the rows overlap. `total_ops`,
   `total_errors`, `total_cost_usd` and the cache totals come from one read over the
   scope, with each call counted once. A call by a caller in no group, or by no caller
-  (a worker), reads `''`.
+  (a worker), reads `''`. Under the Postgres authority the summary sends the org's
+  memberships with its read: past `LOOM_COST_GROUP_MEMBERS_CEILING_ROWS` member rows
+  (2,000,000 by default, a deleted group's included; 0 = off) it answers 422
+  `SCOPE_TOO_LARGE`. Each process runs at most `LOOM_COST_GROUP_READS_MAX_CONCURRENT` of
+  these summaries at once (4 by default), each holding its memberships until its reads are
+  done, and one org at most half of them: past its half a summary answers 429 `RATE_LIMITED`
+  (`reason` `group_reads_org_busy`, `retry_after_s` 2); when every one is busy it waits
+  while its op's budget lasts, then answers 503 `OVERLOADED` (`reason` `group_reads_busy`,
+  `retry_after_s` 1).
 
 ### Storage, index memory and compute
 
@@ -255,7 +263,7 @@ latencies, `response_tokens`) and these:
 | `calls`                             | the group's request rows; `ops` also counts the worker rows that carry its id (see below)                           |
 | `calls_empty`                       | its search and fetch reads that answered nothing (see below)                                                        |
 | `response_tokens`                   | estimated tokens its ops handed back, by `response_tokens_basis`; a trend figure, never a provider's count          |
-| `loom_ms`, `provider_wait_ms`       | over its calls, Loom time (latency less the waits on model providers) and those waits, in ms                        |
+| `loom_ms`, `provider_wait_ms`       | over its calls, Loom time (latency less the waits on model providers and live sources) and those waits, in ms       |
 | `first_evidence_ms`                 | from the start of the first call to the end of the first read that returned at least one item; `null` when none did |
 | `top_ops`                           | the ten most frequent ops, `{op, n}`, most calls first, ties by name                                                |
 

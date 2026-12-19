@@ -70,6 +70,9 @@ var parityCalls = map[string]parityCall{
 	"insights.query": typedCall(func(ctx context.Context, c *Client, in InsightsQueryInput) (*InsightsQueryOutput, error) {
 		return c.Insights.Query(ctx, in.SQL, WithInput(in))
 	}),
+	"knowledge.catalog": typedCall(func(ctx context.Context, c *Client, in KnowledgeCatalogInput) (*KnowledgeCatalogOutput, error) {
+		return c.Knowledge.Catalog(ctx, WithInput(in))
+	}),
 	"knowledge.citations.check": typedCall(func(ctx context.Context, c *Client, in KnowledgeCitationsCheckInput) (*KnowledgeCitationsCheckOutput, error) {
 		return c.Knowledge.CitationsCheck(ctx, in)
 	}),
@@ -93,6 +96,9 @@ var parityCalls = map[string]parityCall{
 	}),
 	"knowledge.vector_search_status": typedCall(func(ctx context.Context, c *Client, in KnowledgeVectorSearchStatusInput) (*KnowledgeVectorSearchStatusOutput, error) {
 		return c.Knowledge.VectorSearchStatus(ctx, WithInput(in))
+	}),
+	"live.source.list": typedCall(func(ctx context.Context, c *Client, in LiveSourceListInput) (*LiveSourceListOutput, error) {
+		return c.Live.SourceList(ctx, WithInput(in))
 	}),
 	"memory.search": typedCall(func(ctx context.Context, c *Client, in MemorySearchInput) (*MemorySearchOutput, error) {
 		return c.Memory.Search(ctx, in.Query, WithInput(in))

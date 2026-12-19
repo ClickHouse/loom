@@ -72,6 +72,7 @@ function block(over: Partial<SpeakerPreviewNamespace> = {}): SpeakerPreviewNames
 function answer(...blocks: SpeakerPreviewNamespace[]): SpeakerPreview {
   return {
     namespaces: blocks,
+    preview_id: "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20",
     preview_sha256: "f".repeat(64),
     leads_with_unchecked: false,
     as_of: "2026-12-01T00:00:00",
@@ -260,6 +261,78 @@ describe("SpeakerErasure", () => {
     vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ namespace: "sales" })));
     await userEvent.click(screen.getByRole("button", { name: "Preview those namespaces" }));
     await waitFor(() => expect(vi.mocked(speakerPreview).mock.calls[1][1].namespaces).toEqual(["sales", "support"]));
+  });
+
+  // Fails when Preview those namespaces previews the first 500 and drops the rest.
+  it("keeps the namespaces past the next 500 unchecked until a later preview reaches them", async () => {
+    const left = Array.from({ length: 1200 }, (_, i) => `ns-${String(i + 1).padStart(4, "0")}`);
+    vi.mocked(speakerPreview).mockResolvedValueOnce({ ...answer(block()), unchecked_namespaces: left });
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(await screen.findByText("1,200 namespaces were not checked.")).toBeInTheDocument();
+    vi.mocked(speakerPreview).mockResolvedValueOnce({
+      ...answer(block({ namespace: "ns-0001" })),
+      unchecked_namespaces: ["ns-0500"],
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Preview those namespaces" }));
+    expect(await screen.findByText("701 namespaces were not checked.")).toBeInTheDocument();
+    expect(vi.mocked(speakerPreview).mock.calls[1][1].namespaces).toEqual(left.slice(0, 500));
+    vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ namespace: "ns-0500" })));
+    await userEvent.click(screen.getByRole("button", { name: "Preview those namespaces" }));
+    await waitFor(() =>
+      expect(vi.mocked(speakerPreview).mock.calls[2][1].namespaces).toEqual(["ns-0500", ...left.slice(500, 999)]),
+    );
+  });
+
+  // Fails when Preview again of the namespaces just previewed drops those an earlier
+  // answer left unchecked past them.
+  it("keeps the rest unchecked when the admin previews the next 500 again", async () => {
+    const left = Array.from({ length: 620 }, (_, i) => `ns-${String(i + 1).padStart(4, "0")}`);
+    const nameOnly = (selected: string[]) =>
+      doc("zoom://a", { match_basis: "name_only", matched_names: ["Ana R."], selected_names: selected });
+    vi.mocked(speakerPreview).mockResolvedValueOnce({ ...answer(block()), unchecked_namespaces: left });
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(await screen.findByText("620 namespaces were not checked.")).toBeInTheDocument();
+    vi.mocked(speakerPreview).mockResolvedValueOnce(
+      answer(block({ namespace: "ns-0001", documents: [nameOnly(["Ana R."])] })),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Preview those namespaces" }));
+    expect(await screen.findByText("120 namespaces were not checked.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Weekly planning · 2026-10-02" }));
+    vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ namespace: "ns-0001", documents: [nameOnly([])] })));
+    await userEvent.click(screen.getByRole("button", { name: "Preview again" }));
+    await waitFor(() => expect(screen.queryByText(/Your choices changed/)).toBeNull());
+    expect(vi.mocked(speakerPreview).mock.calls[2][1].namespaces).toEqual(left.slice(0, 500));
+    expect(screen.getByText("120 namespaces were not checked.")).toBeInTheDocument();
+    vi.mocked(speakerPreview).mockResolvedValueOnce(answer(block({ namespace: "ns-0501" })));
+    await userEvent.click(screen.getByRole("button", { name: "Preview those namespaces" }));
+    await waitFor(() => expect(vi.mocked(speakerPreview).mock.calls[3][1].namespaces).toEqual(left.slice(500)));
+  });
+
+  // Fails when the tab shows the server's text, which names an op the tab never calls, or
+  // leaves the scope on All namespaces, or drops what was typed.
+  it("answers an org-wide preview past the setting with its own line and the Chosen namespaces picker", async () => {
+    signIn(["org_admin"]);
+    vi.mocked(speakerPreview).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "This organization has more namespaces than erasure_preview_org_max_namespaces allows.",
+        detail: { code: "VALIDATION_FAILED", reason: "preview_org_too_large" },
+      }),
+    );
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await userEvent.click(screen.getByRole("radio", { name: "All namespaces" }));
+    await preview();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Too many namespaces for one org-wide preview; choose namespaces to preview (500 at a time).",
+    );
+    expect(screen.queryByText(/erasure_preview_org_max_namespaces/)).toBeNull();
+    expect(screen.getByRole("radio", { name: "Chosen namespaces" })).toBeChecked();
+    expect(screen.getByRole("group", { name: "Namespaces" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Email addresses")).toHaveValue("ana@acme.com");
+    expect(vi.mocked(speakerPreview).mock.calls[0][1].namespaces).toEqual(["*"]);
   });
 
   it("groups documents by source with name-only groups open, and a choice marks the preview changed", async () => {
@@ -676,10 +749,40 @@ describe("SpeakerErasure", () => {
       await userEvent.click(screen.getByRole("button", { name: "Erase" }));
       expect(
         await screen.findByText(
-          "This person's words in a selected document changed since the preview. Preview again; your choices are kept.",
+          "This person's words in a selected document changed since the preview, or Loom no longer holds the preview. Preview again; your choices are kept.",
         ),
       ).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
+    });
+
+    it("names the namespace and the setting when the namespace keeps out as many people as it allows", async () => {
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      vi.mocked(requestSpeakerErasure).mockRejectedValueOnce(
+        new ApiError({
+          status: 409,
+          code: "PRECONDITION_FAILED",
+          message: "eng already keeps the words of 2,000 erased people out of later syncs",
+          detail: {
+            code: "PRECONDITION_FAILED",
+            reason: "suppressions_full",
+            namespace: "eng",
+            setting: "erasure_keep_out_max_entries",
+          },
+        }),
+      );
+      render(<SpeakerErasure onBack={() => undefined} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+      await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+      expect(
+        await screen.findByText(
+          "eng already keeps out of later syncs as many erased people as erasure_keep_out_max_entries allows. " +
+            "Remove entries no longer needed under Words kept out, or have a platform admin raise " +
+            "erasure_keep_out_max_entries, then erase again.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/10,000/)).not.toBeInTheDocument();
     });
   });
 });

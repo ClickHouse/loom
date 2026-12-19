@@ -4,7 +4,8 @@
   coroutine method has a blocking twin.
 - The public API is snapshotted (tests/unit/snapshots/sdk_public_api.json):
   `loom.__all__`, the constructor keywords of `Agent` / `SyncAgent` /
-  `Datapack`, and every client's public methods with their parameters.
+  `Datapack`, the public methods of `Agent`, and every client's public methods
+  with their parameters.
   Changing it is a deliberate act: run with LOOM_UPDATE_SNAPSHOT=1.
 - Typing fixtures: `sdk_typing/valid.py` type-checks under mypy --strict;
   every marked line of `sdk_typing/negative.py` is rejected with the named
@@ -16,6 +17,7 @@
 
 from __future__ import annotations
 
+import copy
 import inspect
 import json
 import os
@@ -221,6 +223,23 @@ def test_sync_agent_call_and_probe_block_on_the_loop(monkeypatch: pytest.MonkeyP
 # ---- the public API snapshot --------------------------------------------
 
 
+def _client_diff(path: str, now: dict[str, Any] | None, was: dict[str, Any] | None) -> list[str]:
+    """One line per changed class or method of a client entry and of its nested
+    clients (`agent.client.tracker`, where every generated op method lands)."""
+    now, was = now or {}, was or {}
+    out: list[str] = []
+    if now.get("class") != was.get("class"):
+        out.append(f"{path}: class {was.get('class')} -> {now.get('class')}")
+    nm, wm = now.get("methods", {}), was.get("methods", {})
+    for m in sorted(nm.keys() | wm.keys()):
+        if nm.get(m) != wm.get(m):
+            out.append(f"{path}.{m}: {wm.get(m)} -> {nm.get(m)}")
+    nn, wn = now.get("nested", {}), was.get("nested", {})
+    for n in sorted(nn.keys() | wn.keys()):
+        out += _client_diff(f"{path}.{n}", nn.get(n), wn.get(n))
+    return out
+
+
 def test_public_api_matches_the_snapshot() -> None:
     current = _surface()
     if os.environ.get("LOOM_UPDATE_SNAPSHOT") == "1":
@@ -233,20 +252,32 @@ def test_public_api_matches_the_snapshot() -> None:
             if current.get(key) != recorded.get(key):
                 if key == "clients":
                     for c in sorted(set(current["clients"]) | set(recorded["clients"])):
-                        a, b = current["clients"].get(c), recorded["clients"].get(c)
-                        if a != b:
-                            am, bm = (a or {}).get("methods", {}), (b or {}).get("methods", {})
-                            for m in sorted(set(am) | set(bm)):
-                                if am.get(m) != bm.get(m):
-                                    diff.append(f"clients.{c}.{m}: {bm.get(m)} -> {am.get(m)}")
+                        diff += _client_diff(
+                            f"clients.{c}", current["clients"].get(c), recorded["clients"].get(c)
+                        )
                 else:
                     diff.append(f"{key}: {recorded.get(key)} -> {current.get(key)}")
         pytest.fail(
             "the public SDK surface changed; if intended, run\n"
-            "  LOOM_UPDATE_SNAPSHOT=1 pytest tests/unit/test_sdk_surface_contract.py\n"
+            "  LOOM_UPDATE_SNAPSHOT=1 .venv/bin/python -m pytest tests/unit/test_sdk_surface_contract.py\n"
             "and commit tests/unit/snapshots/sdk_public_api.json. Changes:\n  "
             + "\n  ".join(diff[:40])
         )
+
+
+def test_the_snapshot_diff_names_a_method_of_a_nested_client() -> None:
+    """Fails when the snapshot diff drops a change under `agent.client.<group>`, the
+    nested client where every generated op method lands."""
+    was: dict[str, Any] = {
+        "class": "OpsClient",
+        "methods": {},
+        "nested": {"tracker": {"class": "TrackerOps", "methods": {"source_add": ["body"]}}},
+    }
+    now = copy.deepcopy(was)
+    now["nested"]["tracker"]["methods"]["source_set_audience"] = ["body", "options"]
+    assert _client_diff("clients.client", now, was) == [
+        "clients.client.tracker.source_set_audience: None -> ['body', 'options']"
+    ]
 
 
 # ---- typing fixtures -----------------------------------------------------

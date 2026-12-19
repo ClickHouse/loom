@@ -690,6 +690,27 @@ def test_a_second_ingest_is_the_next_revision_and_reuses_identical_vectors(world
     assert world.embedded == [], "the same inputs under the same model reuse their vectors"
 
 
+def test_an_ingest_reads_stored_vectors_at_its_own_address_once_it_holds_a_document(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import vector_reuse
+
+    seen: list[tuple[Any, ...]] = []
+    reusing = vector_reuse.embed_reusing
+
+    async def recorded(*args: Any, **kwargs: Any) -> Any:
+        seen.append((*args[:2], kwargs["source_uris"], kwargs["copies_of"], kwargs["path"]))
+        return await reusing(*args, **kwargs)
+
+    monkeypatch.setattr(vector_reuse, "embed_reusing", recorded)
+    _run(world, _ingest(world, _upload(world)))
+    _run(world, _ingest(world, _upload(world)))
+    # A new source's address holds no live chunk, so the first ingest reads none; both
+    # name it as the address whose copies a mirror would read.
+    uri = "repo://retention.sql"
+    assert seen == [("o", "ns", [], [uri], "ingest"), ("o", "ns", [uri], [uri], "ingest")]
+
+
 def test_an_extractor_that_cannot_be_reached_leaves_the_job_to_retry(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -734,6 +755,42 @@ def test_a_file_that_cannot_be_published_fails_with_its_code(
     job = world.job(job_id)
     assert job is not None and job["error_code"] == code
     assert world.documents == [] and world.chunks == []
+
+
+def test_a_version_a_keep_out_entry_holds_fails_suppressed_and_publishes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload is published at an address a person erasure erased whole
+    while its text writes one of the person's forms, or when a text that writes none is
+    held. The entry is read by the address's hash alone."""
+    from server.erasure.app import speaker_entries
+    from server.erasure.domain import speaker_match as sm
+    from server.erasure.domain.person_hash import person_hash
+    from server.knowledge.app.removal_audit import address_sha256
+
+    at = address_sha256("repo://retention.sql")
+    entry = sm.SuppressionEntry(
+        entry_id="sx_7", erasure_id="er_7", reference="",
+        person=sm.HashedPerson("o", frozenset(), frozenset(), frozenset()),
+        retitle_later=False, retitled=frozenset(), selected={}, kept_titles=frozenset(),
+        decision_reach=None, include_naming_decisions=None, state="active",
+        added=frozenset({at}), forms=frozenset({person_hash("o", "form", "ana@acme.com")}),
+    )  # fmt: skip
+    reads: list[str] = []
+
+    async def erased_whole_at(org: str, ns: str, address: str) -> tuple[sm.SuppressionEntry, ...]:
+        reads.append(address)
+        return (entry,) if address == at else ()
+
+    monkeypatch.setattr(speaker_entries, "erased_whole_at", erased_whole_at)
+    named = b"-- raw events, owned by ana@acme.com\nSELECT 1;\n"
+    job_id = _ingest(world, _upload(world, named))
+    assert _run(world, job_id) == "failed"
+    job = world.job(job_id)
+    assert job is not None and job["error_code"] == "suppressed"
+    assert "sx_7" in job["error_message"] and "ana" not in job["error_message"]
+    assert world.documents == [] and world.chunks == [] and reads == [at]
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
 
 
 def test_an_incomplete_extraction_publishes_as_partial_when_allowed(world: World) -> None:
@@ -1040,11 +1097,13 @@ def test_a_pending_job_cancels_at_once_and_a_running_one_before_it_publishes(wor
     running = _ingest(world, _upload(world))
     real_vectors = ingest_run._vectors
 
-    async def cancel_while_embedding(job: dict[str, Any], inputs: list[str], embedder: Any) -> Any:
+    async def cancel_while_embedding(
+        job: dict[str, Any], inputs: list[str], embedder: Any, **kw: Any
+    ) -> Any:
         await ingest.handle_knowledge_ingest_cancel(
             KnowledgeIngestCancelInput(org="o", namespace="ns", ingestion_id=running)
         )
-        return await real_vectors(job, inputs, embedder)
+        return await real_vectors(job, inputs, embedder, **kw)
 
     ingest_run._vectors = cancel_while_embedding  # type: ignore[assignment]
     try:
@@ -2702,7 +2761,7 @@ def test_under_postgres_a_run_that_lost_its_job_retires_nothing_of_the_run_that_
     so that version stays."""
     job_id = _ingest(world, _upload(world))
 
-    async def taken_meanwhile(job: dict[str, Any], inputs: list[str], embedder: Any) -> Any:
+    async def taken_meanwhile(job: dict[str, Any], inputs: list[str], *_: Any, **__: Any) -> Any:
         taker = world.held[job_id]
         taker["token"] += 1
         taker["row"] = {**taker["row"], "doc_version": 777}  # the taker's chunk version

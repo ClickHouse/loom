@@ -583,40 +583,40 @@ rewrites rather than about 180. An expired row stays up to a day.
 A `multiIf` with a branch per namespace grows with the namespaces that set a window, and
 past about 2,600 of them the `MODIFY TTL` passes `max_query_size`. So every row of the
 tables under namespace retention (all of them but `audit_log`) carries its retention as
-columns: `retention_days` and `warm_days` from its namespace, `org_retention_days` from
-its org's default in `loom.org_retention`. `ch.insert` stamps each batch through the seam
-in `server/core/retention_stamps.py`, which `server/wiring.py` fills with
-`server/identity/app/retention_stamp.py`: one keyed read of `loom.namespaces` and one of
-`loom.org_retention` per batch on a miss, cached per process for
-`namespace_retention_cache_ttl_s`, an entry aging from the start of its read. A read
-that fails fails the insert: a row stamped 0 would follow the table default. A block
-that holds a pooled Postgres connection through a stamped insert (a memory send's
-refusal-lock transaction, `refusals.publication`) reads its stamps before it takes the
-connection (`retention_stamps.read_ahead`): the stamper reads Postgres, and a read inside
-the block waits for a second connection. An insert outside `ch.insert` sets the stamps
-of its target or copies within one `(org, namespace)`, and
-`tests/unit/test_retention_stamp_census.py` lists each one; `memory_versions_mv` copies
-them from `memory`.
+columns: `retention_days` and `warm_days` from its namespace, `org_retention_days` from its
+org's default in `loom.org_retention`, a Postgres table under the Postgres memory authority.
+`ch.insert` stamps each batch through the seam in `server/core/retention_stamps.py`, which
+`server/wiring.py` fills with `server/identity/app/retention_stamp.py`: one keyed read of
+`loom.namespaces` and one of `loom.org_retention` per batch on a miss, from Postgres under
+that authority, cached per process for `namespace_retention_cache_ttl_s`, an entry aging
+from the start of its read. A read that fails fails the insert: a row stamped 0 would follow
+the table default. A block that holds a pooled Postgres connection through a stamped insert
+(a memory send's refusal-lock transaction, `refusals.publication`) reads its stamps before
+it takes the connection (`retention_stamps.read_ahead`): the stamper reads Postgres, and a
+read inside the block waits for a second connection. An insert outside `ch.insert` sets the
+stamps of its target or copies within one `(org, namespace)`, and
+`tests/unit/test_retention_stamp_census.py` lists each one; `memory_versions_mv` copies them
+from `memory`.
 
 A ClickHouse-only deployment keeps the clauses that dispatch on `(org, namespace)`, so a
 change reaches existing rows at the next pass. Under the Postgres memory authority
 (`retention_state.stamped_clauses`), where a namespace's retention reaches only
 `agent_events`, `agent_events_private` and `conversations`, a table's clause reads the
-stamps once the `retention_backfill` worker has set every row's stamps from the
-directory: per (table, stamp) it walks `loom.namespaces` and `loom.org_retention` in key
+stamps once the `retention_backfill` worker has set every row's stamps from the directory:
+per (table, stamp) it walks the Postgres `loom.namespaces` and `loom.org_retention` in key
 ranges, one `ALTER … UPDATE` per range that matches only rows whose stamp differs, and
-records the range in flight and its progress in `loom.retention_backfills`. It starts
-once no older build is live, and an older build that joins later sends every table back
-to the clause that names each namespace and the walk back to its start: a walk counts
-only if it started after that build's last heartbeat. Until the walk finishes again,
-that clause names each org default after the namespaces, so the rows of an org's
-namespaces keep the org's days. The clause that reads the stamps is then the same size
-for any number of namespaces: the row's own days, else its org's, else the table's,
-`greatest` with a hold list of `cityHash64` entries carrying a lengthened namespace's
-or org's new days until its restamp (at most 2,000 of each, about 116 KB with the whole
-statement). Admission answers 503 past them, checked and written under one
-deployment-wide claim; a list that grew past them during the backfill keeps the table on
-the clause that names each namespace until its restamps empty it.
+records the range in flight and its progress in `loom.retention_backfills`. It starts once
+no older build is live, and an older build that joins later sends every table back to the
+clause that names each namespace and the walk back to its start: a walk counts only if it
+started after that build's last heartbeat. Until the walk finishes again, that clause names
+each org default after the namespaces, so the rows of an org's namespaces keep the org's
+days. The clause that reads the stamps is then the same size for any number of namespaces:
+the row's own days, else its org's, else the table's, `greatest` with a hold list of
+`cityHash64` entries carrying a lengthened namespace's or org's new days until its restamp
+(at most 2,000 of each, about 116 KB with the whole statement). Admission answers 503 past
+them, checked and written under one deployment-wide claim; a list that grew past them during
+the backfill keeps the table on the clause that names each namespace until its restamps
+empty it.
 
 The `retention_restamp` worker writes each change onto the rows written before it, from
 the ledger in `loom.retention_restamps`: a namespace or org default is pending on a table
@@ -2922,13 +2922,14 @@ Every statement carries a `log_comment` setting naming its origin, so `system.qu
 groups by operation and joins Loom's ledger. It is a setting, not query text, so plans and
 query hashes are unaffected.
 
-| Origin                          | `log_comment`                                                            |
-| ------------------------------- | ------------------------------------------------------------------------ |
-| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                    |
-| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs |
-| Worker pass                     | `worker.<name>`                                                          |
-| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                        |
-| Anything else                   | `untagged:<module>.<function>` of the caller                             |
+| Origin                          | `log_comment`                                                                                                                                                                                                                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                  |
+| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                               |
+| Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                        |
+| Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
+| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                      |
+| Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                           |
 
 Request statements also send
 `query_id = "<request_id>:<n>:<nonce>"`. `n` counts the request's statements and the
@@ -2952,6 +2953,14 @@ WHERE event_time > now() - INTERVAL 1 HOUR
 GROUP BY op
 ORDER BY read_bytes DESC;
 ```
+
+A document source's turn runs under its own id (`st_<id>`), the `request_id` of the
+turn's ledger row, whose `args['source_id']` names the source: `cost.summary` reads the
+turn's work per source by that join. The statements of a source's worker outside a turn's
+ledger row, such as the turn's start, name the source itself (a turn the request worker
+starts names only the worker, since its marker carries no source id); the query gives
+them a row per source, and grouping by `splitByChar(':', op)[1]` instead gives a row per
+worker and per worker's turns, and one row for all untagged callers.
 
 On ClickHouse Cloud, use `clusterAllReplicas('default', system.query_log)`.
 
@@ -3055,6 +3064,31 @@ Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CL
 background work a filesystem-cache bypass. They apply only to `SELECT`/`WITH` and never
 change the rows returned. A statement of a coordination session carries none of them: a
 proof a `bench` or `background` caller starts is not queued behind production reads.
+
+**Analyst work apart.** The traffic classes rank Loom's own statements; analyst statements
+(`insights.query` and the SQL surface) are kept apart by ClickHouse itself.
+`LOOM_CH_PROFILE_ANALYST` names an operator's settings profile, with a `workload` and a
+`priority`, that the analyst's and the SQL surface's profiles inherit first, so the
+scheduler ranks those statements under the operator's workload while Loom's pins and caps,
+written after it, keep their values. `LOOM_CH_ANALYST_HOST` moves every statement run as
+the analyst to a second compute that shares the serving one's storage and access entities:
+its own client (`AnalystCHClient` in `server/core/ch.py`), its own slots, counted apart
+from the serving pool's (one past `LOOM_CH_ANALYSIS_MAX_CONCURRENT`, which
+`insights.query` holds each replica to, for the probe's statement), and its own client
+name in `system.query_log`'s user agent. Those slots keep no tenant reserve, since
+`insights.query` holds each org to its own cap first, and a statement that finds none free
+within `LOOM_CH_POOL_WAIT_MS` is refused with 503 `OVERLOADED` and logged, outside the
+serving pool's `overloaded_total`. ClickHouse enforces the same cap per node for the
+analyst user, the probe's statements included, and refuses one past it with code 202. A
+probe step refused that way is sent again every quarter second for up to one probe
+interval, and while it waits its replica admits one statement fewer, so the next of the
+replica's own statements to finish leaves it the slot. Replicas that share one analyst node
+compete for that slot, so a probe can still run out its interval and leave its replica
+answering `OVERLOADED` until a later probe passes. The entity writes, which need access
+management, stay on the serving client. A live ClickHouse registration
+([live broker](live-broker.md)) holds a profile of the same kind: with
+`LOOM_CH_PROFILE_LIVE` set, its checklist refuses a user that does not have that profile
+enabled.
 
 **Schema guard.** A server built from a branch can be migrations ahead of the database.
 A statement naming a table a pending migration would
@@ -3266,8 +3300,11 @@ funnels that do are the erasure residue census, the speaker erasure's census, th
 deletion's residue count, the residue count of a released hold's documents and the whole
 speaker release runner, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
-permission check, the source retirement listing and the idempotency replay read
-(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
+permission check and its admission of the access lists a catalogue count is kept by
+(`ReadPlan.admits`), the source retirement listing, a document source's reads of its
+stored copies, the idempotency replay read and the keyed revision lookup of a memory
+update resend (`tests/unit/test_ch_decision_settings.py`, where a new decision statement
+adds its own).
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. No statement under `server/` turns the query cache or the condition cache on,

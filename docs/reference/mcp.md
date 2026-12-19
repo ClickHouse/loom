@@ -388,14 +388,11 @@ What a client gets with and without a plugin is in
   it, and one whose `namespace` is optional runs org-wide in that org. A namespace refusal
   there names the grant to request, never omitting the namespace. A call with no token,
   on a single-user server, takes the install's namespace whatever org it names, as over
-  HTTP, except a `code.*` or `tracker.*` call, which takes neither the install's
-  namespace nor, where its `org` is optional, its org. `code.*` calls resolve to the
-  code plane instead. A `tracker.*` call whose `org` is optional and that names none
-  acts in the tracker org, as over HTTP: `LOOM_TRACKER_ORG`, else `LOOM_CODE_ORG`.
-  With neither setting, a token's call gets the caller's org, as other ops do. A
-  `tracker.*` op whose `org` is required (`tracker.source.*`, `tracker.contract`) gets
-  the caller's org (over HTTP the call must name it); with no token, the tracker org
-  where one is set, where its sources live. A tracker tool lists its `namespace` as
+  HTTP, except a `code.*` call, which takes neither the install's namespace nor,
+  where its `org` is optional, its org, and resolves to the code plane instead, and a
+  `tracker.*` call, which takes the install's org but never its namespace. A
+  `tracker.*` call that names no org acts in the caller's org, as other ops do, since a
+  tracker namespace belongs to one org. A tracker tool lists its `namespace` as
   required and takes no default one, as over HTTP: it names a tracker index. On
   the `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
@@ -553,6 +550,10 @@ No listing names `namespace_scope` or `include_turns`, and a toolset with a `cod
 does not list `since` and `until`; a call that sends any of them is served. Passages
 filtered by a document's folder, format, block type or every one of several tags come
 from `knowledge.search`, called by name through `loom_op` on a curated listing.
+
+`live_deadline_ms` gives `live` its time
+([live connected sources](../features/unified-search.md#live-connected-sources)). A toolset
+with a `coding` or `tasks` part does not list it; a call that sends it is served.
 
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
@@ -909,13 +910,19 @@ cause and fix, is in the [errors reference](./errors.md).
   without the session the handshake would have opened. An `initialize` sent with no
   verified token draws nothing.
 - **Audit**: ops declared `audit=True` write the same `loom.audit_log` rows.
-- **Idempotency**: MCP has no idempotency header, so an idempotent op takes
-  `_idempotency_key` (or `idempotency_key`) in its arguments. It is removed
-  before validation and replays exactly as the HTTP `Idempotency-Key` does: only
-  after authorization, and only to the caller that stored it (its org, subject and
-  pinned end user). A stored answer is served once the caller holds each role the first
-  call's handler was admitted at on a namespace, and that of a call addressed by a row's
-  id once the caller also holds the op's role on the namespace that held the row;
+- **Idempotency**: MCP has no idempotency header, so every op but one of kind `read`,
+  `idempotent, no replay` or `write, no replay` takes `_idempotency_key` (or
+  `idempotency_key`) in its arguments. It is removed before validation and replays
+  exactly as the HTTP `Idempotency-Key` does: only after authorization, and only to the
+  caller that stored it (its org, subject and pinned end user). A keyed call whose stored
+  answer cannot be read, or that has none and cannot take its in-progress claim, fails
+  closed (under the Postgres memory authority, so does one Postgres cannot answer): a
+  JSON-RPC error whose `data` holds `code: "BACKEND_UNAVAILABLE"`, `status: 503`,
+  `retryable: true` and `reason: "idempotency_unavailable"`. Nothing ran, so send it
+  again with the same key. A stored answer needs no claim, so it is still served while
+  only the claim store is down, once the caller holds each role the first call's
+  handler was admitted at on a namespace, and that of a call addressed by a row's id
+  once the caller also holds the op's role on the namespace that held the row;
   otherwise the call runs and its result carries no `_meta.idempotentReplay`.
 
 ## Exporting the action schema

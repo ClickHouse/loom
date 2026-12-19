@@ -6,11 +6,8 @@ blank a user's name on the decisions they made."""
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import os
 import uuid
-from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,6 +22,7 @@ from tests.integration._archive import (
     seed_job,
 )
 from tests.integration._resources import unique_org
+from tests.integration._versions_kept import versions_kept
 
 pytestmark = pytest.mark.asyncio
 
@@ -59,43 +57,6 @@ async def _decide(
     by = kw.pop("by", f"human:{ALICE}")
     at = kw.pop("at", None) or _now() - ago
     await seed_decision(org, NS, SRC, job_id, kind, by=by, created_at=at, **kw)
-
-
-@contextlib.asynccontextmanager
-async def _versions_kept(org: str) -> AsyncIterator[None]:
-    """Merges of the jobs table paused, so every version a write left is still a row when
-    the erasure reads them (a merge keeps only a key's newest). They resume once a delete
-    of this org is pending: a paused table never applies the mutation, which by then
-    covers every version the erasure read."""
-    from server.knowledge.store import archive_imports
-
-    ch = _ch()
-    await ch.execute(f"SYSTEM STOP MERGES {archive_imports.TABLE}")
-
-    async def resume_on_the_delete() -> None:
-        # Merges resume however the poll ends, or a failed poll would leave the step
-        # waiting on a mutation the paused table never applies.
-        try:
-            while True:
-                pending = await ch.query_all(
-                    "SELECT 1 FROM system.mutations WHERE database || '.' || table = {t:String}"
-                    " AND NOT is_done AND position(command, {org:String}) > 0 LIMIT 1",
-                    {"t": archive_imports.TABLE, "org": f"'{org}'"},
-                )
-                if pending:
-                    break
-                await asyncio.sleep(0.05)
-        finally:
-            await ch.execute(f"SYSTEM START MERGES {archive_imports.TABLE}")
-
-    resumer = asyncio.create_task(resume_on_the_delete())
-    try:
-        yield
-    finally:
-        resumer.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await resumer  # a poll's own error surfaces here
-        await ch.execute(f"SYSTEM START MERGES {archive_imports.TABLE}")
 
 
 async def test_a_job_and_its_decisions_read_back_whole_and_scoped() -> None:
@@ -379,7 +340,7 @@ async def test_a_namespace_erasure_deletes_its_jobs_and_a_user_erasure_blanks_th
     ch = _ch()
     await ch.connect()
     org = unique_org("archive-erasure")
-    async with _versions_kept(org):
+    async with versions_kept(org, archive_imports.TABLE):
         confirmed = await _job(org, "previewed", expires_at=_now() - timedelta(hours=1))
         await _decide(org, confirmed, "confirm", ago=timedelta(minutes=3))
         # A second version of the same decision: the older one is not merged away yet.

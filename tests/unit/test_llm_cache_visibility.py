@@ -107,7 +107,7 @@ class _CH:
         self.cache_rows = cache_rows if cache_rows is not None else []
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, *, external_data=None):
         flat = " ".join(sql.split())
         self.calls.append((flat, dict(params or {})))
         if "cache_hits" in flat and "agent_cost_rollup_daily" not in flat and "count()" not in flat:

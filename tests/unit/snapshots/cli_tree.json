@@ -315,7 +315,7 @@
     "call": {
      "prog": "loom call",
      "usage": null,
-     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |\nerasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |\nrename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |\nruns | guardrails | why | pr | catch-up | questions | parity`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows, then how many join requests wait for you\n(`loom worklist --help`).\n\n`loom erasure speaker preview` lists where one person's words are in a namespace's\nmeetings and chats and what an erasure would change, and changes nothing; `loom erasure\nspeaker erase` erases what a saved preview answered, and `loom erasure status` and `list`\nfollow the erasures (`loom erasure --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions, `loom namespace requests` the join requests that wait for you, and\n`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines, and `loom docs grep` prints the lines that match a\npattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since\nthey were written, `loom docs confirm` records that one still holds, `loom docs enable`\nturns a repository's Markdown files into documents, and `loom docs check` checks stored\ndocuments, or a branch's Markdown files before they merge (`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print\nwhere a name is defined, what calls it and what a file declares, from the code index, one\nplace a line (`loom lookup --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,\nfrom the decisions of the runs behind it, with a preview and the command that applies it\nwith gh, and with `--apply` writes it (`loom pr decisions --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\n`loom parity run` replays a baseline search system's recorded queries against the server\nunder read-only tokens and writes a report of coverage, recall and identifier parity, with\nan exit code from its thresholds (`loom parity --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
+     "description": "`loom login | logout | whoami | call | token | connect | pointers | curator | skill |\ncopy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |\nerasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |\nrename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |\nruns | guardrails | why | pr | catch-up | questions | parity`:\nuse the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it\nwith only the SDK installed; the server's `loom` command hands these commands to it.\n\n`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):\n\n  loom call memory.search query=\"deploy window\" top_k=5 --namespace support\n  loom call /v1/me/service_accounts\n  loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'\n\n`loom call <op> --help` prints the op's reference as the server documents it, and the\nfields the installed SDK knows when the server cannot be asked. `loom call --list\n[PREFIX]` lists the server's operations with the role each needs and marks the ones\nthis SDK lacks.\n\n`loom token` makes, lists and revokes your own tokens (`loom token --help`).\n\n`loom pointers` reads a task prompt on standard input and prints the code pointer\nblock to put above it (`loom pointers --help`).\n\n`loom curator status` reports a namespace's proposal queue and the facts that need a\nsecond look (`loom curator --help`).\n\n`loom skill list` and `loom skill show` read the skills the server holds,\n`loom skill check <dir>` checks a skill folder against the server's package rules,\n`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes\na revision or a whole skill, `loom skill pull` writes a published skill to a folder and\n`loom skill status` compares such folders with the server (`loom skill --help`).\n\n`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`\nproposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent\nthat the rule runs unattended at the revision previewed, and `loom copy-rule list`\nprints a namespace's rules with their schedules (`loom copy-rule --help`).\n\n`loom proposals list` prints a namespace's pending proposals, `loom proposals show`\nprints one whole with the hash of that read, and `loom proposals accept` and\n`loom proposals reject` decide by that hash (`loom proposals --help`).\n\n`loom history get <memory_key>` reads what a key held at another time and prints what\nthe answer covers (`loom history --help`).\n\n`loom corrections list` prints a namespace's corrections with the interrupted ones\nmarked, `loom corrections show` prints one with its inputs and the review calls the\ncaller may make, `loom corrections cancel` ends an open one with a reason, and\n`loom corrections accept` publishes a change plan named by its hash\n(`loom corrections --help`).\n\n`loom reports list` prints a namespace's reports on memories and documents, `loom\nreports show` prints one, `loom reports file` files one and `loom reports evidence` adds\nreferences to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,\n`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).\n`loom report`, without the `s`, prints a bug report about Loom itself.\n\n`loom worklist` prints what waits for a person's decision in a namespace, by kind, and\nwith `--kind` one kind's rows, then how many join requests wait for you\n(`loom worklist --help`).\n\n`loom erasure speaker preview` lists where one person's words are in a namespace's\nmeetings and chats and what an erasure would change, and changes nothing in the sources;\n`loom erasure speaker erase` erases what a saved preview answered, and `loom erasure\nstatus` and `list` follow the erasures (`loom erasure --help`).\n\n`loom memory apply` previews one change over a set of memories, with the pinned and\nverified rows counted, saves the rows that would change as a plan file with `--out`, and\napplies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the\nmerges of one agent's near-duplicate memories to a file with `--out`, and merges the\nclusters named with `--apply <file> --only <hash>` (`loom memory --help`).\n\n`loom namespace list` prints the namespaces you reach and whether each is in your\nsessions, `loom namespace requests` the join requests that wait for you, and\n`loom namespace approve` and `loom namespace deny` decide one (`loom namespace --help`).\n\n`loom instructions sync` renders one instruction file into the files other coding agents\nread, and with `--check` names each copy that drifted (`loom instructions --help`).\n\n`loom repo-group list` prints the repository groups you can see, `loom repo-group set`\ncreates a group or sets or changes its members, and `loom repo-group delete` deletes one\n(`loom repo-group --help`).\n\n`loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a\ndocument or a range of its lines, and `loom docs grep` prints the lines that match a\npattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since\nthey were written, `loom docs confirm` records that one still holds, `loom docs enable`\nturns a repository's Markdown files into documents, and `loom docs check` checks stored\ndocuments, or a branch's Markdown files before they merge (`loom docs --help`).\n\n`loom agent-use` prints how coding agents used the code index, one line per repository,\nfor every repository you can read, a repository group or one repository\n(`loom agent-use --help`).\n\n`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a\npage at a time, and with `--patch` the whole diff for `git apply`, made without the files\nthe checkout changed (`loom rename-plan --help`).\n\n`loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print\nwhere a name is defined, what calls it and what a file declares, from the code index, one\nplace a line (`loom lookup --help`).\n\n`loom suites list` prints a namespace's regression suites and `loom suites show` one\nwith its cases and waiting drafts, or with `--out` the file `loom suites publish`\ntakes; `publish` prints what a suite file would change and with `--apply` publishes it,\n`loom suites retire` publishes a suite's cases with nothing covered, `loom suites\ndrafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases\nwent for one content and `loom suites submit` records a result set\n(`loom suites --help`).\n\n`loom definitions disputes` prints the names whose definitions in a namespace differ,\n`loom definitions allow` and `loom definitions confirm` record, under the hashes of the\ntwo texts read, that two definitions both apply or that they disagree, and\n`loom definitions withdraw` removes such a record (`loom definitions --help`).\n\n`loom learnings list` prints the candidates that wait for review in a namespace,\n`loom learnings show` prints one whole with the hash the server serves for a curator's\ndraft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft\nby that hash (`loom learnings --help`).\n\n`loom stewardship list` prints who answers for a namespace's shared memories and\ndocuments, `loom stewardship show` prints one item with its reviews and the content\nunder review, `loom stewardship assign` names a steward and a review interval, and\n`loom stewardship review` records a review by the hash of the content read\n(`loom stewardship --help`).\n\n`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`\nprints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,\n`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes\n(`loom tasks --help`).\n\n`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that\nwrites `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,\n`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is\ninstalled (`loom git-hook --help`).\n`loom runs` lists your active runs with their state, worktree, branch and checks, or with\n`--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`\nprints a namespace's runs, `loom runs grade` records whether a closed run's result held\nup, and `loom runs retract-credit` cancels a run's memory credit (`loom runs --help`).\n\n`loom guardrails rules show` prints the extraction rules an org or a namespace runs\nunder, `loom guardrails rules set` and `clear` change them, and `loom guardrails\nnever-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never\nsaves (`loom guardrails --help`).\n\n`loom why PATH:L1-L2` prints why lines of a file exist: the merged pull requests that last\nchanged them, the runs you can read linked to each, with their goal, decisions and\nchecks, and the decisions linked to the file (`loom why --help`).\n\n`loom pr decisions [N]` prints the Loom decisions block of a pull request's description,\nfrom the decisions of the runs behind it, with a preview and the command that applies it\nwith gh, and with `--apply` writes it (`loom pr decisions --help`).\n\n`loom catch-up SCOPE` prints what merged in a folder, a file or a symbol since your last\ncatch-up there: the merged pull requests, oldest first by module, with the runs you can\nread behind each; at your terminal it remembers where you got to (`loom catch-up --help`).\n\n`loom questions` lists the questions agents asked you in the namespaces you read,\n`loom questions show` prints one with its options numbered, and `loom questions answer`\nand `loom questions dismiss` answer or close one by its id or the first characters of it\n(`loom questions --help`).\n\n`loom parity run` replays a baseline search system's recorded queries against the server\nunder read-only tokens and writes a report of coverage, recall and identifier parity, with\nan exit code from its thresholds (`loom parity --help`).\n\nAn op name is POSTed to /v1/<op> with org and namespace filled in from the\ntoken (`--org`, `--namespace` override). Its fields are typed from the op table of\nthe installed SDK. `name=text` sends a number or a boolean where the field takes\nonly that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the\ntext as typed where it takes text (`memory_key=2024` stays text). A list field\ntakes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key\n`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what\nthe body holds there (`tags:='[\"a\"]'`); an object or a list of objects is written\nthat way. `value=@notes.txt` reads the text from a file, less one trailing newline,\nand `value=@-` reads it from standard input, which one field or `--data -` may read;\n`name:=@file` reads JSON. A text that starts with `@` is written as JSON\n(`name:='\"@x\"'`). A text another program supplies is passed as JSON (`name:=`) or in\n`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.\n`--data` is the body the fields are applied to: a field wins over it, a list field\nappends to its list, and its keys are sent as given. A name the op lacks, a field\nthat is not a list given twice, and text where the field takes a number, a boolean\nor JSON are refused before any request (exit 2); a field this SDK does not know goes\nin `--data`.\n\nA path starting with `/` is sent as given: GET without a body, POST with one. Its\n`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read\nfrom a file or checked.\n\nA field the server served the call without is named on standard error after the\nanswer: `not applied by the server: <field>`.\n\n`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so\nthe run lists what the call read; it adds nothing to the body and filters nothing.\n`--show-request-id` prints `request-id: <id>` on standard error after the answer:\nthe id that names the call in the server's ledger and in a report about a search.\n\nA command declares session protection when its standard output is a terminal and it\ndoes not run as a workload agent, so the worker source operations answer a person at a\nterminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with\noutput piped too, and any other non-empty value does not. `loom call --list` sends no\ndeclaration.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": false,
@@ -15243,7 +15243,7 @@
     "worklist": {
      "prog": "loom worklist",
      "usage": null,
-     "description": "`loom worklist`: what waits for a person's decision in a namespace, by kind.\n\n  loom worklist\n  loom worklist --namespace team -v\n  loom worklist --namespace team --kind conflict --limit 20\n  loom worklist --namespace team --kind proposal --window-days 7\n  loom worklist --namespace team --kind upstream_changed\n  loom worklist --namespace team --upstream runbooks/deploy\n  loom worklist --namespace team --json\n\n`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the\ncommand says so on standard error.\n\nWithout `--kind` the command prints each kind `namespace.worklist` read for you that has\nsomething waiting, in the server's fixed order, on three lines: its name, how many things\nof it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,\non how many changed upstream keys or, for `conflict`, in how many open conflicts, and the\nrole and the operation that settle it; why its rows wait; and the command to run next.\nThat is the command that reads one row of the kind (for `duplicate`, the listing that\nholds the ids its settling operation takes), or `loom call <operation>` on its settling\noperation where no command reads one, to which `--help` adds the operation's fields.\nNothing is listed. One line counts the kinds with nothing waiting, `nothing waiting in\nthe other N kinds`, or, when nothing waits at all, `nothing waiting in the N kinds read\nin <namespace>`; `-v` prints them as the others, each with its reason, and `--kind`\nprints the kind it names either way.\n\nIn a printed command `REF` stands for the first cell of a row as `--kind` lists it,\n`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for\nthe producer a learning names after its reference, and `N` for its revision.\n\nA kind that was not read is printed under `not listed` with its cause and never with a\nnumber: `not shown to your role` names the role that lists it, and `could not be read`\nnames the error code. Nothing there says whether anything of the kind waits, and no\ncommand is named for it.\n\n`--kind K` also lists that kind: at most `--limit` rows (1 to 100; default: the\noperation's), with how many of the kind's total they are. A memory row prints its key,\nits writer, how often its key was served to agents in the window and how long ago it was\nwritten; then, each when there is one, who verified it, the runs its key was served to in\nthe window with their grades, and its steward with what keeps the steward from acting\nand who acts instead. It never prints a value or an id. A row of `evidence_changed`\nprints after its key whether the document it cites changed (`source_changed`) or is gone\n(`source_gone`). Anything else that waits prints its reference first, which is what the\nkind's command takes; then its label when that says more, its state, what it names with\nthe agent of a memory, for how long it has waited, and its steward.\n\n`--kind upstream_changed` lists the memories resting on an upstream key that changed\nafter they were written or confirmed, under one header per upstream key: the key, how it\nchanged, when and by whom, how many memories rest on it and the key that replaced it.\nEach memory prints its key, the relation of its link, its writer and how many rows of\nother writers at its key the same settle covers. Under it a `settle:` line is the\n`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory\nresting on the upstream, moved to the key that replaced it when one did. Under a memory\nwhose upstream was retired or expired, a `remove:` line is the `call memory.link` that\nremoves the link, for when the memory no longer rests on that upstream. Both are\nprinted as the kind's command is. `--upstream KEY` lists the memories resting on that\none key.\n\n`--window-days` sets the UTC days, today included, the served reads and the runs are\ncounted over (1 to 90; default: the operation's).\n\nAbove the rows one line says when no run number could be printed: `runs are not\nrecorded` on a deployment that keeps no read receipts, `the runs could not be read`\nwhen their read failed. A run number is printed only when the server read it. Under rows\nthat print grades, `grades:` says what a grade covers. `fallback steward:` names the\naccount that acts for a steward who cannot, under rows of memories or documents.\n\nLast, one line counts the join requests of the org that wait for you to decide them\n(`grants.pending_for_me`), with the command that lists them, `loom namespace requests`.\nIt is left out when none waits; when they could not be read, a line on standard error\nsays so.\n\n`--json` prints the operation's answer, and reads no join request. Without it, what the\nanswer says about itself is printed on standard error after the text: the fields the\nserver did not apply and each part of the answer that is missing. With `--json` they are\ninside the answer.\n\nExit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server\ndoes not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when\nthe server refuses the call. Exit 2, before any request, for a `--limit` or a\n`--window-days` outside its bounds.\n",
+     "description": "`loom worklist`: what waits for a person's decision in a namespace, by kind.\n\n  loom worklist\n  loom worklist --namespace team -v\n  loom worklist --namespace team --kind conflict --limit 20\n  loom worklist --namespace team --kind proposal --window-days 7\n  loom worklist --namespace team --kind upstream_changed\n  loom worklist --namespace team --upstream runbooks/deploy\n  loom worklist --namespace team --json\n\n`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the\ncommand says so on standard error.\n\nWithout `--kind` the command prints each kind `namespace.worklist` read for you that has\nsomething waiting, in the server's fixed order, on three lines: its name, how many things\nof it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,\non how many changed upstream keys or, for `conflict`, in how many open conflicts, and the\nrole and the operation that settle it; why its rows wait; and the command to run next.\nThat is the command that reads one row of the kind (for `duplicate`, the listing that\nholds the ids its settling operation takes; for `link_suggestion`, the listing that holds\nthe hash an accept takes), or `loom call <operation>` on its settling operation where no\ncommand reads one, to which `--help` adds the operation's fields. When no new suggestions\nare being made, a fourth line under `link_suggestion` says why: they are off, or their\ncost limit is reached. Nothing is listed. One line counts the kinds with\nnothing waiting, `nothing waiting in the other N kinds`, or, when nothing waits at all,\n`nothing waiting in the N kinds read in <namespace>`; `-v` prints them as the others,\neach with its reason, and `--kind` prints the kind it names either way.\n\nIn a printed command `REF` stands for the first cell of a row as `--kind` lists it,\n`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for\nthe producer a learning names after its reference, and `N` for its revision.\n\nA kind that was not read is printed under `not listed` with its cause and never with a\nnumber: `not shown to your role` names the role that lists it, and `could not be read`\nnames the error code. Nothing there says whether anything of the kind waits, and no\ncommand is named for it.\n\n`--kind K` also lists that kind: at most `--limit` rows (1 to 100; default: the\noperation's), with how many of the kind's total they are. A memory row prints its key,\nits writer, how often its key was served to agents in the window and how long ago it was\nwritten; then, each when there is one, who verified it, the runs its key was served to in\nthe window with their grades, and its steward with what keeps the steward from acting\nand who acts instead. It never prints a value or an id. A row of `evidence_changed`\nprints after its key whether the document it cites changed (`source_changed`) or is gone\n(`source_gone`). Anything else that waits prints its reference first, which is what the\nkind's command takes; then its label when that says more, its state, what it names with\nthe agent of a memory, for how long it has waited, and its steward.\n\n`--kind upstream_changed` lists the memories resting on an upstream key that changed\nafter they were written or confirmed, under one header per upstream key: the key, how it\nchanged, when and by whom, how many memories rest on it and the key that replaced it.\nEach memory prints its key, the relation of its link, its writer and how many rows of\nother writers at its key the same settle covers. Under it a `settle:` line is the\n`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory\nresting on the upstream, moved to the key that replaced it when one did. Under a memory\nwhose upstream was retired or expired, a `remove:` line is the `call memory.link` that\nremoves the link, for when the memory no longer rests on that upstream. Under a memory set\naside for its premise whose upstream holds again (`reinstated`), the `settle:` line keeps\nit set aside and a `restore:` line is the `call memory.set_aside` that brings it back.\nEach is printed as the kind's command is. `--upstream KEY` lists the memories resting on\nthat one key.\n\n`--window-days` sets the UTC days, today included, the served reads and the runs are\ncounted over (1 to 90; default: the operation's).\n\nAbove the rows one line says when no run number could be printed: `runs are not\nrecorded` on a deployment that keeps no read receipts, `the runs could not be read`\nwhen their read failed. A run number is printed only when the server read it. Under rows\nthat print grades, `grades:` says what a grade covers. `fallback steward:` names the\naccount that acts for a steward who cannot, under rows of memories or documents.\n\nLast, one line counts the join requests of the org that wait for you to decide them\n(`grants.pending_for_me`), with the command that lists them, `loom namespace requests`.\nIt is left out when none waits; when they could not be read, a line on standard error\nsays so.\n\n`--json` prints the operation's answer, and reads no join request. Without it, what the\nanswer says about itself is printed on standard error after the text: the fields the\nserver did not apply and each part of the answer that is missing. With `--json` they are\ninside the answer.\n\nExit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server\ndoes not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when\nthe server refuses the call. Exit 2, before any request, for a `--limit` or a\n`--window-days` outside its bounds.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -16907,7 +16907,7 @@
     "erasure": {
      "prog": "loom erasure",
      "usage": null,
-     "description": "`loom erasure speaker preview`: where one person's words are in meetings and chats;\n`loom erasure request` and `export` (`loom.cli_erasure_saga`) erase or export what is filed\nunder a user id or namespaces; `loom erasure speaker erase`, `status` and `list` erase what\na saved preview answered and follow the erasures; `loom erasure suppressions`\n(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes\nan entry.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id or name), what could not be checked and why, names the person may appear under,\ntitles that name them, documents on legal hold, and the decisions that quote or name\nthem. Nothing is changed: the server writes one audit row with the identifiers hashed.\nEach document line ends with its NS/ADDRESS, the token --skip-document takes to leave that\ndocument out of a later preview. --save writes the request and answer to a file only you\ncan read; --from-preview reads one back and previews again with what the flags add.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
+     "description": "`loom erasure speaker preview`: where one person's words are in meetings and chats;\n`loom erasure request` and `export` (`loom.cli_erasure_saga`) erase or export what is filed\nunder a user id or namespaces; `loom erasure speaker erase`, `status` and `list` erase what\na saved preview answered and follow the erasures; `loom erasure suppressions`\n(`loom.cli_erasure_suppressions`) lists the words they keep out of later syncs and removes\nan entry.\n\n  loom erasure speaker preview --namespace eng --email ana@acme.com [--speaker-name \"Ana R.\"]... [--save ana.json]\n  loom erasure speaker preview --all-namespaces --email ana@acme.com\n  loom erasure speaker preview --from-preview ana.json --speaker-name \"Ana R.\" --skip-document eng/ADDRESS --save ana.json\n  loom erasure speaker preview --unchecked-from ana.json --save ana-2.json\n\nLists, per namespace, the documents and turns that match the person (by email, Slack\nmember id or name), what could not be checked and why, names the person may appear under,\ntitles that name them, documents on legal hold, and the decisions that quote or name\nthem. Nothing is changed: the server keeps a record of what it listed (hashes, no text)\nfor the erasure to read, and one audit row with the identifiers hashed. Each document\nline ends with its NS/ADDRESS, the token --skip-document takes to leave that document out\nof a later preview. --save writes the request and answer to a file only you can read;\n--from-preview reads one back and previews again with what the flags add.\n--unchecked-from reads one back and previews the next 500 namespaces it did not check,\nfor the same person; the answer, and the file --save writes, list the rest as not\nchecked, so further previews reach every namespace once.\nNeeds admin on each namespace (an org admin for several, or for --all-namespaces).\n--json prints the server's answer and no lines. Exit 0 on an answer, 1 when the server\nrefuses, 2 on a usage error.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -17038,6 +17038,7 @@
                 "help",
                 "namespace",
                 "all_namespaces",
+                "unchecked_from",
                 "email",
                 "slack_user_id",
                 "speaker_name",
@@ -17057,7 +17058,8 @@
                "required": false,
                "dests": [
                 "namespace",
-                "all_namespaces"
+                "all_namespaces",
+                "unchecked_from"
                ]
               }
              ],
@@ -17107,6 +17109,21 @@
                "required": false,
                "help": "every namespace with meetings or chats, the first 500 by name (org admin)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--unchecked-from"
+               ],
+               "dest": "unchecked_from",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "a file --save wrote: preview the next 500 namespaces it did not check",
+               "metavar": "FILE"
               },
               {
                "option_strings": [
@@ -19519,7 +19536,7 @@
         "rules": {
          "prog": "loom sources rules",
          "usage": null,
-         "description": "One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items\nbefore Loom fetches them, from the moment it is saved, and deletes for good the stored\nitems it matches: one hour after you confirm, or at once for a --document rule. A rule\nthat deletes is previewed first: at a terminal without --preview-sha256 the command\npreviews, prints the counts and asks for the source's name; elsewhere --dry-run prints the\ncounts and the exact command that applies them, with the full hash. Stop a deletion within\nits hour with `rules cancel --cancel-pending` and the id it printed. Needs a namespace\nadmin. Exit 0 when the change was applied, made pending, cancelled or previewed; 1 when the\nserver refused it, does not support it yet, or did not answer; 2 for flags that do not go\ntogether.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
+         "description": "One source's exclusion rules (knowledge.source.set_rules; add and remove read the source's\nkind with knowledge.source.inspect). A rule stops matching items before Loom fetches them\n(a --min-length rule: once Loom has read them, before it stores them), from the moment it\nis saved, and deletes for good the stored items it matches: one hour after you confirm, or\nat once for a --document rule, which records why (--reason, default privacy) and who asked\n(--requester, default you). A rule that deletes is previewed first: at a terminal without\n--preview-sha256 the command previews, prints the counts and asks for the source's name;\nelsewhere --dry-run prints the counts and the exact command that applies them, with the\nfull hash. Stop a deletion within its hour with `rules cancel --cancel-pending` and the id\nit printed. Needs a namespace admin. Exit 0 when the change was applied, made pending,\ncancelled or previewed; 1 when the server refused it, does not support it yet, or did not\nanswer; 2 for flags that do not go together.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules add --namespace eng --name eng-chat --non-human --dry-run\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -19714,7 +19731,7 @@
             "add": {
              "prog": "loom sources rules add",
              "usage": null,
-             "description": "One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items\nbefore Loom fetches them, from the moment it is saved, and deletes for good the stored\nitems it matches: one hour after you confirm, or at once for a --document rule. A rule\nthat deletes is previewed first: at a terminal without --preview-sha256 the command\npreviews, prints the counts and asks for the source's name; elsewhere --dry-run prints the\ncounts and the exact command that applies them, with the full hash. Stop a deletion within\nits hour with `rules cancel --cancel-pending` and the id it printed. Needs a namespace\nadmin. Exit 0 when the change was applied, made pending, cancelled or previewed; 1 when the\nserver refused it, does not support it yet, or did not answer; 2 for flags that do not go\ntogether.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
+             "description": "One source's exclusion rules (knowledge.source.set_rules; add and remove read the source's\nkind with knowledge.source.inspect). A rule stops matching items before Loom fetches them\n(a --min-length rule: once Loom has read them, before it stores them), from the moment it\nis saved, and deletes for good the stored items it matches: one hour after you confirm, or\nat once for a --document rule, which records why (--reason, default privacy) and who asked\n(--requester, default you). A rule that deletes is previewed first: at a terminal without\n--preview-sha256 the command previews, prints the counts and asks for the source's name;\nelsewhere --dry-run prints the counts and the exact command that applies them, with the\nfull hash. Stop a deletion within its hour with `rules cancel --cancel-pending` and the id\nit printed. Needs a namespace admin. Exit 0 when the change was applied, made pending,\ncancelled or previewed; 1 when the server refused it, does not support it yet, or did not\nanswer; 2 for flags that do not go together.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules add --namespace eng --name eng-chat --non-human --dry-run\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -19745,9 +19762,17 @@
                 "occurrence",
                 "thread",
                 "document",
+                "author",
+                "non_human",
+                "label",
+                "container",
+                "path_prefix",
+                "min_length",
                 "on",
                 "tz",
                 "note",
+                "reason",
+                "requester",
                 "dry_run",
                 "confirm",
                 "preview_sha256"
@@ -19765,7 +19790,13 @@
                 "meeting",
                 "occurrence",
                 "thread",
-                "document"
+                "document",
+                "author",
+                "non_human",
+                "label",
+                "container",
+                "path_prefix",
+                "min_length"
                ]
               }
              ],
@@ -19998,6 +20029,96 @@
               },
               {
                "option_strings": [
+                "--author"
+               ],
+               "dest": "author",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items this upstream account id started or wrote, such as U0123ABCD; --slack-user-id (chat) or --email (meetings) matches any item the person took part in",
+               "metavar": "ID"
+              },
+              {
+               "option_strings": [
+                "--non-human"
+               ],
+               "dest": "non_human",
+               "action": "_StoreConstAction",
+               "default": null,
+               "const": "true",
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "items a bot, app, integration or webhook started or wrote",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--label"
+               ],
+               "dest": "label",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items carrying the label L",
+               "metavar": "L"
+              },
+              {
+               "option_strings": [
+                "--container"
+               ],
+               "dest": "container",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items in this channel, project, space or folder, by its id (a rename keeps the rule)",
+               "metavar": "ID"
+              },
+              {
+               "option_strings": [
+                "--path-prefix"
+               ],
+               "dest": "path_prefix",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items whose path is P or under P",
+               "metavar": "P"
+              },
+              {
+               "option_strings": [
+                "--min-length"
+               ],
+               "dest": "min_length",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items shorter than N characters, checked once Loom has read them",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
                 "--on"
                ],
                "dest": "on",
@@ -20040,6 +20161,41 @@
                "required": false,
                "help": "why the rule exists, for namespace admins",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--reason"
+               ],
+               "dest": "reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "privacy",
+                "legal",
+                "quality",
+                "other"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "with --document: why it goes, recorded with the removal (default privacy)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--requester"
+               ],
+               "dest": "requester",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "with --document: who asked, an email address or a Loom principal (user:<id>); default you",
+               "metavar": "EMAIL_OR_PRINCIPAL"
               },
               {
                "option_strings": [
@@ -21642,7 +21798,7 @@
         "chain": {
          "prog": "loom memory chain",
          "usage": null,
-         "description": "`loom memory chain`: print what a memory rests on, or what rests on it, one sentence per\nedge.\n\n  loom memory chain hyp:ledger-latency\n  loom memory chain dec:ledger-locks --impact --depth 2\n  loom memory chain req:audit-trail --both --namespace team --json\n\nWithout a flag it reads why: what the memory rests on and the evidence for and against it.\n`--impact` reads what rests on it, `--both` reads each. `--depth` is how many edges to\nfollow from the memory, 1 to 4 (default 3).\n\nEach edge prints as one sentence, newest first, each end with its kind and status. Then,\nunder `suggested (not accepted)`, the links and kinds suggested about the memories shown,\nwhich are no part of the chain; then how many rows the chain reached that you cannot read,\ncounted and never named; then `(cut: the chain is longer than this answer)` when the walk\nstopped short. A memory with no links prints `no links`, or `no links you can read` when\nonly rows you cannot read link to it.\n\nExit status: 0 on an answer, 1 when the key holds no memory you can read or the server\nrefused, 2 on bad arguments.\n",
+         "description": "`loom memory chain`: print what a memory rests on, or what rests on it, one sentence per\nedge.\n\n  loom memory chain hyp:ledger-latency\n  loom memory chain dec:ledger-locks --impact --depth 2\n  loom memory chain req:audit-trail --both --namespace team --json\n\nWithout a flag it reads why: what the memory rests on and the evidence for and against it.\n`--impact` reads what rests on it, `--both` reads each. `--depth` is how many edges to\nfollow from the memory, 1 to 4 (default 3).\n\nEach edge prints as one sentence, newest first, each end with its kind and status. Then,\nunder `suggested (not accepted)`, the links and kinds suggested about the memories shown,\nwhich are no part of the chain; then how many linked rows the chain reached that you cannot\nread or that do not exist (deleted, or linked before anyone wrote them), counted and never\nnamed; then `(cut: the chain is longer than this answer)` when the walk stopped short. A\nmemory with no links prints `no links`, or `no links to rows you can read` when every row it\nlinks with is one of those.\n\nExit status: 0 on an answer, 1 when the key holds no memory you can read or the server\nrefused, 2 on bad arguments.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -30397,7 +30553,7 @@
     "suites": {
      "prog": "loom suites",
      "usage": null,
-     "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement and the runs and reports it was written from, and the drafts that wait.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
+     "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites publish suite.json --namespace team --repin --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement, the runs and reports it was written from and the evidence it pins, and the\ndrafts that wait. A case whose pinned evidence changed since it was published is marked\n`drifted`: its results stop counting until a publish pins the current evidence.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nA case's `pins` name the evidence it rests on: a document by its address (`key`), a\nmemory key (`key`) or an indexed file (`path`), each of the suite's namespace. A pin\nwith an empty `revision` is stored at the item's current revision; one with the\nrevision the suite stores is kept as stored. `--repin` empties every pin's `revision`\nand `digest` before the dry run or the send, so the publish pins the current\nevidence of every case and clears what drifted. A dry run counts a case whose stored\npins the file sends with an empty revision as changed and marks it `re-pinned`: it does\nnot read the items, and `--apply` publishes nothing when each is still at its stored\nrevision and nothing else changed. A pin whose item is gone cannot be pinned again:\nremove it from the file, or remove its case.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it. A drifted case is marked and left out of the\npassed, failed and unavailable counts.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -30455,7 +30611,7 @@
         "list": {
          "prog": "loom suites list",
          "usage": null,
-         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement and the runs and reports it was written from, and the drafts that wait.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
+         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites publish suite.json --namespace team --repin --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement, the runs and reports it was written from and the evidence it pins, and the\ndrafts that wait. A case whose pinned evidence changed since it was published is marked\n`drifted`: its results stop counting until a publish pins the current evidence.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nA case's `pins` name the evidence it rests on: a document by its address (`key`), a\nmemory key (`key`) or an indexed file (`path`), each of the suite's namespace. A pin\nwith an empty `revision` is stored at the item's current revision; one with the\nrevision the suite stores is kept as stored. `--repin` empties every pin's `revision`\nand `digest` before the dry run or the send, so the publish pins the current\nevidence of every case and clears what drifted. A dry run counts a case whose stored\npins the file sends with an empty revision as changed and marks it `re-pinned`: it does\nnot read the items, and `--apply` publishes nothing when each is still at its stored\nrevision and nothing else changed. A pin whose item is gone cannot be pinned again:\nremove it from the file, or remove its case.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it. A drifted case is marked and left out of the\npassed, failed and unavailable counts.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -30578,7 +30734,7 @@
         "show": {
          "prog": "loom suites show",
          "usage": null,
-         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement and the runs and reports it was written from, and the drafts that wait.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
+         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites publish suite.json --namespace team --repin --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement, the runs and reports it was written from and the evidence it pins, and the\ndrafts that wait. A case whose pinned evidence changed since it was published is marked\n`drifted`: its results stop counting until a publish pins the current evidence.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nA case's `pins` name the evidence it rests on: a document by its address (`key`), a\nmemory key (`key`) or an indexed file (`path`), each of the suite's namespace. A pin\nwith an empty `revision` is stored at the item's current revision; one with the\nrevision the suite stores is kept as stored. `--repin` empties every pin's `revision`\nand `digest` before the dry run or the send, so the publish pins the current\nevidence of every case and clears what drifted. A dry run counts a case whose stored\npins the file sends with an empty revision as changed and marks it `re-pinned`: it does\nnot read the items, and `--apply` publishes nothing when each is still at its stored\nrevision and nothing else changed. A pin whose item is gone cannot be pinned again:\nremove it from the file, or remove its case.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it. A drifted case is marked and left out of the\npassed, failed and unavailable counts.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -30756,7 +30912,7 @@
         "publish": {
          "prog": "loom suites publish",
          "usage": null,
-         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement and the runs and reports it was written from, and the drafts that wait.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
+         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites publish suite.json --namespace team --repin --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement, the runs and reports it was written from and the evidence it pins, and the\ndrafts that wait. A case whose pinned evidence changed since it was published is marked\n`drifted`: its results stop counting until a publish pins the current evidence.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nA case's `pins` name the evidence it rests on: a document by its address (`key`), a\nmemory key (`key`) or an indexed file (`path`), each of the suite's namespace. A pin\nwith an empty `revision` is stored at the item's current revision; one with the\nrevision the suite stores is kept as stored. `--repin` empties every pin's `revision`\nand `digest` before the dry run or the send, so the publish pins the current\nevidence of every case and clears what drifted. A dry run counts a case whose stored\npins the file sends with an empty revision as changed and marks it `re-pinned`: it does\nnot read the items, and `--apply` publishes nothing when each is still at its stored\nrevision and nothing else changed. A pin whose item is gone cannot be pinned again:\nremove it from the file, or remove its case.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it. A drifted case is marked and left out of the\npassed, failed and unavailable counts.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -30781,6 +30937,7 @@
             "org",
             "server",
             "profile",
+            "repin",
             "dry_run",
             "dry_run",
             "json"
@@ -30888,6 +31045,21 @@
           },
           {
            "option_strings": [
+            "--repin"
+           ],
+           "dest": "repin",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "pin the current evidence: send every pin with an empty revision and digest",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--apply"
            ],
            "dest": "dry_run",
@@ -30936,7 +31108,7 @@
         "retire": {
          "prog": "loom suites retire",
          "usage": null,
-         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement and the runs and reports it was written from, and the drafts that wait.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
+         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites publish suite.json --namespace team --repin --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement, the runs and reports it was written from and the evidence it pins, and the\ndrafts that wait. A case whose pinned evidence changed since it was published is marked\n`drifted`: its results stop counting until a publish pins the current evidence.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nA case's `pins` name the evidence it rests on: a document by its address (`key`), a\nmemory key (`key`) or an indexed file (`path`), each of the suite's namespace. A pin\nwith an empty `revision` is stored at the item's current revision; one with the\nrevision the suite stores is kept as stored. `--repin` empties every pin's `revision`\nand `digest` before the dry run or the send, so the publish pins the current\nevidence of every case and clears what drifted. A dry run counts a case whose stored\npins the file sends with an empty revision as changed and marks it `re-pinned`: it does\nnot read the items, and `--apply` publishes nothing when each is still at its stored\nrevision and nothing else changed. A pin whose item is gone cannot be pinned again:\nremove it from the file, or remove its case.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it. A drifted case is marked and left out of the\npassed, failed and unavailable counts.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -31116,7 +31288,7 @@
         "drafts": {
          "prog": "loom suites drafts",
          "usage": null,
-         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement and the runs and reports it was written from, and the drafts that wait.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
+         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites publish suite.json --namespace team --repin --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement, the runs and reports it was written from and the evidence it pins, and the\ndrafts that wait. A case whose pinned evidence changed since it was published is marked\n`drifted`: its results stop counting until a publish pins the current evidence.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nA case's `pins` name the evidence it rests on: a document by its address (`key`), a\nmemory key (`key`) or an indexed file (`path`), each of the suite's namespace. A pin\nwith an empty `revision` is stored at the item's current revision; one with the\nrevision the suite stores is kept as stored. `--repin` empties every pin's `revision`\nand `digest` before the dry run or the send, so the publish pins the current\nevidence of every case and clears what drifted. A dry run counts a case whose stored\npins the file sends with an empty revision as changed and marks it `re-pinned`: it does\nnot read the items, and `--apply` publishes nothing when each is still at its stored\nrevision and nothing else changed. A pin whose item is gone cannot be pinned again:\nremove it from the file, or remove its case.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it. A drifted case is marked and left out of the\npassed, failed and unavailable counts.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -31172,7 +31344,7 @@
             "dismiss": {
              "prog": "loom suites drafts dismiss",
              "usage": null,
-             "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement and the runs and reports it was written from, and the drafts that wait.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
+             "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites publish suite.json --namespace team --repin --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement, the runs and reports it was written from and the evidence it pins, and the\ndrafts that wait. A case whose pinned evidence changed since it was published is marked\n`drifted`: its results stop counting until a publish pins the current evidence.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nA case's `pins` name the evidence it rests on: a document by its address (`key`), a\nmemory key (`key`) or an indexed file (`path`), each of the suite's namespace. A pin\nwith an empty `revision` is stored at the item's current revision; one with the\nrevision the suite stores is kept as stored. `--repin` empties every pin's `revision`\nand `digest` before the dry run or the send, so the publish pins the current\nevidence of every case and clears what drifted. A dry run counts a case whose stored\npins the file sends with an empty revision as changed and marks it `re-pinned`: it does\nnot read the items, and `--apply` publishes nothing when each is still at its stored\nrevision and nothing else changed. A pin whose item is gone cannot be pinned again:\nremove it from the file, or remove its case.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it. A drifted case is marked and left out of the\npassed, failed and unavailable counts.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -31380,7 +31552,7 @@
         "results": {
          "prog": "loom suites results",
          "usage": null,
-         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement and the runs and reports it was written from, and the drafts that wait.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
+         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites publish suite.json --namespace team --repin --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement, the runs and reports it was written from and the evidence it pins, and the\ndrafts that wait. A case whose pinned evidence changed since it was published is marked\n`drifted`: its results stop counting until a publish pins the current evidence.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nA case's `pins` name the evidence it rests on: a document by its address (`key`), a\nmemory key (`key`) or an indexed file (`path`), each of the suite's namespace. A pin\nwith an empty `revision` is stored at the item's current revision; one with the\nrevision the suite stores is kept as stored. `--repin` empties every pin's `revision`\nand `digest` before the dry run or the send, so the publish pins the current\nevidence of every case and clears what drifted. A dry run counts a case whose stored\npins the file sends with an empty revision as changed and marks it `re-pinned`: it does\nnot read the items, and `--apply` publishes nothing when each is still at its stored\nrevision and nothing else changed. A pin whose item is gone cannot be pinned again:\nremove it from the file, or remove its case.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it. A drifted case is marked and left out of the\npassed, failed and unavailable counts.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -31559,7 +31731,7 @@
         "submit": {
          "prog": "loom suites submit",
          "usage": null,
-         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement and the runs and reports it was written from, and the drafts that wait.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
+         "description": "`loom suites`: list and read a namespace's regression suites, publish one from a\nfile, retire one, dismiss draft cases, and read or record the results of its cases.\n\n  loom suites list --namespace team\n  loom suites show finance --namespace team\n  loom suites show finance --namespace team --out suite.json\n  loom suites publish suite.json --namespace team\n  loom suites publish suite.json --namespace team --apply\n  loom suites publish suite.json --namespace team --repin --apply\n  loom suites retire finance --namespace team --apply\n  loom suites drafts dismiss finance draft-3f9a1c0b7e42 --namespace team --apply\n  loom suites results --key billing/refund-window --sha256 <hash> --namespace team\n  loom suites submit results.json --namespace team --apply\n\nA regression suite names the memory keys, key prefixes and documents it covers and the\ncases a change to them must not break. Every action needs the admin role on the\nnamespace.\n\n`list` prints one line a suite, as `knowledge.suites.list` lists them: its name, its\nrevision, whether it is required, how many cases it holds, how many drafts wait, and\n`retired` for a suite that covers nothing.\n\n`show` prints one suite as `knowledge.suites.get` reads it: who published the revision\nand when, what it covers, each case with its prompt, its expectation, its withdrawn\nstatement, the runs and reports it was written from and the evidence it pins, and the\ndrafts that wait. A case whose pinned evidence changed since it was published is marked\n`drifted`: its results stop counting until a publish pins the current evidence.\n`--revision N` reads a past revision, without the drafts. `--out FILE` writes the file\n`publish` takes instead, readable by its owner alone: it holds the expectations an\nagent under test is graded against.\n\nTo change a suite: `show --out suite.json`, edit the file, `publish suite.json` to read\nwhat would change, then `publish suite.json --apply`. The file is the body of\n`knowledge.suites.publish` without `org` and `namespace`, which `--org` and\n`--namespace` name; `-` reads it from standard input. Its `expected_revision` names the\nrevision the file was made from, and 0 creates a suite. A suite that moved past that\nrevision refuses the publish: read the new revision, merge, and publish again. A file\nwithout `source_uris` and `source_uri_prefixes` keeps the suite's documents, and one\nwithout `required` keeps its requirement.\n\nA case's `pins` name the evidence it rests on: a document by its address (`key`), a\nmemory key (`key`) or an indexed file (`path`), each of the suite's namespace. A pin\nwith an empty `revision` is stored at the item's current revision; one with the\nrevision the suite stores is kept as stored. `--repin` empties every pin's `revision`\nand `digest` before the dry run or the send, so the publish pins the current\nevidence of every case and clears what drifted. A dry run counts a case whose stored\npins the file sends with an empty revision as changed and marks it `re-pinned`: it does\nnot read the items, and `--apply` publishes nothing when each is still at its stored\nrevision and nothing else changed. A pin whose item is gone cannot be pinned again:\nremove it from the file, or remove its case.\n\nWithout `--apply`, `publish` reads the suite and prints what the file adds to, removes\nfrom and changes in its current revision, and whether `--apply` would be refused. With\n`--apply` it sends the file as it is and prints the new revision, which the file's\n`expected_revision` names before its next change.\n\n`retire` has no operation of its own: it reads the suite and publishes its cases with\nnothing covered. The cases stay stored, the results recorded for the suite stop\ncounting, and a change to what a required suite covered then needs no checks.\n\n`drafts dismiss` dismisses the waiting drafts named by id; without `--apply` it prints\neach with its kind and prompt. An id is `draft-` and 12 lowercase hex characters, as\n`show` prints it: the operation refuses the whole list for any other, so the command\ndoes first. A dismissed draft cannot be brought back. An agent files a draft with\n`loom call knowledge.suites.add_draft`.\n\n`results` prints how the cases went for one content of a memory key (`--key`) or of a\ndocument (`--source-uri`), named by its hash (`--sha256`): the state, one line a case\nwith its outcome, its kind, the outcome on the published state and what changed, who\nrecorded the set and what produced it. A drifted case is marked and left out of the\npassed, failed and unavailable counts.\n\n`submit` records how the cases went: the file is the body of\n`knowledge.suites.submit_results` without `org` and `namespace`, `-` for standard\ninput. Without `--apply` it prints what the file would record and sends nothing. It\nexits 0 whatever state the set leaves: a job reads `.state` with `--json`.\n\n`--json` prints the operation's answer. Without `--apply`, `publish`, `retire`,\n`drafts dismiss` and `submit` print the body `--apply` would send instead.\n\nExit 0 when a read or a dry run was printed and when a write was taken, a publish of a\nfile the suite already holds included. Exit 1 when the server refused the call or the\ncall failed, when `show`, `retire` or `drafts dismiss` found no suite, when a publish or\na retire lost to a newer revision, and when a retire left the suite's documents\ncovered. Exit 2 for a usage error, before any request.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -44995,7 +45167,7 @@
             "inspect": {
              "prog": "loom knowledge source inspect",
              "usage": null,
-             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times and its mined decisions (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -45338,6 +45510,7 @@
                 "name",
                 "kind",
                 "link",
+                "item",
                 "item_json",
                 "include",
                 "meeting_id",
@@ -45351,7 +45524,8 @@
                 "dry_run",
                 "no_mining",
                 "backfill_days",
-                "members_notified"
+                "members_notified",
+                "kind_option"
                ]
               }
              ],
@@ -45504,6 +45678,21 @@
               },
               {
                "option_strings": [
+                "--item"
+               ],
+               "dest": "item",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "An item to read as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+               "metavar": "TYPE[:VALUE]"
+              },
+              {
+               "option_strings": [
                 "--item-json"
                ],
                "dest": "item_json",
@@ -45529,7 +45718,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx); repeatable",
+               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), default docs, slides, pdf, pptx; repeatable",
                "metavar": null
               },
               {
@@ -45695,9 +45884,9 @@
                "const": null,
                "choices": null,
                "nargs": null,
-               "type": "builtins:int",
+               "type": "server.cli.knowledge_source:_backfill_days",
                "required": false,
-               "help": "slack: how many days before each channel is added its threads are also read, 0-365 (default 30); fixed once the source is added",
+               "help": "slack: how many days before each channel is added its threads are also read, 0-3,650 (default 30); change it with update",
                "metavar": null
               },
               {
@@ -45706,14 +45895,29 @@
                ],
                "dest": "members_notified",
                "action": "_StoreTrueAction",
-               "default": false,
+               "default": null,
                "const": true,
                "choices": null,
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
+               "help": "slack: say you posted the notice in each channel the call adds, reads again or confirms, or whose window it widens; without it such a call prints the notice and writes nothing, and a dry run of such a call prints it either way",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--kind-option"
+               ],
+               "dest": "kind_option",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A shared native source's option, such as author_tags=true: TEXT typed as the option is, JSON after :=; repeatable",
+               "metavar": "KEY=TEXT|KEY:=JSON"
               }
              ]
             },
@@ -45724,7 +45928,7 @@
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
-             "allow_abbrev": true,
+             "allow_abbrev": false,
              "defaults": {
               "func": "server.cli.knowledge_source:_cmd_update"
              },
@@ -45746,16 +45950,30 @@
                 "profile",
                 "name",
                 "link",
+                "item",
                 "item_json",
                 "include",
                 "remove_link",
+                "remove_item",
                 "remove_item_json",
                 "read_again",
+                "backfill_days",
+                "confirm_channel",
+                "notice_sha256",
                 "mining",
                 "mining",
                 "paused",
                 "paused",
-                "members_notified"
+                "members_notified",
+                "description",
+                "tag",
+                "add_tag",
+                "remove_tag",
+                "clear_tags",
+                "item_description",
+                "item_tag",
+                "authority",
+                "kind_option"
                ]
               }
              ],
@@ -45900,6 +46118,21 @@
               },
               {
                "option_strings": [
+                "--item"
+               ],
+               "dest": "item",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "An item to read as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+               "metavar": "TYPE[:VALUE]"
+              },
+              {
+               "option_strings": [
                 "--item-json"
                ],
                "dest": "item_json",
@@ -45925,7 +46158,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx); repeatable",
+               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), replacing the stored file kinds; repeatable",
                "metavar": null
               },
               {
@@ -45942,6 +46175,21 @@
                "required": false,
                "help": "A link to remove; repeatable",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--remove-item"
+               ],
+               "dest": "remove_item",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "An item to remove as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+               "metavar": "TYPE[:VALUE]"
               },
               {
                "option_strings": [
@@ -45972,6 +46220,51 @@
                "required": false,
                "help": "slack: a channel to read again from now, once it is public again or the app was invited back, with the threads of its backfill days; repeatable",
                "metavar": "CHANNEL_ID"
+              },
+              {
+               "option_strings": [
+                "--backfill-days"
+               ],
+               "dest": "backfill_days",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_backfill_days",
+               "required": false,
+               "help": "slack: a new backfill window, 0-3,650 days; a wider one needs --members-notified",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--confirm-channel"
+               ],
+               "dest": "confirm_channel",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "slack: a channel of the follow item waiting for its notice, to read from now; post the notice in it first and give --members-notified; repeatable, up to 100 a run",
+               "metavar": "CHANNEL_ID"
+              },
+              {
+               "option_strings": [
+                "--notice-sha256"
+               ],
+               "dest": "notice_sha256",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "slack, with --confirm-channel: the SHA-256 of the notice you posted (inspect prints it); a changed notice refuses the run and prints the new one",
+               "metavar": "HEX"
               },
               {
                "option_strings": [
@@ -46039,14 +46332,154 @@
                ],
                "dest": "members_notified",
                "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "slack: say you posted the notice in each channel the call adds, reads again or confirms, or whose window it widens; without it such a call prints the notice and writes nothing, and a dry run of such a call prints it either way",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--description"
+               ],
+               "dest": "description",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The card's description: what the source holds, what its dates mean and where it stops, at most 500 characters; '' clears it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tag"
+               ],
+               "dest": "tag",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A tag of the card, <prefix>:<value>; repeatable. The tags given replace the stored list",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--add-tag"
+               ],
+               "dest": "add_tag",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A tag to add to the card's; repeatable",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--remove-tag"
+               ],
+               "dest": "remove_tag",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A tag to remove from the card's; repeatable",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--clear-tags"
+               ],
+               "dest": "clear_tags",
+               "action": "_StoreTrueAction",
                "default": false,
                "const": true,
                "choices": null,
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
+               "help": "Remove every tag of the card",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--item-description"
+               ],
+               "dest": "item_description",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "An item's description, by its item key such as channel:<id>; KEY= removes it; repeatable",
+               "metavar": "KEY=TEXT"
+              },
+              {
+               "option_strings": [
+                "--item-tag"
+               ],
+               "dest": "item_tag",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Tag an item, KEY=TAG; repeat for more tags on one item. The tags given for an item replace its stored tags; KEY= removes them.",
+               "metavar": "KEY=TAG"
+              },
+              {
+               "option_strings": [
+                "--authority"
+               ],
+               "dest": "authority",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "primary",
+                "authoritative",
+                "corroborating",
+                "unrated"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "How far readers may rely on the source",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--kind-option"
+               ],
+               "dest": "kind_option",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A shared native source's option, such as author_tags=true: TEXT typed as the option is, JSON after :=; repeatable",
+               "metavar": "KEY=TEXT|KEY:=JSON"
               }
              ]
             },
@@ -46732,7 +47165,9 @@
                 "profile",
                 "name",
                 "confirm",
-                "delete_documents"
+                "delete_documents",
+                "reason",
+                "requester"
                ]
               }
              ],
@@ -46872,8 +47307,43 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Also retire the documents a namespace source wrote; they stay by default",
+               "help": "Remove the source's documents for good, every copy, which cannot be restored; a namespace source's documents stay by default",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--reason"
+               ],
+               "dest": "reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "privacy",
+                "legal",
+                "quality",
+                "other"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Why the documents go (default privacy, with --delete-documents only)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--requester"
+               ],
+               "dest": "requester",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Who asked: an email address or a Loom principal (user:<id>); default you",
+               "metavar": "EMAIL_OR_PRINCIPAL"
               }
              ]
             },
@@ -46906,7 +47376,9 @@
                 "profile",
                 "name",
                 "id",
-                "remove"
+                "remove",
+                "reason",
+                "requester"
                ]
               }
              ],
@@ -47048,6 +47520,41 @@
                "required": false,
                "help": "Let the named documents back into the source",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--reason"
+               ],
+               "dest": "reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "privacy",
+                "legal",
+                "quality",
+                "other"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Why the documents go (default other)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--requester"
+               ],
+               "dest": "requester",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Who asked: an email address or a Loom principal (user:<id>); default you",
+               "metavar": "EMAIL_OR_PRINCIPAL"
               }
              ]
             },
@@ -50644,7 +51151,7 @@
             },
             {
              "dest": "inspect",
-             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times and its mined decisions (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "metavar": "inspect"
             },
             {
@@ -50659,7 +51166,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a worker source (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; or set a source's card (knowledge.source.update).",
              "metavar": "update"
             },
             {
@@ -58410,7 +58917,7 @@
        "choices_help": [
         {
          "dest": "service",
-         "help": "Run Lite at login with launchd or systemd for this user.",
+         "help": "Run Lite at login for this user on Windows, macOS or Linux.",
          "metavar": "service"
         }
        ]
@@ -62855,7 +63362,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "copy every scope changed since its last copy into Postgres and verify it; online and repeatable; it writes only its marker and pass event to ClickHouse",
+           "help": "copy every scope, and every org's refusals, changed since its last copy into Postgres and verify it; online and repeatable; it writes only its marker and pass event to ClickHouse",
            "metavar": null
           },
           {
@@ -62870,7 +63377,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "print the scopes changed since their last copy and the window they predict",
+           "help": "print the scopes and orgs' refusals changed since their last copy and the window they predict",
            "metavar": null
           },
           {
@@ -65294,6 +65801,7 @@
         "help",
         "source",
         "namespace",
+        "org",
         "json"
        ]
       }
@@ -65328,7 +65836,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "check one source by name",
+       "help": "check one source of the org by name",
        "metavar": null
       },
       {
@@ -65344,6 +65852,21 @@
        "type": null,
        "required": false,
        "help": "check the source of one tracker namespace",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--org"
+       ],
+       "dest": "org",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "the org of the tracker namespace (default: the one org the tracker sources name, the operator's and the self-service ones; required when they name several)",
        "metavar": null
       },
       {
@@ -65438,7 +65961,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
+       "help": "the org of the tracker namespace (default: the one org the tracker sources name, the operator's and the self-service ones; required when they name several)",
        "metavar": null
       },
       {
@@ -65573,7 +66096,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
+       "help": "the org of the tracker namespace (default: the one org the tracker sources name, the operator's and the self-service ones; required when they name several)",
        "metavar": null
       },
       {
@@ -65735,13 +66258,13 @@
            ],
            "dest": "org",
            "action": "_StoreAction",
-           "default": null,
+           "default": "",
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
-           "required": true,
-           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "required": false,
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker sources name)",
            "metavar": null
           },
           {
@@ -65903,13 +66426,13 @@
            ],
            "dest": "org",
            "action": "_StoreAction",
-           "default": null,
+           "default": "",
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
-           "required": true,
-           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "required": false,
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker sources name)",
            "metavar": null
           },
           {
@@ -66145,13 +66668,13 @@
            ],
            "dest": "org",
            "action": "_StoreAction",
-           "default": null,
+           "default": "",
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
-           "required": true,
-           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "required": false,
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker sources name)",
            "metavar": null
           },
           {
@@ -66316,13 +66839,13 @@
            ],
            "dest": "org",
            "action": "_StoreAction",
-           "default": null,
+           "default": "",
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
-           "required": true,
-           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "required": false,
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker sources name)",
            "metavar": null
           },
           {
@@ -66430,8 +66953,10 @@
             "source",
             "label",
             "login",
+            "comment_login",
             "remove_label",
-            "remove_login"
+            "remove_login",
+            "remove_comment_login"
            ]
           }
          ],
@@ -66459,13 +66984,13 @@
            ],
            "dest": "org",
            "action": "_StoreAction",
-           "default": null,
+           "default": "",
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
-           "required": true,
-           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "required": false,
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker sources name)",
            "metavar": null
           },
           {
@@ -66540,7 +67065,22 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "Ignore issues and comments by this login; repeat for more",
+           "help": "Ignore issues opened by this login and its comments; repeat for more",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--comment-login"
+           ],
+           "dest": "comment_login",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Ignore comments by this login and keep the issues it opened; repeat for more",
            "metavar": null
           },
           {
@@ -66571,6 +67111,21 @@
            "type": null,
            "required": false,
            "help": "Take this login off the list; repeat for more",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--remove-comment-login"
+           ],
+           "dest": "remove_comment_login",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Take this login off the comment list; repeat for more",
            "metavar": null
           }
          ]
@@ -66606,7 +67161,7 @@
         },
         {
          "dest": "ignore",
-         "help": "Leave issues with these labels, and issues and comments by these logins, out of the feed's documents. The tracker's own rows keep everything.",
+         "help": "Leave out of the feed's documents the issues with these labels, the issues and comments by the logins of --login, and the comments by the logins of --comment-login, keeping the issues those logins opened. The tracker's own rows keep everything.",
          "metavar": "ignore"
         }
        ]
@@ -67164,13 +67719,22 @@
         "help",
         "org",
         "namespace",
+        "source",
         "source_uri",
+        "json",
         "dry_run",
         "dry_run"
        ]
       }
      ],
      "mutually_exclusive": [
+      {
+       "required": false,
+       "dests": [
+        "source",
+        "source_uri"
+       ]
+      },
       {
        "required": false,
        "dests": [
@@ -67228,6 +67792,21 @@
       },
       {
        "option_strings": [
+        "--source"
+       ],
+       "dest": "source",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only this source's documents (in the namespace's mirror for a mirrored source)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--source-uri"
        ],
        "dest": "source_uri",
@@ -67243,6 +67822,21 @@
       },
       {
        "option_strings": [
+        "--json"
+       ],
+       "dest": "json",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Print the counts as one JSON object, and nothing else",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--apply"
        ],
        "dest": "dry_run",
@@ -67253,7 +67847,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "re-chunk and re-embed the documents (default: dry run)",
+       "help": "re-chunk the changed documents (default: dry run)",
        "metavar": null
       },
       {
@@ -69781,12 +70375,12 @@
     },
     {
      "dest": "tracker-probe",
-     "help": "Read-only first contact with the tracker source: counts and newest timestamps per upstream table per credential, breaker states, the configured tracker namespaces.",
+     "help": "Read-only first contact with the tracker source: counts and newest timestamps per upstream table per credential, breaker states, each org's configured tracker namespaces.",
      "metavar": "tracker-probe"
     },
     {
      "dest": "tracker-contract-check",
-     "help": "Read-only: does each tracker source's schema meet the record contract (docs/features/tracker/record-contract.md)? Names missing tables / columns, optional tables present, feature columns. Exit 0 when every checked source meets it.",
+     "help": "Read-only: does each tracker source's schema meet the record contract (docs/features/tracker/record-contract.md)? Names missing tables / columns, optional tables present, feature columns, templates not provided, what item ids follow and the dangling edges of a sample. Exit 0 when every checked source meets it and every restricted namespace declares an audience.",
      "metavar": "tracker-contract-check"
     },
     {
@@ -69821,7 +70415,7 @@
     },
     {
      "dest": "rechunk",
-     "help": "Re-chunk and re-embed a namespace's knowledge documents from stored content through the current chunker, so every document carries section metadata, chunk context and document frequency. Idempotent; one embedding per new chunk. Dry run by default (counts the documents and chunks); --apply re-chunks.",
+     "help": "Cut a namespace's knowledge documents, or one source's, again from their stored text under the current window settings and embedder. A document whose windows are unchanged is left as it is; a changed one keeps the stored vector of each unchanged window and embeds only the new ones. Prints the documents, windows re-embedded and reused by content class, the cost and the duration. Files knowledge.ingest stored are skipped and named, to ingest again. Holds at the daily spend cap of the namespace, or of the mirror a mirrored source's documents live in (exit 3). Dry run by default (an estimate); --apply re-chunks.",
      "metavar": "rechunk"
     },
     {

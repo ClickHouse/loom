@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.cli.ops import rechunk_namespace
+from server.cli.ops import rechunk_documents
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
 from server.core.pg import PostgresUnavailableError
@@ -30,6 +30,7 @@ from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
+from tests.unit.rechunk_stubs import offline
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_document_row_builder import _FakeEmbedder
 from tests.unit.test_knowledge_writes import _Store
@@ -249,11 +250,12 @@ def test_a_rechunk_carries_the_heads_map(monkeypatch: pytest.MonkeyPatch) -> Non
     maps.stored[("team", "zoom://m/1", 2)] = _map("carried")
 
     async def listed(*_: Any, **__: Any) -> list[dict[str, Any]]:
-        return [{"source_uri": "zoom://m/1", "ingested_at": _head().ingested_at, "chunk_count": 1}]
+        return [{"source_uri": "zoom://m/1", "ingested_at": _head().ingested_at}]
 
-    monkeypatch.setattr(documents_repo, "list_with_chunk_counts", listed)
-    out = asyncio.run(rechunk_namespace("acme", "team"))
-    assert (out["rechunked"], out["failed"]) == (1, [])
+    monkeypatch.setattr(documents_repo, "live_addresses", listed)
+    offline(monkeypatch, _FakeEmbedder())
+    out = asyncio.run(rechunk_documents("acme", "team", dry_run=False))
+    assert (out.rewritten, out.failed) == (1, [])
     (row,) = store.documents
     assert maps.reads == [[("team", "zoom://m/1", 2)]]
     assert maps.inserts == [[(row["revision"], row["doc_id"], "carried")]]
@@ -506,7 +508,7 @@ def test_a_recut_of_a_discussion_snaps_to_its_live_map(monkeypatch: pytest.Monke
     maps.stored[("team", "zoom://m/1", 2)] = _spoken("live")
     monkeypatch.setattr("server.embedding.get_embedder", lambda: _FakeEmbedder())
 
-    async def vectors(job: Any, inputs: list[str], embedder: Any) -> Any:
+    async def vectors(job: Any, inputs: list[str], embedder: Any, **_: Any) -> Any:
         return [[0.0] * embedder.dim for _ in inputs], 0
 
     monkeypatch.setattr(ingest_run, "_vectors", vectors)

@@ -65,7 +65,7 @@ class _CH:
         self.mark_reads += 1
         return {"this_month": THIS_MONTH, "marks": list(self.marks)}
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, *, external_data=None):
         self.calls.append((" ".join(sql.split()), dict(params or {})))
         self.in_flight += 1
         self.peak = max(self.peak, self.in_flight)

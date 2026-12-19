@@ -2,10 +2,10 @@
 
 Every Operation has a `budget_p99_ms` — the p99 latency target, from the `OP_BUDGETS_P99_MS`
 table in `server/settings/catalog.py`, in Loom time: the request's time less its waits on
-model providers (`loom_ms`). When a request's Loom time exceeds it, the transport emits a
-`budget.violated` event on `loom.events` (kind `budget_violation`), a sampled per-namespace
-drill-down that `/v1/admin/budget.violations` reads; the latency objective's alerts read
-`loom.over_budget` on `loom.requests`.
+model providers and live upstreams (`loom_ms`). When a request's Loom time exceeds it, the
+transport emits a `budget.violated` event on `loom.events` (kind `budget_violation`), a
+sampled per-namespace drill-down that `/v1/admin/budget.violations` reads; the latency
+objective's alerts read `loom.over_budget` on `loom.requests`.
 
 This module lets you tighten or loosen a budget without a redeploy.
 Production use: a new handler's first day in prod gets a loose budget
@@ -231,6 +231,27 @@ def get_overrides() -> BudgetOverrides:
     return _overrides
 
 
+def fallback_ms(op_name: str, *, consumer: str = "") -> int | None:
+    """The budget `op_name` is held to with no runtime override of its own (with
+    `consumer`, that consumer's for the op): the rules after it in the order the module
+    docstring gives. None for an op this build does not declare, or every op ("*")."""
+    from server.settings.catalog import OP_BUDGETS_P99_MS
+
+    declared = OP_BUDGETS_P99_MS.get(op_name)
+    if declared is None:
+        return None
+    if consumer:
+        entry = _overrides.settings_map().get(consumer) or {}
+        value = entry.get(op_name, entry.get(ANY_OP))
+        if value is not None:
+            return _apply(value, declared)
+        own = _overrides.get(op_name)
+        if own is not None:
+            return own
+    value = _overrides.op_settings_map().get(op_name)
+    return _apply(value, declared) if value is not None else declared
+
+
 def declared_budget_ms(op_name: str, declared_ms: int) -> int:
     """The budget the operation declares for THIS request: the shape the
     handler noted (`server.observability.budget_shape`) when
@@ -278,7 +299,7 @@ def judged_budget_ms(op_name: str, declared_ms: int) -> int:
 
 def loom_ms(elapsed_ms: int) -> int:
     """A request's Loom time, which its budget judges: `elapsed_ms` less its waits on model
-    providers (`request_work.provider_wait_ms`)."""
+    providers and live upstreams (`request_work.provider_wait_ms`)."""
     from server.core import request_work
 
     return max(0, elapsed_ms - request_work.provider_wait_ms())

@@ -36,6 +36,7 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ("loom.knowledge_sources", "approval_enc", (), "knowledge_crawl.approval", ""),
     ("loom.knowledge_source_push", "secret_enc", (), "knowledge_source_push.secret", ""),
     ("loom.query_history_sources", "password_enc", (), "query_history_sources.password", ""),
+    ("loom.live_sources", "credential_enc", (), "live_sources.credential", ""),
     ("loom.connected_accounts", "credential_enc", (), "connected_accounts.credential", ""),
     ("loom.connected_accounts", "account_email_enc", (), "connected_accounts.email", ""),
     ("loom.provider_configuration", "envelope", (), "model-provider-configuration", ""),
@@ -61,19 +62,36 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ),
 )
 # Postgres columns holding a sealed value, under the Postgres authority only: (table, its
-# key columns, column, purpose, extra filter).
-PG_SEALED: tuple[tuple[str, tuple[str, ...], str, str, str], ...] = (
-    ("loom.signing_keys", ("kid",), "sealed_key", "signing_key", "kid <> 'default'"),
+# key columns, column, JSON path inside the column as in SEALED, purpose, extra filter).
+PG_SEALED: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], str, str], ...] = (
+    ("loom.signing_keys", ("kid",), "sealed_key", (), "signing_key", "kid <> 'default'"),
     (
         "loom.org_oidc_connections",
         ("org", "connection_id"),
         "client_secret_sealed",
+        (),
         "org_oidc_connections.client_secret",
         "",
     ),
     # The repository registry's Postgres head holds the token; its ClickHouse table is the
     # head's mirror, without the column.
-    ("loom.code_repos", ("org", "namespace"), "github_token_enc", "code_repos.token", ""),
+    ("loom.code_repos", ("org", "namespace"), "github_token_enc", (), "code_repos.token", ""),
+    (
+        "loom.provider_configuration",
+        ("config_id",),
+        "envelope",
+        (),
+        "model-provider-configuration",
+        "",
+    ),
+    (
+        "loom.provider_configuration",
+        ("config_id",),
+        "progress",
+        ("recipe", "views"),
+        "provider-rebuild-views",
+        "",
+    ),
 )
 # SEALED's tables the Postgres authority holds in Postgres alone: those PG_SEALED lists, and
 # oauth_state, whose sessions' refresh grants lapse there instead (`_lapsing_grants`).
@@ -90,6 +108,7 @@ _KEYS = {
     "loom.knowledge_sources": ("org", "namespace", "name"),
     "loom.knowledge_source_push": ("org", "namespace", "source_id"),
     "loom.query_history_sources": ("org", "namespace", "name"),
+    "loom.live_sources": ("org", "namespace", "source_name"),
     "loom.connected_accounts": ("org", "subject", "kind"),
     "loom.provider_configuration": ("config_id",),
     "loom.oauth_state": ("record_type", "id"),
@@ -270,8 +289,10 @@ async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, l
     lost: dict[str, list[str]] = {}
     if not pg.enabled():
         return counts, lost
-    for table, keys, column, purpose, row_filter in PG_SEALED:
-        n, unopened = await _reseal_pg_table(table, keys, column, purpose, row_filter, dry_run)
+    for table, keys, column, path, purpose, row_filter in PG_SEALED:
+        n, unopened = await _reseal_pg_table(
+            table, keys, column, path, purpose, row_filter, dry_run
+        )
         counts[f"{table}.{column}"] = n
         if unopened:
             lost[f"{table}.{column}"] = unopened
@@ -279,7 +300,13 @@ async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, l
 
 
 async def _reseal_pg_table(
-    table: str, keys: tuple[str, ...], column: str, purpose: str, row_filter: str, dry_run: bool
+    table: str,
+    keys: tuple[str, ...],
+    column: str,
+    path: tuple[str, ...],
+    purpose: str,
+    row_filter: str,
+    dry_run: bool,
 ) -> tuple[int, list[str]]:
     from server.core import pg
 
@@ -305,7 +332,7 @@ async def _reseal_pg_table(
             changes: list[tuple[str, ...]] = []
             for row in rows:
                 key = tuple(str(row[k]) for k in keys)
-                new, opens = _resealed_value(str(row[column]), (), purpose)
+                new, opens = _resealed_value(str(row[column]), path, purpose)
                 if not opens:
                     unopened.append("/".join(key))
                 if new is not None:
@@ -336,6 +363,10 @@ async def _reseal_registry(
         from server.knowledge.app.query_history_sources import reseal_registry as reseal_history
 
         return await reseal_history(dry_run=dry_run, ch=ch)
+    if table == "loom.live_sources":
+        from server.live.app.sources import reseal_registry as reseal_live
+
+        return await reseal_live(dry_run=dry_run, ch=ch)
     if table == "loom.knowledge_sources" and column == "approval_enc":
         # Every raw version, under each source's lease, bound to its exact scope.
         from server.knowledge.app import crawl_reseal
@@ -344,7 +375,7 @@ async def _reseal_registry(
     elif table == "loom.knowledge_sources" and pg.enabled():
         # Each row written only while it holds the value read, so neither an edit nor an
         # owner's deletion made meanwhile is undone.
-        found = await _reseal_pg_table(table, _KEYS[table], column, purpose, "", dry_run)
+        found = await _reseal_pg_table(table, _KEYS[table], column, (), purpose, "", dry_run)
     elif table == "loom.knowledge_sources":
         return await _reseal_clickhouse(table, column, purpose, dry_run=dry_run, ch=ch)
     elif table == "loom.knowledge_source_push":
@@ -522,6 +553,7 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
         return 2
 
     async def _go(ch: Any) -> int:
+        from server import boot
         from server.auth import keyring, oauth_store
         from server.core import mode_steps, pg
 
@@ -531,6 +563,9 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
             if pg.enabled():
                 checking = "the sessions' refresh grants"
                 await mode_steps.require_passed(oauth_store.STEP)
+                # ClickHouse holds the only provider rows until then, which the reseal skips.
+                checking = "the model provider configurations"
+                await mode_steps.require_passed(boot.COPY_PROVIDERS)
         except mode_steps.StepOpen:
             # A publish hook runs `--dry-run` before any process of the new build copied.
             print(f"✗ {publish_later(checking)}", file=sys.stderr)

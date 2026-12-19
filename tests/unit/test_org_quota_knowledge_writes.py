@@ -2,9 +2,11 @@
 `knowledge_ingest_max_chunks` is refused before anything is embedded or stored, in both
 modes. Under the Postgres authority the commit checks the limit (test_org_usage_counts.py),
 and a write refuses early, before it embeds or fetches, only an org this process saw at its
-limit; a new version of a live source adds none. A ClickHouse-only deployment holds no org
-to a documents limit. The stores here are the ClickHouse fakes; the Postgres tests run only
-the early checks as under that authority."""
+limit; a new version of a live source adds none. A source's turn records the files the
+limit held back in its state, and a write whose usage counters cannot be read names the
+error's kind there. A ClickHouse-only deployment holds no org to a documents limit. The
+stores here are the ClickHouse fakes; the Postgres tests run only the early checks as under
+that authority."""
 
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import asyncpg
 import pytest
 
 from server.core import org_quota
@@ -207,6 +210,22 @@ def test_under_postgres_a_sync_reads_a_hinted_orgs_room_once_a_turn(
 
 
 @pytest.mark.usefixtures("limited")
+def test_a_turn_held_at_the_org_limit_records_quota_exceeded_in_the_sources_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The turn itself ends ok, and the state the source list shows names the files the
+    limit held back."""
+    counted(monkeypatch, 1)
+    org_quota.hold(_source().org, org_quota.DOCUMENTS)
+    turn = sync.TurnResult(room=5)
+    assert _sync_new_files(2, turn) == []
+    detail: dict[str, Any] = {}
+    sync._record_turn(detail, turn, NOW)
+    assert (detail["status"], detail["changed"]) == ("ok", 0)
+    assert detail["error"] == "quota_exceeded: 2 new files past the org's documents limit"
+
+
+@pytest.mark.usefixtures("limited")
 def test_clickhouse_only_a_sync_holds_no_new_file_back(monkeypatch: pytest.MonkeyPatch) -> None:
     async def unread(*args: object) -> None:
         raise AssertionError("a count was read")
@@ -221,7 +240,7 @@ def test_clickhouse_only_a_sync_holds_no_new_file_back(monkeypatch: pytest.Monke
 def test_a_write_the_org_limit_refuses_after_the_fetch_is_held_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fetch(*args: Any) -> Any:
+    async def fetch(*args: Any, **_kw: Any) -> Any:
         return sync._Fetched("text", "markdown")
 
     async def write(*args: Any, **kw: Any) -> Any:
@@ -247,3 +266,40 @@ def test_a_write_the_org_limit_refuses_after_the_fetch_is_held_back(
     )
     assert (outcome, turn.quota_held, turn.waits) == ("skipped", 1, {})
     assert turn.org_room == 0  # the rest of the turn holds new files back unread
+
+
+def test_a_write_whose_org_counts_cannot_be_read_waits_and_the_state_names_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The commit is the check: with the usage counters unreadable it stores nothing, and
+    the source's state names the error's kind, never a quota the turn did not meet."""
+
+    async def fetch(*args: Any, **_kw: Any) -> Any:
+        return sync._Fetched("text", "markdown")
+
+    async def write(*args: Any, **kw: Any) -> Any:
+        raise asyncpg.exceptions.InsufficientPrivilegeError("permission denied")
+
+    async def current(*args: Any) -> None:
+        pass
+
+    monkeypatch.setattr(sync, "_fetch", fetch)
+    monkeypatch.setattr(sync, "write_document", write)
+    monkeypatch.setattr(sync, "require_current", current)
+    turn = sync.TurnResult(kind_state={sync._PICTURES_CHECKED: {}})
+    outcome = asyncio.run(
+        sync._fetch_and_write(
+            _source(),
+            "token",  # type: ignore[arg-type]
+            _file("f1", DOCS, "r1"),
+            "uri",
+            turn,
+            stored_content_sha256="",
+            permissions=access_list.UNREAD,
+        )
+    )
+    reason = "write_failed:InsufficientPrivilegeError"
+    assert (outcome, turn.waits["f1"][2], turn.quota_held) == ("waiting", reason, 0)
+    detail: dict[str, Any] = {}
+    sync._record_turn(detail, turn, NOW)
+    assert (detail["status"], detail["error"]) == ("failed", "InsufficientPrivilegeError")

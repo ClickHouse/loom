@@ -402,21 +402,53 @@ def test_a_star_tokens_named_namespace_still_fails_on_a_refused_route(
 
 
 @pytest.mark.parametrize(
+    ("status", "body", "hint"),
+    [
+        (0, {"detail": "request text"}, "--base-url"),
+        (401, {"detail": {"message": "request text"}}, "LOOM_API_KEY"),
+        (422, {"detail": {"input": "request text"}}, "HTTP 422"),
+        (502, {"error": "request text"}, "HTTP 502"),
+        (503, {"message": "request text"}, "HTTP 503"),
+    ],
+)
+def test_demo_namespace_lookup_keeps_request_text_out_of_errors(
+    repo: Path, serve, capsys, status: int, body: dict[str, Any], hint: str
+) -> None:
+    fake = serve(fake_llm=True, default=(status, body))
+    assert demo._cmd_demo(_args(token=_jwt({"org": "acme"}))) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "GET /v1/me/default-namespace" in captured.err and hint in captured.err
+    assert "request text" not in captured.err
+    assert not fake.uploads and not fake.posts
+
+
+@pytest.mark.parametrize(
     ("default", "said"),
     [
-        ((200, {"org": "acme", "namespace": "", "readable": ["a", "b"]}), "in org acme"),
+        ((200, {"org": "acme", "namespace": "", "readable": ["a", "b"]}), "no default namespace"),
+        ((200, {"org": "other", "namespace": "team"}), "no default namespace"),
         ((404, {}), "does not answer it"),
         ((403, {"detail": {"code": "AUTH_INSUFFICIENT"}}), "this token may not ask it"),
     ],
-    ids=["no-default", "older-server", "end-user-token"],
+    ids=["no-default", "different-org", "older-server", "end-user-token"],
 )
 def test_a_token_with_no_default_is_told_to_pass_a_namespace(
-    repo: Path, serve, capsys, default: tuple[int, dict[str, Any]], said: str
+    repo: Path,
+    serve,
+    capsys,
+    monkeypatch: pytest.MonkeyPatch,
+    default: tuple[int, dict[str, Any]],
+    said: str,
 ) -> None:
     fake = serve(fake_llm=True, default=default)
-    assert demo._cmd_demo(_args(token=_jwt({"org": "acme", "namespaces": ["*"]}))) == 2
-    err = capsys.readouterr().err
-    assert said in err and err.rstrip().endswith("pass --namespace.")
+    token = _jwt({"org": "acme", "namespaces": ["*"]})
+    monkeypatch.setenv("LOOM_API_KEY", token)
+    assert demo._cmd_demo(_args()) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "acme" not in captured.err and token not in captured.err
+    assert said in captured.err and captured.err.rstrip().endswith("pass --namespace.")
     assert not fake.uploads and not fake.posts
 
 

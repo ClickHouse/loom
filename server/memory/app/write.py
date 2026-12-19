@@ -622,8 +622,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "char_limit": input.char_limit,
         "pinned": 1 if input.pinned else 0,
         "memory_id": memory_id,
-        # The head's kind status and set-aside tags are the server's: a caller's tags
-        # replace only the others.
+        # The head's reserved tags (kind status, set-aside, decision people) are the
+        # server's: a caller's tags replace only the others.
         "tags": carry_state(input.tags or (), existing.tags if existing is not None else ()),
         "created_at": preserved_created_at,
         "updated_at": now_naive,

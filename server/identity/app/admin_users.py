@@ -8,7 +8,7 @@ from typing import Any
 from server.auth.context import current_auth, restricted_namespaces_hidden_from
 from server.auth.login import platform_roles
 from server.auth.personal_namespace import PROVISIONED_NAMESPACE_PREFIX
-from server.core import org_admins, pg, pg_mirrors
+from server.core import org_admins, pg, pg_grants, pg_mirrors
 from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
@@ -192,22 +192,40 @@ async def _clickhouse_page(
 
 async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[str, Any]]:
     """Each subject's contact email, verified email, password presence and whether it is a
-    person by its namespace rows (`_PERSON_ROW`)."""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        return await ch.query_all(
+    person by its namespace rows (`_PERSON_ROW`). Under Postgres from the registry's and the
+    links' heads."""
+    if pg.enabled():
+        return await pg.fetch_rows(
             """
-            SELECT owner_email AS subject,
-                   -- An owner's other rows (a personal namespace) name no email.
-                   anyIf(contact_email, contact_email != '') AS contact,
-                   max(password_hash != '') AS has_pw,
-                   anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email,
-                   max({person}) AS person
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND owner_email IN {subjects:Array(String)}
-            GROUP BY owner_email
-            """.replace("{verified}", VERIFIED_EMAIL_SQL).replace("{person}", _PERSON_ROW),
-            params={"org": org, "subjects": subjects, "personal": PROVISIONED_NAMESPACE_PREFIX},
+            SELECT n.owner_email AS subject,
+                   min(n.contact_email) FILTER (WHERE n.contact_email <> '') AS contact,
+                   bool_or(n.password_hash <> '') AS has_pw,
+                   min(n.contact_email) FILTER (WHERE n.contact_email <> '' AND {verified})
+                       AS verified_email,
+                   bool_or(n.contact_email <> '' OR n.password_hash <> ''
+                           OR starts_with(n.namespace, $3)) AS person
+            FROM loom.namespaces AS n
+            WHERE n.org = $1 AND n.owner_email = ANY($2::text[])
+            GROUP BY n.owner_email
+            """.replace("{verified}", pg_grants.VERIFIED_EMAIL),
+            org,
+            pg.storable(subjects),
+            PROVISIONED_NAMESPACE_PREFIX,
         )
+    return await ch.query_all(
+        """
+        SELECT owner_email AS subject,
+               -- An owner's other rows (a personal namespace) name no email.
+               anyIf(contact_email, contact_email != '') AS contact,
+               max(password_hash != '') AS has_pw,
+               anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email,
+               max({person}) AS person
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND owner_email IN {subjects:Array(String)}
+        GROUP BY owner_email
+        """.replace("{verified}", VERIFIED_EMAIL_SQL).replace("{person}", _PERSON_ROW),
+        params={"org": org, "subjects": subjects, "personal": PROVISIONED_NAMESPACE_PREFIX},
+    )
 
 
 async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str, Any], set[str]]:

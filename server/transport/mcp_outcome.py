@@ -239,6 +239,8 @@ async def _success_response(
                     "content": [{"type": "text", "text": tool_text(op.output_model, lean_dict)}],
                     "isError": False,
                     "structuredContent": lean_dict,
+                    # A handler that answered from what an earlier send of the key committed.
+                    **({"_meta": {"idempotentReplay": True}} if request_work.replayed() else {}),
                 }
             ),
         )

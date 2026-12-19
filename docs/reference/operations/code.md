@@ -76,7 +76,7 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `question` | `str` | required | The question to answer about the indexed code (grounded on a code.search of it). |
 | `synthesize` | `bool` | `True` | True = a grounded server-side answer with citations, reused from the answer cache while its entry is valid; False = no fresh synthesis (add no_cache=True to exclude cached answers). |
-| `rerank` | `str` | `''` | Reranker for the retrieval: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT), "none" = off for this request, "builtin:openai" / "builtin:cohere", or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (not a URL). |
+| `rerank` | `str` | `''` | Reranker for the retrieval: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT), "none" = off for this request, "builtin:openai" / "builtin:cohere" / "builtin:local", or the name of an endpoint in LOOM_RERANK_ENDPOINTS_JSON (not… |
 | `no_cache` | `bool` | `False` | Skip answer and pre-synthesis prompt-cache lookups without disabling writes to the answer cache for eligible results. |
 | `token_budget` | `int \| None` | `None` | Retrieval context handed to synthesis, in tokens. |
 
@@ -1769,6 +1769,9 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `auto_anchors` | `bool \| None` | `None` | Whether names written as code in the documents this repository scopes become anchors, in its own documents and in every namespace's; None keeps the stored value. |
 | `auto_anchor_exclude` | `list[str] \| None` | `None` | Globs, at most 20, of documents whose names written as code never become anchors, matched against a repository file's path, else the document's address (such as `CHANGELOG*` or `docs/adr/*`); their explicit anchors still hold. |
 | `body_marks` | `Literal['demote', 'label'] \| None` | `None` | How a body-only change of the code marks a section: `demote` ranks it below fresh ones, `label` lists and labels it and sorts it last. |
+| `description` | `str \| None` | `None` | The card of the repository's document set: what its documents hold, what their dates mean and where they stop, at most 500 characters; '' clears it and None keeps it. |
+| `tags` | `list[str] \| None` | `None` | The admin's tags of the document set, at most 8, each <prefix>:<value>; [] clears them and None keeps them. |
+| `item_descriptions` | `dict[str, str] \| None` | `None` | Item descriptions by item key, `path:<directory>`, each at most 300 characters; '' removes one and None keeps all. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1786,6 +1789,7 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `previous_auto_anchor_exclude` | `list[str]` |  |
 | `body_marks` | `Literal['demote', 'label']` | How a body-only change marks a section, as stored and before this call. |
 | `previous_body_marks` | `Literal['demote', 'label']` |  |
+| `card` | `SourceCardSummary \| None` | The document set's card as stored, with this call's lint advice; an older server answers none. |
 
 ## `code.repo.set_pr_decisions`
 
@@ -2041,7 +2045,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `path_prefix` | `str` | `''` | Keep only units whose path starts with this prefix; "" = the whole namespace. |
 | `cursor` | `str` | `''` | Pass `next_cursor` with the original search arguments and omit it to start a new search. |
 | `exclude_unit_ids` | `list[str]` | *(computed)* | The caller's seen-set: unit ids not to serve again. |
-| `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere", "builtin:pick" (the listwise pick for an… |
+| `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere" / "builtin:local", "builtin:pick" (the… |
 | `expand` | `bool` | `False` | Vocabulary bridge: one LLM hop proposes codebase identifiers for the lexical leg (natural-language wording often misses the implementing subsystem's vocabulary). |
 | `annotate` | `bool` | `True` | Risk annotations + one-hop callee context per result (churn/amp/tested/ callees on each unit). |
 | `bodies` | `Literal['auto', 'none'] \| None` | `None` | auto includes source, none returns pointers. |

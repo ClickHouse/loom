@@ -81,6 +81,7 @@ from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_descriptions import (
+    EMPTY_RESULT_RULE,
     OP_POINTERS,
     UNCONFIRMED_LEADS,
     coding_search_description,
@@ -180,10 +181,10 @@ def _synthetic_tool_descriptors(
 
 # The loom_search fields a tier's listing leaves out, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers leave out
-# the section options, and the coding tier the date window too.
+# the section options and the live deadline, and the coding tier the date window too.
 _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
-    "coding": frozenset({"since", "until", "sections", "coverage"}),
-    "tasks": frozenset({"sections", "coverage"}),
+    "coding": frozenset({"since", "until", "sections", "coverage", "live_deadline_ms"}),
+    "tasks": frozenset({"sections", "coverage", "live_deadline_ms"}),
 }
 
 
@@ -202,6 +203,20 @@ _SECTION_OPTIONS: dict[str, Any] = {
         "enum": list(get_args(CoverageView)),
         "default": "summary",
         "description": "full lists every leg and namespace.",
+    },
+}
+
+
+# loom_search's live options: the connected-source search and its time.
+_LIVE_OPTIONS: dict[str, Any] = {
+    "live": {
+        "type": "boolean",
+        "default": False,
+        "description": "Search the asker's connected sources without storing results.",
+    },
+    "live_deadline_ms": {
+        "type": "integer",
+        "description": "Milliseconds `live` may take; unset is the server default.",
     },
 }
 
@@ -229,8 +244,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "it before answering any 'what do I / what did we decide / "
                 "why did we / have we discussed X' question.\n\n"
                 "**One call per question.** If the answer is in the response, "
-                "use it; if empty, say Loom had nothing and answer from "
-                "this conversation. Re-call on a NEW question, "
+                "use it; if empty, answer from this conversation. Coverage says what "
+                f"was searched. {EMPTY_RESULT_RULE} Re-call on a NEW question, "
                 "never the same one in a turn.\n\n"
                 "**Paging.** When `memory.next_page` is set AND the answer is "
                 "not in hand (a list, a count), call again with "
@@ -296,13 +311,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "A `why:` note per memory hit: its ranking terms and provenance."
                         ),
                     },
-                    "live": {
-                        "type": "boolean",
-                        "default": False,
-                        "description": (
-                            "Search the asker's connected sources without storing results."
-                        ),
-                    },
+                    **_LIVE_OPTIONS,
                     # The listing's ceiling has room for these words alone
                     # (`test_mcp_listing_budget.py`). The answer's text names what the field
                     # did not search.
@@ -1211,7 +1220,9 @@ _SKIPPED_NAMED = 5
 
 def _held_back(payload: dict[str, Any]) -> str:
     """The clause naming the hits the answer's legs held back, "" when none was."""
-    return held_back_note(payload.get("coverage") or {}, payload["memory"])
+    return held_back_note(
+        payload.get("coverage") or {}, payload["memory"], payload.get("knowledge")
+    )
 
 
 def _not_read(payload: dict[str, Any]) -> str:

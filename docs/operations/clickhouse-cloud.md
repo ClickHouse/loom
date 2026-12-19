@@ -171,10 +171,11 @@ search them, and run the document half of the [vector index
 check](deployment.md#check-the-vector-indexes-at-cell-scale): every replica's cache must
 hold the cell's document graphs.
 
-Originals and context offloads go to the bucket, so no ClickHouse backup carries their
-bytes: the pod role needs S3 rights on `document_s3_prefix` and on
-`<document_s3_prefix>-offloads`, and the bucket versioning with a
-`NoncurrentVersionExpiration` rule ([backup and
+Originals go to the bucket, and under the Postgres authority (every cell) context offloads
+too, so no ClickHouse backup carries their bytes: the pod role needs S3 rights on
+`document_s3_prefix`, under the Postgres authority on `<document_s3_prefix>-offloads` and
+`<document_s3_prefix>-scip` (compiler-tier upload parts) too, and the bucket versioning with
+a `NoncurrentVersionExpiration` rule ([backup and
 recovery](backup-and-recovery.md#the-portable-dump)). Sign-up stays off, both for
 namespaces and for new orgs: an org a sign-up makes is one no operator chose, and the org
 count is what keeps `chunk_vectors` and any table that still partitions by org within the
@@ -378,6 +379,30 @@ a container log. `--namespaces '*'` also covers namespaces made later; never giv
 org that sign-ups share ([access](../reference/sql-surface.md#access)). `--all` instead of
 `--org … --namespaces …` fits a deployment whose data belongs to one org. Revoke the user
 before uninstalling: `loom sql-access revoke --user acme_sql`, run the same way.
+
+## A compute for analyst queries
+
+`insights.query` and the SQL surface can run on a second compute group of the same
+service, which shares its storage and access entities, so their scans never take the
+threads memory reads and writes need. Create the compute group in the Cloud console, then
+create a settings profile for its work as an admin and name both on every replica
+([analyst queries apart from serving](deployment.md#analyst-queries-apart-from-serving)):
+
+```sql
+CREATE SETTINGS PROFILE analyst_work SETTINGS workload = 'analyst', priority = 5;
+```
+
+```yaml
+settingsFile:
+  ch_profile_analyst: analyst_work
+  ch_analyst_host: <the compute group's endpoint>
+```
+
+Give SQL-surface clients the compute group's endpoint too. The analyst's main profile
+picks up the operator profile at the next entity write and the SQL-surface profiles at the
+next `loom sql-access grant`. While the compute group does not answer, `insights.query`
+answers 503 (`BACKEND_UNAVAILABLE`, or `OVERLOADED` until a probe reaches the compute
+group), which a client retries; memory traffic on the serving endpoint is not affected.
 
 ## Restoring a service
 
