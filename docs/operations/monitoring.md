@@ -139,10 +139,9 @@ each `problem:out_of_date_checks_<cause>` is a `PASS` line whose detail starts
 as `set <setting>`. With ClickHouse reachable it prints the `session_search` checks of
 [`ops.health`](#opshealth): a `WARN` line for each gap in past-session search, with its
 fix, or one `PASS` line. A probe that cannot read the parts is a `WARN` line too. The
-no-embedder line's fix points at the embedder's `problem:` line. For an environment's
-embedder without its key or package, the no-embedder line is left out where a
-configuration saved in Settings → Models & keys serves instead or the doctor cannot tell,
-as the `problem:` line then says. With `LOOM_DOCUMENT_S3_BUCKET` set,
+no-embedder line is printed for the fake embedder only, with the fix of its
+`problem:fake_embedder` line; an embedder without its key or package has its own
+`problem:` line instead. With `LOOM_DOCUMENT_S3_BUCKET` set,
 `document_bucket_lifecycle` reads the bucket's versioning, lifecycle and replication rules
 and each replica's lifecycle: `FAIL` when a versioned bucket or a replica keeps erased
 originals with no expiry ([backup and recovery](backup-and-recovery.md)), `WARN` when a
