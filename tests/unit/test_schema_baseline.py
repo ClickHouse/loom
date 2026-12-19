@@ -341,6 +341,7 @@ def test_the_journal_files() -> None:
         "279_governance_outbox.sql",
         "280_knowledge_source_archive_imports.sql",
         "281_source_max_documents_gate.sql",
+        "282_revoked_purge_gate.sql",
     ]
 
 

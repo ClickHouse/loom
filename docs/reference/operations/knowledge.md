@@ -1186,7 +1186,7 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `restored` | `bool` | True when the document and its chunks were made live again. |
 | `reason` | `Literal['', 'not_found', 'live', 'revision_mismatch', 'not_restorable', 'expired', 'purged', 'moved']` | Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md). |
 | `moved_to` | `str` | With reason `moved`: the namespace the document went to, where it is restored (from that namespace's Recently deleted, when it was deleted there) or moved back from, when the caller may read it; "" otherwise. |
-| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout or erasure; "" otherwise. |
+| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure', 'credential_revoked']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout, erasure or credential_revoked; "" otherwise. |
 | `purged_at` | `datetime \| None` | With reason `purged`: when it was purged, or when it was removed while its purge is still to run (UTC); null otherwise. |
 | `doc_id` | `str` | The id of the document the answer is about: the restored one, the live one, or the deleted one left retired. |
 | `revision` | `int \| None` | That document's revision; None when no document was found. |

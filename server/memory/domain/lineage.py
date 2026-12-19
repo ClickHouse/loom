@@ -71,6 +71,7 @@ REMOVAL_CAUSES: Final = (
     "channel_change",
     "optout",
     "erasure",
+    "credential_revoked",
     "unknown",
 )
 KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", "restored")

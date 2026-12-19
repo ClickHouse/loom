@@ -1175,6 +1175,10 @@ async def _close_gate(gate: source_gate.Gate | None, turn: TurnResult) -> None:
     await source_gate.flush(gate)
 
 
+# The statuses of a turn whose credential the upstream refused.
+_REFUSED_STATUSES = ("credential_invalid", "credential_revoked")
+
+
 def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
     """What a finished turn of a source that is no mirror's adds to the pass's result."""
     result.synced += 1
@@ -1187,9 +1191,10 @@ def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
     if turn.cut:
         result.cut_on(turn.pass_bound)
     failed = _turn_failed(src, turn)
-    # A refused credential is left out of the tally (`PassResult.refused_orgs`); one the
-    # deployment's secret no longer opens is the deployment's, and counts.
-    if failed and turn.status == "credential_invalid" and source_ops.credential_of(src, warn=False):
+    # A refused credential, a revoked one included, is left out of the tally
+    # (`PassResult.refused_orgs`); one the deployment's secret no longer opens is the
+    # deployment's, and counts.
+    if failed and turn.status in _REFUSED_STATUSES and source_ops.credential_of(src, warn=False):
         result.refused_orgs.add(src.org)
     else:
         result.turns.handled(src, kind=turn.status if failed else "")

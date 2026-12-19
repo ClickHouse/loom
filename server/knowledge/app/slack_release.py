@@ -17,6 +17,10 @@ Registered at import for the release leg of `knowledge_source_governance`
   deferred, is removed unless the source is still active and has since cleared the
   reaction; a removed source removes it (removing a source is no privacy removal, and an
   opted-out thread must not stay readable).
+- `credential_revoked`: a document kept while the source's token stayed revoked past the
+  admin-set period is removed while its clock still runs or the source is gone (the
+  duty to delete outlives the source), and kept (`cancel`) once a rotation cleared the
+  clock.
 """
 
 from __future__ import annotations
@@ -121,9 +125,31 @@ async def optout(src: KnowledgeSource | None, removals: Sequence[Removal]) -> di
     return {r.removal_id: verdict for r in removals}
 
 
+async def credential_revoked(
+    src: KnowledgeSource | None, removals: Sequence[Removal]
+) -> dict[str, Verdict]:
+    """Remove each record while the source is gone or its revoked-token clock still runs;
+    keep each document (`cancel`) once a rotation cleared the clock; `keep` (asked next
+    pass) when the sync state cannot be read. No Slack request."""
+    if src is None or not src.active or src.kind != "slack":
+        return {r.removal_id: "remove" for r in removals}
+    try:
+        with sequential_reads():
+            states = await sources_store.read_states(
+                src.org, src.namespace, {src.name: src.source_id}
+            )
+    except Exception as e:  # noqa: BLE001 — an unread sync state decides nothing; the leg asks again next pass
+        log.warning("slack credential_revoked release: sync state unread: %s", type(e).__name__)
+        return {r.removal_id: "keep" for r in removals}
+    detail = json_object((states.get(src.name) or {}).get("detail", ""))
+    verdict: Verdict = "remove" if slack_domain.aware(detail.get("revoked_since")) else "cancel"
+    return {r.removal_id: verdict for r in removals}
+
+
 hold_release.register("slack", "store_deleted", store_deleted)
 hold_release.register("slack", "channel_change", channel_change)
 hold_release.register("slack", "optout", optout)
+hold_release.register("slack", "credential_revoked", credential_revoked)
 
 
-__all__ = ["channel_change", "optout", "store_deleted"]
+__all__ = ["channel_change", "credential_revoked", "optout", "store_deleted"]

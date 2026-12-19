@@ -22,7 +22,9 @@ import pytest
 
 from server.code.app.index import pass_budget
 from server.code.app.index.pass_budget import PassBudget
-from server.knowledge.app import document_state, source_sync, source_sync_slack
+from server.knowledge.api.models_sources import KnowledgeSourceRotateInput
+from server.knowledge.app import document_state, source_revocation, source_sync, source_sync_slack
+from server.knowledge.app import sources as app
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap
@@ -32,7 +34,7 @@ from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import PurgeResult
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
-from tests.unit.slack_fake import TEAM, TOKEN
+from tests.unit.slack_fake import TEAM, TOKEN, refused
 from tests.unit.test_knowledge_source_slack import (
     DESIGN,
     LEADERSHIP,
@@ -40,11 +42,13 @@ from tests.unit.test_knowledge_source_slack import (
     T0,
     _added,
     _detail,
+    _stored,
     _turn,
     _World,
 )
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
+from tests.unit.test_knowledge_sources import NS, ORG
 
 ANA, BEN = "U0000ANA1", "U0000BEN1"
 DAY = T0.replace(hour=12)  # 13 Dec 2026, after the channel's read_from
@@ -1722,3 +1726,113 @@ def test_a_rewrite_raises_the_queued_revision_and_keeps_its_first_time(docs: _Do
     other = _thread_uri(DESIGN, "1765627300.000100")
     asyncio.run(source_sync_slack._queue_purge(t, other))
     assert other not in t.purge_below
+
+
+# ---- a revoked token --------------------------------------------------------------------
+
+PURGE_DAYS = 3
+
+
+@pytest.fixture
+def receipts(world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The receipt rows a purge writes; its copies read from `docs`, its source and sync
+    state from the world's source store, and the period set to `PURGE_DAYS`."""
+    monkeypatch.setattr(source_revocation, "store", world.store)
+    monkeypatch.setattr(settings, "knowledge_source_revoked_purge_days", PURGE_DAYS)
+    rows: list[dict[str, Any]] = []
+
+    async def counts(org: str, ns: str, **kw: Any) -> dict[str, int]:
+        return {"purged": sum(len(uris) for _, uris in docs.removals)}
+
+    async def emit_strict(event_type: str, **kw: Any) -> str:
+        rows.append({"event_type": event_type, **kw})
+        return "h"
+
+    monkeypatch.setattr(source_revocation.removals_store, "state_counts", counts)
+    monkeypatch.setattr(source_revocation.audit, "emit_strict", emit_strict)
+    return rows
+
+
+def _revoked_turn(world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch) -> Any:
+    world.slack.queue("auth.test", refused("token_revoked"))
+    return _turn(world, src, monkeypatch)
+
+
+def test_a_token_revoked_past_the_period_has_its_copies_removed_and_one_receipt_written(
+    world: _World, docs: _Docs, receipts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    uris = _stored_threads(docs, 3)
+    since = world.now[0]
+    statuses = []
+    for hours in (0, 12, 12):
+        world.advance(hours * 3600)
+        statuses.append(_revoked_turn(world, src, monkeypatch).status)
+    assert statuses == ["credential_invalid", "credential_invalid", "credential_revoked"]
+    assert docs.removals == [] and world.slack.methods() == ["auth.test"]
+    # A turn that got no answer about the token keeps the clock.
+    world.slack.queue("auth.test", httpx.Response(503))
+    assert _turn(world, src, monkeypatch).status == "failed"
+    assert _detail(world)["revoked_since"] == slack_domain.iso_second(since)
+    world.advance((PURGE_DAYS - 1) * 86400 - 1)
+    _revoked_turn(world, src, monkeypatch)
+    assert docs.removals == []
+    world.advance(1)
+    purged = _revoked_turn(world, src, monkeypatch)
+    assert docs.removals == [("credential_revoked", uris)] and purged.removed == 3
+    assert receipts == []
+    # The turn that finds no copy left writes the receipt, and no later turn another.
+    for _ in range(2):
+        world.advance(900)
+        assert _revoked_turn(world, src, monkeypatch).status == "credential_revoked"
+    [row] = receipts
+    assert (row["event_type"], row["namespace"]) == ("knowledge.source.copies_purged", NS)
+    assert {k: row["subject"][k] for k in ("source", "cause", "removed", "deferred")} == {
+        "source": "eng-slack",
+        "cause": "credential_revoked",
+        "removed": 3,
+        "deferred": 0,
+    }
+    assert len(docs.removals) == 1
+
+
+def test_a_rotation_before_the_period_ends_stops_the_clock_and_deletes_nothing(
+    world: _World, docs: _Docs, receipts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    _stored_threads(docs, 2)
+    _revoked_turn(world, src, monkeypatch)
+    world.advance((PURGE_DAYS - 1) * 86400)
+    assert _revoked_turn(world, src, monkeypatch).status == "credential_revoked"
+    body = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="eng-slack", credential=TOKEN)
+    asyncio.run(app.handle_knowledge_source_rotate(body))
+    assert _detail(world)["revoked_since"] == ""
+    # Refused again past the old clock's period: a new clock, and nothing removed.
+    world.advance(86400)
+    again = _revoked_turn(world, _stored(world), monkeypatch)
+    assert again.status == "credential_invalid"
+    assert _detail(world)["revoked_since"] == slack_domain.iso_second(world.now[0])
+    assert docs.removals == [] and receipts == []
+
+
+def test_a_passing_token_clears_the_clock(
+    world: _World, docs: _Docs, receipts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    _revoked_turn(world, src, monkeypatch)
+    world.advance(86400)
+    assert _turn(world, src, monkeypatch).status == "ok"
+    assert (_detail(world)["revoked_since"], _detail(world)["revoked_code"]) == ("", "")
+
+
+def test_below_the_gate_a_revoked_token_s_copies_stay(
+    world: _World, docs: _Docs, receipts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    _stored_threads(docs, 2)
+    _revoked_turn(world, src, monkeypatch)
+    world.fleet["ready"] = False
+    world.advance(PURGE_DAYS * 86400)
+    assert _revoked_turn(world, src, monkeypatch).status == "credential_revoked"
+    assert docs.removals == [] and receipts == []
+    assert world.fleet["asked"][-1] == source_revocation.domain.REVOKED_PURGE_MIGRATION

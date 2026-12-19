@@ -1864,7 +1864,18 @@ async def _rotate(
         if fresh.kind == "slack":
             fresh = dataclasses.replace(fresh, config={**fresh.config, **config})
         await store.insert_source(_with_credential(fresh, input.credential))
+        await _stop_revoked_clock(fresh)
     return KnowledgeSourceRotateOutput(name=src.name, probe=probe, rotated_at=_now_iso())
+
+
+async def _stop_revoked_clock(src: KnowledgeSource) -> None:
+    """Clear a running revoked-token clock, under the sources lease the caller holds: a
+    rotation's new credential deletes nothing for the old one's refusals."""
+    from server.knowledge.app import source_revocation  # in-body: it imports this module
+
+    state = await _read_state(src)
+    if keys := source_revocation.cleared(domain.json_object(state.get("detail", ""))):
+        await _update_state(src, state, keys)
 
 
 async def handle_knowledge_source_update(

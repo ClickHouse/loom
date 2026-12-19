@@ -127,7 +127,14 @@ def _event(event_type: str, actor: str = "human:ana", at: datetime = T0) -> Remo
 CASES: list[tuple[str, Any, list[Removal], RemovalEvent | None, str, int, str, bool]] = [
     *[
         (f"privacy {c}", _head(), [_record("privacy", c)], None, "", 0, c, True)
-        for c in ("retention", "store_deleted", "rule", "channel_change", "optout")
+        for c in (
+            "retention",
+            "store_deleted",
+            "rule",
+            "channel_change",
+            "optout",
+            "credential_revoked",
+        )
     ],
     (
         "purged, no row left",

@@ -18,8 +18,9 @@ the SDK CLI's `loom sources retention` and `loom sources rules` change them late
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its sync pass starts; `list` names on stderr each source whose sync pass held
 a retirement, which `sync-now --accept-absent` accepts, and for a Slack source how far it
-follows Slack's deletions and edits, until when Slack limited it, and each channel it
-stopped reading with the command that reads it again or removes it. `assign` names the
+follows Slack's deletions and edits, until when Slack limited it, each channel it
+stopped reading with the command that reads it again or removes it, and a token refused
+as revoked with when its copies are deleted and the rotation that stops it. `assign` names the
 worker subject that syncs a source and takes no credential; with `--dry-run` it previews
 the assignment in words and writes nothing. `exclude` keeps documents out of a source by their
 addresses, and with `--remove` lets them back in. `remove` retires a source of any kind and sends
@@ -1010,6 +1011,30 @@ def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _revoked_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """For each listed source whose last sync pass found its token revoked for a day: since
+    when, when its copies are deleted for good, and the rotation that stops it, with the
+    options the run was given. An answer without the fields, an older server's, names
+    none."""
+    session = session_words(args)
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        purge_at = sync.get("revoked_purge_at")
+        if sync.get("status") != "credential_revoked" or not purge_at:
+            return []
+        name = str(source.get("name") or "")
+        words = ["loom", "knowledge", "source", "rotate"]
+        words += [*option("--namespace", args.namespace), *option("--name", name)]
+        rotate = printed_command(words, session, ["--credential-file", "FILE"])
+        return [
+            f"{_one_line(name)}: token refused since {_one_line(str(sync.get('revoked_since')))};"
+            f" its copies are deleted for good on {_one_line(str(purge_at))} unless you run:"
+            f" {rotate}"
+        ]
+
+    return _source_lines(out, lines_of)
+
+
 def _paused_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose last sync pass ended rate_limited: when its upstream
     budget lets the next request out, while that is ahead. An answer without the field,
@@ -1096,6 +1121,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             _held_lines(args, out)
             + _suite_held_lines(args, out)
             + _slack_lines(args, out)
+            + _revoked_lines(args, out)
             + _paused_lines(out)
             + _governance_lines(args, out)
         )

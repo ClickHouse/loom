@@ -348,6 +348,32 @@ deleted, archived or without the app is refused with `SOURCE_UNREACHABLE`, namin
 After Read again, Loom still follows deletions in Slack of the threads it kept from
 before.
 
+## When the token is revoked
+
+A turn whose token Slack refuses with `token_revoked`, `account_inactive` or
+`team_access_not_granted` starts a clock, `sync.revoked_since`, and every later turn
+refused with one of those words keeps it running. After a day of such turns the source's
+status is `credential_revoked`, its Sources row reads **Credential revoked**, and
+`ops.incidents` lists it among the org's failing sources.
+
+Once the clock has run `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS` (10 days by default, at
+most 14), Loom deletes the source's copies for good, as a privacy removal with the cause
+`credential_revoked`: they leave every read at once, and `knowledge.restore` answers
+`purged`. A document under a legal hold waits for the hold's end. When no copy is left,
+Loom writes one `knowledge.source.copies_purged` row to the audit log, naming the source,
+the cause and how many documents were removed and deferred: the receipt.
+`sync.revoked_purge_at` says when the deletion is due, and `loom knowledge source list`
+prints it on standard error with the command that stops it:
+
+```bash
+loom knowledge source rotate --namespace eng --name eng-slack --credential-file app-token.txt
+```
+
+A rotation before then clears the clock and deletes nothing, and so does a turn whose
+token passes or is refused with any other word, such as `invalid_auth` after the app was
+uninstalled. A turn that gets no answer about the token, a rate limit or a Slack outage,
+keeps the clock.
+
 ## Sizing
 
 A Slack turn's calls take at most a quarter of a sync pass's 450-second start window, and

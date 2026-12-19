@@ -106,6 +106,23 @@ describe("syncBadge", () => {
     expect(tip).toContain("knowledge.source.rotate");
   });
 
+  it("names a revoked token with when its copies are deleted", () => {
+    const revoked = sync({
+      status: "credential_revoked",
+      revoked_since: "2026-12-13T10:00:00+00:00",
+      revoked_purge_at: "2026-12-23T10:00:00+00:00",
+    });
+    expect(syncBadge(revoked)).toEqual({
+      text: "Credential revoked",
+      tone: "danger",
+      tip: "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Rotate it before Dec 23, 2026, 10:00 UTC, or Loom deletes the source's copies then.",
+    });
+    // An older server answers the status without the times.
+    expect(syncBadge(sync({ status: "credential_revoked" })).tip).toBe(
+      "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies.",
+    );
+  });
+
   it("directs retired Meet sources to Google Drive without suggesting credential rotation", () => {
     expect(syncBadge(sync({ status: "provider_removed" }))).toEqual({
       text: "Meet sync retired",

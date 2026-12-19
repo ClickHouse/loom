@@ -5,7 +5,9 @@ maps and permalinks and follow Slack's edits, deletions and channel changes
 The turn runs only under the sync gate `_sync_turn` opened (`source_gate`: the source's
 retention, exclusion rules, legal holds and speaker suppression, each read or the turn
 blocked). The token's scopes are checked first (`slack.auth_test`), with reactions:read
-while an opt-out reaction is set, then its workspace against the source's, the exclusion
+while an opt-out reaction is set; a token Slack keeps refusing as revoked ends each turn
+`credential_revoked` after a day, and past the admin-set period its copies are removed
+(`source_revocation`). Then its workspace is checked against the source's, the exclusion
 list, and each channel's status: a stopped one (private, shared with another
 organisation, deleted, or the app removed from it) is never looked up again until it is
 read again, and a private, shared or deleted one has its documents removed
@@ -66,6 +68,7 @@ from server.knowledge.app import (
     document_state,
     slack_sources,
     source_gate,
+    source_revocation,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
@@ -77,7 +80,13 @@ from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.source_controls import PENDING_DELAY, StateDelta
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, home, json_object
+from server.knowledge.domain.sources import (
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    home,
+    json_object,
+    revoked_purge_at,
+)
 from server.knowledge.store import discussion_turns, document_purge, documents, slack_removals
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import sources as store
@@ -317,11 +326,12 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         _limited(result)
         return result
     except slack.CredentialRefused as e:
-        result.fail("credential_invalid", sync.client_error(e))
+        await _refused(src, detail, result, e, now=now, run=run, held=gate.held)
         return result
     except slack.VendorError as e:
         result.fail("failed", sync.client_error(e))
         return result
+    result.kind_state.update(source_revocation.note_turn(detail, refused_code=None, now=now))
     if team and team != auth.team_id:
         result.fail("credential_invalid", "the token belongs to another workspace; rotate it")
         return result
@@ -341,6 +351,40 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         )
     result.complete = not _stop_now(t) and _request_served(t)
     return result
+
+
+async def _refused(
+    src: KnowledgeSource,
+    detail: dict[str, Any],
+    result: sync.TurnResult,
+    e: slack.CredentialRefused,
+    *,
+    now: datetime,
+    run: sync.Pass,
+    held: HeldSet,
+) -> None:
+    """End the turn on a refused token: the revoked-token clock noted, the status it
+    gives, and once that is `credential_revoked`, the purge that is due."""
+    code = e.code if isinstance(e, slack.TokenRefused) else ""
+    keys = source_revocation.note_turn(detail, refused_code=code, now=now)
+    result.kind_state.update(keys)
+    status = source_revocation.status_of(keys, now)
+    result.fail(status, sync.client_error(e))
+    if status != source_revocation.STATUS:
+        return
+    days = settings.knowledge_source_revoked_purge_days
+    due = revoked_purge_at(keys["revoked_since"], days)
+    log.warning(
+        "slack source %s/%s: token refused (%s) since %s; purge at %s",
+        src.namespace,
+        src.name,
+        code,
+        keys["revoked_since"],
+        due.isoformat() if due is not None else "",
+    )
+    await source_revocation.purge_if_due(
+        src, {**detail, **keys}, result, days=days, now=now, run=run, held=held
+    )
 
 
 def _reaction_unreadable(gate: source_gate.Gate, auth: slack.SlackAuth) -> bool:

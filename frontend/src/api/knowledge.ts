@@ -704,7 +704,14 @@ export type RestoreRefusal =
   | "moved";
 
 /** What deleted a document for good for privacy (`knowledge.restore`'s `purge_cause`). */
-export type PurgeCause = "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
+export type PurgeCause =
+  | "retention"
+  | "store_deleted"
+  | "rule"
+  | "channel_change"
+  | "optout"
+  | "erasure"
+  | "credential_revoked";
 
 export type KnowledgeRestoreResult = {
   doc_id: string;
