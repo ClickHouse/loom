@@ -7967,7 +7967,7 @@ in ClickHouse as before.
      `the grants of its owner` and `the claims of a token`. A text that names an org
      alone reads the same on both builds for an org that can be listed, holds no quote
      mark and no character that renders as nothing; N writes any other org by the same
-     rule, where N-1 writes it as `repr` does. Twelve such texts name the org bare on
+     rule, where N-1 writes it as `repr` does. These texts name the org bare on
      N-1 and between quotes on N: the two refusals of a delegated token whose creator
      is not active, or holds too low a grant, in the org; the refusal of an erasure
      preview whose namespace classification cannot be read; the refusal of an
