@@ -15,7 +15,7 @@ op, an HTTP route, a background worker or a CLI command.
 
 | Path | Class | Run by | Record kind | Tables | Why no record |
 | --- | --- | --- | --- | --- | --- |
-| `authority.copy_forget` | housekeeping | worker |  | `pg:loom.knowledge_datasets`, `pg:loom.knowledge_heads`, `pg:loom.memory_current`, `pg:loom.memory_revisions` | takes namespaces out of an authority migration's pre-copy, which serves no reader, for its next pass to copy again |
+| `authority.copy_forget` | housekeeping | worker |  | `pg:loom.knowledge_datasets`, `pg:loom.knowledge_heads`, `pg:loom.memory_current`, `pg:loom.memory_revisions` | takes namespaces out of an authority migration's pre-copy, which serves no reader, for its next pass to copy again, run by whichever op, worker or command makes the removal that reaches the copy |
 | `code.answer_cache` | housekeeping | op |  | `loom.code_answers` | invalidates a cached answer whose cited code changed; a restored stale entry fails the same hash check on its next read |
 | `conflict.unallow` | housekeeping | op |  | `pg:loom.conflict_allowlist` | takes a key pair off the conflict allow list: the pair names two keys and serves no memory, and a restore keeps the pair as the recovery point held it |
 | `context_offload.reconcile` | housekeeping | cli |  | `pg:loom.context_offloads` | deletes the offload heads whose bytes a restore left in no store; no reader is served them, run by `loom reconcile` once the erasures ran again |

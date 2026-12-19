@@ -431,7 +431,8 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason=(
             "takes namespaces out of an authority migration's pre-copy, which serves no "
-            "reader, for its next pass to copy again"
+            "reader, for its next pass to copy again, run by whichever op, worker or "
+            "command makes the removal that reaches the copy"
         ),
     ),
     "knowledge.retired_purge": PathRule(
