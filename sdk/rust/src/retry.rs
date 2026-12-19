@@ -77,7 +77,7 @@ impl RetryPolicy {
         Ok(())
     }
 
-    pub(crate) fn retries_transport(&self, error: &reqwest::Error, replayable: bool) -> bool {
+    pub(crate) fn retries_transport(&self, error: &reqwest::Error, resendable: bool) -> bool {
         // Connect failures occur before dispatch; a connect timeout is also safe.
         if error.is_connect() {
             return self.retry_connection_errors;
@@ -86,7 +86,7 @@ impl RetryPolicy {
         (error.is_timeout() || error.is_body() || error.is_decode() || error.is_request())
             && match self.retry_timeouts {
                 RetryTimeouts::Never => false,
-                RetryTimeouts::Idempotent => replayable,
+                RetryTimeouts::Idempotent => resendable,
                 RetryTimeouts::Always => true,
             }
             && !error.is_builder()

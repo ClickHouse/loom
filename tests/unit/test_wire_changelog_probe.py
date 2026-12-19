@@ -68,7 +68,7 @@ def test_a_revision_whose_catalogue_serves_no_replays_records_none(
     it. There the ops carry `Operation.replays` with another meaning (the gate kept no
     answer of an op that was not idempotent), so the notes to a later revision would list
     replay changes for ops whose replay did not change, and none for the writes that began
-    to replay. The previous release is such a revision."""
+    to replay. A release cut before the catalogue served `replays` is such a revision."""
     from server.operations import capabilities, registry
 
     assert all(hasattr(op, "replays") for op in registry.ALL_OPERATIONS)

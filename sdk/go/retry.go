@@ -40,9 +40,12 @@ func (p operationPolicy) deduplicated() bool { return p.resendable() && p.replay
 type TimeoutRetryMode string
 
 const (
-	RetryTimeoutNever      TimeoutRetryMode = "never"
+	RetryTimeoutNever TimeoutRetryMode = "never"
+	// RetryTimeoutReplayable, the default, resends an idempotent operation that is not
+	// read-only, under the call's one idempotency key.
 	RetryTimeoutReplayable TimeoutRetryMode = "replayable"
-	// RetryTimeoutAlways permits resending non-replayable operations, which may duplicate writes.
+	// RetryTimeoutAlways also resends reads and operations that are not idempotent, which
+	// may duplicate writes.
 	RetryTimeoutAlways TimeoutRetryMode = "always"
 )
 

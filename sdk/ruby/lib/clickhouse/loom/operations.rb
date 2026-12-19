@@ -5,8 +5,8 @@ module ClickHouse
     # The declared spec of one served op (Generated::OPS holds one per op). +fields+
     # are the names its input accepts, +required+ the ones it cannot do without (the
     # org, namespace and agent among them come from the client's identity). +replays+ is
-    # false where the op declares replays=False, and nil otherwise: the server keeps no
-    # answer of a keyed call to it, nor of any call to a read-only op.
+    # false where the op declares replays=False (the server keeps no answer of a keyed
+    # call to it), and nil otherwise; a read-only op keeps no answer whatever it declares.
     OpSpec = Struct.new(:name, :group, :method_name, :idempotent, :read_only, :role, :maturity,
                         :fields, :required, :replays) do
       # Whether a call gets an Idempotency-Key and is resent after a timeout or a cut-off
