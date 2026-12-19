@@ -11141,6 +11141,25 @@ in ClickHouse as before.
      `tests/unit/test_policy_row_namespace.py` check N's side; the mixed-version gate
      does not check this rule.
 
+539. **The exposure rows of a call carry the agent of the call** (no migration, no
+     stored form): N files the exposure rows of a call under the agent of the call's
+     validated input, whatever agent its handler hands the read it makes, and N-1 under
+     the agent of that read: `*` for `context.pack`, `search.query` and a search or an
+     ask sent an empty agent. A `breadth_within` leaf keyed by agent is bound to the
+     agent of the call's validated input on both builds, so it counts those rows N filed
+     and none of those N-1 filed, which leave its window as time passes (at most
+     `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops). For a call of a
+     token pinned to a user on an op that takes no user (`search.query`), N binds a leaf
+     keyed by user to the pin and N-1 to `-`; the rows carry the pin on both builds, and
+     a call is judged by the build of the replica it reaches. For that call N reads the
+     marked calls recorded under the pin (rule 433), and N-1 those recorded under `-`
+     and the pin. `memory.exposure_summary` and `memory.owner_report` list a
+     `context.pack` or a `search.query` under two agents while their window holds rows
+     of both builds. Nothing is stored in a new shape (the column already holds agent
+     names and `-`), and a rollback needs no step. `tests/unit/test_exposure_ledger.py`,
+     `tests/unit/test_policy_breadth.py` and `tests/unit/test_policy_row_namespace.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

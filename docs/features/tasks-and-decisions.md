@@ -1891,9 +1891,12 @@ the same three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` bl
 judged as a call of its own op (`code.callers`, `code.coverage_claim`, `code.symbol_history`) under the agent, user and
 session the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a
 call of that op sent with the same three.
-A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
-user and session of the read's own input (`*` for a search or an ask that names no agent, `-` for any other read that
-names none or whose op takes none): it is bound to those of the judged call's input, and for a call judged in its
+A `breadth_within` leaf keyed by agent, user or session counts the exposure rows. The rows a call files carry the agent
+of the call's own input, whatever read its handler makes, and the user and session of that read. Where the call names
+no agent, that is the op's own default: `*` for `memory.search`, `memory.ask`, `decision.precedents`, `procedure.match`
+and `memory.demonstrate`, `-` for any other op that files one; it is `-` too for a call that sends an empty agent or
+whose op takes none. The leaf is bound to the agent, user and session of the judged call's input, to the user a token is
+pinned to whether or not the op takes a user, and for a call judged in its
 handler to the ones the call is recorded under. For user and session it is bound to the label without the white space
 around it, `-` when nothing is left, which is the label the exposure rows carry; an empty agent is bound to `-` too. A
 call that reads a per-reader mirror of a connected source is marked in the trace and files no exposure row

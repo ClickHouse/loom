@@ -138,6 +138,44 @@ def test_the_reads_whose_input_holds_no_agent_file_the_dash(monkeypatch):
     ]
 
 
+def test_a_row_filed_in_a_judged_call_carries_the_agent_the_gate_noted(monkeypatch):
+    """Fails when `record_exposure`, in a request whose gate noted the agent it counts
+    the call under (`request_work.note_exposed_agent`), files its row under another agent
+    than the noted one, whatever agent it is handed and also while diagnostics are
+    private; or when, with no note in the request or outside a request, the row carries
+    another agent than the one handed, `-` for none."""
+    from contextvars import ContextVar
+
+    from server.core import request_work
+    from server.core.diagnostics import private_work
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
+    # No bag another test bound: outside a request until one is bound here.
+    monkeypatch.setattr(request_work, "_current", ContextVar("test_work", default=None))
+
+    def filed(**handed: Any) -> str:
+        # No running loop: the row is built and returned, not written.
+        row = led.record_exposure(
+            operation="context.pack", org="o", namespace="n", keys=["k"], **handed
+        )
+        assert row is not None
+        return str(row["agent"])
+
+    assert request_work.exposed_agent() is None
+    assert (filed(agent="*"), filed()) == ("*", "-")
+    with request_work.bind(request_work.RequestWork()):
+        assert request_work.exposed_agent() is None
+        assert (filed(agent="*"), filed()) == ("*", "-")
+        request_work.note_exposed_agent("webshop")
+        assert request_work.exposed_agent() == "webshop"
+        assert (filed(agent="*"), filed()) == ("webshop", "webshop")
+        with private_work():
+            assert request_work.current() is None
+            assert filed(agent="*") == "webshop"
+    assert filed(agent="*") == "*"
+
+
 def test_keys_of_skips_computed_rows_and_counts_below_floor():
     hits = [
         SimpleNamespace(memory_key="a", source="fact", score_components={}),

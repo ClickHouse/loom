@@ -126,6 +126,7 @@ def record_exposure(
     if not enabled() or not keys:
         return None
     from server.auth.context import current_auth
+    from server.core import request_work
     from server.core.logging_config import request_id_var
     from server.observability.run_context import ledger_run_for
 
@@ -133,7 +134,9 @@ def record_exposure(
         operation=operation,
         org=org,
         namespace=namespace,
-        agent=agent,
+        # The agent the transports' gate counts the call under, whatever agent the
+        # handler hands the read it makes; the one handed where no gate judged a call.
+        agent=request_work.exposed_agent() or agent,
         user_id=user_id,
         session_id=session_id,
         # The read's own run (a scope) when it carried one, else the run the transport

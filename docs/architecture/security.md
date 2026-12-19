@@ -1466,13 +1466,15 @@ on no single namespace is judged by no namespace's rules
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. A read files its exposure row under the agent, user and
-session of its validated input (`*` for a search or an ask that names no agent, `-` for
-any other read that names none), so a leaf keyed by one of them is bound, before the
-handler, to the three of the judged call's validated input, and in a handler's ask to the
-ones the call's ledger row is filed under: in both, the user and the session without the
-white space around them and an empty one of the three as `-`. A marked call files no
-exposure row, so the leaf's statement also reads whether the trace holds a marked call in
+credential is shown per window. A call files its exposure rows under the agent of its
+validated input, whatever read its handler makes (`*` for a search or an ask that names no
+agent, `-` for any other read that names none), and under the user and session of that
+read, so a leaf keyed by one of them is bound, before the handler, to the three of the
+judged call's validated input and to the user a token is pinned to, and in a handler's ask
+to the ones the call's ledger row is filed under: in both, the user and the session
+without the white space around them and an empty one of the three as `-`. A marked call
+files no exposure row, so the leaf's statement also reads whether the trace holds a marked
+call in
 the window under either label, the one the leaf is bound to or the ledger row's, in a
 handler's ask too; where it does the leaf is unknown, and an enforcing rule refuses the
 call, a read included ([the mirror](document-sources.md#the-mirror)). See
