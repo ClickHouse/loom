@@ -17,7 +17,7 @@ from server.auth.grant_claims import account_change, collections_change, group_c
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache, pg, pg_groups
-from server.core.ch import sequential_reads
+from server.core.ch import get_client, sequential_reads
 from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
@@ -57,7 +57,7 @@ from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_frozen_sources, retire_sources_of
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.app import kind_status, run_feedback
+from server.memory.app import graph_write_marks, kind_status, run_feedback
 from server.memory.app.code_links import queue_lease
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import budget
@@ -955,6 +955,19 @@ async def _step_drop_memory_vectors_by_user(
     return await _drop_index_by_user(MEMORY_INDEX, org, user_id, sleep)
 
 
+async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
+    """`entity_names.prune`, once no graph projection is in flight in the user's
+    namespaces. A projection a `memory.set` left running checks its row once, before
+    `memory.tombstone` may run, and writes the alias map and blocking keys after: landing
+    after the prune's recount, its rows would keep a name only the user's text held. One
+    that begins after the tombstone finds no row and writes nothing. Each wait ends at
+    `STALE_PENDING_S`, past which a projection's record no longer counts."""
+    ch = get_client()
+    for ns in sorted(await memory_steps.user_namespaces(org, user_id, ch=ch)):
+        await graph_write_marks.last_write(org, ns, wait_s=graph_write_marks.STALE_PENDING_S)
+    return await memory_steps.prune_entity_names_by_user(org, user_id, ch=ch)
+
+
 async def _step_drop_memory_vectors_by_ns(
     org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
@@ -1220,7 +1233,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
     # The alias map rows and upgrade entries of the names only the user's rows held, read
     # from those rows before the links below and `memory.retire` delete them.
-    ("entity_names.prune", memory_steps.prune_entity_names_by_user),
+    ("entity_names.prune", _step_prune_entity_names_by_user),
     # With the links, the triples, edges and community rows only this user's memories (or
     # summaries of them) carried, read from the links first.
     ("graph_links.delete", graph_steps.delete_graph_links_by_user),
