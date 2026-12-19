@@ -313,6 +313,7 @@ class Settings(
             "LOOM_STORAGE_AUTHORITY=postgres": self.storage_authority == "postgres",
             "LOOM_CELL": bool(self.cell),
             "LOOM_REPLICA_COUNT above 1": self.replica_count > 1,
+            "LOOM_CH_ANALYST_HOST": bool(self.ch_analyst_host),
         }
         if self.ch_reader_user:
             raise ValueError(

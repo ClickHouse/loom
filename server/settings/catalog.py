@@ -917,6 +917,28 @@ class AuthSettings(BaseModel):
 _DATABASE_NAME = r"^[A-Za-z_][A-Za-z0-9_-]*$"
 # Databases a ClickHouse server or other applications on it own.
 _SHARED_DATABASES = frozenset({"default", "system", "information_schema"})
+# The settings profiles Loom writes itself: the analyst's two and the SQL surface's two
+# (server.insights.domain.analysis and .sql_surface, which settings may not import).
+LOOM_PROFILES = frozenset(
+    {"loom_analyst", "loom_analyst_caps", "loom_sql_surface", "loom_sql_surface_views"}
+)
+
+
+def _operator_profile(v: str, info: ValidationInfo) -> str:
+    """An operator profile Loom also writes would inherit itself or Loom's pins."""
+    if v in LOOM_PROFILES:
+        raise ValueError(
+            f"{info.field_name} names a settings profile Loom writes; name the operator's own "
+            "profile"
+        )
+    return v
+
+
+# An operator's ClickHouse settings profile, which Loom writes into SQL as a string
+# literal: a plain identifier, never one of Loom's own.
+OperatorProfile = Annotated[
+    str, Field(pattern=r"^[A-Za-z0-9_]{0,64}$"), AfterValidator(_operator_profile)
+]
 
 
 class ClickHouseSettings(BaseModel):
@@ -1073,7 +1095,9 @@ class ClickHouseSettings(BaseModel):
     ch_analysis_max_result_rows: int = Field(default=500, ge=1, le=10_000)
     # Bytes of result one statement may return; past it the statement fails (422).
     ch_analysis_max_result_bytes: int = Field(default=4_000_000, ge=1)
-    # Statements the analyst user runs at once across every org and replica.
+    # Statements the analyst user runs at once across every org and replica; a replica
+    # running that many, or one fewer while its probe waits for a slot, answers another call
+    # RATE_LIMITED.
     ch_analysis_max_concurrent: int = Field(default=8, ge=1, le=256)
     # Threads one statement may use (pinned as a MAX, so a statement cannot take the host).
     ch_analysis_max_threads: int = Field(default=4, ge=1, le=64)
@@ -1082,6 +1106,12 @@ class ClickHouseSettings(BaseModel):
     # Seconds between two probes of the analyst user in each web process; a problem
     # an admin fixes, or a repair a write makes, shows within one interval.
     ch_analysis_probe_interval_s: Annotated[float, LIVE] = Field(default=60.0, ge=5, le=3600)
+    # The operator's settings profile that insights.query's and the SQL surface's profiles
+    # inherit first, under Loom's pins and caps, which win. Empty = none.
+    ch_profile_analyst: OperatorProfile = ""
+    # Host of a second compute, on the same storage and access entities, for every statement
+    # run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST.
+    ch_analyst_host: str = ""
 
     # --- traffic classes ---
     # JSON map {traffic class: ClickHouse settings} applied by
@@ -3565,6 +3595,9 @@ class LiveSettings(BaseModel):
     # read unavailable: registration_refused and live.source.list shows it stale. At least
     # live_registration_recheck_s.
     live_registration_check_max_age_s: Annotated[int, LIVE] = Field(default=7200, ge=60)
+    # The operator's settings profile a live ClickHouse registration's user must have
+    # enabled, else its checklist refuses it. Empty = none.
+    ch_profile_live: OperatorProfile = ""
 
     def live_private_host_set(self) -> frozenset[str]:
         return ascii_host_set(self.live_private_hosts)

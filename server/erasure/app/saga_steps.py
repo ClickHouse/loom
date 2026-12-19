@@ -656,6 +656,14 @@ async def _step_scrub_decision_sources_by_user(org: str, user_id: str) -> int:
     return await lineage_steps.scrub_user_edges(org, user_id)
 
 
+async def _step_delete_decision_proposals_by_user(org: str, user_id: str) -> int:
+    return await lineage_steps.delete_proposals_by_user(org, user_id)
+
+
+async def _step_delete_decision_proposals_by_ns(org: str, namespace: _NS) -> int:
+    return await lineage_steps.delete_proposals_by_namespace(org, namespace)
+
+
 async def _step_delete_decision_sources_by_ns(org: str, namespace: _NS) -> int:
     """Delete the edges of the namespace's decisions, then stamp the other namespaces'
     edges quoting its documents."""
@@ -1246,6 +1254,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # after the chunks (nothing new is mined from them) and before the documents step,
     # while the documents still name an edge written before its `doc_user_id` was known.
     ("decision_sources.scrub", _step_scrub_decision_sources_by_user),
+    # The proposals quoting the user's documents, found as the edges are.
+    ("decision_proposals.delete_by_user", _step_delete_decision_proposals_by_user),
     ("documents.tombstone", _step_delete_documents_by_user),
     # The upload records Postgres holds, once `documents.tombstone` has read them to erase
     # the user's originals.
@@ -1362,6 +1372,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # The lineage edges of the namespace's decisions, and the text other namespaces'
     # edges quote of its documents.
     ("decision_sources.delete", _step_delete_decision_sources_by_ns),
+    # The proposals of the namespace's decisions, and those quoting its documents.
+    ("decision_proposals.delete", _step_delete_decision_proposals_by_ns),
     ("entity_communities.delete", graph_steps.delete_entity_communities_by_namespace),
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_namespace),
     ("llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_namespace),

@@ -266,10 +266,12 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_CH_ANALYSIS_MAX_MEMORY_BYTES` | `int` | `2000000000` |  | Bytes of memory one statement may use. |
 | `LOOM_CH_ANALYSIS_MAX_RESULT_ROWS` | `int` | `500` |  | Rows one statement returns at most; a longer result comes back cut, marked truncated. |
 | `LOOM_CH_ANALYSIS_MAX_RESULT_BYTES` | `int` | `4000000` |  | Bytes of result one statement may return; past it the statement fails (422). |
-| `LOOM_CH_ANALYSIS_MAX_CONCURRENT` | `int` | `8` |  | Statements the analyst user runs at once across every org and replica. |
+| `LOOM_CH_ANALYSIS_MAX_CONCURRENT` | `int` | `8` |  | Statements the analyst user runs at once across every org and replica; a replica running that many, or one fewer while its probe waits for a slot, answers another call RATE_LIMITED. |
 | `LOOM_CH_ANALYSIS_MAX_THREADS` | `int` | `4` |  | Threads one statement may use (pinned as a MAX, so a statement cannot take the host). |
 | `LOOM_CH_ANALYSIS_MAX_CONCURRENT_PER_ORG` | `int` | `2` |  | Statements one org runs at once on one replica; past it a call answers RATE_LIMITED. |
 | `LOOM_CH_ANALYSIS_PROBE_INTERVAL_S` | `float` | `60.0` | live | Seconds between two probes of the analyst user in each web process; a problem an admin fixes, or a repair a write makes, shows within one interval. |
+| `LOOM_CH_PROFILE_ANALYST` | `str` | `''` |  | The operator's settings profile that insights.query's and the SQL surface's profiles inherit first, under Loom's pins and caps, which win. Empty = none. |
+| `LOOM_CH_ANALYST_HOST` | `str` | `''` |  | Host of a second compute, on the same storage and access entities, for every statement run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST. |
 
 ### Traffic classes
 
@@ -1276,6 +1278,7 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_REGISTRATION_CHECK_ENABLED` | `bool` | `True` |  | Run the live_registration_check worker, which runs each live source's checklist again. Off, no source is checked again, so each stops serving at its check's maximum age. |
 | `LOOM_LIVE_REGISTRATION_RECHECK_S` | `int` | `3600` | live | Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due. |
 | `LOOM_LIVE_REGISTRATION_CHECK_MAX_AGE_S` | `int` | `7200` | live | Seconds a live source serves after its last passing checklist run; past it, its calls read unavailable: registration_refused and live.source.list shows it stale. At least live_registration_recheck_s. |
+| `LOOM_CH_PROFILE_LIVE` | `str` | `''` |  | The operator's settings profile a live ClickHouse registration's user must have enabled, else its checklist refuses it. Empty = none. |
 
 ## Mcp
 
