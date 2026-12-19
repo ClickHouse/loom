@@ -715,9 +715,10 @@ _SPELLING_SETTINGS = (
 
 # Scans a process caches, named by statement: whichever request first finds the cache
 # cold sends them, whatever its op, and another FINAL read of their tables is flagged.
-# They read ClickHouse's own rows (the org's memory vector index state, for 30 s), or the
-# copy of the memory rows that search and advice read in both modes: an agent's mentor
-# profile and the spellings of a search's words (for a minute).
+# They read ClickHouse's own rows (the org's memory vector index state, for
+# `STATE_CACHE_SECONDS`), or the copy of the memory rows that search and advice read in
+# both modes: an agent's mentor profile (for `mentor_ttl_seconds`) and the spellings of a
+# search's words (for a minute).
 CACHED_SCANS: frozenset[str] = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
