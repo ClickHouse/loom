@@ -348,32 +348,98 @@ async def test_a_go_batch_marks_the_unlisted_files_of_a_module_whose_go_mod_chan
     assert repo.writes == [*written, ("scip_commit_go", C)]
 
 
+# A mirror's history: `E`, then `CHANGED`, which changes the manifests, `C` and a later
+# commit; `FORK` is on a branch of its own off `E` with `CHANGED`'s manifests, so neither
+# it nor `CHANGED` contains the other.
+E, CHANGED, FORK = "e" * 40, "1" * 40, "f" * 40
+_PARENTS = {CHANGED: E, C: CHANGED, "d" * 40: C, FORK: E}
+
+
+def _contained(sha: str) -> set[str]:
+    """`sha` and each commit before it."""
+    out = set()
+    while sha:
+        out.add(sha)
+        sha = _PARENTS.get(sha, "")
+    return out
+
+
+def _mirror(monkeypatch: pytest.MonkeyPatch, *, held: bool = True, fails: bool = False) -> None:
+    """A mirror of the entry here that holds that history (none when not `held`), whose
+    ancestry read raises when it `fails`; the fast tier's rows tie as `_ties` reads them."""
+    from server.code.app.index import gitrepo
+
+    _ties(monkeypatch)
+
+    async def mirror(org: str, ns: str, commit: str) -> str | None:
+        return "mirror.git" if held else None
+
+    async def missing(git_dir: str, shas: list[str], **kw: object) -> list[str]:
+        return []
+
+    async def not_contained(git_dir: str, shas: Any, tip: str) -> set[str]:
+        if fails:
+            raise gitrepo.GitError("git rev-list exit 128")
+        return {s for s in shas if s not in _contained(tip)}
+
+    async def blobs(git_dir: str, shas: Any, paths: set[str]) -> dict[str, dict[str, str]]:
+        new = {s for s in shas if s == FORK or CHANGED in _contained(s)}
+        return {s: {p: "new" if s in new else "old" for p in paths} for s in shas}
+
+    monkeypatch.setattr(scip_delta, "_mirror_for", mirror)
+    monkeypatch.setattr(gitrepo, "missing_commits", missing)
+    monkeypatch.setattr(gitrepo, "not_contained", not_contained)
+    monkeypatch.setattr(gitrepo, "blob_ids_at", blobs)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("manifest", "marked"),
     [("a/go.mod", set()), ("go.work", {"a/sub/z.go"})],
     ids=["module", "workspace"],
 )
-@pytest.mark.parametrize("ahead", [False, True], ids=["at-its-commit", "past-it"])
-async def test_a_go_batch_leaves_a_file_a_build_at_its_commit_wrote_past_a_manifest_change(
-    monkeypatch: pytest.MonkeyPatch, manifest: str, marked: set[str], ahead: bool
+@pytest.mark.parametrize(
+    ("case", "built", "kept"),
+    [
+        pytest.param(case, built, kept, id=case)
+        for case, built, kept in [
+            ("at-its-commit", {E, C}, True),
+            ("earlier-same-bytes", {E, CHANGED}, True),
+            ("earlier-old-bytes", {E}, False),
+            ("no-newest", {CHANGED, FORK}, False),
+            ("past-it", {E, C}, False),
+            ("no-mirror", {E, C}, False),
+            ("unread", {E, C}, False),
+        ]
+    ],
+)
+async def test_a_go_batch_leaves_a_file_whose_newest_build_read_the_manifest_as_its_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    manifest: str,
+    marked: set[str],
+    case: str,
+    built: set[str],
+    kept: bool,
 ) -> None:
-    """`a`'s batch of `C` applied `a/x.go` before the fast tier wrote `a/go.mod`, or the
-    workspace's `go.work`, again at `C`: the newest version of one of the file's compiler
-    rows holds `C` (`scip_row_commits`), so a build at `C` read the manifest as `C` holds
-    it, and `b`'s batch of `C` leaves the file, while `a/sub/z.go`, whose rows an older
-    build wrote, is marked for the workspace. A manifest row the fast tier wrote from a
-    later commit holds bytes `C` lacks (`uncovered_of`): no build at `C` read that change,
-    so the batch marks `a/x.go` too."""
-    if ahead:
-        _ties(monkeypatch)
+    """The fast tier wrote `a/go.mod`, or the workspace's `go.work`, again, and `b`'s batch
+    of `C` reads it. `a/x.go` holds compiler rows of the commits `built` names
+    (`scip_row_commits`). The one of them that contains the others is the newest build
+    of the file, which wrote one of its rows: where that build is `C`'s, as another
+    module's batch of `C` is, or one of a commit that holds the manifest's bytes `C` holds,
+    by the entry's mirror, it read the manifest as `C` holds it, and the batch leaves the
+    file. It marks the file where that build read older bytes, where none of the commits
+    contains the others, where the fast tier's row of the manifest holds bytes `C` lacks
+    (`uncovered_of`, a later commit's), where no mirror here holds `C`, and where a read
+    of the mirror fails. `a/sub/z.go`, whose rows hold only the old bytes' build, is marked
+    for the workspace."""
+    _mirror(monkeypatch, held=case != "no-mirror", fails=case == "unread")
     repo = _Uploads([_module_b()], rows={"a/x.go", "a/sub/z.go", "b/y.go"}, written=["b/y.go"])
     repo.manifests = [manifest]
     repo.modules = ["a/go.mod", "a/sub/go.mod", "b/go.mod"]
-    repo.row_commits = {"a/x.go": {"e" * 40, C}, "a/sub/z.go": {"e" * 40}, "b/y.go": {"e" * 40}}
-    repo.revisions = {manifest: (LATER if ahead else C, "blob")}
+    repo.row_commits = {"a/x.go": built, "a/sub/z.go": {E}, "b/y.go": {E}}
+    repo.revisions = {manifest: (LATER if case == "past-it" else C, "blob")}
     assert not (await _run(monkeypatch, repo)).errors
-    marked = marked | {"a/x.go"} if ahead else marked
+    marked = marked if kept else marked | {"a/x.go"}
     written = [("marks", {f"scip_stale:go:{p}": C for p in sorted(marked)})] if marked else []
     assert repo.writes == [*written, ("scip_commit_go", C)]
 

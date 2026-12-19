@@ -1122,6 +1122,54 @@ async def window_files_named(
     return sorted(p for p in changed if p.rpartition("/")[2] in names)
 
 
+async def built_against(
+    org: str, ns: str, commit: str, rows: dict[str, set[str]], reach: dict[str, set[str]]
+) -> set[str]:
+    """Of the files `reach` names, each with the files beside it that its build reads (a Go
+    module's `go.mod`), those whose newest build read each of them as `commit` holds it, by
+    the entry's mirror: the commit among those of the file's compiler rows (`rows`,
+    `scip_row_commits`) that contains every other one holds the same blob of each, or the
+    same absence, as `commit`. A build that applies a file writes one of its rows at its
+    commit, unchanged or not (`_apply_file`), so the file's rows are that build's. No file
+    is among them where no mirror here holds `commit` or a read of it fails (logged), nor
+    one whose rows hold a commit the mirror lacks, or none that contains the others, nor
+    one with no such file beside it or one whose name a batch read cannot carry."""
+    from server.code.app.index import gitrepo
+
+    if not reach or not (git_dir := await _mirror_for(org, ns, commit)):
+        return set()
+    at = commit.strip().lower()
+    built = {p: frozenset(c.strip().lower() for c in rows.get(p, ())) for p in reach}
+    names = {f for files in reach.values() for f in files}
+    try:
+        shas = {c for commits in built.values() for c in commits if _FULL_SHA.fullmatch(c)}
+        held = shas - set(await gitrepo.missing_commits(git_dir, sorted(shas)))
+        newest: dict[frozenset[str], str] = {}
+        for commits in set(built.values()):
+            if commits and commits <= held:
+                for c in sorted(commits):
+                    if not await gitrepo.not_contained(git_dir, commits - {c}, c):
+                        newest[commits] = c
+                        break
+        blobs = await gitrepo.blob_ids_at(git_dir, [at, *sorted(set(newest.values()))], names)
+    except _unread_mirror() as e:
+        logger.warning(
+            "compiler tier: %s: no read of the builds' manifests at %s: %s",
+            ns,
+            commit[:12],
+            caller_text(e),
+        )
+        return set()
+    return {
+        p
+        for p, files in reach.items()
+        if (last := newest.get(built[p]))
+        and files
+        and not any("\n" in f or "\r" in f for f in files)
+        and all(blobs[last].get(f) == blobs[at].get(f) for f in files)
+    }
+
+
 async def end_window_marks(repo: CodeRepo, org: str, ns: str, tier: str, delta: _Delta) -> None:
     """Empty each mark of `tier` that holds `WINDOW_MARK` and the window of an uploaded
     `delta`, from its base to its commit, of a file it does not name: a batch past that

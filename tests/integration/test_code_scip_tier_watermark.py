@@ -707,17 +707,26 @@ async def test_a_go_mod_change_a_batch_without_its_commit_missed_marks_its_modul
     assert await repo.scip_stale_paths(org, ns, [GO_A, nested]) == {GO_A}
 
 
+def _two_symbols(path: str, end: int) -> ScipFile:
+    """`path` with a symbol that stays as it is and one that ends at line `end`."""
+    kept = ScipSymbol(qualified_name=f"{path}::kept", line_start=1, line_end=2)
+    moved = ScipSymbol(qualified_name=f"{path}::moved", line_start=3, line_end=end)
+    return ScipFile(path=path, symbols=[kept, moved])
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ahead", [False, True], ids=["at-the-batch", "past-it"])
-async def test_a_go_mod_change_leaves_the_files_a_build_at_the_batch_s_commit_wrote(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ahead: bool
+@pytest.mark.parametrize("indexed", ["before-b", "after-b", "past-it"])
+async def test_a_go_mod_change_leaves_a_file_whose_newest_build_read_the_batch_s_go_mod(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, indexed: str
 ) -> None:
     """Both modules built at `1`; `2` changes only `a/go.mod`, `3` only `b/y.go`. `a`'s
-    batch of `2` applies `a/x.go`, then the fast tier indexes `a/go.mod` at `2`, and `b`'s
-    batch of `2` applies: `a/x.go`'s rows hold `2`, so the build that wrote them read that
-    `go.mod`, and the batch leaves the file, which reads current through `b`'s batch of
-    `3`. Where the fast tier indexed `a/go.mod` at `4`, which changes it again, before
-    `b`'s batch of `2`, no build at `2` read that change: the batch marks `a/x.go`."""
+    batch of `2` applies `a/x.go`, one of whose symbols moves while the other stays, so its
+    rows hold `1` and `2`, and `2`, which contains `1`, is its newest build. The fast tier
+    indexes `a/go.mod` at `2` before `b`'s batch of `2` applies, or after it, and then
+    `b`'s batch of `3` applies: that build read the `go.mod` that `2` and `3` hold, so no
+    batch marks `a/x.go`, and it reads current. Where the fast tier indexed `a/go.mod` at
+    `4`, which changes it again, before `b`'s batch of `2`, no build read that change: the
+    batch marks `a/x.go`."""
     root = tmp_path / "mirror"
     go_mod = "module example.com/a\n\ngo 1.22\n"
     c = _commits(
@@ -739,22 +748,26 @@ async def test_a_go_mod_change_leaves_the_files_a_build_at_the_batch_s_commit_wr
     paths = ["a/go.mod", GO_A, "b/go.mod", GO_B]
     blobs = {p: _git(root, "rev-parse", f"{c['1']}:{p}") for p in paths}
     _fast_tier_writes(ch_client, org, ns, paths, _ago(200), c["1"], blobs)
-    await _upload(repo, org, ns, c["1"], GO_A)
+    await _upload(repo, org, ns, c["1"], files=[_two_symbols(GO_A, 4)])
     await _upload(repo, org, ns, c["1"], GO_B)
     await _apply_uploads(org, monkeypatch, _ago(180))
-    await _upload(repo, org, ns, c["2"], GO_A)
+    await _upload(repo, org, ns, c["2"], files=[_two_symbols(GO_A, 5)])
     await _apply_uploads(org, monkeypatch, _ago(150))
     assert await repo.get_state(org, ns, "scip_commit_go") == c["2"]
-    at = c["4" if ahead else "2"]
+    assert await repo.scip_row_commits(org, ns, [GO_A]) == {GO_A: {c["1"], c["2"]}}
+    at = c["4" if indexed == "past-it" else "2"]
     manifest = {"a/go.mod": _git(root, "rev-parse", f"{at}:a/go.mod")}
-    _fast_tier_writes(ch_client, org, ns, ["a/go.mod"], _ago(120), at, manifest)
+    if indexed != "after-b":
+        _fast_tier_writes(ch_client, org, ns, ["a/go.mod"], _ago(120), at, manifest)
     await _upload(repo, org, ns, c["2"], GO_B)
     await _apply_uploads(org, monkeypatch, _ago(90))
     assert await repo.get_state(org, ns, "scip_commit_go") == c["2"]
-    assert await repo.scip_stale_marks(org, ns, "go") == ({GO_A} if ahead else set())
-    if ahead:
+    if indexed == "past-it":
+        assert await repo.scip_stale_marks(org, ns, "go") == {GO_A}
         return
-    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+    if indexed == "after-b":
+        _fast_tier_writes(ch_client, org, ns, ["a/go.mod"], _ago(75), at, manifest)
     at_3 = {GO_B: _git(root, "rev-parse", f"{c['3']}:{GO_B}")}
     _fast_tier_writes(ch_client, org, ns, [GO_B], _ago(60), c["3"], at_3)
     await _upload(repo, org, ns, c["3"], GO_B)

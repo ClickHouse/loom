@@ -11133,9 +11133,9 @@ in ClickHouse as before.
      `scip_commit_go`, and each file the batch does not hold, changed or not, of a module
      whose `go.mod` changed, or below a `go.work` that did (a manifest row the fast tier
      wrote past the watermark's time, or one the window from the watermark's commit to
-     the batch's changes in the entry's mirror), but one whose compiler rows a build at
-     the batch's commit wrote, unless the manifest's row holds bytes that commit lacks.
-     It takes and gives up the namespace's
+     the batch's changes in the entry's mirror), but one whose newest build, by the
+     entry's mirror, read each such manifest as the batch's commit holds it, unless the
+     manifest's row holds bytes that commit lacks. It takes and gives up the namespace's
      file-rows fence (rule 539) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's

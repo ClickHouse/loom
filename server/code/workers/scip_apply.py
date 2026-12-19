@@ -880,8 +880,8 @@ async def _mark_unlisted(
     force stands. The reads see what the batches before this one wrote, or they would mark
     the files those applied. A file an earlier batch applied that the fast tier wrote
     again since is marked too, as is each file the batch does not list of a module whose
-    `go.mod` changed, or below a `go.work` that did, that no build at its commit wrote
-    (`_mark_unbuilt_modules`). A file
+    `go.mod` changed, or below a `go.work` that did, whose newest build read another
+    `go.mod` or `go.work` than its commit holds (`_mark_unbuilt_modules`). A file
     whose module the branch removed while its bytes stayed is not in the read: the producer
     deletes each Go file no module holds in a batch of its own, before its modules'
     batches. With `held_to`, the stamp the batch read before its apply, the rows are read
@@ -957,11 +957,11 @@ async def _mark_unbuilt_modules(
     the previous move's stamp, and a deleted manifest outside a window read, as the rows'
     age reads live rows only. A file's
     module is the nearest `go.mod` above it (`_reached_by`), so a nested module whose own
-    `go.mod` stayed is not marked. A file a build at the batch's commit wrote, as another
-    module's batch of that commit did, is not marked for a change that commit holds
-    (`_built_at`). A mark in force stands, but a `REVISION_MARK`, which a later move ends
-    once the file's row ties to its commit (`end_tied_marks`), takes the mark at the
-    batch's commit. The marks are written `MARKS_PAGE` at a time."""
+    `go.mod` stayed is not marked, nor is a file whose newest build read each changed
+    manifest that reaches it as the batch's commit holds it, as another module's batch of
+    that commit does (`_built_at`). A mark in force stands, but a `REVISION_MARK`, which a
+    later move ends once the file's row ties to its commit (`end_tied_marks`), takes the
+    mark at the batch's commit. The marks are written `MARKS_PAGE` at a time."""
     from server.code.app.index.scip_delta import window_files_named
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
@@ -997,7 +997,9 @@ async def _mark_unbuilt_modules(
     every = [*changed, *window]
     modules |= {p.rpartition("/")[0] for p in every if p.rpartition("/")[2] == "go.mod"}
     reached = _reached_by(rowed - listed, every, modules)
-    reached -= await _built_at(repo, org, ns, delta.commit, reached, changed, modules)
+    reached -= await _built_at(
+        repo, org, ns, delta.commit, reached, written=changed, every=every, modules=modules
+    )
     asked = sorted(reached)
     prefix = f"{SCIP_STALE_PREFIX}go:"
     for start in range(0, len(asked), MARKS_PAGE):
@@ -1042,27 +1044,35 @@ async def _built_at(
     ns: str,
     commit: str,
     reached: set[str],
+    *,
     written: list[str],
+    every: list[str],
     modules: set[str],
 ) -> set[str]:
-    """Of the files a manifest change `reached` (`_reached_by`), those a build at `commit`
-    wrote, which read the manifests as `commit` holds them: the newest version of one of
-    the file's compiler rows holds `commit` (`scip_row_commits`), as when another
-    module's batch of that commit applied the file. That build read each change of the
-    window to `commit`, and each of those the fast tier wrote past the watermark's stamp
-    (`written`) but one whose row holds bytes `commit` lacks (`uncovered_of`, a fast tier
-    ahead of the batch): a file such a change reaches is not among them."""
-    from server.code.app.index.scip_delta import uncovered_of
+    """Of the files a manifest change `reached` (`_reached_by`), those whose newest build
+    read each manifest of `every` that reaches the file as `commit` holds it, by the
+    entry's mirror (`built_against`): another module's batch of `commit` applied the file,
+    or a batch or pass of an earlier commit with the same bytes of those manifests did,
+    as when the fast tier wrote again past the stamp a `go.mod` that the window to `commit`
+    left as it was. A manifest the fast tier wrote past the watermark's stamp (`written`)
+    whose row holds bytes `commit` lacks (`uncovered_of`, a fast tier ahead of the batch)
+    is a change no such build read, and a file it reaches is not among them. None is
+    where no mirror here holds `commit` or a read of it fails."""
+    from server.code.app.index.scip_delta import built_against, uncovered_of
     from server.core.ch import own_write_reads
 
     if not reached:
         return set()
-    with own_write_reads():
-        at = await repo.scip_row_commits(org, ns, sorted(reached))
-    if not (built := {p for p in reached if commit in at.get(p, ())}):
+    later = await uncovered_of(repo, org, ns, commit, sorted(set(written))) if written else set()
+    if not (asked := reached - _reached_by(reached, later, modules)):
         return set()
-    later = await uncovered_of(repo, org, ns, commit, sorted(set(written)))
-    return built - _reached_by(built, later, modules)
+    with own_write_reads():
+        rows = await repo.scip_row_commits(org, ns, sorted(asked))
+    reach: dict[str, set[str]] = {p: set() for p in asked}
+    for manifest in set(every):
+        for p in _reached_by(asked, [manifest], modules):
+            reach[p].add(manifest)
+    return await built_against(org, ns, commit, rows, reach)
 
 
 async def _stored_parts(

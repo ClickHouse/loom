@@ -1494,11 +1494,14 @@ async def test_a_window_that_changes_only_a_go_work_builds_every_module_below_it
     that uses `./a` and `./b` and replaces the dependency with `./v2`, or its
     `go.work.sum`, and changes no Go file: `a/x.go`'s call into the dependency now
     resolves in `v2`. Every module in the workspace file's directory or below it runs, and
-    each runs whole, as for a changed `go.mod`: `a`'s delta marks `a/x_windows.go`, which
-    it leaves out, at the target, and `b`, which fails, keeps each of its files with rows
-    stale with the run's base until a run from it builds `b`. `v1` and `v2`, which its
-    `use` directives leave out, run too: the go command reads the workspace for them as
-    well, below it."""
+    each runs whole, as for a changed `go.mod`. `v1` and `v2`, which its `use` directives
+    leave out, run too, and fail, as the go command refuses a module below a `go.work`
+    that does not use it. The harness is a stand-in that proves the selection and what
+    the pass does with each outcome, not what Go builds: `a` builds, and its delta marks
+    `a/x_windows.go`, which it leaves out, at the target; `b`, `v1` and `v2` fail, and keep
+    each of their files with rows stale with the run's base until a run from it builds
+    them. Under the harness's `GOFLAGS=-mod=mod`, which `go list` refuses in a workspace,
+    every module below a `go.work` fails as `b` does."""
     b, c = "b" * 40, "c" * 40
     state = {"git_head": c, "scip_commit_go": b}
     dirs = ["a", "b", "v1", "v2"]
@@ -1507,12 +1510,7 @@ async def test_a_window_that_changes_only_a_go_work_builds_every_module_below_it
         *("v1/go.mod", "v1/dep.go", "v2/go.mod", "v2/dep.go"),
     ]
     rows = {p for p in tracked if p.endswith(".go")}
-    outputs = {
-        "a": {"files": ["a/x.go"]},
-        "b": "broken",
-        "v1": {"files": ["v1/dep.go"]},
-        "v2": {"files": ["v2/dep.go"]},
-    }
+    outputs = {"a": {"files": ["a/x.go"]}, "b": "broken", "v1": "broken", "v2": "broken"}
     _, applies, calls = await _retiring_pass(
         monkeypatch,
         tmp_path,
@@ -1526,11 +1524,11 @@ async def test_a_window_that_changes_only_a_go_work_builds_every_module_below_it
     assert calls == [(b, dirs)]
     assert (c, ["a/x.go"], [], ["a/x_windows.go"]) in applies
     assert state["scip_stale:go:a/x_windows.go"] == c
+    unbuilt = ["b/y.go", "b/z.go", "v1/dep.go", "v2/dep.go"]
     assert {k: v for k, v in _marks(state).items() if v.startswith("unbuilt:")} == {
-        "scip_stale:go:b/y.go": f"unbuilt:{b}",
-        "scip_stale:go:b/z.go": f"unbuilt:{b}",
+        f"scip_stale:go:{p}": f"unbuilt:{b}" for p in unbuilt
     }
-    assert json.loads(state["scip_commit_go_retry"]) == {"b": b}
+    assert json.loads(state["scip_commit_go_retry"]) == dict.fromkeys(["b", "v1", "v2"], b)
     assert state["scip_commit_go"] == c
 
 
