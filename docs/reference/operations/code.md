@@ -1838,7 +1838,7 @@ Set the shard group of a repository: the group of workers pods that indexes it.
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `namespaces` | `list[str]` | Every namespace of the repository that moved. |
-| `shard_group` | `str` | The group as stored ('' the default group), and the one before this call. |
+| `shard_group` | `str` | The group the repository resolves to after the call, read back ('' the default group), and the one before it. |
 | `previous_shard_group` | `str` |  |
 | `effective_within_s` | `int` | Seconds within which every process re-reads the entries. |
 | `warning` | `str` | Said when no workers pod of the group is alive as this process last read them: the repository is indexed by nobody until one starts. |
