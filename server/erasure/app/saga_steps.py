@@ -875,12 +875,14 @@ async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
 async def _step_delete_pg_document_catalog_by_ns(org: str, namespace: _NS) -> int:
     """The Postgres rows of the namespaces' originals, after `documents.tombstone`
     erased their bytes. Beside a legal hold, first the catalog rows of each held
-    namespace's originals whose bytes are gone: those the erasure erased, read from the
-    stores, since the documents that named them are deleted. Then the rows outside the
-    held namespaces and, inside them, the upload records whose original has no catalog
-    row. An original whose bytes stay, as one a held document names, keeps its catalog
-    row and its upload records. A replay after a Postgres restore runs the same step
-    on the restored rows, under the filter by address."""
+    namespace's originals whose bytes are gone, with their upload records: those the
+    erasure erased, read from the stores, since the documents that named them are
+    deleted. Then the rows outside the held namespaces and, inside them, the upload
+    records whose original has no catalog row, but one young enough to belong to an
+    upload that is still storing its bytes. An original whose bytes stay, as one a held
+    document names, keeps its catalog row and its upload records. A replay after a
+    Postgres restore runs the same step on the restored rows, under the filter by
+    address."""
     gone = await memory_steps.delete_catalog_rows_without_bytes(org, namespace)
     return gone + await pg_steps.delete_pg_document_catalog_by_namespace(org, namespace)
 

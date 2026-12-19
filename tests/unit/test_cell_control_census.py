@@ -310,7 +310,8 @@ GENERIC_SQL_EXCLUSIONS = {
     # learnings page deletes by key from one of the two learnings tables; the document
     # catalog step, its two tables a page at a time (`_delete_pages`); a user erasure's
     # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog), and a
-    # namespace erasure's page of them beside a legal hold; the document-source registry's
+    # namespace erasure's page of them beside a legal hold with the upload records of its
+    # originals (`_UPLOADERS`, loom.document_uploaders); the document-source registry's
     # retirement, with its retirement queue and exclusion lists, push setup delete and
     # mirror forget, each on its own table.
     "server/erasure/store/steps_pg.py": {
@@ -321,6 +322,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_user_catalog_rows", "DELETE FROM", "{_CATALOG}"): 1,
         ("delete_catalog_rows_naming", "DELETE FROM", "{_CATALOG}"): 1,
         ("delete_catalog_rows_as_read", "DELETE FROM", "{_CATALOG}"): 1,
+        ("delete_catalog_rows_as_read", "DELETE FROM", "{_UPLOADERS}"): 1,
         ("retire_pg_sources_by_namespace", "UPDATE", "{_SOURCES}"): 1,
         ("retire_pg_sources_by_namespace", "DELETE FROM", "{table}"): 1,
         ("delete_pg_source_push_by_namespace", "DELETE FROM", "{_PUSH}"): 1,

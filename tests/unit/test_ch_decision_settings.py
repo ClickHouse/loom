@@ -26,7 +26,7 @@ from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census, hold_waits
+from server.erasure.store import census, hold_waits, steps_memory, steps_pg
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.steps_held import ReleaseKeys
 from server.knowledge.app import source_search
@@ -187,6 +187,19 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
     assert record.step == org_delete.CLOSE
 
 
+async def _catalog_walk(client: _SettingsRecorder) -> None:
+    """The walk of a held namespace's catalog, which a namespace erasure's step and its
+    census read beside a legal hold: one page of one original."""
+
+    async def page(org: str, namespace: str, after: str, limit: int, root: str) -> list[Any]:
+        return [] if after else [steps_pg.CatalogRow("a" * 64, "", False, datetime(2026, 1, 1))]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(steps_pg, "catalog_page", page)
+        async for _ in steps_memory.catalog_rows_without_bytes("acme", ["held"], ch=client):  # type: ignore[arg-type]
+            pass
+
+
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _JOB = "ai_" + "0" * 24
 _HEAD = MemoryRow(
@@ -218,6 +231,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
     "hold release residue": _hold_release_residue,
+    "erasure catalog walk": _catalog_walk,
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
         "00000000-0000-0000-0000-000000000001",

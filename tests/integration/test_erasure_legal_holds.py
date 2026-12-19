@@ -1309,13 +1309,15 @@ class _HeldAndFree:
         return out
 
 
-async def _original_rows_counted(org: str, scope: str | list[str]) -> dict[str, int]:
-    """What a namespace scope's census, read again, counts in the two Postgres tables of
-    the originals. The erasure's own answer carries its whole census: a request of the
-    test that ran past its latency budget files an event in the namespace after it."""
-    tables = ("pg:loom.document_catalog", "pg:loom.document_uploaders")
+async def _counted_again(org: str, scope: str | list[str]) -> dict[str, int]:
+    """What a namespace scope's census counts when it is read again, in every table but
+    one."""
     census = await _census(org, "namespace", scope)
-    return {table: census[table] for table in tables if census[table]}
+    # A request of the test that ran past its latency budget files its event in the
+    # namespace after the erasure: `loom.events` is the one table it lands in, and the
+    # erasure's own answer carries the count of that table.
+    census.pop("loom.events", None)
+    return _left(census)
 
 
 async def _namespace_step(org: str, ns: str, name: str) -> None:
@@ -1362,14 +1364,14 @@ async def test_under_postgres_a_namespace_erasure_beside_a_hold_deletes_the_rows
     assert await _pg_catalog(w.org) == [w.kept]
     assert await _pg_upload_records(w.org) == w.records(w.kept)
     assert _left(out["census"]) == {}
-    assert await _original_rows_counted(w.org, scope) == {}
+    assert await _counted_again(w.org, scope) == {}
 
     _release(w.api, "H-1")
     assert await _leg(w.org, w.ns) == 1
     assert await originals(w.org) == []
     assert await _pg_catalog(w.org) == []
     assert await _pg_upload_records(w.org) == []
-    assert await _original_rows_counted(w.org, scope) == {}
+    assert await _counted_again(w.org, scope) == {}
 
 
 async def _original_rows(org: str, sha: str) -> dict[str, list[Any]]:
@@ -1412,14 +1414,14 @@ async def test_under_postgres_a_namespace_census_counts_the_rows_of_an_original_
     assert _left(out["census"]) == {}
 
     await _store_rows(rows)
-    counted = await _original_rows_counted(w.org, w.ns)
+    counted = await _counted_again(w.org, w.ns)
     assert counted == {"pg:loom.document_catalog": 1, "pg:loom.document_uploaders": 1}
     assert census.steps_to_reopen(counted, "namespace") == {"pg_document_catalog.delete"}
 
     await _namespace_step(w.org, w.ns, "pg_document_catalog.delete")
     assert await _pg_catalog(w.org) == [w.kept]
     assert await _pg_upload_records(w.org) == w.records(w.kept)
-    assert await _original_rows_counted(w.org, w.ns) == {}
+    assert await _counted_again(w.org, w.ns) == {}
 
 
 @pytest.mark.slow
