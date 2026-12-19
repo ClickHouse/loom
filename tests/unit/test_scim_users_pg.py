@@ -1,6 +1,7 @@
 """SCIM users under the Postgres authority (`server/auth/scim.py` over
 `server/auth/pg_scim.py`): every read and write of `loom.scim_users` goes to Postgres and
 sends ClickHouse no statement on it, every text is stored escaped and read back as written,
+an org's own user's governance records compare its row in that org and are filed there,
 the person check and the export read the users there, `_held_by_another_inactive` reads the
 accounts, their links and the users from their heads in one statement, a one-time step of
 the boot copies every row, and the commands that read who SCIM deactivated refuse before any
@@ -22,11 +23,13 @@ import pytest
 from server import boot
 from server.auth import login, pg_scim, revocation, scim, scim_people
 from server.cli import cell_scim, instance, instance_export, instance_import
-from server.core import cell_ch, mode_steps, pg
+from server.core import cell_ch, governance_journal, mode_steps, pg
 from server.settings import settings
 
 MOVED = "loom.scim_users"
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
+# The stored-row read of a governed write, which the unit conftest stubs.
+HELD = governance_journal._held
 
 
 class _Recorder:
@@ -293,6 +296,35 @@ async def test_a_push_that_changes_nothing_writes_nothing(postgres: _Postgres) -
     assert postgres.sent == []
     await scim._write_audited(stored, {**stored, "active": 0})
     assert [sql for sql, _ in postgres.sent if "INSERT INTO loom.scim_users" in sql]
+
+
+async def test_an_org_users_changes_are_recorded_against_its_own_row_under_the_org(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorded: list[governance_journal.Change] = []
+
+    async def record(changes: Any, *, pg_conn: Any = None) -> list[str]:
+        recorded.extend(changes)
+        return []
+
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "postgres")
+    monkeypatch.setattr(governance_journal, "record", record)
+    monkeypatch.setattr(governance_journal, "_held", HELD)
+    uid = scim.user_id("alice@x.io", "acme")
+    stored = {**_stored("alice@x.io", id=uid), "org": "acme"}
+    # The org's row alone exists: the cell's row of the same id is never written.
+    postgres.answers["FROM loom.scim_users WHERE org = $1 AND id = $2"] = lambda org, _uid: (
+        stored if org == "acme" else None
+    )
+    postgres.answers["INSERT INTO loom.scim_users"] = {"created_at": NOW, "updated_at": NOW}
+
+    await scim._write({**_user("alice@x.io", id=uid), "org": "acme", "active": 0})
+    stored["active"] = 0
+    await scim._write({**_user("alice@x.io", id=uid), "org": "acme", "active": 1})
+    assert [(c.effect, c.org) for c in recorded] == [("restrictive", "acme"), ("widening", "acme")]
+    for change in recorded:
+        (entry,) = change.body["rows"]
+        assert entry["key"] == {"id": uid} and list(entry["fields"]) == ["active"]
 
 
 async def test_a_lookup_escapes_its_parameters(postgres: _Postgres) -> None:

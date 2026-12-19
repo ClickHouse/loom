@@ -828,12 +828,13 @@ async def _write(row: dict[str, Any]) -> None:
         row.update(updated_at=datetime.now(UTC), version=version)
         await ch.insert(TABLE, [{c: row[c] for c in COLUMNS}])
 
+    # Postgres keys a user by its org too: an org's own user is compared with its stored
+    # row in that org, and its records are filed under the org.
     await governance_journal.governed_write(
         TABLE,
-        [{c: row[c] for c in COLUMNS if c in row}],
+        [{**{c: row[c] for c in COLUMNS if c in row}, "org": _org(row)}],
         write,
-        # Postgres keys a user by its org too.
-        stored=lambda: governance_journal.one_row(_row(row["id"])),
+        stored=lambda: governance_journal.one_row(_row(row["id"], _org(row))),
     )
 
 
