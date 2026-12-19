@@ -1895,6 +1895,9 @@ the source never fetches an item it matches. A rule matches by kind:
   adds one from the Documents page's **Exclude from its source…**, with the document's
   title as the note, the reason and the requester, and on a Zoom transcript offers a
   `meeting` rule for its series from the dry run's `meeting_id`.
+- `author`, `label`, `container`, `path_prefix` and `min_length`: field rules, each
+  compared with one field an item carries, where its kind carries it ([the rule
+  kinds](../architecture/source-governance.md#exclusion-rules)).
 
 ```bash
 loom sources rules add --namespace legal --name board-calls --title-contains "[privileged]" --dry-run
