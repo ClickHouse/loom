@@ -71,6 +71,9 @@ class AccessEvidence:
 @dataclass
 class ReadPlan:
     org: str
+    # The (mirror, source id) of each source a listing names, to its namespace, and when
+    # that listing started. A listing past the bound stays: `current` refuses its copies,
+    # and the reader is told of those its access list admits (`acl_stale`).
     sources: dict[tuple[str, str], str] = field(default_factory=dict)
     listing_starts: dict[tuple[str, str], datetime] = field(default_factory=dict)
     reader: ReaderIdentity | None = None
@@ -102,8 +105,8 @@ class ReadPlan:
         """Whether the plan holds a current listing for the source registered on
         `namespace`: the namespace a caller names, never its mirror."""
         return any(
-            held == source and original == namespace
-            for (_mirror, held), original in self.sources.items()
+            held == source and original == namespace and self.listing_current(mirror, held)
+            for (mirror, held), original in self.sources.items()
         )
 
     def listing_current(self, namespace: str, source: str, *, at: datetime | None = None) -> bool:
@@ -496,11 +499,11 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     plan.reader = await resolve_reader(plan.org, subject) if subject else None
 
     def admits_listing(r: dict[str, Any]) -> bool:
-        # A fresh listing of a paired source; a crawl's must be of its current generation.
+        # A listing of a paired source, however old: `current` refuses a copy under a
+        # stale one, which is then counted `acl_stale` when its list admits the reader.
+        # A crawl's must be of its current generation.
         key = (r["namespace"], r["source_id"])
-        if key not in pairs or not fresh(
-            r["started_at"], now(), settings.knowledge_source_acl_stale_seconds
-        ):
+        if key not in pairs:
             return False
         generation = crawl_generations.get((pairs[key], r["source_id"]))
         return generation is None or r.get("crawl_generation") == generation

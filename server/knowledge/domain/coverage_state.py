@@ -4,20 +4,21 @@ A source reads `paused` while its assignment is paused, `unknown` when it has no
 state or the state cannot be read, and `not_syncing` when its last turn failed or it needs
 a person. A source a worker syncs is otherwise judged as its copies are
 (`source_worker_schedule.source_freshness`): `current` after a verified turn within
-`SILENT_SECONDS`. One Loom syncs itself reads `behind` or `current` by how long ago it last
-synced against twice its pass interval. A source with no stamp is never `current`: a
-worker's source then reads `unknown`, and one Loom syncs reads `behind` while its first
-import runs. A status this build does not know reads `unknown`.
+`SILENT_SECONDS`, `not_syncing` past it. One Loom syncs itself reads `behind` or `current`
+by how long ago it last synced against twice its pass interval. A source with no stamp is
+never `current`: a worker's source then reads `unknown`, and one Loom syncs reads `behind`
+while its first import runs. A status this build does not know reads `unknown`.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, get_args
 
 from server.core.read_envelope import SourceState
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import AssignedSourceRefused, assigned_config
+from server.knowledge.domain.mcp_worker_source import WorkerFailure
 from server.knowledge.domain.sources import (
     PASSED_STATUSES,
     KnowledgeSource,
@@ -30,16 +31,17 @@ from server.knowledge.domain.sources import (
 Judged = tuple[SourceState, datetime | None, int | None]
 
 # The statuses a turn leaves when the source stopped syncing: a failure, one only a
-# person ends (a refused credential, a revoked grant, a governance block), a credential
-# that no longer opens, or a worker source's owner or upstream that refused or lapsed.
+# person ends (a refused credential, a revoked grant, a governance block), a worker
+# source's read that its worker refused (`WorkerFailure`), a credential that no longer
+# opens, or a worker source's owner whose account lapsed. The sync turns pass some
+# statuses as text (`TurnResult.fail`); a unit test finds each one in one of the sets.
 NOT_SYNCING_STATUSES: Final = frozenset(
     {
         schedule.FAILED,
         *schedule.NEEDS_PERSON,
+        *get_args(WorkerFailure),
         "credential_invalid",
-        "denied",
         "owner_unavailable",
-        "unavailable",
     }
 )
 # The statuses of a source that still syncs, judged by the time since its last sync: a
@@ -61,14 +63,14 @@ def source_state(
     *,
     now: datetime,
     sync_interval_s: int,
-    full_interval_s: int,
 ) -> Judged:
-    """`src`'s state at `now`, when it last synced and its lag bound, from its stored
-    sync state `detail` (None when it has none or it could not be read as an object).
-    The first rule that matches decides: a paused assignment, a missing state, a
-    worker's source by its last verified turn (bound twice `full_interval_s`, its full
-    listing's interval), a stopped status, a status this build does not know, then the
-    time since the last sync against twice `sync_interval_s`."""
+    """`src`'s state at `now`, when it last synced and its lag bound: how long it may go
+    without a sync before it stops reading `current`. From its stored sync state
+    `detail` (None when it has none or it could not be read). The first rule that
+    matches decides: a paused assignment, a missing state, a worker's source by its last
+    verified turn (bound `SILENT_SECONDS`, past which it reads `not_syncing`), a stopped
+    status, a status this build does not know, then the time since the last sync
+    against twice `sync_interval_s` (the bound, past which it reads `behind`)."""
     if _paused(src):
         return "paused", None, None
     if detail is None:
@@ -76,7 +78,7 @@ def source_state(
     if is_assigned(src):
         freshness = schedule.source_freshness(detail, worker_copy_digest=None, now=now)
         verified = schedule.parsed_time(schedule.turn_state(detail).verified_at)
-        return _WORKER_STATES[freshness], verified, 2 * full_interval_s
+        return _WORKER_STATES[freshness], verified, schedule.SILENT_SECONDS
     shown = sync_of_state(detail)
     at = schedule.parsed_time(shown.get("last_synced_at"))
     status = shown.get("status", "")

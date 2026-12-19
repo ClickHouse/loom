@@ -110,7 +110,8 @@ async def test_a_source_is_judged_when_read_and_kept_judged(
 
 
 async def test_a_state_that_is_no_json_object_reads_unknown(fake: _Store) -> None:
-    for broken in ("not json", "[1, 2]", "{"):
+    """An empty state says nothing either: it reads as one that cannot be read."""
+    for broken in ("not json", "[1, 2]", "{", "{}", ""):
         coverage_sources._cache.clear()
         fake.states["wiki"] = broken
         got = await coverage_sources.coverage_sources(ORG, ["team"])

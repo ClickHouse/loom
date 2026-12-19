@@ -1,7 +1,7 @@
 """The sources a read drew on and how current each one's copy is, for its coverage.
 
 Each namespace's active sources and their stored sync states are read together, each
-source is judged once (`coverage_state.source_state`, with the sync intervals as they are
+source is judged once (`coverage_state.source_state`, with the sync interval as it is
 then), and the judged sources are kept by this process for
 `runtime_overrides_refresh_seconds` (`_cache`, keyed by org and namespace), so a warm
 search reads nothing; a namespace with no source keeps an empty entry. A read that fails
@@ -17,24 +17,22 @@ cannot read.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections.abc import Awaitable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
 
 from server.core.ch import query_tag
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
-from server.core.logging_config import log_value
+from server.core.logging_config import log_value, request_id_var
 from server.core.naming import is_reserved_name
 from server.core.read_envelope import SourceCoverage, SourceState
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.sources import NAMESPACE_ACCESS
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, json_object
 from server.knowledge.store import sources as store
 from server.observability import degradations
 from server.settings import settings
@@ -74,6 +72,8 @@ _cache: TtlCache[tuple[str, str], tuple[_Listed, ...]] = TtlCache(
     name="knowledge.coverage_sources",
     maxsize=10_000,
 )
+# The query tag of the reads, followed by the request's id.
+_TAG = "knowledge.coverage_sources"
 
 
 async def beside[T](
@@ -149,9 +149,11 @@ async def _cached(org: str, namespaces: Sequence[str]) -> list[tuple[str, _Liste
 
 async def _read(org: str, namespaces: list[str]) -> dict[str, tuple[_Listed, ...]]:
     """Read the active sources of `namespaces` and their states, judge each source, and
-    keep each namespace's: two statements whatever the count of namespaces."""
+    keep each namespace's: two statements whatever the count of namespaces, tagged with
+    the request id, as the request's own statements are."""
     began = time.monotonic()
-    with query_tag("knowledge.coverage_sources"):
+    request_id = request_id_var.get()
+    with query_tag(f"{_TAG} {request_id}" if request_id else _TAG):
         sources = await store.active_sources_in(org, namespaces)
         states = (
             await store.read_states_of(
@@ -162,17 +164,12 @@ async def _read(org: str, namespaces: list[str]) -> dict[str, tuple[_Listed, ...
         )
     now = utc_now()
     sync_interval_s = int(settings.knowledge_source_sync_interval_seconds)
-    full_interval_s = int(settings.knowledge_source_sync_full_interval_seconds)
     judged: dict[str, list[_Listed]] = {ns: [] for ns in namespaces}
     for src in sources:
         state = states.get((src.namespace, src.name))
-        found = source_state(
-            src,
-            _decoded(state["detail"]) if state else None,
-            now=now,
-            sync_interval_s=sync_interval_s,
-            full_interval_s=full_interval_s,
-        )
+        # A stored state that is no JSON object, or an empty one, says nothing: unread.
+        detail = json_object(state["detail"]) if state else {}
+        found = source_state(src, detail or None, now=now, sync_interval_s=sync_interval_s)
         shown_to_all = src.access == NAMESPACE_ACCESS
         judged[src.namespace].append(
             _Listed(src.source_id, shown_to_all, src.name, src.kind, *found)
@@ -181,13 +178,3 @@ async def _read(org: str, namespaces: list[str]) -> dict[str, tuple[_Listed, ...
     for namespace, listed in kept.items():
         _cache.put((org, namespace), listed, started=began)
     return kept
-
-
-def _decoded(detail: str) -> dict[str, Any] | None:
-    """A stored sync state as an object; None for text that is no JSON object, which
-    `source_state` reads as a state it cannot read."""
-    try:
-        state = json.loads(detail)
-    except (ValueError, RecursionError):
-        return None
-    return state if isinstance(state, dict) else None

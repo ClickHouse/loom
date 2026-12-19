@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -241,13 +241,32 @@ async def test_a_copy_refused_for_its_group_reads_age_is_counted_withheld(
     assert tally.counts() == {"acl_stale": 1}
 
 
+async def test_a_copy_under_a_stale_listing_is_counted_withheld(world) -> None:
+    """A listing past the bound stays in the plan, so a reader the copy's access list
+    admits is told it was held back for a stale list; fails when the listing's age
+    drops the source before the check, serves the copy, or calls the listing current."""
+    state, _bag = world
+    state.started = datetime.now(UTC) - timedelta(hours=2)
+    with acting_as(_auth(subject="reader@example.com")), coverage_tally.collect() as tally:
+        plan = await app.prepare("team", ["shared-space"])
+        assert plan.discovery_sources == {(_MIRROR, _SID): "shared-space"}
+        assert not plan.serves("shared-space", _SID)
+        assert await plan.check([_candidate()], chunks=True) == []
+    assert tally.counts() == {"acl_stale": 1}
+
+
+@pytest.mark.parametrize("stale", ["group read", "listing"])
 async def test_a_stale_copy_the_reader_could_not_read_is_counted_nowhere(
-    world, monkeypatch: pytest.MonkeyPatch
+    world, monkeypatch: pytest.MonkeyPatch, stale: str
 ) -> None:
     """The count discloses nothing: a copy whose access list leaves the reader out is
-    not counted, however old its group read."""
+    not counted, however old its group read or its listing."""
     state, _bag = world
-    _group_read(state, monkeypatch, members=["someone@example.com"])
+    if stale == "listing":
+        state.started = datetime.now(UTC) - timedelta(hours=2)
+        state.document["access_json"] = to_json(AccessList(owner="person"))
+    else:
+        _group_read(state, monkeypatch, members=["someone@example.com"])
     with acting_as(_auth(subject="reader@example.com")), coverage_tally.collect() as tally:
         plan = await app.prepare("team", ["shared-space"])
         assert await plan.check([_candidate()], chunks=True) == []
@@ -257,28 +276,31 @@ async def test_a_stale_copy_the_reader_could_not_read_is_counted_nowhere(
 async def test_a_current_copy_is_counted_nowhere(world) -> None:
     with acting_as(_auth(subject="reader@example.com")), coverage_tally.collect() as tally:
         plan = await app.prepare("team", ["shared-space"])
+        assert plan.serves("shared-space", _SID)
         assert len(await plan.check([_candidate()], chunks=True)) == 1
     assert tally.counts() == {}
 
 
 def test_a_stale_group_read_still_reads_as_readable() -> None:
     """`readable` takes every group read as current, so a copy refused only for its
-    group's age is counted; `current` still refuses it."""
-    at = datetime(2025, 1, 1, tzinfo=UTC)
+    group's age is counted; `current` still refuses it. The listing is current, so the
+    group read's age alone decides."""
+    old, now = datetime(2025, 1, 1, tzinfo=UTC), datetime.now(UTC)
     reader = ReaderIdentity("lee", frozenset({"lee@example.com"}), frozenset())
-    plan = app.ReadPlan("acme", listing_starts={(_MIRROR, _SID): at}, reader=reader)
+    plan = app.ReadPlan("acme", listing_starts={(_MIRROR, _SID): now}, reader=reader)
     document = {"namespace": _MIRROR, "source_uri": _URI, "tags": ["source-id:" + _SID]}
 
-    def item(groups: tuple[str, ...]) -> app.Admitted:
+    def item(groups: tuple[str, ...], *, read_at: datetime = old) -> app.Admitted:
         return app.Admitted(
             "team",
             _candidate(),
             document,
             AccessList(groups=groups),
-            groups=(("staff@example.com", at),),
+            groups=(("staff@example.com", read_at),),
             reader_emails=reader.emails,
         )
 
+    assert plan.current(item(("staff@example.com",), read_at=now))
     assert plan.readable(item(("staff@example.com",)))
     assert not plan.current(item(("staff@example.com",)))
     assert not plan.readable(item(("other@example.com",)))

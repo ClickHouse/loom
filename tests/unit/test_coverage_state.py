@@ -4,7 +4,9 @@ a worker's source is judged as its copies are."""
 
 from __future__ import annotations
 
+import ast
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,7 +27,7 @@ from server.knowledge.domain.sources import BUDGET_UNAVAILABLE, KnowledgeSource
 
 NOW = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
 INTERVAL = 600
-FULL_INTERVAL = 3_600
+KNOWLEDGE = Path(__file__).resolve().parents[2] / "server" / "knowledge"
 
 
 def _plain(name: str = "handbook") -> KnowledgeSource:
@@ -61,9 +63,7 @@ def _ago(seconds: float) -> str:
 
 
 def _judged(src: KnowledgeSource, detail: dict[str, Any] | None) -> Judged:
-    return source_state(
-        src, detail, now=NOW, sync_interval_s=INTERVAL, full_interval_s=FULL_INTERVAL
-    )
+    return source_state(src, detail, now=NOW, sync_interval_s=INTERVAL)
 
 
 def test_a_source_synced_within_twice_its_interval_is_current() -> None:
@@ -124,6 +124,29 @@ def test_every_status_a_worker_turn_leaves_is_placed() -> None:
     assert schedule.HEALTHY <= SYNCING_STATUSES
 
 
+def test_every_status_a_sync_turn_writes_is_placed() -> None:
+    """A turn ends with `TurnResult.fail(status, error)`, most with the status as text:
+    each one is in a set, so a renamed or a new status fails here instead of reading
+    `unknown` in every search's coverage."""
+    written: set[str] = set()
+    for path in KNOWLEDGE.rglob("*.py"):
+        text = path.read_text()
+        if ".fail(" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "fail"
+                and len(node.args) == 2
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                written.add(node.args[0].value)
+    assert {"credential_invalid", "rate_limited"} <= written  # the scan finds the turns
+    assert written - NOT_SYNCING_STATUSES - SYNCING_STATUSES == set()
+
+
 def test_a_paused_assignment_reads_paused_whatever_its_state() -> None:
     detail = {"status": "failed", "verified_at": _ago(1)}
     assert _judged(_assigned(paused=True), detail) == ("paused", None, None)
@@ -131,17 +154,22 @@ def test_a_paused_assignment_reads_paused_whatever_its_state() -> None:
 
 
 def test_a_worker_source_verified_within_a_day_is_current() -> None:
+    """Its lag bound is the silence its state is judged by: current up to it."""
     detail = {"status": "ok", "verified_at": _ago(schedule.SILENT_SECONDS)}
     assert _judged(_assigned(), detail) == (
         "current",
         NOW - timedelta(seconds=schedule.SILENT_SECONDS),
-        2 * FULL_INTERVAL,
+        schedule.SILENT_SECONDS,
     )
 
 
 def test_a_worker_source_silent_past_a_day_is_not_syncing() -> None:
     detail = {"status": "ok", "verified_at": _ago(schedule.SILENT_SECONDS + 1)}
-    assert _judged(_assigned(), detail)[0] == "not_syncing"
+    assert _judged(_assigned(), detail) == (
+        "not_syncing",
+        NOW - timedelta(seconds=schedule.SILENT_SECONDS + 1),
+        schedule.SILENT_SECONDS,
+    )
 
 
 def test_a_worker_source_that_failed_or_needs_a_person_is_not_syncing() -> None:

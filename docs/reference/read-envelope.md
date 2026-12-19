@@ -167,13 +167,13 @@ search](../features/unified-search.md#sections-the-deadline-and-coverage)).
 
 ### Sources
 
-| Field            | Meaning                                                    |
-| ---------------- | ---------------------------------------------------------- |
-| `name`, `kind`   | The source and its reader.                                 |
-| `mode`           | How it is read: indexed, a rolling window, cached or live. |
-| `state`          | `current`, `behind`, `not_syncing`, `paused` or `unknown`. |
-| `last_synced_at` | When the source last synced.                               |
-| `lag_bound_s`    | Seconds the source may lag before it reads `behind`.       |
+| Field            | Meaning                                                      |
+| ---------------- | ------------------------------------------------------------ |
+| `name`, `kind`   | The source and its reader.                                   |
+| `mode`           | How it is read: indexed, a rolling window, cached or live.   |
+| `state`          | `current`, `behind`, `not_syncing`, `paused` or `unknown`.   |
+| `last_synced_at` | When the source last synced.                                 |
+| `lag_bound_s`    | Seconds the source may go unsynced and still read `current`. |
 
 `search.query`, `knowledge.search` and `context.pack` list the active sources of the
 namespaces their documents leg read: a source shown to every reader of its namespace,
@@ -191,10 +191,9 @@ that matches gives its state:
 | It never synced, or last synced more than twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` ago.                                                             | `behind`                              |
 | Otherwise.                                                                                                                                                     | `current`                             |
 
-A source without a sync time never reads `current`. `lag_bound_s` is twice the sync
-interval, or for a source a worker syncs twice
-`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`, its full listing's interval. Each
-server judges the sources of a namespace when it reads them, with the intervals as they
+A source without a sync time never reads `current`. `lag_bound_s` is twice
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, past which the source reads `behind`, or for
+a source a worker syncs a day, past which it reads `not_syncing`. Each server judges the sources of a namespace when it reads them, with the intervals as they
 are then, and keeps the judged sources for `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`; a
 read that fails keeps nothing and leaves the documents leg `partial` with
 `sources_unread`.
@@ -213,12 +212,14 @@ read that fails keeps nothing and leaves the documents leg `partial` with
 
 `unverified_copy` and `stale_copy` count the copies of an assigned source that a ranked
 read of the documents leg left out because no worker verified them within the bound,
-`stale_copy` those past `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS`. The count
-covers the copies that rank ahead of the last row served, each document once; a keyword
-ranking from a namespace's postings, which leaves such copies out, ranks them from their
-text to count them. `acl_stale` counts a mirrored copy the caller's access list admits
-but whose listing or group read is older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`;
-a copy whose access list excludes the caller is counted nowhere.
+`stale_copy` those past `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS`. Each ranked
+read counts the copies that rank ahead of the last row it serves, each document once: a
+keyword ranking those that score at least its page's last hit, and one from a
+namespace's postings, which leaves such copies out, ranks them from their text beside it
+to count them. `acl_stale` counts a mirrored copy the caller's access list admits but
+whose source's listing or group read is older than
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, and the source stays listed; a copy whose
+access list excludes the caller is counted nowhere.
 
 | `trimmed` reason | Items a request option left out                  |
 | ---------------- | ------------------------------------------------ |

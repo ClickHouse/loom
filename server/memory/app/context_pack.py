@@ -2256,9 +2256,8 @@ async def _pack_scoped_ended(st: _PackState) -> None:
         st.scoped_ended = await scoped_ended(input.org, input.namespace, since)
 
 
-# The sections a `reviewed_only` pack never serves: listings and other planes, which hold
-# no review by another person and are cut before a filter could run.
-_NEVER_REVIEWED: tuple[str, ...] = (
+# The sections a pack runs, in `_section_work`'s order: the order of its coverage legs.
+_PACK_SECTIONS: tuple[str, ...] = (
     "skills",
     "other_namespaces",
     "working_memory",
@@ -2267,11 +2266,16 @@ _NEVER_REVIEWED: tuple[str, ...] = (
     "namespace_guide",
     "mentor",
     "memory_stack",
+    "memories",
     "procedures",
     "knowledge",
     "conversations",
     "runs",
 )
+# The sections a `reviewed_only` pack never serves: every one but the memory search, whose
+# check filters its rows. Listings and other planes hold no review by another person and
+# are cut before a filter could run.
+_NEVER_REVIEWED: tuple[str, ...] = tuple(name for name in _PACK_SECTIONS if name != "memories")
 # The request flag a section is served under, for the sections that have one.
 _ASKED_BY_FLAG = {
     "knowledge": "include_knowledge",
@@ -2522,24 +2526,6 @@ def _render_checked_pack(
     return out
 
 
-# The sections a pack runs, in `_section_work`'s order: the order of its coverage legs.
-_PACK_SECTIONS: tuple[str, ...] = (
-    "skills",
-    "other_namespaces",
-    "working_memory",
-    "profile",
-    "namespace_health",
-    "namespace_guide",
-    "mentor",
-    "memory_stack",
-    "memories",
-    "procedures",
-    "knowledge",
-    "conversations",
-    "runs",
-)
-
-
 def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
     """The pack's coverage in the summary view: one leg per section the pack runs
     (`_runs`) that the request asked for (`only_sections`, and the flag of a section
@@ -2765,8 +2751,9 @@ async def handle_context_pack(input: ContextPackInput) -> ContextPackOutput:
         output = await checked.current()
     for proof in checked.publication_proofs():
         source_publication.retain(proof)
-    assert output.coverage is not None  # every render sets it (`_render_checked_pack`)
-    metrics.record_coverage("context.pack", output.coverage)
+    # Every render sets it (`_render_checked_pack`); the metric never fails the pack.
+    if output.coverage is not None:
+        metrics.record_coverage("context.pack", output.coverage)
     return output
 
 

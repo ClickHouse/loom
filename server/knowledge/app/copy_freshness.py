@@ -21,8 +21,9 @@ asked, for that request, and nothing is kept.
 An answer that reports coverage counts the copies its ranked statements withheld
 (`counted_rows`): the statement selects the withheld term's positive form as a column in
 place of filtering on it, reads twice its rows, serves the first rows that are not held
-and counts the copies of those that are, so the count stays inside the statement's own
-candidate head. A request that counts nothing sends the statement unchanged.
+and counts the copies of the held rows ranked ahead of the last row served, so the count
+stays inside the statement's own candidate head. A request that counts nothing sends the
+statement unchanged.
 """
 
 from __future__ import annotations
@@ -253,12 +254,11 @@ class Withheld:
 
 @dataclass(frozen=True)
 class Served:
-    """The rows a counted statement serves and the copies it withheld."""
+    """The rows a counted statement serves and the held rows ranked ahead of the last of
+    them, the copies it withheld."""
 
     rows: list[dict[str, Any]]
-    # The distinct (namespace, address) of the held rows ranked ahead of the last served
-    # one, by reason.
-    held: dict[WithheldReason, frozenset[tuple[str, str]]]
+    held: list[dict[str, Any]]
     # Fewer rows than asked for were served while the statement returned all it read:
     # rows the held ones crowded out may follow, so the statement is read again.
     short: bool
@@ -267,60 +267,56 @@ class Served:
 def served_and_held(rows: Sequence[dict[str, Any]], window: int) -> Served:
     """Of the rows of a counted statement, which reads twice `window` with the columns
     `held` and `stale` (`Withheld.held_sql`): the first `window` rows that are not held,
-    in order, and the copies of the held rows ranked before the last of them, a stale
-    copy under `stale_copy` and any other under `unverified_copy`."""
+    in order, and the held rows ranked before the last of them."""
     served: list[dict[str, Any]] = []
-    held: dict[WithheldReason, set[tuple[str, str]]] = {
-        "stale_copy": set(),
-        "unverified_copy": set(),
-    }
+    held: list[dict[str, Any]] = []
     for row in rows:
         if len(served) == window:
             break
-        if row["held"]:
-            held[_held_reason(row)].add((row["namespace"], row["source_uri"]))
-        else:
-            served.append(row)
-    return Served(
-        served,
-        {reason: frozenset(addresses) for reason, addresses in held.items()},
-        short=len(served) < window and len(rows) >= 2 * window,
-    )
+        (held if row["held"] else served).append(row)
+    return Served(served, held, short=len(served) < window and len(rows) >= 2 * window)
 
 
 def count_held(rows: Iterable[dict[str, Any]]) -> None:
-    """Count the held `rows` of a counted statement into the open tally, as
-    `served_and_held` sorts them."""
+    """Count the copies of the held `rows` of a counted statement into the open tally,
+    each address once: a copy past the copy age bound under `stale_copy`, any other
+    under `unverified_copy`."""
     for row in rows:
-        coverage_tally.add_withheld(_held_reason(row), [(row["namespace"], row["source_uri"])])
+        reason: WithheldReason = "stale_copy" if row["stale"] else "unverified_copy"
+        coverage_tally.add_withheld(reason, [(row["namespace"], row["source_uri"])])
 
 
-def _held_reason(row: dict[str, Any]) -> WithheldReason:
-    """Why a held row of a counted statement is left out: `stale_copy` for a copy past
-    the copy age bound, else `unverified_copy`."""
-    return "stale_copy" if row["stale"] else "unverified_copy"
+# A ranked statement as `counted_read` sends it: as it is (None), or counting the copies
+# it withholds, selecting the two expressions of `Withheld.held_sql`.
+Read = Callable[[tuple[str, str] | None], Awaitable[list[dict[str, Any]]]]
+
+
+async def counted_read(
+    held: Withheld, params: dict[str, Any], window: int, read: Read
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The rows one ranked statement that reads `window` rows serves, and the held rows
+    ranked ahead of the last of them, whose copies the caller counts (`count_held`).
+    `read(None)` sends the statement as it is, its WHERE leaving the withheld copies
+    out; `read(terms)` sends it without that term, selecting `terms`
+    (`Withheld.held_sql`, bound in `params`) as `held` and `stale` and reading twice the
+    rows. With nothing withheld, or no tally open, only `read(None)` runs and no row is
+    held. The rows served are those `read(None)` returns whenever the held rows leave
+    `window` others in the counted read; otherwise `read(None)` runs as well and its
+    rows are served, beside the first read's held rows."""
+    if not held or not coverage_tally.counting():
+        return await read(None), []
+    served = served_and_held(await read(held.held_sql(params)), window)
+    return (await read(None) if served.short else served.rows), served.held
 
 
 async def counted_rows(
-    held: Withheld,
-    params: dict[str, Any],
-    window: int,
-    read: Callable[[tuple[str, str] | None], Awaitable[list[dict[str, Any]]]],
+    held: Withheld, params: dict[str, Any], window: int, read: Read
 ) -> list[dict[str, Any]]:
-    """The rows of one ranked statement that reads `window` rows, counting the copies
-    it withholds into the open tally (`coverage_tally`). `read(None)` sends the
-    statement as it is, its WHERE leaving the withheld copies out; `read(terms)` sends
-    it without that term, selecting `terms` (`Withheld.held_sql`, bound in `params`) as
-    `held` and `stale` and reading twice the rows. With nothing withheld, or no tally
-    open, only `read(None)` runs. The rows served are those `read(None)` returns
-    whenever the held rows leave `window` others in the counted read; otherwise
-    `read(None)` runs as well and its rows are served, with the first read's counts."""
-    if not held or not coverage_tally.counting():
-        return await read(None)
-    served = served_and_held(await read(held.held_sql(params)), window)
-    for reason, addresses in served.held.items():
-        coverage_tally.add_withheld(reason, addresses)
-    return await read(None) if served.short else served.rows
+    """The rows `counted_read` serves, the copies of its held rows counted into the open
+    tally: every copy ranked ahead of the last row served."""
+    rows, held_rows = await counted_read(held, params, window, read)
+    count_held(held_rows)
+    return rows
 
 
 async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Withheld:
