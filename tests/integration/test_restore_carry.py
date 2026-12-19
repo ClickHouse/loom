@@ -406,7 +406,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     with pipeline_actor(cli_actor("restore-carry")):
         rc = await restore_carry.apply_record(
-            record, point, apply=False, ch=store, backup_end=ended
+            record, point, apply=False, ch=store, backup_end=ended, orgs={o.org}
         )
     assert rc == 0
     dry = capsys.readouterr().out
@@ -432,7 +432,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # The first apply stops after k1's tombstone, before the rows derived from its value.
     with monkeypatch.context() as m, pipeline_actor(cli_actor("restore-carry")):
         m.setattr(handlers, "_retire_derived", stops_after_k1s_tombstone)
-        rc = await restore_carry.apply_record(record, point, apply=True, ch=store, backup_end=ended)
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
     out = capsys.readouterr().out
     assert rc == 1, out
     (stopped,) = [line for line in out.splitlines() if ": failed" in line]
@@ -443,7 +445,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     )
     assert _count(ch_client, live_vectors, o.org)
     with pipeline_actor(cli_actor("restore-carry")):
-        rc = await restore_carry.apply_record(record, point, apply=True, ch=store, backup_end=ended)
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
     resumed = capsys.readouterr().out
     assert rc == 0, resumed
     (finished,) = [line for line in resumed.splitlines() if ": issued" in line]
@@ -575,7 +579,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     # Every step reads the copy first: another run issues nothing.
     with pipeline_actor(cli_actor("restore-carry")):
-        rc = await restore_carry.apply_record(record, point, apply=True, ch=store, backup_end=ended)
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
     again = capsys.readouterr().out
     assert rc == 0 and ": issued" not in again, again
     # A record of the applied copy holds the delete of k12, whose tombstone keeps the
@@ -619,7 +625,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         assert datetime.fromisoformat(since) > point
         with pipeline_actor(cli_actor("restore-carry")):
             rc = await restore_carry.apply_record(
-                mixed, point, apply=True, ch=store, backup_end=ended
+                mixed, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
             )
         assert rc == 2
         err = capsys.readouterr().err
@@ -754,7 +760,9 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
     elif fails == "receipt":
         monkeypatch.setattr(audit, "emit_strict", receipt_fails)
     with pipeline_actor(cli_actor("restore-carry")):
-        rc = await restore_carry.apply_record(record, point, apply=True, ch=store, backup_end=ended)
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
     applied = capsys.readouterr().out
     (line,) = [x for x in applied.splitlines() if f" erasure {erasure_id} " in x]
     if fails == "nothing":
@@ -886,7 +894,7 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     async def applied(at: datetime, rc: int = 0, end: datetime = ended) -> str:
         with pipeline_actor(cli_actor("restore-carry")):
             carried = restore_carry.apply_record(
-                record, at, apply=True, ch=store, backup_end=max(at, end)
+                record, at, apply=True, ch=store, backup_end=max(at, end), orgs={o.org}
             )
             assert await carried == rc
         out = capsys.readouterr().out

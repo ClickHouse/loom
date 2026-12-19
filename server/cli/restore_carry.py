@@ -588,9 +588,11 @@ _LATER_CHECKPOINTS = (
     "FROM loom.erasure_requests WHERE id IN {ids:Array(UUID)} AND actor = {actor:String} "
     "AND status = 'completed') GROUP BY id HAVING max(last_checkpoint_at) > {point:DateTime}"
 )
-# Every erasure the copy holds unfinished, whatever its age.
+# Every erasure the copy holds unfinished, whatever its age, with its scope when it is a
+# user's or a namespace's, as a refusal of the record names it (`_uncarried_erasures`).
 _COPY_UNFINISHED = (
-    "SELECT toString(id) AS erasure_id, org, scope_type, status, failure_reason "
+    "SELECT toString(id) AS erasure_id, org, scope_type, status, failure_reason, "
+    "if(scope_type IN ('user_id', 'namespace'), scope_value, '') AS scope_value "
     "FROM loom.erasure_requests FINAL WHERE status != 'completed'"
 )
 # Whether an earlier apply of the record completed an erasure in the copy, its request
@@ -1020,22 +1022,21 @@ _Removed = tuple[int, str, str]  # (version, agent, session) of a delete's tombs
 
 class _Call(NamedTuple):
     """A `memory.delete` call of a key: its agent and session, the time of its audit row,
-    and the tombstone it wrote, or `()` for none, or None when its row names no answer
-    (an older build's)."""
+    and the tombstone it wrote, or None when it wrote none or its row names no answer (an
+    older build's)."""
 
     agent: str
     session: str
     last: datetime
-    removed: _Removed | tuple[()] | None
+    removed: _Removed | None
 
 
 def _answer(
     ts: Any, answered: Any, tombstoned: Any, version: Any, agent: Any, session: Any
-) -> tuple[datetime, _Removed | tuple[()] | None]:
+) -> tuple[datetime, _Removed | None]:
     """A `_DELETE_CALLS` call's time and the tombstone it wrote (`_Call`)."""
-    if not answered:
-        return _at(ts), None
-    return _at(ts), (int(version), str(agent), str(session)) if tombstoned else ()
+    removed = (int(version), str(agent), str(session)) if answered and tombstoned else None
+    return _at(ts), removed
 
 
 def _called(r: dict[str, Any], at: datetime, calls: list[_Call]) -> bool:
@@ -1786,8 +1787,11 @@ async def apply_record(
     other_deployment: bool = False,
     past_window: bool = False,
     checkpoints_after_point: bool = False,
+    orgs: Collection[str] | None = None,
 ) -> int:
-    """The apply's body; returns its exit code. `backup_end` is when the backup finished."""
+    """The apply's body; returns its exit code. `backup_end` is when the backup finished.
+    `orgs` names the unfinished erasures of those orgs alone that the copy holds and the
+    record does not carry, for a test that shares its store (`_unfinished_erasures`)."""
     from server.core.ch import sequential_reads
     from server.erasure.store.ledger import APPLY_ACTOR_PREFIX
 
@@ -1827,6 +1831,7 @@ async def apply_record(
             sessions_from=_sessions_from(header, ""),
             receipts_from=_instant(header, "receipts_from", ""),
             newest=_newest_deletes(path),
+            orgs=None if orgs is None else frozenset(orgs),
         )
         return await _apply_run(path, run, checkpoints_after_point)
 
@@ -1843,7 +1848,8 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
                 file=sys.stderr,
             )
             return 2
-    uncarried = _uncarried_erasures(path, run) + await _unfinished_erasures(path, run)
+    named = _uncarried_erasures(path, run)
+    uncarried = len(named) + await _unfinished_erasures(path, run, named)
     sessions_left = _uncarried_sessions(run)
     later = await _later_checkpoints(path, run)
     beyond = [row for row in later if _after_backup(run, as_aware_utc(row["at"]))]
@@ -1978,12 +1984,13 @@ async def _skipped_erasures_held(path: Path, point: datetime, ch: Any) -> str:
     return ""
 
 
-def _uncarried_erasures(path: Path, run: _Apply) -> int:
+def _uncarried_erasures(path: Path, run: _Apply) -> set[tuple[str, str, str]]:
     """Name, by the first line of the record that holds its refusals, each user and
     namespace whose erasure refusals the record carries from `run.since` on and no
     carried erasure names: the erasure's request is older than the record's erasures
     (`--past-erasure-window`, or a request just before the window), and its deletes are
-    not carried. Returns how many; the line holds the scope, never printed."""
+    not carried. Returns the scopes named, (org, kind, scope); the line holds the scope,
+    never printed."""
     from server.erasure.domain.scopes import parse_namespace_list
 
     named: set[tuple[str, str, str]] = set()
@@ -2011,7 +2018,7 @@ def _uncarried_erasures(path: Path, run: _Apply) -> int:
             f"  an erasure of the {kind} of {org} at line {n} of {path} is not carried: its "
             "request is older than the record's erasures; send `erasure.request` for it again"
         )
-    return len(lines)
+    return set(lines)
 
 
 def _uncarried_sessions(run: _Apply) -> bool:
@@ -2061,15 +2068,15 @@ def margin() -> timedelta:
     return timedelta(seconds=2 * write_limit_s())
 
 
-async def _unfinished_erasures(path: Path, run: _Apply) -> int:
+async def _unfinished_erasures(path: Path, run: _Apply, named: set[tuple[str, str, str]]) -> int:
     """Name each erasure the copy holds unfinished, however old, that the record does
     not carry: a carried delete in its scope waits for one that will run, as every memory
     write there does. The store holds the rows of each erasure of the record's window,
-    and refused the export on any unfinished, so this one was requested before it and
-    the store finished it since, or abandoned it. Rows of its scope that a step it
-    stopped before deletes stay in the copy, and its refusals older than `run.since` name
-    no line (`_uncarried_erasures`). Returns how many are to send again: all but an
-    abandoned one, which the store held abandoned too."""
+    and refused the export on any unfinished, abandoned ones included, so this one was
+    requested before it. The store may have finished it since, an abandoned one with
+    `loom erasure-re-verify --resume`, so the copy may hold rows of its scope that a later
+    step deleted, and its refusals older than `run.since` name no line. Returns how many
+    it names whose scope no line of the record named (`named`, `_uncarried_erasures`)."""
     from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 
     carried = {str(e["id"]) for e in _read(path, "erasure")}
@@ -2077,13 +2084,15 @@ async def _unfinished_erasures(path: Path, run: _Apply) -> int:
     # A session saga's straggler checkpoint can outlive its completed row: a reader takes
     # its rows for 6 days only.
     for row in await run.ch.query_all(f"{_COPY_UNFINISHED} AND {LIVE_SESSION_ROWS}"):
-        if str(row["erasure_id"]) not in carried:
-            again += not _abandoned(row)
-            print(
-                f"  the copy holds erasure {row['erasure_id']} ({row['org']} "
-                f"{row['scope_type']}, {row['status']}), which the record does not carry: "
-                f"{_to_finish(row)}"
-            )
+        other_org = run.orgs is not None and str(row["org"]) not in run.orgs
+        if other_org or str(row["erasure_id"]) in carried:
+            continue
+        again += (str(row["org"]), str(row["scope_type"]), str(row["scope_value"])) not in named
+        print(
+            f"  the copy holds erasure {row['erasure_id']} ({row['org']} "
+            f"{row['scope_type']}, {row['status']}), which the record does not carry: "
+            f"{_to_finish(row)}"
+        )
     return again
 
 
@@ -2111,20 +2120,28 @@ def _abandoned(row: dict[str, Any]) -> bool:
     return row["status"] == "failed" and reason.startswith(ABANDONED_REASON_PREFIX)
 
 
+# Where an operator reads the scope of a copy's erasure the record does not carry: its
+# request is older than the live ledger, which `erasure.status` reads.
+_SCOPE_OF = "the copy's `loom.erasure_requests` row of the id holds its scope"
+
+
 def _to_finish(row: dict[str, Any]) -> str:
     """What an unfinished erasure of the copy that the record does not carry holds up:
     requested before the live ledger, no command runs it again."""
     if row["scope_type"] == "session":
         return (
             "a session's erasure fences no write and the session's turns are in the copy: "
-            "send `erasure.request` for the session again"
+            f"send `erasure.request` for the session again ({_SCOPE_OF})"
         )
     if _abandoned(row):
-        return "abandoned, and no command runs it again"
+        return (
+            "abandoned, which `loom erasure-re-verify --resume` may have finished in the "
+            f"store since: send `erasure.request` for its scope again ({_SCOPE_OF})"
+        )
     return (
         "a carried delete in its scope fails while it runs, and no command runs it again: "
-        "send `erasure.request` for its scope again (`erasure.status` of the id names it), "
-        "and run the apply again once the ledger's TTL drops it, 90 days after its request"
+        f"send `erasure.request` for its scope again ({_SCOPE_OF}), and run the apply "
+        "again once the ledger's TTL drops it, 90 days after its request"
     )
 
 
@@ -2150,6 +2167,9 @@ class _Apply:
     # audit rows best effort (`_receipts_from`).
     sessions_from: datetime = UNIX_EPOCH
     receipts_from: datetime = UNIX_EPOCH
+    # The orgs whose unfinished erasures of the copy it names, None for every org
+    # (`apply_record`).
+    orgs: frozenset[str] | None = None
     # The versions this run's redaction calls that returned scrubbed, (org, memory id,
     # version): each named one, the copies on its key it returned and the profile
     # versions built from its memory. A mark of the same second is no proof: a call that

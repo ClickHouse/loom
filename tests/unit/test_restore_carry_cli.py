@@ -560,7 +560,7 @@ class _Copy:
             return 0
 
         def unfinished(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            row = {"status": "in_progress", "failure_reason": ""}
+            row = {"status": "in_progress", "failure_reason": "", "scope_value": ""}
             return [{"erasure_id": r["id"], **row, **r} for r in self.open]
 
         async def find_history_target(org: str, memory_id: str, version: int, **_: Any) -> Any:
@@ -1765,23 +1765,25 @@ def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(
     assert f"erasure {carried['id']} (o user_id, in_progress)" not in out
 
 
+_SCOPE_OF = "the copy's `loom.erasure_requests` row of the id holds its scope"
 _SEND_AGAIN = (
-    "send `erasure.request` for its scope again (`erasure.status` of the id names it), "
-    "and run the apply again once the ledger's TTL drops it"
+    f"send `erasure.request` for its scope again ({_SCOPE_OF}), and run the apply again "
+    "once the ledger's TTL drops it"
 )
 
 
 @pytest.mark.parametrize(
-    ("row", "named", "rc"),
+    ("row", "named"),
     [
-        ({}, f"fails while it runs, and no command runs it again: {_SEND_AGAIN}", 3),
-        ({"status": "failed"}, _SEND_AGAIN, 3),
-        # The refusal check leaves an abandoned one out: it fences no write, and the
-        # store held it abandoned too.
+        ({}, f"fails while it runs, and no command runs it again: {_SEND_AGAIN}"),
+        ({"status": "failed"}, _SEND_AGAIN),
+        # The refusal check leaves an abandoned one out, which fences no write, and
+        # `loom erasure-re-verify --resume` may have finished it in the store.
         (
             {"status": "failed", "failure_reason": "max_attempts (5): verify.residue"},
-            "does not carry: abandoned, and no command runs it again\n",
-            0,
+            "does not carry: abandoned, which `loom erasure-re-verify --resume` may have "
+            f"finished in the store since: send `erasure.request` for its scope again "
+            f"({_SCOPE_OF})\n",
         ),
     ],
 )
@@ -1791,12 +1793,36 @@ def test_an_unfinished_erasure_of_the_copy_is_named_with_what_finishes_it(
     capsys: pytest.CaptureFixture[str],
     row: dict[str, Any],
     named: str,
-    rc: int,
 ) -> None:
     copy = _Copy(monkeypatch, _copy())
     copy.open = [{"id": "e-open", "org": "o", "scope_type": "namespace"} | row]
-    assert _run(_record(tmp_path, _refusal(AFTER)), apply=False, ch=copy.ch) == rc
+    rc = _run(_record(tmp_path, _refusal(AFTER)), apply=False, ch=copy.ch)
+    assert rc == restore_carry.UNCARRIED_EXIT
     assert named in capsys.readouterr().out
+
+
+def test_an_unfinished_erasure_a_line_names_is_counted_once_and_another_orgs_not_at_all(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The store's resume of the copy's erasure wrote its refusals again after the point:
+    a line of the record names its scope, and the copy's row names it too, one erasure.
+    A test that shares its store names the erasures of its own orgs alone."""
+    copy = _Copy(monkeypatch, _copy())
+    copy.open = [{"id": "e-open", "org": "o", "scope_type": "user_id", "scope_value": "u1"}]
+    refusal = _refusal(AFTER) | {"scope_kind": "user_id", "scope_value": "u1"}
+    record = _record(tmp_path, refusal)
+    assert _run(record, apply=False, ch=copy.ch) == restore_carry.UNCARRIED_EXIT
+    captured = capsys.readouterr()
+    assert "an erasure of the user_id of o at line 2 of" in captured.out
+    assert "the copy holds erasure e-open (o user_id, in_progress)" in captured.out
+    assert "1 erasures are not carried" in captured.err
+    copy.open[0] |= {"org": "other"}
+    point = {"backup_end": POINT, "apply": False, "ch": copy.ch, "orgs": {"o", "p"}}
+    tmp_path = tmp_path / "again"
+    tmp_path.mkdir()
+    record = _record(tmp_path, _refusal(AFTER))
+    assert asyncio.run(restore_carry.apply_record(record, POINT, **point)) == 0
+    assert "e-open" not in capsys.readouterr().out
 
 
 def test_an_unfinished_erasure_the_store_finished_after_the_backup_exits_3(
