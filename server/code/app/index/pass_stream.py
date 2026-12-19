@@ -33,6 +33,15 @@ logger = logging.getLogger("loom.workers.code_ingest")
 SLICE_KEY = "commit_slice"
 
 
+def slice_in_flight(slice_value: str, git_head: str) -> bool:
+    """Whether a commit is being written on top of `git_head`: its slice cursor
+    (`<base>..<sha>:<files>`) names that head as its base. A cursor naming another base
+    is one a pass left behind after moving `git_head` (it writes the head first and
+    clears the cursor second), and proves no commit under way."""
+    base, dots, _ = slice_value.partition("..")
+    return bool(dots) and base == git_head
+
+
 async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int | None:
     """Files of `slice_key`'s commit an earlier pass already made durable; 0
     when the cursor names another commit (a force-push moved the base); None

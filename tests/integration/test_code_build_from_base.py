@@ -1339,3 +1339,26 @@ async def test_an_error_row_over_the_payload_an_earlier_heal_wrote_is_still_owed
         {**params, "v": mark + 20},
     )
     assert await repo.seed_error_payloads(base.org, base.namespace, mark) == ["src/changed.py"]
+
+
+_STEADY = b"def steady_function_marker():\n    return 'steady'\n"
+
+
+async def test_a_commit_slice_left_behind_after_the_head_moved_does_not_hold_a_branch(env) -> None:
+    """`CommitStream.step` writes `git_head` and clears `commit_slice` after it. A worker
+    that stopped between them leaves a cursor `<old>..<head>:1` beside the published head,
+    and with no later commit nothing clears it: the branch waited for a base that was
+    already published (three steps in `choose`, an empty head). `branch_diff` reads the
+    same row as a cursor of another base, which proves no commit under way."""
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    old = _commit(work, {"src/steady.py": _STEADY})
+    head = _commit(work, {"src/more.py": b"def more():\n    return 1\n"})
+    await _build_full(repo, base, head)
+    await repo.set_state(base.org, base.namespace, "commit_slice", f"{old}..{head}:1")
+    _git(work, "checkout", "-q", "-b", "feat")
+
+    steps = await _build_from_base(repo, seeded, base, head)
+
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == head

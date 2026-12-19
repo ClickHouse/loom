@@ -201,11 +201,33 @@ async def test_a_base_between_its_commits_slices_is_refused() -> None:
         {
             "code-main": {
                 "git_head": {"value": "a" * 40},
-                "commit_slice": {"value": "slice:3"},
+                "commit_slice": {"value": "a" * 40 + "..b" * 1 + "c" * 39 + ":3"},
             }
         }
     )
     assert await seed.base_refusal(repo, base, target) == seed.MID_COMMIT
+
+
+async def test_a_commit_slice_left_after_the_head_moved_is_not_a_commit_under_way() -> None:
+    """A pass writes `git_head` and clears `commit_slice` after it; one that stopped between
+    the two leaves a cursor whose base is not the head. It proves no commit is being
+    written, so the base is a candidate (`branch_diff._published_heads` reads it the same
+    way); a cursor on the head is."""
+    base, target = _cfg("code-main"), _cfg()
+    head, old = "b" * 40, "a" * 40
+    stale = _Repo(
+        {"code-main": {"git_head": {"value": head}, "commit_slice": {"value": f"{old}..{head}:1"}}}
+    )
+    live = _Repo(
+        {
+            "code-main": {
+                "git_head": {"value": head},
+                "commit_slice": {"value": f"{head}..{'c' * 40}:1"},
+            }
+        }
+    )
+    assert await seed.base_refusal(stale, base, target) == ""
+    assert await seed.base_refusal(live, base, target) == seed.MID_COMMIT
 
 
 async def test_a_copy_from_a_base_mid_commit_waits_for_the_next_pass(
@@ -231,7 +253,7 @@ async def test_a_copy_from_a_base_mid_commit_waits_for_the_next_pass(
         {
             "code-main": {
                 "git_head": {"value": "a" * 40},
-                "commit_slice": {"value": "slice:3"},
+                "commit_slice": {"value": "a" * 40 + "..b" * 1 + "c" * 39 + ":3"},
             }
         }
     )
@@ -270,7 +292,14 @@ async def test_choosing_a_base_mid_commit_waits_for_the_next_pass(
     monkeypatch.setattr(denylist, "load_denylist", _rules)
     monkeypatch.setattr(seed, "_give_up", _give_up)
     settled = {"git_head": {"value": "a" * 40}}
-    busy = _Empty({"code-main": {**settled, "commit_slice": {"value": "slice:3"}}})
+    busy = _Empty(
+        {
+            "code-main": {
+                **settled,
+                "commit_slice": {"value": "a" * 40 + "..b" * 1 + "c" * 39 + ":3"},
+            }
+        }
+    )
     detail = {"candidates": ["code-main"]}
     chosen = await seed._choose(busy, target, "b" * 40, detail)
     assert gave_up == []

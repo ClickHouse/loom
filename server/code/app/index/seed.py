@@ -148,6 +148,7 @@ async def base_refusal(repo: Any, base: Any, cfg: Any) -> str:
     does at its."""
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
     from server.code.app.index.pass_stream import SLICE_KEY as COMMIT_SLICE
+    from server.code.app.index.pass_stream import slice_in_flight
     from server.code.domain.index.state import STAGE_KEY
 
     if not same_repository(base, cfg) or base.namespace == cfg.namespace:
@@ -157,7 +158,7 @@ async def base_refusal(repo: Any, base: Any, cfg: Any) -> str:
     state = await repo.all_state(base.org, base.namespace)
     if not _value(state, "git_head"):
         return "it has no index yet"
-    if _value(state, COMMIT_SLICE):
+    if slice_in_flight(_value(state, COMMIT_SLICE), _value(state, "git_head")):
         # Its commit's slices are written and its `git_head` is not: the rows it holds
         # are one commit's and the head it reports another's.
         return MID_COMMIT

@@ -219,7 +219,7 @@ async def _published_heads(
     before `git_head` moves, so a missing cursor proves nothing alone: `_settled` reads
     the rows too. One read of the namespaces' state rows."""
     from server.code.app.index.bootstrap import CURSOR_KEY
-    from server.code.app.index.pass_stream import SLICE_KEY
+    from server.code.app.index.pass_stream import SLICE_KEY, slice_in_flight
     from server.core.ch import own_write_reads
 
     with own_write_reads():
@@ -230,8 +230,9 @@ async def _published_heads(
         return str((state.get(key) or {}).get("value") or "")
 
     def busy(state: IndexState) -> bool:
-        base, dots, _ = value(state, SLICE_KEY).partition("..")
-        return bool(value(state, CURSOR_KEY)) or (bool(dots) and base == value(state, "git_head"))
+        return bool(value(state, CURSOR_KEY)) or slice_in_flight(
+            value(state, SLICE_KEY), value(state, "git_head")
+        )
 
     return tuple(value(s, "git_head") for s in sides), any(busy(s) for s in sides)
 
