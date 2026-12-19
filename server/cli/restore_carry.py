@@ -2663,7 +2663,6 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     # Scrubbed by an earlier entry's call in this run, read in a later batch, and not
     # ended by an apply's row yet.
     if redacted and not held["done"] and (org, memory_id, version) in run.scrubbed:
-        await _keep_history(run, e, held)
         return await _scrubbed_with_earlier(e)
     again = _scrub_again(run, e, held)
     if not again and redacted:
@@ -2681,10 +2680,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         if head is None:
             return "skipped: the copy does not hold the version"
         records = await _records_dropped(run, e, head)
-        done = {"applied": held["applied"], "history": held["history"]}
-        return await _scrub_beside(
-            run, e, head, quotes=quotes, terms=terms, records=records, **done
-        )
+        return await _scrub_beside(run, e, head, held, quotes=quotes, terms=terms, records=records)
     if not run.apply:
         run.redactions.add(_call(e))
         return WOULD
@@ -2695,7 +2691,6 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if target is None:
         return "skipped: the copy does not hold the version"
     if target.redacted_at is not None and not again and (org, memory_id, version) in run.scrubbed:
-        await _keep_history(run, e, held, target)
         return await _scrubbed_with_earlier(e)
     reason, _, by = str(e["redaction_reason"]).rpartition("|")
     out, copies = await redact_version_with_copies(
@@ -2725,9 +2720,9 @@ async def _keep_history(
     run: _Apply, e: dict[str, Any], held: dict[str, Any], target: HistoryTarget | None = None
 ) -> None:
     """The version's history row, when the copy holds the version as a head without one,
-    as the head holds it now, marked (`keep_history_row`): a later export reads the mark
-    from that row alone (`_REDACTIONS`), once a later write replaced the head too. A head
-    the apply keeps gets its row in `_scrub_beside`."""
+    as the head holds it now (`keep_history_row`): a later export reads its mark, or the
+    head an apply kept, from that row alone (`_REDACTIONS`, `_KEPT_HEADS`), once a later
+    write replaced the head too."""
     import server.memory.store as memory_repo
 
     if not run.apply or not held["head"] or held["history"]:
@@ -2742,12 +2737,11 @@ async def _scrub_beside(
     run: _Apply,
     e: dict[str, Any],
     target: HistoryTarget,
+    held: dict[str, Any],
     *,
     quotes: bool,
     terms: bool,
     records: list[str],
-    applied: bool,
-    history: bool,
 ) -> str:
     """The copy's head, a version the store redacted while its own head serves the same
     value: the value stays, and of what the redaction cleared beside it, its quotes
@@ -2760,10 +2754,9 @@ async def _scrub_beside(
     one is not, and a later export carries the head by it (`_KEPT_HEADS`). A run after an
     apply of the record wrote that row (`applied`), which leaves nothing to clear and
     finds no cache to delete, issues nothing: a restore of the cache tables alone brings
-    back caches it deletes again. A head whose history row the copy lacks (`history`
-    False) gets one, as the head holds it once cleared, which a later export reads it
-    from after a write replaced the head (`keep_history_row`). The dry run counts no
-    cache, so it lists such a head as it would issue it."""
+    back caches it deletes again. A head whose history row the copy lacks gets one, as the
+    head holds it once cleared (`_keep_history`). The dry run counts no cache, so it lists
+    such a head as it would issue it."""
     import server.memory.store as memory_repo
     from server.core import namespace_write_marks
     from server.memory.app.curation import record_schemas
@@ -2778,9 +2771,8 @@ async def _scrub_beside(
         memory_repo.delete_ask_precedents_by_key,
     )
     removed = [await delete(org, target.memory_key, ch=run.ch) for delete in deletes]
-    if applied and not (quotes or terms or records) and not any(removed):
-        if not history:  # an earlier run stopped before it
-            await memory_repo.keep_history_row(key, memory_id, version, ch=run.ch)
+    if held["applied"] and not (quotes or terms or records) and not any(removed):
+        await _keep_history(run, e, held, target)  # an earlier run stopped before it
         return "skipped: the copy's head, whose text the store's head still serves"
     await _redacted(e)
     if records:
@@ -2793,8 +2785,7 @@ async def _scrub_beside(
         await memory_repo.scrub_beside_value(
             key, memory_id, version, quotes=quotes, terms=terms, ch=run.ch
         )
-    if not history:
-        await memory_repo.keep_history_row(key, memory_id, version, ch=run.ch)
+    await _keep_history(run, e, held, target)
     return f"{ISSUED}, {_VALUE_KEPT}"
 
 

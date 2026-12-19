@@ -2988,6 +2988,29 @@ def test_a_head_scrubbed_in_place_without_its_history_row_is_redacted_in_a_later
     assert (int(got["version"]), got["redaction_reason"]) == (4, "leak|human:erin")
 
 
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_a_history_row_the_copy_holds_is_left_as_it_is(tmp_path: Path) -> None:
+    """On clickhouse-local. `keep_history_row` writes nothing when the copy holds the
+    version's history row, though the head holds other columns since, as a scrub in place
+    leaves them: no second row, and the held one keeps its quote."""
+    from server.memory.store import redaction
+    from tests.unit import clickhouse_local
+
+    head = _version_row("ns1", "k1", _M, 2, "a" * 64, evidence="")
+    held = _version_row("ns1", "k1", _M, 2, "a" * 64, evidence="a quote")
+
+    async def kept() -> list[Any]:
+        ch = clickhouse_local.KeptCH(tmp_path, *(clickhouse_local.ddl(t) for t in _TABLES))
+        ch.create(_insert("memory", head), _insert("memory_versions", held))
+        await redaction.keep_history_row(("o", "ns1", "a", "u", "-", "k1"), _M, 2, ch=ch)
+        return await ch.query_all("SELECT evidence FROM loom.memory_versions")
+
+    assert asyncio.run(kept()) == [{"evidence": "a quote"}]
+
+
 def test_a_kept_head_s_history_row_takes_the_columns_the_history_view_copies() -> None:
     """`keep_history_row` writes the row `memory_versions_mv` would have: the columns its
     SELECT names, by name, as schema.sql has it."""
@@ -4421,19 +4444,21 @@ def test_a_version_that_became_the_copys_head_since_it_was_read_fails(
     assert "failed: the version is the copy's head since it was read" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("history", [False, True])
 @pytest.mark.parametrize("marked", [False, True])
-def test_a_copy_s_head_without_its_history_row_is_scrubbed_by_its_own_mark(
+def test_a_copy_s_head_is_scrubbed_by_its_own_mark_and_gets_a_missing_history_row(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     marked: bool,
+    history: bool,
 ) -> None:
     """A backup copies its tables one after another: the copy can hold a live head whose
     history row it lacks. The store replaced that version and redacted it, so the head is
     scrubbed in place; it is read by its own mark, and one that holds the store's mark,
-    which ended before the backup, is redacted in the copy. Either way the head gets its
-    history row, marked, which a later export reads the mark from once a write replaced
-    the head (`_REDACTIONS`)."""
+    which ended before the backup, is redacted in the copy. Either way a head without its
+    history row gets it, marked, which a later export reads the mark from once a write
+    replaced the head (`_REDACTIONS`); one that holds it gets none."""
     import server.memory.store as memory_repo
     from server.memory.app import curation
 
@@ -4444,8 +4469,12 @@ def test_a_copy_s_head_without_its_history_row_is_scrubbed_by_its_own_mark(
         head = {"served": '"approved"', "redacted_at": redacted_at} | _NOTHING_BESIDE
         return [{"mid": m, "version": v} | head for m, v in params["pairs"]]
 
+    def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = [{"mid": m, "version": v, "redacted_at": redacted_at} for m, v in params["pairs"]]
+        return rows if history else []
+
     ch = RecordingCH().on("FROM loom.memory FINAL", heads)
-    copy = _Copy(monkeypatch, _copy(ch.on("FROM loom.memory_versions FINAL", [])))
+    copy = _Copy(monkeypatch, _copy(ch.on("FROM loom.memory_versions FINAL", versions)))
     scrubbed: list[dict[str, Any]] = []
 
     async def redact(*args: Any, **kwargs: Any) -> Any:
@@ -4475,7 +4504,7 @@ def test_a_copy_s_head_without_its_history_row_is_scrubbed_by_its_own_mark(
     else:
         (kwargs,) = scrubbed
         assert kwargs["scrub_head"] is True and ": issued\n" in out
-    assert kept == [("o", "n", *_KEY.values(), entry["memory_id"], 4)]
+    assert kept == ([] if history else [("o", "n", *_KEY.values(), entry["memory_id"], 4)])
 
 
 @pytest.mark.parametrize("history", [False, True])
