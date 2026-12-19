@@ -149,7 +149,7 @@ def test_insights_query_has_its_own_rate_limit_class() -> None:
 def test_a_reserved_scope_read_refused_for_want_of_grants_is_repairable(
     monkeypatch: pytest.MonkeyPatch, ready: None
 ) -> None:
-    monkeypatch.setattr(app, "_canary_refusal", _returns(("", "")))
+    monkeypatch.setattr(app, "_canary_refusal", _returns(("", False, "")))
     monkeypatch.setattr(
         app.store, "run_statement", _failing("Code: 497. DB::Exception: Not enough privileges")
     )
@@ -1207,7 +1207,9 @@ def test_a_newer_boundary_is_trusted_only_after_its_key_canary(
         raise AssertionError("an older replica must not probe a newer catalog's retired grants")
 
     refusal = (
-        ("", "") if canary else ("the analyst's policies do not accept this replica's key", "")
+        ("", False, "")
+        if canary
+        else ("the analyst's policies do not accept this replica's key", True, "")
     )
     monkeypatch.setattr(app, "_canary_refusal", _returns(refusal))
     monkeypatch.setattr(app.store, "own_version", own_version)
@@ -1409,7 +1411,7 @@ def test_the_probe_reads_the_operator_profile_among_the_analysts_profiles(
     from server.settings import settings
 
     monkeypatch.setattr(settings, "ch_profile_analyst", "analyst_work")
-    monkeypatch.setattr(app, "_canary_refusal", _returns(("", "")))
+    monkeypatch.setattr(app, "_canary_refusal", _returns(("", False, "")))
     monkeypatch.setattr(app.store, "own_profiles", _returns(frozenset(profiles)))
     monkeypatch.setattr(
         app.store, "run_statement", _failing("Code: 497. DB::Exception: Not enough privileges")
@@ -1601,39 +1603,70 @@ def test_a_cap_refusal_that_lasts_a_probe_interval_is_no_answer(
     assert len(sent) > 1 and not app._probe_waiting
 
 
-def test_analyst_statements_take_no_serving_pool_slot(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.core import ch
+def test_analyst_statements_fill_every_slot_and_stay_off_the_serving_pool(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # insights.query holds each org to its own cap before a statement takes a slot, so the
+    # pool keeps no tenant reserve: one org fills it. A refusal is logged and counted apart
+    # from the serving pool's.
+    from server.core import ch, tenant_pool
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "ch_analysis_max_concurrent", 1)
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", 0.25)
+    monkeypatch.setattr(settings, "ch_analysis_max_concurrent", 3)
     monkeypatch.setattr(settings, "ch_pool_wait_ms", 10)
+    monkeypatch.setattr(ch, "_ANALYST_REFUSALS", ch._Refusals())
     client = ch.AnalystCHClient("analyst.example.com")
     serving = ch.pool_reading()
 
-    async def hold_both() -> None:
-        assert await client._acquire_slot("query", "acme")
-        assert await client._acquire_slot("query", "")
+    async def fill() -> None:
+        for _ in range(4):
+            assert await client._acquire_slot("query", "acme")
         assert ch.pool_reading() == serving
         with pytest.raises(OverloadedError, match="connections to the analyst compute"):
             await client._acquire_slot("query", "globex")
-        client._release_slot("acme")
-        client._release_slot("")
+        for _ in range(4):
+            client._release_slot("acme")
 
-    asyncio.run(hold_both())
+    asyncio.run(fill())
     assert client._slots is not None and client._slots.in_use == 0
     assert ch.pool_reading() == serving
+    assert ch._ANALYST_REFUSALS.total == 1
+    assert any("no analyst slot within 10 ms" in r.getMessage() for r in caplog.records)
 
 
-def test_a_login_the_analyst_host_refuses_names_that_host(
-    monkeypatch: pytest.MonkeyPatch, ready: None
+@pytest.mark.parametrize("serving_accepts", [True, False])
+def test_a_login_only_the_analyst_host_refuses_is_named_and_one_both_refuse_is_written(
+    monkeypatch: pytest.MonkeyPatch, ready: None, serving_accepts: bool
 ) -> None:
-    # A host without the serving one's access entities refuses the login; dropping the
-    # user on the serving ClickHouse, and the write that follows, would not reach it.
+    # A compute that shares the access entities refuses the login only when the serving
+    # ClickHouse does too, for a missing user or another password that the write there
+    # repairs on both. A host that alone refuses it does not share them: no write reaches it.
     from server.settings import settings
 
+    async def run(sql: str, *, ch: Any = None, **_: Any) -> Any:
+        if ch is None or not serving_accepts:
+            raise RuntimeError(_REFUSED_LOGIN)
+        assert ch is app.get_client() and boundary.CANARY_TABLE in sql
+        return [], [], [(1,)]
+
+    writes: list[bool] = []
+
+    async def write() -> tuple[str, str]:
+        writes.append(True)
+        return "", ""
+
+    _clean_ran(monkeypatch)
     monkeypatch.setattr(settings, "ch_analyst_host", "analyst.example.com")
-    monkeypatch.setattr(app.store, "run_statement", _failing(_REFUSED_LOGIN))
-    problem, repairable, detail = asyncio.run(app._probe())
-    assert problem.startswith("ClickHouse at LOOM_CH_ANALYST_HOST refused loom_analyst's login")
-    assert "DROP USER" not in problem
-    assert not repairable and detail == _REFUSED_LOGIN
+    monkeypatch.setattr(app.store, "can_manage_access", _returns(True))
+    monkeypatch.setattr(app.store, "run_statement", run)
+    monkeypatch.setattr(app, "_write_under_lease", write)
+    asyncio.run(app.reprobe())
+    _, problem, _ = app.analysis_state()
+    if serving_accepts:
+        assert problem == app._ANALYST_HOST_LOGIN and "DROP USER" not in problem
+        assert writes == []
+    else:
+        assert problem == _REFUSED_LOGIN_PROBLEM
+        assert writes == [True]

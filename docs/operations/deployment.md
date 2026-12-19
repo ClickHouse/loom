@@ -925,9 +925,11 @@ serving connection's port, user and TLS, and keeps every other statement on
 Point SQL-surface clients at the same host. While the host does not answer,
 `insights.query` answers 503 (`BACKEND_UNAVAILABLE`, or `OVERLOADED` until a probe reaches
 the host), which a client retries; Loom never runs the analyst's statements on the serving
-compute in its place. When the host refuses the analyst's login, `loom doctor` names
-`LOOM_CH_ANALYST_HOST`: the host must share the serving one's access entities. Loom Lite
-(`LOOM_STORAGE=chdb`) refuses the setting.
+compute in its place. When the host refuses the analyst's login while the serving
+ClickHouse accepts it, `loom doctor` names `LOOM_CH_ANALYST_HOST`: the host must share the
+serving one's access entities. When both refuse it, the probe writes the analyst user
+again, as it does without the setting. Loom Lite (`LOOM_STORAGE=chdb`) refuses the
+setting.
 
 ## Providers
 

@@ -3075,7 +3075,10 @@ the analyst to a second compute that shares the serving one's storage and access
 its own client (`AnalystCHClient` in `server/core/ch.py`), its own slots, counted apart
 from the serving pool's (one past `LOOM_CH_ANALYSIS_MAX_CONCURRENT`, which
 `insights.query` holds each replica to, for the probe's statement), and its own client
-name in `system.query_log`'s user agent. ClickHouse enforces the same cap per node for the
+name in `system.query_log`'s user agent. Those slots keep no tenant reserve, since
+`insights.query` holds each org to its own cap first, and a statement that finds none free
+within `LOOM_CH_POOL_WAIT_MS` is refused with 503 `OVERLOADED` and logged, outside the
+serving pool's `overloaded_total`. ClickHouse enforces the same cap per node for the
 analyst user, the probe's statements included, and refuses one past it with code 202. A
 probe step refused that way is sent again every quarter second for up to one probe
 interval, and while it waits its replica admits one statement fewer, so the next of the

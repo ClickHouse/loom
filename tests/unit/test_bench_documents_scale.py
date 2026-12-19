@@ -476,10 +476,13 @@ def test_the_analyst_leg_holds_the_knowledge_leg_to_its_bars() -> None:
 
 
 class _Log:
-    """A replica's system.query_log: `rows` for every read, flushes recorded."""
+    """What one URL reads of its replicas' system.query_log: `rows`, each led by its
+    replica's host, for every read, and the flushes it was sent. `cluster`: whether its
+    server has the cluster `default`."""
 
-    def __init__(self, *rows: tuple[Any, ...]) -> None:
+    def __init__(self, *rows: tuple[Any, ...], cluster: bool = True) -> None:
         self.rows = list(rows)
+        self.cluster = cluster
         self.commands: list[str] = []
         self.reads: list[dict[str, Any]] = []
 
@@ -488,26 +491,40 @@ class _Log:
         return _Result(self.rows)
 
     def command(self, sql: str, **_kw: Any) -> None:
+        if "ON CLUSTER" in sql and not self.cluster:
+            from clickhouse_connect.driver.exceptions import DatabaseError
+
+            raise DatabaseError("Code: 701. DB::Exception: Requested cluster 'default' not found")
         self.commands.append(sql)
 
 
 def test_the_analyst_compute_is_read_on_every_replica() -> None:
     from bench import documents_scale_analyst as analyst
 
-    # (exception_code, the time of statements that ran, statements): a statement a cap cut
-    # held the compute until then, and one refused past the user's cap held nothing.
-    replicas = (_Log((0, 30_000, 12), (159, 10_000, 1)), _Log((0, 30_000, 9), (202, 0, 4)))
+    # (host, exception_code, the time of statements that ran, statements): a statement a cap
+    # cut held the compute until then, and one refused past the user's cap held nothing.
+    compute = (
+        ("a1", 0, 30_000, 12),
+        ("a1", 159, 10_000, 1),
+        ("a2", 0, 30_000, 9),
+        ("a2", 202, 0, 4),
+    )
+    # Each URL reaches both replicas: a second one counts neither again.
+    clients = (_Log(*compute), _Log(*compute))
     # 70 s of statements over a 10 s window: seven running at once on average.
-    assert analyst.analyst_load(replicas, 100.0, 110.0) == (7.0, {"159": 1, "202": 4})
-    assert all(r.commands == ["SYSTEM FLUSH LOGS query_log"] for r in replicas)
-    read = replicas[0].reads[0]
+    assert analyst.analyst_load(clients, 100.0, 110.0) == (7.0, {"159": 1, "202": 4})
+    assert clients[0].commands == ["SYSTEM FLUSH LOGS ON CLUSTER 'default' query_log"]
+    read = clients[0].reads[0]
     assert read["u"] == "loom_analyst"
+    assert "FROM clusterAllReplicas('default', system.query_log)" in read["sql"]
     assert "'ExceptionWhileProcessing'" in read["sql"]
     assert "sumIf(query_duration_ms, type != 'ExceptionBeforeStart')" in read["sql"]
-    serving = (_Log((0,)), _Log((2,)))
+    # The nodes of a server with no cluster `default`: each URL reads its own log.
+    serving = (_Log(("s1", 0), cluster=False), _Log(("s2", 2), cluster=False))
     assert analyst.serving_statements(serving, 100.0) == 2
+    assert serving[1].commands == ["SYSTEM FLUSH LOGS query_log"]
     # Each statement once, not its start row and its end row.
-    assert "uniqExact(query_id)" in serving[1].reads[0]["sql"]
+    assert "uniqExact(query_id) FROM system.query_log" in serving[1].reads[0]["sql"]
 
 
 @pytest.mark.parametrize(

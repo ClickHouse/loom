@@ -26,7 +26,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core import leases
-from server.core.ch import query_tag_var, statement_timeout
+from server.core.ch import get_client, query_tag_var, statement_timeout
 from server.core.ch_errors import (
     error_code,
     error_line,
@@ -414,7 +414,7 @@ async def reprobe() -> None:
     try:
         stored = _opened(await store.sealed_secrets())
         if stored is not None and stored != _loaded:
-            refused, _ = await _past_the_cap(functools.partial(_canary_refusal, stored))
+            refused, _, _ = await _past_the_cap(functools.partial(_canary_refusal, stored))
             if not refused:
                 _loaded = stored
         problem, repairable, detail = await _past_the_cap(_probe)
@@ -566,9 +566,9 @@ def start_probe_loop() -> asyncio.Task[None]:
     return asyncio.get_running_loop().create_task(_run(), name="loom-analysis-probe")
 
 
-# The canary's login refused on LOOM_CH_ANALYST_HOST. The probe writes nothing for it: the
-# entities are written on the serving ClickHouse, which a host without its access
-# entities never sees.
+# The canary's login refused on LOOM_CH_ANALYST_HOST while the serving ClickHouse accepts it.
+# No write repairs it: the entities are written on the serving ClickHouse, which a host
+# without its access entities never sees.
 _ANALYST_HOST_LOGIN = (
     f"ClickHouse at LOOM_CH_ANALYST_HOST refused {boundary.ANALYST_USER}'s login: that host "
     "must share the serving ClickHouse's access entities, as a second compute group of the "
@@ -577,32 +577,52 @@ _ANALYST_HOST_LOGIN = (
 )
 
 
-async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, str]:
-    """('', '') when a scope signed with this key reads the canary's one row,
-    else why not, for `/v1/health`, and ClickHouse's error line, for the log
-    only. Each cause has its own fix, so none is reported as another."""
+async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, bool, str]:
+    """('', False, '') when a scope signed with this key reads the canary's one
+    row, else why not, for `/v1/health`, whether a write of the entities
+    repairs it, and ClickHouse's error line, for the log only. Each cause has
+    its own fix, so none is reported as another."""
     key, password = secrets_
     extra = _scope_extra(boundary.CANARY_ORG, [boundary.CANARY_NAMESPACE], key)
     try:
         if await store.count_rows(boundary.CANARY_TABLE, password=password, extra=extra) == 1:
-            return "", ""
+            return "", False, ""
     except Exception as e:
         if _no_answer(e):
             raise  # no answer about the key
-        if error_code(e) == _AUTHENTICATION_FAILED and settings.ch_analyst_host:
-            # The canary ran on that host; a DROP USER on the serving one would not reach it.
-            return _ANALYST_HOST_LOGIN, error_line(e)
         if error_code(e) == _AUTHENTICATION_FAILED:
+            if settings.ch_analyst_host and await _serving_accepts_login(password, extra):
+                return _ANALYST_HOST_LOGIN, False, error_line(e)
             return (
                 f"ClickHouse refused {boundary.ANALYST_USER}'s login: the user does not exist, "
                 "or its password is not the one this replica holds; a write never changes "
                 "an existing user's password, so drop the user "
                 f"(`DROP USER IF EXISTS {boundary.ANALYST_USER}`) and the next write creates it",
+                True,
                 error_line(e),
             )
         cause, _ = shown_cause(e)
-        return f"the canary read as {boundary.ANALYST_USER} failed with {cause}", error_line(e)
-    return "the analyst's policies do not accept this replica's key", ""
+        return (
+            f"the canary read as {boundary.ANALYST_USER} failed with {cause}",
+            True,
+            error_line(e),
+        )
+    return "the analyst's policies do not accept this replica's key", True, ""
+
+
+async def _serving_accepts_login(password: str, extra: dict[str, Any]) -> bool:
+    """Whether the serving ClickHouse accepts the analyst's login that LOOM_CH_ANALYST_HOST
+    refused. A compute that shares the access entities refuses it too, for the same cause,
+    which the write on the serving ClickHouse repairs on both."""
+    try:
+        await store.count_rows(
+            boundary.CANARY_TABLE, password=password, extra=extra, ch=get_client()
+        )
+    except Exception as e:
+        if _no_answer(e):
+            raise  # no answer about the login
+        return error_code(e) != _AUTHENTICATION_FAILED
+    return True
 
 
 def shown_cause(e: BaseException) -> tuple[str, str]:
@@ -652,9 +672,9 @@ async def _probe() -> tuple[str, bool, str]:
             True,
             "",
         )
-    canary, detail = await _canary_refusal(_loaded)
+    canary, repairable, detail = await _canary_refusal(_loaded)
     if canary:
-        return canary, canary != _ANALYST_HOST_LOGIN, detail
+        return canary, repairable, detail
     if await store.own_version(_names(), password=_password(), extra={}) > boundary.ENTITY_VERSION:
         # The key canary stays mandatory; the newer build owns its changed catalog and grants.
         return "", False, ""
@@ -810,7 +830,7 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
         raise RateLimitedError(
             "this org already runs as many analysis statements as it may at once; retry"
         )
-    if sum(_running.values()) + _probe_waiting >= int(settings.ch_analysis_max_concurrent):
+    if sum(_running.values()) + int(_probe_waiting) >= int(settings.ch_analysis_max_concurrent):
         raise RateLimitedError(_ANALYST_BUSY)
     _running[input.org] = _running.get(input.org, 0) + 1
     try:

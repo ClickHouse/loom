@@ -46,7 +46,8 @@ corpus's model, a provider's, and every leg's searches spend on it:
 
 The `analyst-isolation` leg (`bench/documents_scale_analyst.py`) measures the semantic
 search while `insights.query` saturates a separate analyst compute: it needs a server
-with `LOOM_CH_ANALYST_HOST` set, and the URL of each serving and each analyst replica:
+with `LOOM_CH_ANALYST_HOST` set, and a URL of each compute, which reaches every replica of
+its cluster `default` (a server with no such cluster takes one URL per node):
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full \\
         --leg analyst-isolation --serving-ch-url https://loom:<password>@<serving>:8443 \\
@@ -523,8 +524,8 @@ class Run:
     load: dict[str, Any]
     tokens: Tokens = field(default_factory=Tokens)
     permissioned: Permissioned = field(default_factory=Permissioned)
-    # Clients of each replica of the serving compute and of the analyst compute
-    # (`--serving-ch-url`, `--analyst-ch-url`), whose query logs the analyst leg reads.
+    # Clients of the serving compute and of the analyst compute (`--serving-ch-url`,
+    # `--analyst-ch-url`), whose replicas' query logs the analyst leg reads.
     serving_ch: tuple[Any, ...] = ()
     analyst_ch: tuple[Any, ...] = ()
 
@@ -1289,13 +1290,14 @@ def main(argv: list[str] | None = None) -> int:
         "--serving-ch-url",
         action="append",
         default=[],
-        help="a replica of the serving compute, as http(s)://user:password@host:port",
+        help="the serving compute, as http(s)://user:password@host:port; it reaches every "
+        "replica of its cluster `default`: repeat it for each node of a server with none",
     )
     g.add_argument(
         "--analyst-ch-url",
         action="append",
         default=[],
-        help="a replica of the analyst compute (LOOM_CH_ANALYST_HOST), as above",
+        help="the analyst compute (LOOM_CH_ANALYST_HOST), as above",
     )
     _permissioned_args(p)
     args = p.parse_args(argv)

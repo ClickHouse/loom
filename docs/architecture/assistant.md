@@ -688,8 +688,11 @@ statement, goes to that host over a client of its own with one slot past the ana
 user's concurrency cap, for the probe's statement, while the entity writes and every
 other read and write stay on `LOOM_CH_HOST`. The host must share storage and access
 entities with the serving one (a second compute group on the same service), since the
-entities are written there once and the analyst reads the same tables; a login that host
-refuses is a finding that names the setting, and the probe writes nothing for it. A host
+entities are written there once and the analyst reads the same tables. When that host
+refuses the analyst's login, the probe tries the same login on the serving ClickHouse: one
+it refuses too is a missing user or another password, which the probe's write repairs on
+both; one it accepts is a finding that names the setting, and the probe writes nothing for
+it. A host
 that does not answer makes `insights.query` answer 503 `BACKEND_UNAVAILABLE`, and
 `OVERLOADED` until a probe reaches it, both of which a client retries; the calls queued
 behind a failed connect fail with it rather than each trying the host again, and Loom

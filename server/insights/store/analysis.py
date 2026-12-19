@@ -341,10 +341,13 @@ REFUSED_READS = {
 }
 
 
-async def count_rows(table: str, *, password: str, extra: dict[str, Any]) -> int:
-    """`count()` of one of Loom's tables as the analyst, under `extra`."""
+async def count_rows(
+    table: str, *, password: str, extra: dict[str, Any], ch: _AnalystClient | None = None
+) -> int:
+    """`count()` of one of Loom's tables as the analyst, under `extra`, on `ch` (the
+    analyst compute's client unless named)."""
     _, _, rows = await run_statement(
-        f"SELECT count() FROM {target_database()}.{table}", password=password, extra=extra
+        f"SELECT count() FROM {target_database()}.{table}", password=password, extra=extra, ch=ch
     )
     return int(rows[0][0])
 

@@ -5,8 +5,11 @@ latency bars, and no analyst statement runs on the serving compute.
 The leg loads `scale_load`'s memory versions once (four `scale-z…` orgs, 20,000,000
 keys, no vectors), measures the semantic search case at one and ten a second, then
 measures it again while one thread for each statement an org may run at once loops
-`insights.query` over each org's largest namespace. It reads `system.query_log` of each
-serving replica (`--serving-ch-url`) and of each analyst replica (`--analyst-ch-url`).
+`insights.query` over each org's largest namespace. It reads `system.query_log` of every
+replica of the serving compute (`--serving-ch-url`) and of the analyst compute
+(`--analyst-ch-url`): one URL reaches every replica of its cluster `default`, as each
+compute of a ClickHouse Cloud service names its own, and a server with no such cluster
+takes one URL per node.
 
 Bars, at both rates: the search's p95 at most 1,500 ms and its p99 at most 3,000 ms, no
 failed search, and no statement of the analyst user on a serving replica. A run with no
@@ -32,6 +35,10 @@ from bench.scale_load import flush_logs, load_ch
 ORGS = 4
 SEED_ROWS = 20_000_000
 ANALYST = "loom_analyst"
+# The cluster a compute's replicas form: its endpoint hands each statement to one of them,
+# so the query log of the replica that answers a read misses the others' statements.
+CLUSTER = "default"
+CLUSTER_DOESNT_EXIST = 701
 # A GROUP BY over a namespace's memory rows (one per identity and key, its current
 # version): on the largest namespace's 8.6 million keys, a few seconds and well under a
 # gigabyte at the default caps. A per-key aggregate state, such as uniqExact, makes it
@@ -110,6 +117,32 @@ def _loop(run: ds.Run, org: str, ns: str, stop: threading.Event, answers: Counte
                 stop.wait(float(r.headers.get("Retry-After") or 1))
 
 
+def replica_rows(
+    clients: tuple[Any, ...], sql: str, parameters: dict[str, Any]
+) -> list[tuple[Any, ...]]:
+    """The rows of `sql` over the query log of every replica `clients` reach, flushed
+    first, each replica's once however many of them reach it. `sql` names the log
+    `{log}` and selects the replica's `hostName()` first, which the rows leave out. A
+    server with no cluster `default` reaches itself alone."""
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    seen: set[str] = set()
+    out: list[tuple[Any, ...]] = []
+    for ch in clients:
+        log = f"clusterAllReplicas('{CLUSTER}', system.query_log)"
+        try:
+            flush_logs(ch, log="query_log", cluster=CLUSTER)
+        except DatabaseError as e:
+            if f"Code: {CLUSTER_DOESNT_EXIST}." not in str(e):
+                raise
+            flush_logs(ch, log="query_log")
+            log = "system.query_log"
+        rows = ch.query(sql.replace("{log}", log), parameters=parameters).result_rows
+        out += [row[1:] for row in rows if row[0] not in seen]
+        seen.update(row[0] for row in rows)
+    return out
+
+
 def analyst_load(
     clients: tuple[Any, ...], since: float, until: float
 ) -> tuple[float, dict[str, int]]:
@@ -117,40 +150,35 @@ def analyst_load(
     ClickHouse error codes of those that failed, counted, over every replica. A statement
     that failed while it ran (a cap cut it) held the compute as one that finished does;
     one refused before it started held nothing."""
+    rows = replica_rows(
+        clients,
+        "SELECT hostName() AS host, exception_code, "
+        "sumIf(query_duration_ms, type != 'ExceptionBeforeStart'), count() FROM {log} "
+        "WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing', 'ExceptionBeforeStart') "
+        "AND user = {u:String} "
+        "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
+        "AND fromUnixTimestamp64Micro({b:Int64}) GROUP BY host, exception_code",
+        {"u": ANALYST, "a": int(since * 1e6), "b": int(until * 1e6)},
+    )
     busy_ms = 0.0
     failed: Counter[str] = Counter()
-    for ch in clients:
-        flush_logs(ch, log="query_log")
-        rows = ch.query(
-            "SELECT exception_code, sumIf(query_duration_ms, type != 'ExceptionBeforeStart'), "
-            "count() FROM system.query_log "
-            "WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing', 'ExceptionBeforeStart') "
-            "AND user = {u:String} "
-            "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
-            "AND fromUnixTimestamp64Micro({b:Int64}) GROUP BY exception_code",
-            parameters={"u": ANALYST, "a": int(since * 1e6), "b": int(until * 1e6)},
-        ).result_rows
-        for code, ms, statements in rows:
-            busy_ms += float(ms or 0)
-            if code:
-                failed[str(code)] += int(statements)
+    for code, ms, statements in rows:
+        busy_ms += float(ms or 0)
+        if code:
+            failed[str(code)] += int(statements)
     return busy_ms / ((until - since) * 1000), dict(failed)
 
 
 def serving_statements(clients: tuple[Any, ...], since: float) -> int:
     """The analyst's statements on the serving replicas since `since`, each counted once
     (a finished statement logs a start row and an end row)."""
-    count = 0
-    for ch in clients:
-        flush_logs(ch, log="query_log")
-        count += int(
-            ch.query(
-                "SELECT uniqExact(query_id) FROM system.query_log WHERE user = {u:String} "
-                "AND event_time_microseconds >= fromUnixTimestamp64Micro({a:Int64})",
-                parameters={"u": ANALYST, "a": int(since * 1e6)},
-            ).result_rows[0][0]
-        )
-    return count
+    rows = replica_rows(
+        clients,
+        "SELECT hostName() AS host, uniqExact(query_id) FROM {log} WHERE user = {u:String} "
+        "AND event_time_microseconds >= fromUnixTimestamp64Micro({a:Int64}) GROUP BY host",
+        {"u": ANALYST, "a": int(since * 1e6)},
+    )
+    return sum(int(statements) for (statements,) in rows)
 
 
 def misses(rate: float, measured: dict[str, Any]) -> list[str]:

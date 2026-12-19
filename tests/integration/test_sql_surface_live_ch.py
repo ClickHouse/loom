@@ -846,9 +846,9 @@ async def test_a_sql_user_runs_under_the_operator_profile_and_the_pins_win(
     org, user = unique_org("sqlprofile"), _name("lead")
     scope, work = Scope(org, ("ns",)), f"sql_work_{uuid.uuid4().hex[:10]}"
     raw.command(f"CREATE SETTINGS PROFILE {work} SETTINGS priority = 7, max_threads = 64")
-    monkeypatch.setattr(settings, "ch_profile_analyst", work)
-    made = await sql_access.grant(user, scope, login_check=_login_check, views=("runs",), ch=ch)
     try:
+        monkeypatch.setattr(settings, "ch_profile_analyst", work)
+        made = await sql_access.grant(user, scope, login_check=_login_check, views=("runs",), ch=ch)
         assert made.password
         read = (
             f"SELECT has(enabledProfiles(), '{work}'), getSetting('priority'), "
@@ -859,10 +859,12 @@ async def test_a_sql_user_runs_under_the_operator_profile_and_the_pins_win(
     finally:
         # The next grant writes both profiles back without the operator's.
         monkeypatch.undo()
-        await sql_access.grant(user, scope, login_check=_login_check, ch=ch)
-        await sql_access.revoke(user, ch=ch)
-        raw.command(f"DROP SETTINGS PROFILE IF EXISTS {work}")
-        raw.close()
+        try:
+            await sql_access.grant(user, scope, login_check=_login_check, ch=ch)
+            await sql_access.revoke(user, ch=ch)
+        finally:
+            raw.command(f"DROP SETTINGS PROFILE IF EXISTS {work}")
+            raw.close()
 
 
 async def test_a_rescope_to_runs_refuses_the_next_memories_statement(ch: Any) -> None:

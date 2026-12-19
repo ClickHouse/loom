@@ -614,16 +614,17 @@ def active_parts(ch: Any) -> dict[str, Any]:
     return {r[0]: {"parts": r[1], "rows": r[2], "bytes": r[3], "uncompressed": r[4]} for r in rows}
 
 
-def flush_logs(ch: Any, attempts: int = 10, log: str = "") -> None:
+def flush_logs(ch: Any, attempts: int = 10, log: str = "", cluster: str = "") -> None:
     """`SYSTEM FLUSH LOGS`, waiting out a ClickHouse that is short of memory right after a
     load (code 241) for up to `attempts` tries, 5 s apart. `log` flushes that system log
     alone: after a heavy read load a flush of every log can outlast ClickHouse's 180 s
-    limit on the trace log."""
+    limit on the trace log. `cluster` flushes it on every replica of that cluster."""
     from clickhouse_connect.driver.exceptions import DatabaseError
 
+    on = f" ON CLUSTER '{cluster}'" if cluster else ""
     for attempt in range(attempts):
         try:
-            ch.command(f"SYSTEM FLUSH LOGS {log}".rstrip())
+            ch.command(f"SYSTEM FLUSH LOGS{on} {log}".rstrip())
             return
         except DatabaseError as e:
             if "Code: 241." not in str(e) or attempt == attempts - 1:

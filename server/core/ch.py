@@ -58,7 +58,7 @@ from server.core.errors import BackendUnavailableError, OverloadedError, Validat
 from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
-from server.core.tenant_pool import TenantPool, current_key, share_reserve
+from server.core.tenant_pool import TenantPool, current_key, no_reserve, share_reserve
 from server.core.traffic_context import traffic_class_var
 from server.settings import settings
 
@@ -749,9 +749,11 @@ class _Waiting:
             self.count -= 1
 
 
-# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline;
+# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline; no slot
+# of the analyst client (`AnalystCHClient`), kept out of the serving pool's gauges;
 # ClickHouse short of the server's or the user's memory.
 _POOL_REFUSALS = _Refusals()
+_ANALYST_REFUSALS = _Refusals()
 _SHORT_OF_MEMORY = _Refusals()
 # Statements waiting for a pool slot, and for a share slot.
 _POOL_WAITING = _Waiting()
@@ -1352,14 +1354,17 @@ def driver_params(params: dict[str, Any] | None) -> dict[str, Any]:
     return sent
 
 
-def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
-    """The 503 for a statement refused before it was sent, counted in `overloaded_total` and
-    on the request, with a log line when one is due."""
-    since = _POOL_REFUSALS.count()
+def _refusal(
+    op_name: str, why: str, message: str, refusals: _Refusals = _POOL_REFUSALS
+) -> OverloadedError:
+    """The 503 for a statement refused before it was sent, counted in `refusals` (the serving
+    pool's `overloaded_total` unless named) and on the request, with a log line when one is
+    due."""
+    since = refusals.count()
     request_work.note_ch_refused()
     if since is not None:
         log.warning(
-            "ch %s: %s; %d refused by the pool or its share since the last line — 503 OVERLOADED",
+            "ch %s: %s; %d refused by this gate since the last line — 503 OVERLOADED",
             op_name,
             why,
             since,
@@ -2630,7 +2635,9 @@ class AnalystCHClient(CHClient):
             "host": host,
             "client_name": f"{serving['client_name']} analyst",
         }
-        self._slots = TenantPool(_analyst_slots)
+        # No tenant reserve: insights.query holds each org to its own cap before a
+        # statement takes a slot, and the pool holds every statement it admits.
+        self._slots = TenantPool(_analyst_slots, reserve=no_reserve)
         self._share_slots = None
         self._failed_connects = 0
 
@@ -2645,18 +2652,20 @@ class AnalystCHClient(CHClient):
     async def _acquire_slot(self, op_name: str, key: str, *, retry: bool = False) -> bool:
         """One of this client's slots, waited for up to `ch_pool_wait_ms` as a serving one
         is, or 503 OVERLOADED. Its statements run on the other compute, so they stay out
-        of the serving pool's counts: its room (`pool_has_room`) and its gauges."""
-        del op_name, retry  # no bulk share: the analyst client has none
+        of the serving pool's counts: its room (`pool_has_room`), its gauges and its
+        refusals, which `_ANALYST_REFUSALS` counts and logs."""
+        del retry  # no bulk share: the analyst client has none
         pool = self._slots
         wait_ms = int(settings.ch_pool_wait_ms)
         if pool is None or wait_ms <= 0:
             return False
         if not await pool.enter(wait_ms / 1000.0, key):
-            request_work.note_ch_refused()
-            raise OverloadedError(
+            raise _refusal(
+                op_name,
+                f"no analyst slot within {wait_ms} ms (limit {pool.size()}, in use {pool.in_use})",
                 f"all {pool.size()} of this process's connections to the analyst compute "
                 "(LOOM_CH_ANALYST_HOST) are busy; retry shortly",
-                retry_after_s=_POOL_RETRY_AFTER_S,
+                _ANALYST_REFUSALS,
             )
         return True
 
