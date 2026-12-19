@@ -12,7 +12,14 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
+
+
+def _without_held(answer: dict) -> dict:
+    """A search answer without its coverage's withheld counts and the summary naming them."""
+    coverage = {k: v for k, v in answer["coverage"].items() if k not in {"withheld", "summary"}}
+    return {**answer, "coverage": coverage}
 
 
 @pytest.mark.parametrize("mode", ["semantic", "lexical", "hybrid"])
@@ -246,7 +253,15 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             await sources.insert_source(registration)
             await mirrors.add_mirror(org, namespace, mirror)
             await mirrors.record_listing(org, mirror, source, "checked", now)
-            baseline = await search(outsider)
+
+            # A search keeps a namespace's sources for the runtime refresh interval, so the
+            # baseline is the first answer whose coverage names the registered source.
+            async def source_listed():
+                found = await search(outsider)
+                names = {s["name"] for s in found["coverage"].get("sources") or ()}
+                return found if "checked" in names else None
+
+            baseline = await eventually(source_listed, description="coverage names the source")
             assert [r["source_uri"] for r in baseline["results"]] == ["ordinary:visible"]
             ordinary_list = await listing(outsider)
             assert [r["source_uri"] for r in ordinary_list["rows"]] == ["ordinary:visible"]
@@ -479,7 +494,12 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             assert await listing(owner) == ordinary_list
             assert await inspect(owner) == ordinary_inspect
             assert await source_inspect(owner) == empty_source_inspect
-            assert await search(owner) == baseline
+            # The owner's access list admits the copy the stale listing holds back: the
+            # answer counts it, and is otherwise the baseline.
+            held = await search(owner)
+            assert held["coverage"]["withheld"] == {"acl_stale": 1}
+            assert "Withheld: 1 with a stale access list." in held["coverage"]["summary"]
+            assert _without_held(held) == _without_held(baseline)
             assert await get(owner) == missing_get
             assert await synthesize(owner) == missing_synthesis
             assert await outline(owner) == missing_outline
