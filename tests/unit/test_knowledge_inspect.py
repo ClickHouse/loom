@@ -1254,6 +1254,11 @@ async def test_the_jobs_are_counted_by_state_with_the_servers_settings(
     monkeypatch.setattr(ki.settings, "document_extractors_json", "{}")
     i = (await ki.handle_knowledge_inspect(_inp())).ingestions
     assert i.extractor_configured is False
+    # A transcriber's route extracts no document.
+    routes = '{"audio": "http://x:1", "video/mp4": "http://x:1"}'
+    monkeypatch.setattr(ki.settings, "document_extractors_json", routes)
+    i = (await ki.handle_knowledge_inspect(_inp())).ingestions
+    assert i.extractor_configured is False
 
 
 @pytest.mark.asyncio

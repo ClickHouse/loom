@@ -21,8 +21,8 @@ before ClickHouse applies it; watch `system.mutations`.
   rows afterwards; `--key-only` rebuilds only the key-axis vector of each live row, except
   an import key (`import:` and a digest), which has none: a row without one is skipped, and
   one an older build embedded is cleared. `--in-database <named collection>` runs the
-  embedding inside ClickHouse with `aiEmbed` (ClickHouse 26.7 or later) as one
-  `INSERT … SELECT` per table instead of a Python loop. It is refused while a customer or
+  embedding inside ClickHouse with `aiEmbed` as one `INSERT … SELECT` per table instead of
+  a Python loop. It is refused while a customer or
   identity header is set or the inference gateway is required: ClickHouse's own calls name no
   customer or identity and skip the gateway's host check. The Python path reads
   `--batch-size` rows at a time in sort-key order and prints a `resume:` token after each
@@ -69,16 +69,28 @@ before ClickHouse applies it; watch `system.mutations`.
   rebuilds the vector tables at the new width; `loom reembed` refuses a width the tables
   do not take, and editing `LOOM_EMBEDDING_DIM` alone makes every vector write answer 503
   `CODED_WIDTH_MISMATCH` while `/v1/health` reports `coded_width_mismatch`.
-- **`loom rechunk --org ORG --namespace NS`** re-runs every live document through
-  `knowledge.upsert` from its stored content, so documents pick up the current chunking,
-  chunk context and vectors (`--source-uri` for one document). Dry run until `--apply`.
-  The deployment's operator runs it, like every command on this page.
-  `knowledge.update_metadata` with `reindex=true` rewrites one text document the same
-  way through the API, and the chunk findings of
+- **`loom rechunk --org ORG --namespace NS`** cuts the namespace's live documents again
+  from their stored text under the current window settings and embedder, and writes
+  through `knowledge.upsert` each one whose windows changed, embedding only its new
+  windows (`--source NAME` for one source's documents, `--source-uri URI` for one
+  document). A document whose windows are unchanged gets no call and no write, and a file
+  `knowledge.ingest` stored from an upload is skipped and named under `to ingest again:`,
+  since only a new ingest of its original cuts or embeds it again, after an embedding
+  model change too ([re-chunking](../features/knowledge.md#re-chunking-stored-documents)).
+  Dry run until `--apply`: the dry run's windows and cost are an upper bound, since a
+  write also reuses the vector of a window another document holds. `--json` prints the
+  counts as one object. It exits 0 when done, skipped uploads included, 1 when a document
+  failed, 2 when it refused to start and 3 when the daily spend cap held it: run it again
+  after the cap resets. The cap is the namespace's, or for a mirrored source the mirror's,
+  which falls back to `default_daily_cost_cap_usd`. A run with `--apply` reports to the
+  **Health** view as the worker `knowledge_rechunk`, with a row as it starts and each
+  minute while it runs (none for a mirror's documents) and its result at the end,
+  `failed` or `cancelled` for a run an error or an interrupt stopped
+  ([worker status](./monitoring.md)). The deployment's operator runs it, like every
+  command on this page. `knowledge.update_metadata` with `reindex=true` rewrites one text
+  document through the API, and the chunk findings of
   [`knowledge.inspect`](../features/knowledge.md#inspecting-a-namespaces-documents) name
-  it before this command. Without `--source-uri` the command also rewrites each ingested
-  file as a text document: in a namespace that holds ingested files, run it for one text
-  document at a time.
+  it before this command.
 - **`loom lexical-stats-rebuild --org ORG --namespace NS`** recomputes the BM25 document
   frequencies, and the spelling counts of memory search's query spelling, from live rows.
   The views that fold them see only inserts, so supersession, tombstones and bulk deletes
@@ -227,6 +239,13 @@ receipt count timed out, set a higher `LOOM_CH_TIMEOUT_DDL_S` for the command. `
 and `--id`, with ids read from `loom.erasure_requests`, reach the other sagas. If a saga
 cannot be recovered, issue the same `erasure.request` again; the operation is
 idempotent.
+
+While a [`loom authority migrate`](../architecture/authority-migration.md) pre-copy exists,
+`--completed-since` with `--resume` also takes each completed user saga's namespaces out of
+the pre-copy, as the saga's own copy step does, even when it finds no document naming the
+user left to rewrite; the next pass copies them again. The step writes to the copy's
+Postgres, so such a run needs `LOOM_PG_DSN`, and without it ends with that error at the
+first completed user saga.
 
 `--purge` takes the completed sagas an older build may have tombstoned rather than deleted:
 those whose ledger row says `purge` false, and a single namespace's that completed before

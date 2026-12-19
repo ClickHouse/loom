@@ -1,284 +1,72 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Link } from "@clickhouse/click-ui/Link";
 import { inspectKnowledgeSource, listKnowledgeSources, updateKnowledgeSource } from "../api/knowledgeSources";
 import type { LegalHold } from "../api/legalHolds";
-import { LegalHoldBadge } from "../components/LegalHoldBadge";
 import {
-  absentHeldLine,
-  accessRuleWords,
-  ASSIGNED_ROWS,
-  BLOCKED_LINE,
-  canReadAgain,
-  channelLabel,
-  channelName,
-  channelStatusWords,
-  copiesWithheld,
-  DELETED_FOR_GOOD_CHIP,
-  deletedForGoodCount,
-  detailsHidden,
-  effectiveRetentionLine,
-  DOCUMENTS_IN_LIBRARY,
-  evidenceWords,
   EXCLUDE,
-  EXCLUDED_HEADING,
   excludeConfirm,
   excludeLabel,
   exclusionRefusal,
-  EXCLUSIONS_UNREADABLE_LINE,
-  exclusionsUnreadable,
   hasExclusionList,
-  isAssignedSource,
-  isWorkerSource,
-  kindLabel,
-  LAST_FULL_LISTING,
   LET_BACK_IN,
   letInConfirm,
   letInLabel,
-  NO_DOCUMENT_LIMIT,
-  NONE_EXCLUDED,
-  OPEN_THE_RULE,
-  OPEN_THE_SETTING,
-  optoutRow,
-  participantsUnavailableLine,
-  pendingChangeLine,
-  PRIVACY_AND_RETENTION,
-  PRIVACY_WORDS,
-  turnTimesLine,
-  RECORDING_LINKS_LABEL,
-  RESTORABLE_CHIP,
-  retentionSummary,
-  RETIREMENT_HELD,
-  ruleCountLine,
-  ruleLabel,
-  SHOW_ITS_DOCUMENTS,
   SIGN_IN_TO_EXCLUDE,
-  slackChannelsOf,
-  slackFollowLine,
-  slackLimitLine,
-  sourceConfigText,
-  sourceItemText,
-  syncBadge,
-  takesControls,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type PlaceNoun,
   type SourceCaller,
 } from "../lib/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
-import { fmtInt, listTimeTitle } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
-import { waitingDeletions } from "../lib/legalHolds";
 import { sendExclusion, type ExclusionAction } from "../lib/sourceExclusion";
-import { documentRulesNewestFirst, documentRuleWhen, rulesInOrder } from "../lib/sourceRules";
 import { useStore } from "../lib/state";
-import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
-import { NameBadge } from "../components/AgentBadge";
 import { confirmAction } from "../components/ConfirmDialog";
-import { CopyButton } from "../components/CopyButton";
-import { HeldCases } from "../components/SuiteHoldNotice";
 import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
-import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading, Unavailable } from "../components/ui";
-import { cascadeLine } from "../lib/deletedDocuments";
-import { heldWords } from "../views/admin/ProposalChecksCell";
-import { SlackNotice } from "./SlackNotice";
+import { Alert, Loading, SectionHeading, Unavailable } from "../components/ui";
+import { Access } from "./sourceDetail/Access";
+import { Content } from "./sourceDetail/Content";
+import { Contract } from "./sourceDetail/Contract";
+import { Coverage } from "./sourceDetail/Coverage";
+import { Jobs } from "./sourceDetail/Jobs";
+import { Overview } from "./sourceDetail/Overview";
+import { SECTION_ORDER, SECTION_TITLE, sectionShown, type SourceSection } from "./sourceDetail/sections";
+import { detailView } from "./sourceDetail/view";
 
 const ReadAgainDialog = lazy(() => import("./ReadAgainDialog").then((m) => ({ default: m.ReadAgainDialog })));
 const SourcePrivacyDialog = lazy(() =>
   import("./SourcePrivacyDialog").then((m) => ({ default: m.SourcePrivacyDialog })),
 );
 
-/** A served source's retention, read-only: what keeps or deletes its copies, the deletions
- *  that wait, what removals did to the decisions mined from them, and who changes it. */
-function PrivacySummary({
-  detail,
-  admin,
-  onEdit,
-}: {
-  detail: KnowledgeSourceDetail;
-  admin: boolean;
-  onEdit: () => void;
-}) {
-  const pending = detail.pending_changes ?? [];
-  const summary = retentionSummary(detail);
-  const effective = effectiveRetentionLine(detail.effective_retention);
-  const cascade = cascadeLine(detail.cascade);
-  return (
-    <section>
-      <SectionHeading label={PRIVACY_WORDS.title} level={3} />
-      <div className="space-y-1 text-sm">
-        {detail.retention_unreadable ? <p>{BLOCKED_LINE.retention_unreadable}</p> : summary && <p>{summary}</p>}
-        {effective && <p className="text-text-muted">{effective}</p>}
-        {pending.map((c) => (
-          <p key={c.id}>{pendingChangeLine(c)}</p>
-        ))}
-        {cascade && <p className="text-text-muted">{cascade}</p>}
-        {admin ? (
-          <Link component="button" type="button" size="sm" onClick={onEdit}>
-            {PRIVACY_AND_RETENTION}
-          </Link>
-        ) : (
-          <p className="text-text-muted">{PRIVACY_WORDS.adminOnly}</p>
-        )}
-      </div>
-    </section>
-  );
-}
-
-/** Under a Slack source's channels: what leaves Loom when Slack deletes it, and up to when
- *  Slack's deletions and edits are reflected. */
-export const SLACK_DELETIONS_FOLLOWED = "Messages deleted in Slack are removed from Loom.";
-export const SLACK_NOT_YET_REREAD =
-  "Loom has not yet reread every channel; the time up to which deletions and edits are reflected shows here once it has.";
-
-/** A slack source's channels, each with when reading started and what its status means,
- *  then how far Loom follows Slack's deletions and edits, and the notice. A namespace
- *  admin reads a stopped channel again, and removes a deleted one from the source. */
-function SlackChannelsSection({
-  detail,
-  admin,
-  busy,
-  headingId,
-  rowRef,
-  onReadAgain,
-  onRemove,
-}: {
-  detail: KnowledgeSourceDetail;
-  admin: boolean;
-  /** The channel whose removal is in flight; every other button waits for it. */
-  busy: string | null;
-  headingId: string;
-  rowRef: (id: string, el: HTMLLIElement | null) => void;
-  onReadAgain: (c: KnowledgeSourceChannel) => void;
-  onRemove: (c: KnowledgeSourceChannel) => void;
-}) {
-  const channels = slackChannelsOf(detail);
-  const follow = slackFollowLine(detail.sync);
-  const limit = slackLimitLine(detail.sync);
-  const old = detail.sync.slack_old_reply_edits_reflected_at;
-  return (
-    <section className="space-y-2">
-      <SectionHeading label="Channels" level={3} count={channels.length} id={headingId} focusable />
-      <ul className="divide-y divide-border text-sm">
-        {channels.map((c) => {
-          const words = channelStatusWords(c.status, channelName(c));
-          return (
-            <li key={c.id} ref={(el) => rowRef(c.id, el)} tabIndex={-1} className="flex items-start gap-2 py-1.5">
-              <div className="min-w-0 flex-1">
-                <div className="break-words">{channelLabel(c)}</div>
-                {c.read_from && (
-                  <div className="text-xs text-text-muted">Reading since {listTimeTitle(c.read_from)}</div>
-                )}
-                {words && <div className="text-xs text-text-muted break-words">{words}</div>}
-              </div>
-              {admin && canReadAgain(c.status) && (
-                <Button
-                  type="secondary"
-                  htmlType="button"
-                  className="shrink-0"
-                  aria-label={`Read ${channelName(c)} again`}
-                  disabled={busy !== null}
-                  onClick={() => onReadAgain(c)}
-                >
-                  Read again…
-                </Button>
-              )}
-              {admin && c.status === "channel_not_found" && (
-                <BusyButton
-                  type="secondary"
-                  htmlType="button"
-                  className="shrink-0"
-                  aria-label={`Remove ${channelName(c)} from this source`}
-                  busy={busy === c.id}
-                  disabled={busy !== null && busy !== c.id}
-                  onClick={() => onRemove(c)}
-                >
-                  Remove from this source
-                </BusyButton>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      <div className="space-y-0.5 text-xs text-text-muted">
-        <p>{SLACK_DELETIONS_FOLLOWED}</p>
-        {follow ? (
-          <p className={follow.behind ? "text-warn" : undefined}>{follow.text}</p>
-        ) : (
-          <p>{SLACK_NOT_YET_REREAD}</p>
-        )}
-        {old && <p>Edits of replies in threads quiet for more than 7 days are reflected up to {listTimeTitle(old)}.</p>}
-        {limit && <p>{limit}</p>}
-      </div>
-      <SlackNotice
-        notice={detail.notice ?? ""}
-        names={channels.map((c) => c.name || c.id)}
-        lead="Post this in a channel again whenever its members need it."
-      />
-    </section>
-  );
-}
-
-const UNAVAILABLE = "Not available to you";
-const WORKER = "Not shown for worker sources";
-// The server withholds an owner's details too when it cannot verify their connection,
-// grant or destination.
-const UNVERIFIED = "Your access to this source could not be verified";
-const OWNER_LIVE = "As its owner you also get live results from the provider in your own searches.";
-
-/** A long list drawn a step at a time (`useShowMore`). The last press removes the button,
- *  and the first row it added takes the focus. */
-function CutList<T>({
-  items,
-  keyOf,
-  className,
-  rowClassName,
-  children,
-}: {
-  items: T[];
-  keyOf: (item: T) => string;
-  className?: string;
-  rowClassName?: string;
-  children: (item: T) => ReactNode;
-}) {
-  const more = useShowMore(items, MORE_SHOWN, {
-    key: keyOf,
-    rows: (ul) =>
-      [...(ul?.querySelectorAll<HTMLLIElement>(":scope > li") ?? [])].map((li) => [li.dataset.key ?? "", li]),
-  });
-  return (
-    <>
-      <ul ref={more.list} className={className}>
-        {more.shown.map((item) => (
-          <li key={keyOf(item)} data-key={keyOf(item)} tabIndex={-1} className={rowClassName}>
-            {children(item)}
-          </li>
-        ))}
-      </ul>
-      {more.moreLabel && (
-        <Button type="secondary" htmlType="button" className="mt-1" onClick={more.showMore}>
-          {more.moreLabel}
-        </Button>
-      )}
-    </>
-  );
-}
-
 /** A button's key among the dialog's exclusion buttons: what it does and to which address. */
 function buttonKey(action: ExclusionAction, uri: string): string {
   return `${action}:${uri}`;
 }
 
-/** One document source as knowledge.source.inspect answers it: its settings, who reads
- *  its copies as the server states it, its last sync, the documents it wrote and the
- *  documents its exclusion list keeps out. A source assigned to a worker subject shows
- *  who syncs it, what it reads and where its copies are stored. Under a file a required
- *  regression suite holds, the place's administrator opens the cases of its text. Where
- *  the source keeps an exclusion list, a listed document is excluded and an excluded one
- *  let back in: each change is confirmed, sent once, and moves the row in place without a
- *  second read. */
+/** One of the details' fixed sections, under its heading. */
+function DetailSection({ section, children }: { section: SourceSection; children: ReactNode }) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} className="space-y-2">
+      <SectionHeading label={SECTION_TITLE[section]} level={3} id={id} />
+      {children}
+    </section>
+  );
+}
+
+/** One document source as knowledge.source.inspect answers it, in fixed sections by role.
+ *  Every reader of its place sees Overview (its settings, last sync and the documents it
+ *  wrote) and Coverage (how much of it Loom has read); the place's administrator also sees
+ *  Contract, Access (who reads its copies, its retention, and what it excludes), Content
+ *  (the files a required regression suite holds, with the cases of their text) and Jobs.
+ *  Access also shows to a caller who may change an assigned source's exclusion list (the
+ *  subject that assigned it, a platform administrator). A section a caller does not see is
+ *  not drawn. A source assigned to a worker subject shows who syncs it, what it reads and
+ *  where its copies are stored. Where the source keeps an exclusion list, the
+ *  administrator excludes a listed document, and whoever may change the list lets an
+ *  excluded one back in: each change is confirmed, sent once, and moves the row in place
+ *  without a second read. */
 export function SourceDetailsDialog({
   org,
   namespace,
@@ -298,7 +86,8 @@ export function SourceDetailsDialog({
   focusChannels?: boolean;
   /** What the copy calls the place the source lives on. */
   noun: PlaceNoun;
-  /** Who looks at the source: decides which exclusion buttons carry a reason. */
+  /** Who looks at the source: decides which sections show and which exclusion buttons
+   *  carry a reason. */
   caller: SourceCaller;
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
@@ -389,64 +178,21 @@ export function SourceDetailsDialog({
   };
   // "Show its documents" closed the dialog: the page that lists them takes the focus.
   const toLibrary = useRef(false);
-  const okTurn = detail?.sync.status === "ok";
-  const navigate = useStore((s) => s.navigate);
-  // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
-  const waiting = waitingDeletions(detail?.deferred_deletions, detail?.kind);
-  // The server shows a connected source's details only to its verified owner, a source
-  // worker's registration's to nobody, and an assigned source's to every reader of its
-  // namespace.
-  const worker = !!detail && isWorkerSource(detail);
-  const assigned = !!detail && isAssignedSource(detail);
-  const hidden = !!detail && !assigned && (detailsHidden(detail) || worker);
-  const unavailable = worker ? WORKER : detail?.owned_by_caller ? UNVERIFIED : UNAVAILABLE;
-  // A source worker's registration reads selected resources, live or from a copy.
-  const rule = accessRuleWords(detail?.access_rule, noun, worker && !assigned);
-  const evidence = detail ? evidenceWords(detail) : null;
-  // The provider answers a connected source's owner live only when the server verified
-  // them and the source is served, which is when the provider's permissions decide who
-  // reads its copies.
-  const ownerLive =
-    !hidden && detail?.credential_mode === "connected" && detail.owned_by_caller === true && rule.token !== "";
-  const copies = [rule.copy, rule.later].filter(Boolean);
-  const turnTimes = detail ? turnTimesLine(detail.kind, detail.time_precision_counts) : "";
-  // The files a required regression suite holds, as the server listed them to this caller;
-  // a source whose copies are in a mirror, and an older server, answer none.
-  const held = detail?.sync.checks_held ?? [];
-  const heldTotal = detail?.sync.checks_held_total ?? 0;
-  // The held files whose cases are open, by address. While one is, the list is not a
-  // scroll box of its own: a table never sits in a second one.
-  const [casesOpen, setCasesOpen] = useState<ReadonlySet<string>>(new Set());
-  const showCases = (uri: string, open: boolean) =>
-    setCasesOpen((was) => {
-      const next = new Set(was);
-      if (open) next.add(uri);
-      else next.delete(uri);
-      return next;
-    });
+  // Who reads the source and what the server shows this caller of it.
+  const view = detail ? detailView(detail, noun) : null;
   // A mirrored source and a source worker's registration keep no exclusion list, and an
   // older server answers none: no exclusion control is drawn for any of them.
   const exclusions = detail && hasExclusionList(detail) ? detail.exclusions : undefined;
-  // The server answers an unreadable list as an empty one: it is never shown as empty. A
-  // change the server took wrote the list again, so it reads from then on, whatever the
-  // sync block read when the details opened says.
-  const unreadable =
-    !written && !!detail && !!exclusions && exclusions.length === 0 && exclusionsUnreadable(detail.sync);
-  // Excluded lists every rule beside the restorable exclusions: an admin each rule by
-  // number with what it deleted, then each document deleted for good under its title,
-  // newest first, all with Open the rule; anyone else how many rules there are.
-  const rules = detail?.rules
-    ? [...rulesInOrder(detail.rules.filter((r) => r.kind !== "document")), ...documentRulesNewestFirst(detail.rules)]
-    : null;
-  const ruleTotal = rules ? rules.length : Object.values(detail?.rule_counts ?? {}).reduce((n, c) => n + c, 0);
-  // A Slack source's opt-out reaction is Excluded's last row, for every reader: the notice
-  // posted in each channel names it.
-  const optout = detail?.kind === "slack" ? (detail.optout_reaction ?? "") : "";
-  const excludesNothing = !unreadable && (exclusions?.length ?? 0) === 0 && ruleTotal === 0 && !optout;
-  // Why this caller's exclusion buttons send nothing; null when they do.
-  const reason = detail ? (exclusionRefusal(detail, caller, noun) ?? (expired ? SIGN_IN_TO_EXCLUDE : null)) : null;
-  // An assigned source's copies are withheld: its badge says so, as its list row does.
-  const withheld = assigned && detail ? copiesWithheld(detail.sync, detail.created_at) : "";
+  // Whether this caller may change the exclusion list, and why its buttons send nothing;
+  // null when they do. The subject that assigned a source and a platform admin change an
+  // assigned source's list without administering the place.
+  const refusal = detail ? exclusionRefusal(detail, caller, noun) : null;
+  const changesExclusions = !!exclusions && refusal === null;
+  const reason = detail ? (refusal ?? (expired ? SIGN_IN_TO_EXCLUDE : null)) : null;
+  const openPrivacy = (at: typeof privacyAt) => {
+    setPrivacyAt(at);
+    setPrivacyOpen(true);
+  };
 
   const change = async (action: ExclusionAction, uri: string, title: string) => {
     if (!detail || pending) return;
@@ -514,384 +260,62 @@ export function SourceDetailsDialog({
     >
       {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
       {!error && detail === null && <Loading label="Loading the source" />}
-      {detail && (
-        <div className="space-y-4">
-          {detail.kind === "recording" && detail.participants === "unavailable" && (
-            <p className="text-sm">{participantsUnavailableLine(detail.missing_scope ?? "")}</p>
-          )}
-          <MetaList>
-            <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
-            {detail.kind === "recording" && detail.recording_links !== undefined && (
-              <MetaRow label={RECORDING_LINKS_LABEL}>{detail.recording_links ? "On" : "Off"}</MetaRow>
-            )}
-            {/* How many of its transcripts place each turn in time; a mirrored source's are
-                counted for nobody, so it answers none. */}
-            {!!turnTimes && <MetaRow label="Turn times">{turnTimes}</MetaRow>}
-            {/* Answered to a namespace admin alone: the holds that name the source, and its
-                documents any hold preserves. */}
-            {detail.on_hold || detail.documents_on_hold || waiting.total ? (
-              <MetaRow label="Legal hold">
-                {detail.on_hold && detail.hold_ids?.length ? (
-                  <div>
-                    <LegalHoldBadge holdIds={detail.hold_ids} namespace={namespace} facts={holdFacts} />
-                  </div>
-                ) : null}
-                {detail.documents_on_hold ? (
-                  <div>
-                    {detail.documents_on_hold.toLocaleString()} of its documents{" "}
-                    {detail.documents_on_hold === 1 ? "is" : "are"} preserved
-                  </div>
-                ) : null}
-                {waiting.total ? (
-                  <div>
-                    {waiting.total.toLocaleString()} {waiting.total === 1 ? "deletion waits" : "deletions wait"} on
-                    legal holds ({waiting.byCause}){" "}
-                    <Button type="empty" htmlType="button" onClick={() => navigate("admin:legal_holds")}>
-                      Legal holds
-                    </Button>
-                  </div>
-                ) : null}
-              </MetaRow>
-            ) : null}
-            <MetaRow label="Access">
-              {[rule.policy, ...rule.limits, rule.token].filter(Boolean).map((line) => (
-                <div key={line}>{line}</div>
-              ))}
-            </MetaRow>
-            {/* Whether a current listing of the provider's permissions stands behind the
-                copies: a connected source's to its owner, and that of a source no person
-                owns to the place's administrators. */}
-            {evidence && (
-              <MetaRow label="Permissions">
-                {evidence.badge && (
-                  <div>
-                    <Badge text={evidence.badge} state="warning" size="sm" />
-                  </div>
-                )}
-                <div>{evidence.text}</div>
-              </MetaRow>
-            )}
-            {/* Left out when the server answers neither fact about the copies. */}
-            {copies.length > 0 && (
-              <MetaRow label="Copies">
-                {copies.map((line) => (
-                  <div key={line}>{line}</div>
-                ))}
-                {ownerLive && <div>{OWNER_LIVE}</div>}
-              </MetaRow>
-            )}
-            {/* What it reads: its items; a recording source's config, or an older
-                server's, which answers no items. An assigned source: who syncs it, with
-                which reader, what it reads and keeps at most, who assigned it, and the
-                start of the address of each copy. Its items carry an id and no type. */}
-            {assigned ? (
-              <>
-                <MetaRow label={ASSIGNED_ROWS.worker}>
-                  <NameBadge name={detail.worker_subject ?? ""} quiet />
-                </MetaRow>
-                <MetaRow label={ASSIGNED_ROWS.reader}>{detail.reader}</MetaRow>
-                <MetaRow label={ASSIGNED_ROWS.reads} mono>
-                  <CutList
-                    items={(detail.items ?? []).map((item) => String(item.id ?? ""))}
-                    keyOf={(id) => id}
-                    rowClassName="break-all"
-                  >
-                    {(id) => id}
-                  </CutList>
-                </MetaRow>
-                <MetaRow label={ASSIGNED_ROWS.limit}>
-                  {detail.max_documents ? fmtInt(detail.max_documents) : NO_DOCUMENT_LIMIT}
-                </MetaRow>
-                <MetaRow label={ASSIGNED_ROWS.manager}>
-                  <NameBadge name={detail.managed_by ?? ""} quiet />
-                </MetaRow>
-                {!!detail.uri_prefix && (
-                  <MetaRow label={ASSIGNED_ROWS.prefix} mono className="break-all">
-                    {detail.uri_prefix}
-                  </MetaRow>
-                )}
-              </>
-            ) : hidden ? (
-              <MetaRow label="Reads">{unavailable}</MetaRow>
-            ) : detail.kind === "slack" ? (
-              // Its channels are a section of their own, below; the row says what each reads.
-              <MetaRow label="Earlier threads">
-                {detail.backfill_days
-                  ? `Threads started up to ${detail.backfill_days} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added`
-                  : "None: only messages posted after each channel was added"}
-              </MetaRow>
-            ) : detail.items?.length ? (
-              <MetaRow label="Reads" mono>
-                {detail.items.map((item) => (
-                  <div key={sourceItemText(item)}>{sourceItemText(item)}</div>
-                ))}
-              </MetaRow>
-            ) : (
-              Object.entries(detail.config).map(([k, v]) => (
-                <MetaRow key={k} label={k} mono>
-                  {sourceConfigText(v)}
-                </MetaRow>
-              ))
-            )}
-            {!!detail.include?.length && <MetaRow label="File kinds">{detail.include.join(", ")}</MetaRow>}
-            {/* The person whose account reads the source, and who alone reconnects it:
-                answered to them and to the place's administrators. */}
-            {!!detail.owner_subject && (
-              <MetaRow label="Connected by">
-                <NameBadge name={detail.owner_subject} quiet />
-              </MetaRow>
-            )}
-            {!assigned && <MetaRow label="Added by">{hidden ? unavailable : detail.created_by || "—"}</MetaRow>}
-            <MetaRow label="Last sync">
-              {hidden && unavailable}
-              {!hidden && detail.sync.last_synced_at && (
-                <>
-                  <ListTime time={detail.sync.last_synced_at} />
-                  {" · "}
-                </>
+      {detail && view && (
+        <div className="space-y-6">
+          {SECTION_ORDER.filter((section) => sectionShown(section, caller, changesExclusions)).map((section) => (
+            <DetailSection key={section} section={section}>
+              {section === "overview" && (
+                <Overview
+                  detail={detail}
+                  view={view}
+                  excludeButton={
+                    exclusions && caller.admin ? (uri, title) => changeButton("exclude", uri, title) : undefined
+                  }
+                  onShowDocuments={
+                    onShowDocuments
+                      ? () => {
+                          toLibrary.current = true;
+                          onClose();
+                        }
+                      : undefined
+                  }
+                />
               )}
-              {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
-            </MetaRow>
-            {/* An assigned source's sync block is answered to every reader of the namespace,
-                so the row does not follow `hidden`. */}
-            {(detail.sync.absent_held ?? 0) > 0 && (
-              <MetaRow label={RETIREMENT_HELD} tone="warn">
-                <div>{absentHeldLine(detail.sync)}</div>
-                {detail.sync.last_full_at && (
-                  <div>
-                    {LAST_FULL_LISTING} <ListTime time={detail.sync.last_full_at} />
-                  </div>
-                )}
-              </MetaRow>
-            )}
-            {/* A failed turn's error, or why an ok turn stopped early. */}
-            {detail.sync.error && (
-              <MetaRow label={okTurn ? "Note" : "Error"} tone={okTurn ? undefined : "danger"}>
-                {detail.sync.error}
-              </MetaRow>
-            )}
-          </MetaList>
-          {takesControls(detail) ? (
-            <PrivacySummary
-              detail={detail}
-              admin={caller.admin}
-              onEdit={() => {
-                setPrivacyAt(undefined);
-                setPrivacyOpen(true);
-              }}
-            />
-          ) : (
-            cascadeLine(detail.cascade) && <p className="text-sm text-text-muted">{cascadeLine(detail.cascade)}</p>
-          )}
-          {detail.kind === "slack" && !hidden && (
-            <SlackChannelsSection
-              detail={detail}
-              admin={caller.admin && !expired}
-              busy={removing}
-              headingId={channelsId}
-              rowRef={channelRow}
-              onReadAgain={setReadAgain}
-              onRemove={(c) => void removeChannel(c)}
-            />
-          )}
-          {heldTotal > 0 && (
-            <section>
-              <SectionHeading label="Held by a required regression suite" level={3} count={heldTotal} />
-              <p className="text-sm text-text-muted">
-                These files changed at the source and wait for passing results. The stored revision of each stays
-                served.
-              </p>
-              <ul className={`mt-1 divide-y divide-border ${casesOpen.size === 0 ? "max-h-64 overflow-y-auto" : ""}`}>
-                {held.map((h) => {
-                  const words = heldWords(h);
-                  return (
-                    <li key={h.source_uri} className="space-y-1 py-1.5 text-xs">
-                      <div className="break-all font-mono">{h.source_uri}</div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <span>
-                          Suite <span className="break-all font-mono">{h.suite}</span>, revision {fmtInt(h.revision)}
-                        </span>
-                        {words && <Badge text={words.text} state={words.state} size="sm" ellipsisContent={false} />}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <span className="break-all font-mono">{h.content_sha256}</span>
-                        <CopyButton
-                          text={h.content_sha256}
-                          label="Copy hash"
-                          ariaLabel={`Copy hash of ${h.source_uri}`}
-                          className="shrink-0"
-                        />
-                      </div>
-                      {/* The read is the administrator's: the server refuses any other role. */}
-                      {caller.admin && h.content_sha256 && (
-                        <HeldCases
-                          scope={{ org, namespace }}
-                          target={{ sourceUri: h.source_uri }}
-                          contentSha256={h.content_sha256}
-                          of={h.source_uri}
-                          onOpenChange={(open) => showCases(h.source_uri, open)}
-                        />
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-              {heldTotal > held.length && (
-                <p className="mt-1 text-xs text-text-muted">and {fmtInt(heldTotal - held.length)} more</p>
-              )}
-              <p className="mt-1 text-xs text-text-muted">
-                An administrator of the namespace records passing results for a hash from a runner, under the document's
-                address; the next sync writes the file.
-              </p>
-            </section>
-          )}
-          <section>
-            <SectionHeading
-              label="Documents"
-              level={3}
-              count={hidden || assigned ? undefined : detail.documents.length}
-            />
-            {assigned && onShowDocuments ? (
-              // The server lists an assigned source's documents in no answer of its
-              // details: the page that opened the dialog lists them.
-              <>
-                <p className="text-sm text-text-muted">{DOCUMENTS_IN_LIBRARY}</p>
-                <Button
-                  type="secondary"
-                  htmlType="button"
-                  className="mt-1"
-                  onClick={() => {
-                    toLibrary.current = true;
-                    onClose();
+              {section === "coverage" && (
+                <Coverage
+                  detail={detail}
+                  caller={caller}
+                  hidden={view.hidden}
+                  channels={{
+                    busy: removing,
+                    expired,
+                    headingId: channelsId,
+                    rowRef: channelRow,
+                    onReadAgain: setReadAgain,
+                    onRemove: (c) => void removeChannel(c),
                   }}
-                >
-                  {SHOW_ITS_DOCUMENTS}
-                </Button>
-              </>
-            ) : hidden || assigned ? (
-              <p className="text-sm text-text-muted">
-                {worker
-                  ? "A worker source's documents are not shown."
-                  : detail.owned_by_caller
-                    ? `${UNVERIFIED}.`
-                    : "The documents are not available to you."}
-              </p>
-            ) : detail.documents.length === 0 ? (
-              <p className="text-sm text-text-muted">No document yet.</p>
-            ) : (
-              <ul className="mt-1 max-h-64 overflow-y-auto divide-y divide-border">
-                {detail.documents.map((d) => (
-                  <li key={d.source_uri} className="flex items-center gap-2 py-1.5 text-xs">
-                    <span className="min-w-0 flex-1 truncate">{d.title || d.source_uri}</span>
-                    <ListTime time={d.ingested_at} quiet />
-                    {exclusions && changeButton("exclude", d.source_uri, d.title || d.source_uri)}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-          {exclusions && (
-            <section>
-              <SectionHeading
-                label={EXCLUDED_HEADING}
-                level={3}
-                count={unreadable ? undefined : exclusions.length + ruleTotal + (optout ? 1 : 0)}
-                id={excludedId}
-                focusable
-              />
-              {excludesNothing && <p className="text-sm text-text-muted">{NONE_EXCLUDED}</p>}
-              {unreadable ? (
-                <p className="text-sm text-text-muted">{EXCLUSIONS_UNREADABLE_LINE}</p>
-              ) : (
-                exclusions.length > 0 && (
-                  <CutList
-                    items={exclusions}
-                    keyOf={(e) => e.source_uri}
-                    className="mt-1 max-h-64 overflow-y-auto divide-y divide-border"
-                    rowClassName="flex items-center gap-2 py-1.5 text-xs"
-                  >
-                    {(e) => (
-                      <>
-                        <span className="min-w-0 flex-1">
-                          <span className="block break-words">{e.title || e.document_id}</span>
-                          {e.title && (
-                            <span className="block break-all font-mono text-text-muted">{e.document_id}</span>
-                          )}
-                        </span>
-                        <Badge text={RESTORABLE_CHIP} state="neutral" size="sm" />
-                        {changeButton("let-in", e.source_uri, e.title || e.document_id)}
-                      </>
-                    )}
-                  </CutList>
-                )
+                />
               )}
-              {rules && rules.length > 0 && (
-                <ul className="mt-1 divide-y divide-border">
-                  {rules.map((r) => {
-                    // A document rule's note is the document's title; a rule added from the
-                    // CLI may have none, and shows its address.
-                    const label = r.kind === "document" ? ruleLabel(r) : "";
-                    return (
-                      <li key={r.rule_id} className="flex items-center gap-2 py-1.5 text-xs">
-                        {r.kind === "document" ? (
-                          <>
-                            <span className={`min-w-0 flex-1 ${r.note ? "break-words" : "break-all font-mono"}`}>
-                              {label}
-                            </span>
-                            <Badge text={DELETED_FOR_GOOD_CHIP} state="neutral" size="sm" />
-                            {/* A held copy's words wrap here rather than crowd out the title. */}
-                            <span className="max-w-[40%] text-text-muted">{documentRuleWhen(r)}</span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="min-w-0 flex-1 break-words">
-                              Rule {r.rule_id} · {ruleLabel(r)}
-                            </span>
-                            <Badge text={deletedForGoodCount(r.removed)} state="neutral" size="sm" />
-                          </>
-                        )}
-                        <Button
-                          type="secondary"
-                          htmlType="button"
-                          className="shrink-0"
-                          aria-label={`${OPEN_THE_RULE}: ${label || r.rule_id}`}
-                          onClick={() => {
-                            setPrivacyAt({ rule: r.rule_id });
-                            setPrivacyOpen(true);
-                          }}
-                        >
-                          {OPEN_THE_RULE}
-                        </Button>
-                      </li>
-                    );
-                  })}
-                </ul>
+              {section === "contract" && <Contract />}
+              {section === "access" && (
+                <Access
+                  namespace={namespace}
+                  detail={detail}
+                  exclusions={exclusions}
+                  rule={view.rule}
+                  holdFacts={holdFacts}
+                  written={written}
+                  excludedId={excludedId}
+                  letInButton={(uri, title) => changeButton("let-in", uri, title)}
+                  onEditPrivacy={() => openPrivacy(undefined)}
+                  onOpenRule={(rule) => openPrivacy({ rule })}
+                  onOpenOptout={() => openPrivacy({ setting: "optout_reaction" })}
+                />
               )}
-              {!rules && ruleTotal > 0 && <p className="mt-1 text-sm">{ruleCountLine(ruleTotal)}</p>}
-              {optout && (
-                <ul className="mt-1 divide-y divide-border">
-                  <li className="flex items-center gap-2 py-1.5 text-xs">
-                    <span className="min-w-0 flex-1 break-words">{optoutRow(optout)}</span>
-                    {/* Those offered Privacy and retention… (an admin, who reads the rules). */}
-                    {rules && (
-                      <Button
-                        type="secondary"
-                        htmlType="button"
-                        className="shrink-0"
-                        aria-label={`${OPEN_THE_SETTING}: ${optoutRow(optout)}`}
-                        onClick={() => {
-                          setPrivacyAt({ setting: "optout_reaction" });
-                          setPrivacyOpen(true);
-                        }}
-                      >
-                        {OPEN_THE_SETTING}
-                      </Button>
-                    )}
-                  </li>
-                </ul>
-              )}
-            </section>
-          )}
+              {section === "content" && <Content org={org} namespace={namespace} detail={detail} />}
+              {section === "jobs" && <Jobs />}
+            </DetailSection>
+          ))}
         </div>
       )}
       <ModalFooter>

@@ -10,8 +10,8 @@ read for the command: recorded while the cell is `recording` and the directory a
 it is `attaching`, refused once it is `enforced` (or the directory does not say
 `attaching`), never placed. With `LOOM_CELL` unset, under the Postgres authority, a command
 that declares an org is refused once its deployment is a cell past `recording`
-(`check_unset_cell`): its rows would land unchecked in a cell. A command that runs an
-erasure saga waits, under the Postgres authority, for the first boot's one-time steps
+(`check_unset_cell`): its rows would land unchecked in a cell. A command that must not run
+before the first boot's one-time copies waits, under the Postgres authority, for them
 (`check_mode_steps`).
 `tests/unit/test_cell_cli_orgs.py` fails on a connect that declares neither, on an
 org-free one that does not say which kind it is, and on a connect under `server/cli/`
@@ -35,6 +35,7 @@ from server.cli._proc import run_interruptible
 if TYPE_CHECKING:
     from server.boot import Fenced
     from server.core.ch import CHClient, ExternalCHClient
+    from server.knowledge.app import saved_boot
     from server.knowledge.app.threads_boot import Copied
 
 
@@ -258,7 +259,7 @@ async def check_setup_stores() -> None:
 async def check_orgs(orgs: Iterable[str]) -> None:
     """Refuse, before the command does anything, an org this cell does not hold."""
     from server.auth import tenancy
-    from server.code.domain.index import repos
+    from server.boot import operator_orgs
     from server.core import cell, pg_profile
     from server.core.errors import (
         ORG_REFUSED,
@@ -274,9 +275,9 @@ async def check_orgs(orgs: Iterable[str]) -> None:
     if not settings.cell:
         await check_unset_cell()
         return
-    # Boot hands the code orgs' reader in for a server; a CLI process does it here, so
+    # Boot hands the operator orgs' reader in for a server; a CLI process does it here, so
     # its fingerprint is the one its server reports.
-    cell.set_code_orgs(repos.operator_orgs)
+    cell.set_operator_orgs(operator_orgs)
     # A CLI process has not read the cell's rows. They decide what the transports decide:
     # whether this process may serve at all, and whether a new org is recorded or refused.
     try:
@@ -367,22 +368,23 @@ class ClickHouseUnreachable(SystemExit):
 
 
 class ModeStepsOpen(SystemExit):
-    """A command would run an erasure saga before the first boot under the Postgres
-    authority passed its one-time steps: it exits with the message."""
+    """A command that must not run before the copies of the first boot under the Postgres
+    authority found one of its one-time steps open: it exits with the message."""
 
 
 async def check_mode_steps() -> None:
-    """Under the Postgres authority, refuse an erasure saga while a one-time step of the
-    first boot (`boot.MODE_STEPS`) or its copy of the conversation threads
-    (`threads_boot`) has not passed, or its record cannot be read; a command calls this
-    before its first saga (docs/architecture/storage-layout.md, "How a table moves")."""
+    """Under the Postgres authority, refuse a command that must not run before the copies
+    while a one-time step of the first boot (`boot.MODE_STEPS`) or its copy of the
+    conversation threads (`threads_boot`) or of the saved messages (`saved_boot`) has not
+    passed, or its record cannot be read; the command calls this before the work that waits
+    for them (docs/architecture/storage-layout.md, "How a table moves")."""
     from server.core import pg
 
     if not pg.enabled():
         return
     try:
         pending = await asyncio.wait_for(_open_mode_steps(), timeout=_STATE_READ_S)
-    except Exception as e:  # noqa: BLE001 — an unread record refuses the saga
+    except Exception as e:  # noqa: BLE001 — an unread record refuses the command
         raise ModeStepsOpen(
             f"refusing: the first Postgres-mode boot's step records could not be read "
             f"({type(e).__name__}: {_read_failure(e)})"
@@ -395,16 +397,18 @@ async def check_mode_steps() -> None:
 
 
 async def _open_mode_steps() -> list[str]:
-    """The first boot's one-time steps that have not passed, then the thread copy's name
-    while it has not ended."""
+    """The first boot's one-time steps that have not passed, then the thread copy's and the
+    saved-message copy's names while each has not ended."""
     from server import boot
     from server.core import mode_steps
-    from server.knowledge.app import threads_boot
-    from server.knowledge.store import pg_threads
+    from server.knowledge.app import saved_boot, threads_boot
+    from server.knowledge.store import pg_conversation_states, pg_threads
 
     pending = await mode_steps.open_steps(list(boot.MODE_STEPS))
     if not await pg_threads.copy_ended():
         pending.append(threads_boot.STEP)
+    if not await pg_conversation_states.copy_ended():
+        pending.append(saved_boot.STEP)
     return pending
 
 
@@ -553,15 +557,15 @@ def run_postgres_migrations() -> int:
 def run_postgres_copies(*, one_time_steps: bool) -> int:
     """Under Postgres, `loom migrate`'s last step once its files applied, on one client: the
     copy of the document sources' sync rows (`source_states_boot`), then, with
-    `one_time_steps`, the copy of the conversation threads (`threads_boot.walk`, with no
-    row bound) and the one-time steps of the first Postgres boot that have not passed
-    (`boot.carry_moved_queues`), which carry the tables this release moves to Postgres. Here
-    with no startup probe to outlast and before any server starts, so the next boot has
-    none of them to run."""
+    `one_time_steps`, the copies of the conversation threads (`threads_boot.walk`) and of
+    the saved messages (`saved_boot.walk`), with no row bound, and the one-time steps of the
+    first Postgres boot that have not passed (`boot.carry_moved_queues`), which carry the
+    tables this release moves to Postgres. Here with no startup probe to outlast and before
+    any server starts, so the next boot has none of them to run."""
     from server import boot
     from server.core import pg, pg_profile
     from server.core.ch import get_client
-    from server.knowledge.app import source_states_boot, threads_boot
+    from server.knowledge.app import saved_boot, source_states_boot, threads_boot
 
     async def _go() -> int:
         ch = get_client()
@@ -581,6 +585,13 @@ def run_postgres_copies(*, one_time_steps: bool) -> int:
                 print(
                     f"  ✓ Postgres: {threads.rows} conversation thread row(s) copied, "
                     f"{threads.skipped} left in ClickHouse that Postgres cannot store"
+                )
+                doing = "the copy of the saved conversation messages"
+                saved = await saved_boot.walk(ch, say=_saved_progress)
+                print(
+                    f"  ✓ Postgres: {saved.heads} saved conversation message(s) copied, "
+                    f"{saved.headless} kept in ClickHouse alone with a head Postgres cannot "
+                    f"store, {saved.left_out} left out for an erasure not completed"
                 )
                 doing = "the first Postgres boot's one-time steps"
                 ran = await boot.carry_moved_queues(ch)
@@ -606,6 +617,16 @@ def _threads_progress(copied: Copied) -> None:
     # A long history copies for minutes: a line per million rows shows it moving.
     if copied.pages % (1_000_000 // PAGE_ROWS) == 0:
         print(f"  · Postgres: {copied.rows} conversation thread row(s) copied so far", flush=True)
+
+
+def _saved_progress(copied: saved_boot.Copied) -> None:
+    from server.knowledge.app.saved_boot import PAGE_ROWS
+
+    if copied.pages % (1_000_000 // PAGE_ROWS) == 0:
+        print(
+            f"  · Postgres: {copied.heads} saved conversation message(s) copied so far",
+            flush=True,
+        )
 
 
 def run_fenced_migrations(

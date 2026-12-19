@@ -16,7 +16,7 @@ from pydantic import (
     model_serializer,
 )
 
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
@@ -373,7 +373,7 @@ class MemoryCrossPromoteOutput(BaseModel):
 
 
 class MemoryCopyToInput(BaseModel):
-    """Self-service copy of a memory into another namespace.
+    """Write a live copy of a memory into another namespace now, with no review.
 
     The user-facing counterpart to memory.cross_promote (which is operator-only:
     ADMIN on both ends, addressed by UUID). Here ANY user may copy a memory they

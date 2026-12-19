@@ -220,7 +220,7 @@ class AdminRoutes:
         )
 
     async def revocations(self, params: dict[str, Any] | None = None) -> Any:
-        """`GET /v1/admin/revocations` (platform_admin). The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's and its org admin removals, `?since=` to those written since (see `loom revoke-token --list`). `params` are its query parameters."""
+        """`GET /v1/admin/revocations` (platform_admin). The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`). `params` are its query parameters."""
         return await self._agent.transport.request_json(
             "GET", "/v1/admin/revocations", params=params
         )
@@ -244,7 +244,7 @@ class AdminRoutes:
         )
 
     async def settings_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live."""
+        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; and the oldest ClickHouse replica's version against Loom's floor."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/settings.list", json=body or {}
         )
@@ -283,6 +283,12 @@ class AdminRoutes:
         """`POST /v1/admin/tenant_inflight.set` (platform_admin). Set or clear an org's own in-flight request cap on every server process."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/tenant_inflight.set", json=body or {}
+        )
+
+    async def tenant_quota_list(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/tenant_quota.list` (platform_admin). Each named org's limits beside what it holds, of the orgs the caller may read (docs/architecture/org-quotas.md)."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/tenant_quota.list", json=body or {}
         )
 
     async def tenant_quota_set(self, body: dict[str, Any] | None = None) -> Any:

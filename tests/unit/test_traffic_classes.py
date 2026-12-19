@@ -620,7 +620,7 @@ class _CostCH:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self, sql: str, params: dict[str, Any] | None = None, *, external_data: Any = None
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, params or {}))
         return [
@@ -632,6 +632,7 @@ class _CostCH:
                 "ops": 3,
                 "errors": 1,
                 "lat_q": (1.0, 2.0, 3.0),
+                "unpriced_ops": 0,
             },
         ]
 
@@ -657,7 +658,7 @@ async def test_cost_summary_groups_and_filters_by_class(monkeypatch) -> None:
     )
     sql, params = ch.calls[0]
     assert "FROM loom.agent_events" in sql  # the events scan, like `model`
-    assert "traffic_class AS traffic_class" in sql and "GROUP BY traffic_class" in sql
+    assert "SELECT traffic_class, " in sql and "GROUP BY traffic_class" in sql
     assert "AND traffic_class = {tclass:String}" in sql and params["tclass"] == "bench"
     assert out.rows[0].traffic_class == "bench" and out.rows[0].ops == 3
 

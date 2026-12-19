@@ -30,7 +30,7 @@ import httpx
 import pytest
 
 from server.cli import _client
-from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, NOTES, in_calls
+from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, NOTES, UNAPPLIED, in_calls
 from tests.unit.login_session import (
     TOKEN_SOURCES,
     bearer_server,
@@ -1393,6 +1393,41 @@ def test_notes_are_the_sdk_packages_lines() -> None:
         "degraded: line\\u2028break",
     ]
     assert _client.notes(NOTED) == NOTES.splitlines()
+
+
+def test_the_not_applied_line_is_the_sdk_packages(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when the server package words a field it sent and the server did not apply
+    otherwise than the SDK's commands do, reports a field it did not send, exits other than
+    1, or tells the person to resend a write the server stored."""
+    from loom import cli_output
+
+    assert _client.NOT_APPLIED_LINE == cli_output.NOT_APPLIED_LINE
+    assert _client.THEN_RETRY == cli_output.THEN_RETRY
+    for fields in ([], ["retention"], ["retention", "recording_links"]):
+        assert _client.not_applied_line(fields) == cli_output.not_applied_line(fields)
+        assert _client.stored_without(fields) == cli_output.stored_without(fields)
+        assert _client.stored_without(fields, "the source") == cli_output.stored_without(
+            fields, "the source"
+        )
+    for answer in [*_NOTED_ANSWERS, UNAPPLIED]:
+        sent = ["retention", "zz_field", "nam", "seven"]
+        assert _client.unapplied(answer, sent) == cli_output.unapplied(answer, sent), answer
+    assert _client.unapplied({"ignored_args": ["b", "a"]}, ["a", "b", "c"]) == ["a", "b"]
+
+    stored = _client.stored_without(["retention"], "the source")
+    for refuse in (_client.refuse_unapplied, cli_output.refuse_unapplied):
+        assert refuse(UNAPPLIED, ["retention"]) == 1
+        assert capsys.readouterr() == (
+            "",
+            "not applied by this server: retention; try again after the upgrade\n",
+        )
+        assert refuse(UNAPPLIED, ["retention"], then=stored) == 1
+        assert capsys.readouterr().err == (
+            "not applied by this server: retention; the server stored the source without it\n"
+        )
+        assert refuse(UNAPPLIED, ["members_notified"]) is None
+        assert refuse(None, ["retention"]) is None
+        assert capsys.readouterr() == ("", "")
 
 
 # ---- a refusal's line -------------------------------------------------------------------

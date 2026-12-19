@@ -4,17 +4,22 @@ of the same name. The rules: docs/architecture/storage-layout.md, "Conversation 
 
 Each write enqueues its publication in its own transaction (`publish`), one job per thread
 and saver, so a user's erasure cancels exactly the jobs of that user's heads. A caller
-never passes a key Postgres cannot store (`pg.unstorable`).
+never passes a Postgres statement a key Postgres cannot store (`pg.unstorable_key`): the
+key is the org, namespace, thread, agent, message and saver, all of which the saver's index
+entry holds (`conversation_states_by_user`, and `conversation_states_released` for its
+releaser). `latest_version` reads such a key's state from ClickHouse.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import cell_ch, jobs, pg, unconfirmed
-from server.core.ch import get_client, sequential_reads
+from server.core import cell_ch, governance_journal, jobs, pg, unconfirmed
+from server.core.ch import get_client, own_write_reads, sequential_reads
+from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError
 from server.knowledge.domain.conversations import STATE_PUBLISH_KIND
 from server.settings import settings
@@ -277,6 +282,41 @@ async def tombstoned(org: str, namespace: str, key: Key) -> bool:
     return any(answers.values())
 
 
+async def latest_version(org: str, namespace: str, key: Key) -> Head | None:
+    """The key's latest version in ClickHouse's `loom.conversation_states`, read
+    sequentially, as a head that names no releaser (the projection says whether a version
+    holds a release, not whose): all the saved state a key with no head has."""
+    thread_id, agent, msg_id = key
+    with own_write_reads():
+        row = await get_client().query_one(
+            "SELECT user_id, is_saved, saved_at, tombstoned_at, summary_msg_id, released, ts, "
+            "version FROM loom.conversation_states "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND thread_id = {tid:String} AND agent = {agent:String} AND msg_id = {mid:String} "
+            "ORDER BY version DESC LIMIT 1",
+            params={"org": org, "ns": namespace, "tid": thread_id, "agent": agent, "mid": msg_id},
+        )
+    if row is None:
+        return None
+    return Head(
+        org=org,
+        namespace=namespace,
+        thread_id=thread_id,
+        agent=agent,
+        msg_id=msg_id,
+        user_id=str(row["user_id"]),
+        is_saved=bool(row["is_saved"]),
+        saved_at=as_aware_utc(row["saved_at"]),
+        tombstoned_at=as_aware_utc(row["tombstoned_at"]),
+        summary_msg_id=str(row["summary_msg_id"]),
+        released=bool(row["released"]),
+        released_by=None,
+        released_ts=None,
+        ts=as_aware_utc(row["ts"]),
+        version=int(row["version"]),
+    )
+
+
 async def clear_saved(
     conn: Any, org: str, namespace: str, key: Key, *, user_id: str
 ) -> Head | None:
@@ -346,10 +386,11 @@ async def delete_landed(conn: Any, sent: Collection[Sent]) -> int:
     ordered = sorted(set(sent))
     page = settings.pg_publish_insert_rows
     deleted = 0
-    for start in range(0, len(ordered), page):
-        part = ordered[start : start + page]
-        columns = [[s[i] for s in part] for i in range(6)]
-        deleted += int(await conn.fetchval(_DELETE_LANDED, *columns) or 0)
+    with governance_journal.not_journalled("store.settled"):
+        for start in range(0, len(ordered), page):
+            part = ordered[start : start + page]
+            columns = [[s[i] for s in part] for i in range(6)]
+            deleted += int(await conn.fetchval(_DELETE_LANDED, *columns) or 0)
     return deleted
 
 
@@ -632,3 +673,82 @@ async def undo_compaction(conn: Any, keys: Collection[FullKey], summary_msg_id: 
         summary_msg_id,
     )
     return int(kept or 0) + int(gone or 0)
+
+
+# --- the first boot's copy of the saved state ---------------------------------------------
+
+_COPY_WALK = ("walk_org", "walk_namespace", "walk_thread")
+
+
+async def lock_copy(conn: Any) -> tuple[str, str, str] | None:
+    """In `conn`'s transaction, the saved-state copy's walk row locked, so the pages of
+    processes booting together queue: the last (org, namespace, thread_id) a page copied,
+    ('', '', '') at the start, or None once the copy has ended."""
+    await conn.execute(
+        "INSERT INTO loom.saved_states_backfill (id) VALUES (true) ON CONFLICT (id) DO NOTHING"
+    )
+    row = await conn.fetchrow(
+        "SELECT copied_through, walk_org, walk_namespace, walk_thread "
+        "FROM loom.saved_states_backfill WHERE id FOR NO KEY UPDATE"
+    )
+    if row["copied_through"] is not None:
+        return None
+    org, namespace, thread_id = (json.loads(row[c]) if row[c] else "" for c in _COPY_WALK)
+    return org, namespace, thread_id
+
+
+async def advance_copy(conn: Any, last: tuple[str, str, str]) -> None:
+    """Save `last`, the page's last thread, as JSON: a key Postgres cannot store as text
+    still saves."""
+    await conn.execute(
+        "UPDATE loom.saved_states_backfill SET walk_org = $1, walk_namespace = $2, "
+        "walk_thread = $3 WHERE id",
+        *(json.dumps(part) for part in last),
+    )
+
+
+async def end_copy(conn: Any) -> None:
+    await conn.execute(
+        "UPDATE loom.saved_states_backfill SET copied_through = now(), walk_org = '', "
+        "walk_namespace = '', walk_thread = '' WHERE id"
+    )
+
+
+async def copy_ended() -> bool:
+    """Whether the saved-state copy has ended; no row is a copy not started."""
+    return bool(
+        await pg.fetchval("SELECT copied_through IS NOT NULL FROM loom.saved_states_backfill")
+    )
+
+
+async def insert_copied(conn: Any, heads: Sequence[Head]) -> list[Head]:
+    """Insert the copied heads where no head of their key exists; returns those inserted,
+    whose projection rows the copy sends. A key with a head keeps it: the copy runs again
+    only after a Postgres restore to a point before it ended, and the head is newer."""
+    if not heads:
+        return []
+    ordered = sorted(heads, key=lambda h: (h.org, h.namespace, h.key))
+    rows = await conn.fetch(
+        "INSERT INTO loom.conversation_states (org, namespace, thread_id, agent, msg_id, "
+        "user_id, is_saved, saved_at, ts, version) SELECT * FROM unnest("
+        "$1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
+        "$7::bool[], $8::timestamptz[], $9::timestamptz[], $10::bigint[]) "
+        "ON CONFLICT DO NOTHING RETURNING org, namespace, thread_id, agent, msg_id",
+        *[
+            [getattr(h, f) for h in ordered]
+            for f in (
+                "org",
+                "namespace",
+                "thread_id",
+                "agent",
+                "msg_id",
+                "user_id",
+                "is_saved",
+                "saved_at",
+                "ts",
+                "version",
+            )
+        ],
+    )
+    inserted = {(r["org"], r["namespace"], r["thread_id"], r["agent"], r["msg_id"]) for r in rows}
+    return [h for h in ordered if (h.org, h.namespace, *h.key) in inserted]

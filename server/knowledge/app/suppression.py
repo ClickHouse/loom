@@ -1,20 +1,24 @@
-"""The speaker suppression every discussion write of a namespace applies: the turns of
-each person a speaker erasure erased there are removed before the write is stored, with
-the same renderer and match the saga used, so a re-sync stores the saga's text
+"""The speaker suppression every write of a namespace applies: the turns of each person a
+speaker erasure erased there are removed before a discussion write is stored, with the
+same renderer and match the saga used, so a re-sync stores the saga's text; a version of
+a document an erasure erased whole is not stored while it writes one of the person's
+forms; and a change-history row of the person is written without its text
 (docs/architecture/speaker-erasure.md). A legal hold wins: a held document's turns are
 stored, and a wait row has the release erase them.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
-from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.erasure.app import speaker_entries
+from server.erasure.domain import keep_out
 from server.erasure.domain.person_hash import key_prefix, run_hashes, text_names_person
 from server.erasure.domain.speaker_match import SuppressionEntry, match_turn_map
 from server.knowledge.app import legal_holds
@@ -26,6 +30,8 @@ from server.knowledge.domain.speaker_text import neutral_title_time, remove_turn
 from server.observability import audit
 
 SUPPRESSED_EVENT = "speaker.suppressed"
+# Why a drop happened, on each of its audit rows: a fixed string, never the person.
+KEPT_OUT_REASON = "excluded: person"
 
 
 class SuppressionUnreadable(Exception):
@@ -50,44 +56,82 @@ def _key_hash(org: str, key: str) -> str:
     return hashlib.sha256(f"{key_prefix(org)}{key}".encode()).hexdigest()
 
 
+def _indexed(pairs: Iterable[tuple[str, int]]) -> dict[str, tuple[int, ...]]:
+    by: dict[str, list[int]] = defaultdict(list)
+    for h, i in pairs:
+        by[h].append(i)
+    return {h: tuple(v) for h, v in by.items()}
+
+
 @dataclass(frozen=True, slots=True)
 class Suppressor:
     """The active entries of one namespace, indexed by the hashes a write is tested
-    with, so a write no entry names costs one hash per speaker key and title word run."""
+    with, so a write no entry names costs one hash per speaker key and title word run,
+    and one address hash."""
 
     org: str
     entries: tuple[SuppressionEntry, ...]  # creation order
     by_key: Mapping[str, tuple[int, ...]]  # identifier hash -> entry indexes
     by_title_token: Mapping[str, tuple[int, ...]]  # title token hash -> entry indexes
+    # address_sha256 of a document an entry erased whole -> entry indexes
+    by_added: Mapping[str, tuple[int, ...]]
 
     @classmethod
     def of(cls, org: str, entries: Sequence[SuppressionEntry]) -> Suppressor:
-        by_key: dict[str, list[int]] = defaultdict(list)
-        by_title: dict[str, list[int]] = defaultdict(list)
-        for i, e in enumerate(entries):
-            for h in e.person.emails | e.person.slack_ids | e.person.names:
-                by_key[h].append(i)
-            for h in e.person.title_tokens:
-                by_title[h].append(i)
+        people = [e.person for e in entries]
         return cls(
             org,
             tuple(entries),
-            {h: tuple(v) for h, v in by_key.items()},
-            {h: tuple(v) for h, v in by_title.items()},
+            _indexed(
+                (h, i)
+                for i, p in enumerate(people)
+                for h in p.emails | p.slack_ids | p.names | p.uids
+            ),
+            _indexed((h, i) for i, p in enumerate(people) for h in p.title_tokens),
+            _indexed((h, i) for i, e in enumerate(entries) for h in e.added),
         )
 
     def hits(self, item: DiscussionItem) -> tuple[SuppressionEntry, ...]:
         """The entries whose person a speaker key or the title of `item` names, in
-        creation order."""
+        creation order; a limited entry only at an address it holds."""
         if not self.entries:
             return ()
-        found: set[int] = set()
-        for k in item.turn_map.speaker_keys():
-            found.update(self.by_key.get(_key_hash(self.org, k), ()))
+        found = self._keyed(item.turn_map.speaker_keys())
         if self.by_title_token:
             for h in run_hashes(self.org, f"{item.title} {item.turn_map.topic}"):
                 found.update(self.by_title_token.get(h, ()))
-        return tuple(self.entries[i] for i in sorted(found))
+        return self._applying(found, item.meta.address)
+
+    def named_by(self, keys: Iterable[str], address: str) -> tuple[SuppressionEntry, ...]:
+        """The entries whose person one of the speaker `keys` names, in creation order; a
+        limited entry only when it holds `address`."""
+        if not self.entries:
+            return ()
+        return self._applying(self._keyed(keys), address)
+
+    async def kept_out_by(self, address: str, title: str, text: str) -> SuppressionEntry | None:
+        """The entry that keeps this version of the document at `address` out, else None
+        (`keep_out.version_held`): the text is read once for every entry that erased the
+        document whole, and never for an address no entry did."""
+        at = address_sha256(address)
+        erased = [self.entries[i] for i in self.by_added.get(at, ())]
+        return await _held_off_loop(self.org, erased, at, title, text)
+
+    def _keyed(self, keys: Iterable[str]) -> set[int]:
+        found: set[int] = set()
+        for k in keys:
+            found.update(self.by_key.get(_key_hash(self.org, k), ()))
+        return found
+
+    def _applying(self, found: set[int], address: str) -> tuple[SuppressionEntry, ...]:
+        """The `found` entries in creation order, a limited one only where it holds
+        `address`: written for a namespace the erasure did not search, it keeps the
+        person's turns out of the documents it named there alone."""
+        hit = [self.entries[i] for i in sorted(found)]
+        if any(e.limited for e in hit):
+            at = address_sha256(address)
+            hit = [e for e in hit if not e.limited or at in e.added or at in e.units]
+        return tuple(hit)
 
     def apply(self, item: DiscussionItem, *, held: bool) -> SuppressionResult:
         """`item` with the turns, participants and title each hit entry removes: the same
@@ -160,9 +204,38 @@ def _retitles(entry: SuppressionEntry, item: DiscussionItem, address: str) -> bo
     return text_names_person(text, entry.person.needles) is not None
 
 
+async def _held_off_loop(
+    org: str, erased: Sequence[SuppressionEntry], at: str, title: str, text: str
+) -> SuppressionEntry | None:
+    """`keep_out.version_held` of the entries that erased the document at address hash
+    `at` whole, in a worker thread: hashing every form a long text may write takes
+    seconds (about 1.7 s a megabyte), which the event loop must not wait out. No entry,
+    no thread."""
+    if not erased:
+        return None
+    return await asyncio.to_thread(keep_out.version_held, org, erased, at, title, text)
+
+
+async def kept_out_by_store(
+    org: str, namespace: str, address: str, title: str, text: str
+) -> SuppressionEntry | None:
+    """The active entry of `namespace` that keeps this version of the document at
+    `address` out, else None, for a write that reads no suppressor (a source worker's put,
+    a move or an upload of a document that is no meeting or chat): one read of the
+    entries that erased the document whole, and none of the text when no entry did.
+    SuppressionUnreadable on a failed read or an undecodable entry."""
+    at = address_sha256(address)
+    try:
+        with sequential_reads():
+            erased = await speaker_entries.erased_whole_at(org, namespace, at)
+    except Exception as e:  # any failed read stops the write, never lets it through
+        raise SuppressionUnreadable(namespace) from e
+    return await _held_off_loop(org, erased, at, title, text)
+
+
 async def suppressor(org: str, namespace: str) -> Suppressor:
     """The namespace's suppressor, from one keyed read. SuppressionUnreadable on a failed
-    read, an undecodable entry or more than MAX_ACTIVE_ENTRIES."""
+    read, an undecodable entry or more than `erasure_keep_out_max_entries`."""
     try:
         with sequential_reads():
             entries = await speaker_entries.active_entries(org, namespace)
@@ -203,21 +276,84 @@ async def apply_held(
     return s.apply(item, held=True), hold_ids
 
 
+def _subject(
+    entry_id: str,
+    erasure_id: str,
+    address_hash: str,
+    *,
+    turns: int,
+    comments: int,
+    source_id: str,
+) -> dict[str, object]:
+    """A `speaker.suppressed` subject: the entry, the document or change by its address
+    hash, what was kept out of it and the source; never the person's name, id or hash."""
+    return {
+        "entry_id": entry_id,
+        "erasure_id": erasure_id,
+        "address_sha256": address_hash,
+        "turns": turns,
+        "comments": comments,
+        "source_id": source_id,
+        "reason": KEPT_OUT_REASON,
+    }
+
+
 async def audit_dropped(
-    org: str, namespace: str, source_uri: str, result: SuppressionResult, *, actor: str
+    org: str,
+    namespace: str,
+    source_uri: str,
+    result: SuppressionResult,
+    *,
+    actor: str,
+    source_id: str,
 ) -> None:
     """One `speaker.suppressed` audit row per entry that dropped turns from a write stored
-    in `namespace`. Never raises."""
+    in `namespace` (`source_id`: the source that wrote it, '' for none). Never raises."""
     address = address_sha256(source_uri)
-    subjects: list[dict[str, object]] = [
-        {
-            "entry_id": e,
-            "erasure_id": result.erasures[e][0],
-            "address_sha256": address,
-            "turns": dropped,
-        }
+    subjects = [
+        _subject(e, result.erasures[e][0], address, turns=dropped, comments=0, source_id=source_id)
         for e, (dropped, _kept) in sorted(result.by_entry.items())
         if dropped
+    ]
+    if subjects:
+        await audit.emit_many(
+            SUPPRESSED_EVENT, org=org, namespace=namespace, actor=actor, subjects=subjects
+        )
+
+
+@dataclass(slots=True)
+class KeptRows:
+    """Change-history rows written without their text, by the entries that kept them
+    out: what their audit rows count."""
+
+    erasures: dict[str, str] = field(default_factory=dict)  # entry id -> erasure id
+    # (entry id, the change's address, the kind of row) -> rows
+    rows: Counter[tuple[str, str, str]] = field(default_factory=Counter)
+
+    def add(self, entries: Iterable[SuppressionEntry], address: str, kind: str) -> None:
+        for e in entries:
+            self.erasures[e.entry_id] = e.erasure_id
+            self.rows[e.entry_id, address, kind] += 1
+
+
+async def audit_rows(
+    org: str, namespace: str, kept: KeptRows, *, actor: str, source_id: str
+) -> None:
+    """One `speaker.suppressed` audit row per entry, change and kind of row that `kept`
+    counts, after they landed in `namespace`, its `kind` the row's: the list counts each
+    kind of a change once, at its largest drop (`speaker_suppressions.dropped_counts`).
+    Never raises."""
+    subjects = [
+        _subject(
+            e,
+            kept.erasures[e],
+            address_sha256(address),
+            turns=0,
+            comments=n,
+            source_id=source_id,
+        )
+        | {"kind": kind}
+        for (e, address, kind), n in sorted(kept.rows.items())
     ]
     if subjects:
         await audit.emit_many(
@@ -266,6 +402,7 @@ async def after_write(
     *,
     hold_ids: Sequence[int],
     source_name: str,
+    source_id: str,
     actor: str,
 ) -> None:
     """After a suppressed write landed in `namespace` (where the document is stored): its
@@ -273,14 +410,16 @@ async def after_write(
     raises)."""
     if not result.entries:
         return
-    await audit_dropped(org, namespace, source_uri, result, actor=actor)
+    await audit_dropped(org, namespace, source_uri, result, actor=actor, source_id=source_id)
     await record_held(
         org, namespace, source_uri, result, hold_ids=hold_ids, source_name=source_name
     )
 
 
 __all__ = [
+    "KEPT_OUT_REASON",
     "SUPPRESSED_EVENT",
+    "KeptRows",
     "SuppressionResult",
     "SuppressionUnreadable",
     "Suppressor",
@@ -288,7 +427,9 @@ __all__ = [
     "apply_held",
     "applied_ids",
     "audit_dropped",
+    "audit_rows",
     "entry_ids",
+    "kept_out_by_store",
     "record_held",
     "suppressor",
 ]

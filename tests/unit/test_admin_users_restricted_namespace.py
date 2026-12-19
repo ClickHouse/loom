@@ -416,3 +416,63 @@ async def test_with_no_caller_nothing_is_left_out_and_no_access_row_is_written(
     assert _memberships(named) == _IN_VAULT
     assert named.total == 5
     assert noted == []
+
+
+# Who reads as a person, as a service account, or as neither, by the evidence each leaves:
+# ann's contact email, pat's provisioned namespace, gil's audit row as a person; the
+# service-account form of `sa:bot`. ivy was granted before any call, and the `process:` row
+# of ci-bot is a token's claim, not the subject's form: neither shows which it is.
+# `everyone` and `group:eng` are a collection's grant principals, no one's account.
+_KINDS_ROWS = (
+    ddl("namespaces"),
+    ddl("namespace_grants"),
+    ddl("sso_links"),
+    ddl("audit_log"),
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, classification,"
+    " active, created_at, updated_at) VALUES"
+    " ('o', 'ann', 'ann', 'ann@example.com', 'standard', 1, now(), now()),"
+    " ('o', 'personal-pat', 'pat', '', 'standard', 1, now(), now())",
+    "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_by,"
+    " pending_role, version) VALUES"
+    " ('o', 'ann', 'ci-bot', 'writer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'everyone', 'viewer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'group:eng', 'viewer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'gil', 'writer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'ivy', 'viewer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'sa:bot', 'writer', 'active', 'ann', NULL, 1)",
+    "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id) VALUES"
+    " ('memory.set', 'o', 'ann', 'human:gil', '{}', 'r1'),"
+    " ('memory.set', 'o', 'ann', 'process:ci-bot', '{}', 'r2')",
+)
+
+
+@needs_clickhouse
+async def test_an_account_is_a_person_or_a_service_account_only_by_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a person granted before their first call (no provisioned namespace, no
+    email, no password) is left out of the listing of people or called a service account,
+    or when a service account's subject or a collection's grant principal is listed without
+    `include_service_accounts`."""
+    client = LocalCH(*_KINDS_ROWS)
+    monkeypatch.setattr(admin_users, "get_client", lambda: client)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: LocalCH(*_KINDS_ROWS))
+    nc.reset()
+    boss = _caller("boss", "*")
+    try:
+        everyone = await _users(boss)
+        people = await _users(boss, include_service_accounts=False)
+    finally:
+        nc.reset()
+    assert {u.subject: u.is_service_account for u in everyone.users} == {
+        "ann": False,
+        "ci-bot": None,
+        "everyone": None,
+        "gil": False,
+        "group:eng": None,
+        "ivy": None,
+        "pat": False,
+        "sa:bot": True,
+    }
+    assert [u.subject for u in people.users] == ["ann", "ci-bot", "gil", "ivy", "pat"]
+    assert people.total == 5

@@ -20,7 +20,7 @@ from pydantic import ValidationError
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.clients import _http
+from server.clients import _http, _retry
 from server.core.errors import ModelCallDeferred, ModelCallRefused, ProviderUnavailableError
 from server.llm import client as llm_client
 from server.llm import customer, gateway, identity
@@ -123,7 +123,9 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
 
 
 @pytest.fixture
-def wire(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> Iterator[_Gateway]:
+def wire(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, no_retry_wait: list[float]
+) -> Iterator[_Gateway]:
     """Identity headers naming the agent, the gateway at gateway.example, the built-in
     refusals table, the model client (its hooks in place) answering as `_Gateway`,
     retries without waits."""
@@ -141,7 +143,6 @@ def wire(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> Iterator[_Gatew
     monkeypatch.setattr(settings, "llm_provider", "openai")
     monkeypatch.setattr(settings, "llm_model", "gpt-4o-mini")
     monkeypatch.setattr(settings, "llm_fallback_model", "")
-    monkeypatch.setattr(settings, "llm_retry_max_wait_s", 0.0)
     monkeypatch.setenv("OPENAI_API_KEY", "k")
     model_client = through_the_model_client(monkeypatch)
     monkeypatch.setattr(model_client, "_transport", httpx.MockTransport(gw.answer))
@@ -272,7 +273,8 @@ def test_an_answer_is_matched_exactly_never_by_a_word_in_it(wire) -> None:
     _as("agent-x")  # 429 budget_exceeded_soon: not budget_exceeded
     with pytest.raises(ProviderUnavailableError):
         _complete()
-    assert wire.agents == ["agent-x"] * settings.llm_retry_attempts  # a rate limit: retried
+    # A rate limit: retried until the retry share refuses another.
+    assert wire.agents == ["agent-x"] * (1 + _retry.RETRY_FLOOR)
     assert provider_health.status()["degraded"]
 
 
@@ -321,11 +323,10 @@ def test_a_customers_hold_does_not_block_another_customer(wire, monkeypatch) -> 
     assert sent == ["first", "second"]
 
 
-@pytest.mark.parametrize("preceding_errors", [0, 3])
+@pytest.mark.parametrize("preceding_errors", [0, _retry.RETRY_FLOOR])
 def test_a_short_wait_is_deferred_even_after_chat_retries_are_spent(
     wire, monkeypatch, preceding_errors: int
 ) -> None:
-    monkeypatch.setattr(settings, "llm_retry_attempts", preceding_errors + 1)
     sent: list[httpx.Request] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -398,7 +399,7 @@ def test_a_rate_limit_is_still_retried_and_still_the_providers(wire) -> None:
     _as("agent-r")
     with pytest.raises(ProviderUnavailableError):
         _complete()
-    assert wire.agents == ["agent-r"] * settings.llm_retry_attempts
+    assert wire.agents == ["agent-r"] * (1 + _retry.RETRY_FLOOR)
     assert provider_health.status()["degraded"]
 
 

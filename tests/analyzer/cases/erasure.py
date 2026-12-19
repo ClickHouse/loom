@@ -528,12 +528,12 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     scope: Any = "alice" if user else (["n", "n2"] if c["scope"] == "namespace_list" else "n")
     spellings = ["alice"] if user else []
     uid = "alice" if user else ""
-    held_ns = await steps_held.held_namespaces(ORG, scope_type, scope, ch=ch)
+    holders = await steps_held.scope_holders(ORG, scope_type, scope, ch=ch)
     await steps_held.scope_has_held_documents(
         ORG, scope_type, scope, user_id=uid, spellings=spellings, ch=ch
     )
     held = await steps_held.held_scope(
-        ORG, scope_type, scope, user_id=uid, spellings=spellings, held_ns=held_ns, ch=ch
+        ORG, scope_type, scope, user_id=uid, spellings=spellings, holders=holders, ch=ch
     )
     await steps_held.held_addresses(ORG, scope_type, scope, spellings=spellings, ch=ch)
     pages = [
@@ -588,7 +588,8 @@ async def _hold_waits(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The Words kept out list: a page of a namespace's active entries, with Find by
     email and after a cursor, what each entry kept out (its `speaker.suppressed` audit
-    rows), and the requesters of the page's erasures."""
+    rows), and the requesters of the page's erasures; and the bounded reads every write
+    of the namespace applies."""
     from server.erasure.store import ledger
     from server.erasure.store import speaker_suppressions as store
 
@@ -598,6 +599,9 @@ async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
             await store.page(ORG, "n", limit=51, after=cursor, email_hash=email_hash, ch=ch)
     await store.dropped_counts(ORG, "n", ["sx_41a2c9e0b7d1", "sx_0b7d141a2c9e"], ch=ch)
     await ledger.speaker_requesters(ORG, [_ID], ch=ch)
+    await store.active_entries(ORG, "n", limit=10_001, ch=ch)
+    await store.entries_erased_whole_at(ORG, "n", "0" * 64, limit=10_001, ch=ch)
+    await store.entry_ids(ORG, "n", limit=10_001, ch=ch)
 
 
 def _wait_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

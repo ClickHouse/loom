@@ -38,6 +38,7 @@ import {
   type WorkerAccountIds,
 } from "../api/knowledgeSources";
 import { setViewParam, urlParam, useStore } from "../lib/state";
+import { useUrlParam } from "../lib/useUrlParam";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ApiError } from "../lib/errors";
 import { useAbortableEffect } from "../lib/hooks";
@@ -55,23 +56,21 @@ import {
   excludedWords,
   isAssignedSource,
   isWorkerSource,
-  kindLabel,
   canReadAgain,
   channelName,
   channelStatusWords,
   slackChannelsOf,
   slackErrorShown,
   slackFollowLine,
-  slackLimitLine,
   slackRowLine,
   outsideBound,
   NO_CONTROLS_REASON,
   PRIVACY_AND_RETENTION,
+  rateLimitLine,
   retentionLine,
   retentionSummary,
   takesControls,
   typedCounts,
-  workerModeWords,
   silentLine,
   sourceActions,
   SYNC_OFF,
@@ -79,6 +78,7 @@ import {
   syncCounts,
   syncRequestWords,
   STORE_WORDS,
+  startedStoreCheck,
   storeCheckRowLine,
   unconvertedDetail,
   withheldSourcesWords,
@@ -90,7 +90,7 @@ import {
   type SourceCaller,
   type SyncTone,
 } from "../lib/knowledgeSources";
-import { notApplied } from "../lib/notApplied";
+import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
 import { hasPlatformAdminClaim } from "../lib/role";
@@ -117,6 +117,8 @@ import { Tip } from "../components/ui/Tooltip";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import type { SourceDestinations } from "./SourceDestination";
+import { SourcesTabs } from "./SourcesTabs";
+import { sourceColumns } from "../lib/sourceColumns";
 
 const AddSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.AddSourceDialog })),
@@ -187,6 +189,9 @@ function Said({ text }: { text: string }) {
 }
 
 const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning", danger: "danger", muted: "neutral" };
+
+/** The Library's Sources toggle, by its `data-focus-key`: its press keeps the focus on it. */
+export const SOURCES_TOGGLE_FOCUS = "sources-toggle";
 
 type State =
   | { kind: "loading" }
@@ -291,21 +296,20 @@ function SourceRow({
   // Its own rhythm is slower than a copy bound: every copy goes between two turns.
   const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
-  // How a source worker's registration reads: its mode is its freshness statement.
-  const mode = workerModeWords(s);
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
-  // How many documents its exclusion list keeps out; its details list them.
+  // How many documents its exclusion list keeps out, for every reader; its details list
+  // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);
-  // A Slack source: the first channel it stopped reading, when its next request goes out
-  // after Slack limited it, and a warning once it follows Slack's deletions and edits
-  // more than 26 hours late. The follow times themselves are in its details.
+  // When a rate-limited source's next request goes out. A Slack source: the first channel
+  // it stopped reading, and a warning once it follows Slack's deletions and edits more
+  // than 26 hours late. The follow times themselves are in its details.
+  const limit = privateSync ? "" : rateLimitLine(s.sync);
   const slack = s.kind === "slack" && !privateSync;
   const stoppedChannels = slack ? slackChannelsOf(s).filter((c) => c.status !== "ok") : [];
   const channelLine = stoppedChannels.length
     ? `${channelStatusWords(stoppedChannels[0].status, channelName(stoppedChannels[0]))}${stoppedChannels.length > 1 ? ` +${stoppedChannels.length - 1} more` : ""}`
     : "";
-  const limit = slack ? slackLimitLine(s.sync) : "";
   const follow = slack ? slackFollowLine(s.sync) : null;
   const errorShown =
     !!s.sync.error && s.sync.status !== "ok" && (s.kind !== "slack" || slackErrorShown(s.sync, stoppedChannels));
@@ -332,9 +336,7 @@ function SourceRow({
           <Link component="button" size="sm" className="font-mono" onClick={onOpen}>
             {s.name}
           </Link>
-          <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
           {s.kind === "slack" && <span className="text-xs text-text-muted">{slackRowLine(s)}</span>}
-          {mode && <span className="text-xs text-text-muted">{mode}</span>}
           {/* Every reader of the place is answered whether a worker source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
           {/* Answered to a namespace admin alone: a link to the hold that names it, opened
@@ -408,6 +410,17 @@ function SourceRow({
           )}
           {excluded && <span className="text-xs text-text-muted">{excluded}</span>}
         </div>
+        {/* The list's columns after the name and the state above, one line that wraps. */}
+        <dl className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
+          {sourceColumns(s)
+            .filter((c) => c.key !== "name" && c.key !== "state")
+            .map((c) => (
+              <div key={c.key} className="flex min-w-0 gap-1">
+                <dt className="text-text-muted">{c.label}</dt>
+                <dd className="min-w-0 break-words">{c.time ? <ListTime time={c.time} quiet /> : c.text}</dd>
+              </div>
+            ))}
+        </dl>
         {counts && (
           <div className="text-xs text-text-muted tabular-nums">
             {reasons ? (
@@ -595,17 +608,13 @@ function ScopedSourcesList({
   const [state, setState] = useState<State>({ kind: "loading" });
   const headingId = useId();
   const panelId = useId();
-  // The Library's section opens from its address (`?sources=open`), so a reload and a
-  // copied link show the same; a repository card's list has no section and reads no key.
-  const [open, setOpen] = useState(() => !!section && urlParam("sources") === "open");
+  // The Library's panel is open while its address says so (`?sources=open`): the toggle, the
+  // rail's Document sources, a reload, a copied link and Back all show the same. Read on
+  // every render; a repository card's list has no section and ignores the key.
+  const sourcesParam = useUrlParam("sources");
+  const open = !!section && sourcesParam === "open";
   const phone = useMedia(PHONE_QUERY);
-  const heading = useRef<HTMLHeadingElement>(null);
   const listFocus = useRef<HTMLElement>(null);
-  // The panel sits below the header, past the page's other controls: opening it moves
-  // the focus to its heading, so the list is next in the tab order.
-  useEffect(() => {
-    if (open) heading.current?.focus();
-  }, [open]);
   const [nonce, setNonce] = useState(0);
   const [reading, setReading] = useState(true);
   const [reloadingItems, setReloadingItems] = useState(false);
@@ -854,8 +863,12 @@ function ScopedSourcesList({
   };
   // A source added to this place. Its first sync waits for the sync worker's pass; where
   // everyone who can see the place reads the copies (`shared`), a request starts the turn
-  // sooner, so the toast offers one. With sync off nothing runs, and the list says so.
-  const added = (name: string, shared: boolean) => {
+  // sooner, so the toast offers one. With sync off nothing runs, and the list says so. One
+  // stored without a field the form sent (`complete` false) gets no toast: the dialog says
+  // what it lacks.
+  const added = (name: string, shared: boolean, complete: boolean) => {
+    reload();
+    if (!complete) return;
     const syncs = state.kind === "ready" && state.enabled;
     const requestSync = () => {
       syncKnowledgeSourceNow(id, name, false).then(
@@ -871,22 +884,22 @@ function ScopedSourcesList({
       "ok",
       syncs && shared ? { action: { label: "Sync now", run: requestSync } } : {},
     );
-    reload();
   };
 
   // A recording source's Zoom check that failed or went stale: another one starts.
   const checkStore = (name: string) => {
-    setSourceRetention(id, name, { start_store_check: true }).then(
-      (out) => {
-        if (notApplied(out, ["start_store_check"]).length || !out.store_check) {
-          toast(STORE_WORDS.unsupported, "info");
-          return;
-        }
-        toast(`Loom is checking Zoom for ${name}. The row shows when the check is done.`, "ok");
-        reload();
-      },
-      (e: unknown) => toastError(`Couldn't start the Zoom check of ${name}`, e),
-    );
+    setSourceRetention(id, name, { start_store_check: true })
+      .then(startedStoreCheck)
+      .then(
+        () => {
+          toast(`Loom is checking Zoom for ${name}. The row shows when the check is done.`, "ok");
+          reload();
+        },
+        (e: unknown) =>
+          e instanceof NotAppliedError
+            ? toast(e.message, "info")
+            : toastError(`Couldn't start the Zoom check of ${name}`, e),
+      );
   };
 
   // A source whose sync stopped because Loom couldn't read its legal holds or the words
@@ -925,18 +938,20 @@ function ScopedSourcesList({
     return () => clearTimeout(timer);
   }, [state]);
 
-  // The Library's section hides while its list loads, on an empty place that takes
-  // no source or that this caller cannot add to, and from a non-admin when the list failed.
-  // An empty place stays shown once the caller's worker accounts answered: an account is
-  // connected before the place's first worker source exists. It is shown too while it has
-  // a returned connection's end to say, whatever the accounts answer.
+  // The Library's toggle hides while its list loads, on an empty place that takes no
+  // source or that this caller cannot add to, and from a non-admin when the list failed.
+  // An empty place keeps it once the caller's worker accounts answered: an account is
+  // connected before the place's first worker source exists. It shows too while it has a
+  // returned connection's end to say, whatever the accounts answer. An open panel always
+  // shows, with the list's own loading, empty and failed states.
   const empty = state.kind === "ready" && state.sources.length === 0;
   const closedAndEmpty = empty && (!state.accepts || !state.selfService);
   const nothingForReader = empty && !canAdd;
   const loading = state.kind === "loading";
   const failedForReader = state.kind !== "ready" && !loading && !canAdd;
   const nothingToShow = (closedAndEmpty || nothingForReader) && !accountsEntry && !returned;
-  const hidden = !!section && (nothingToShow || loading || failedForReader);
+  const toggleHidden = nothingToShow || loading || failedForReader;
+  const hidden = !!section && !open && toggleHidden;
   // Asked once, when the Library's section is open and its list is read: a Library load
   // with the section closed reads nothing more, a repository card's list (no section) never
   // asks, and a link that opens the section (`?sources=open`) reads the accounts of an
@@ -1087,14 +1102,15 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, to, shared) => {
+            onAdded={(name, to, shared, complete) => {
               if (to.namespace === namespace) {
-                added(name, shared);
+                added(name, shared, complete);
                 return;
               }
               // It landed elsewhere: the list in view holds nothing new to read, and Open
-              // is the toast's one action. Sync now is on the source's row there.
-              toast(`Added ${name} to ${to.title}`, "ok", {
+              // is the toast's one action. Sync now is on the source's row there. One stored
+              // without a field keeps Open in a toast that is no success.
+              toast(`Added ${name} to ${to.title}`, complete ? "ok" : "info", {
                 action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
               });
             }}
@@ -1114,7 +1130,7 @@ function ScopedSourcesList({
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name, _to, shared) => added(name, shared)}
+            onAdded={(name, _to, shared, complete) => added(name, shared, complete)}
             onAssigned={assigned}
           />
         </Suspense>
@@ -1306,13 +1322,19 @@ function ScopedSourcesList({
   if (!section) return list;
   const count = state.kind === "ready" ? state.sources.length : 0;
   const name = count > 0 ? `${section} (${count})` : section;
+  // A navigation, not a patch of the address, so the rail's current entry follows it and
+  // Back closes a panel it opened. The focus stays on the toggle, and the arrival says what
+  // opened or closed in place of the page's title.
   const toggle = {
     "aria-expanded": open,
     "aria-controls": panelId,
-    onClick: () => {
-      setViewParam("sources", open ? null : "open");
-      setOpen(!open);
-    },
+    "data-focus-key": SOURCES_TOGGLE_FOCUS,
+    onClick: () =>
+      useStore.getState().navigate("knowledge", {
+        changes: open ? { sources: null, sources_tab: null } : { sources: "open" },
+        arriveFocus: SOURCES_TOGGLE_FOCUS,
+        note: open ? "Document sources closed" : "Document sources",
+      }),
   };
   // The list this toggle was shown for already says whether a source's copies are
   // withheld and whether one holds a retirement: the mark costs no request.
@@ -1322,7 +1344,7 @@ function ScopedSourcesList({
     <>
       {/* A disclosure toggle; its icon alone, with a tooltip, on a phone, where the header
           has no room for another label. */}
-      {phone ? (
+      {toggleHidden ? null : phone ? (
         <IconButton icon={marks ? "warning" : "connect"} label={label} {...toggle} />
       ) : (
         <Tip content={label} disabled={!marks} describes={false}>
@@ -1342,10 +1364,10 @@ function ScopedSourcesList({
         panel &&
         createPortal(
           <section id={panelId} aria-labelledby={headingId} className="mb-6">
-            <h2 id={headingId} ref={heading} tabIndex={-1} className="mb-2 text-sm font-semibold text-text">
+            <h2 id={headingId} className="mb-2 text-sm font-semibold text-text">
               {section}
             </h2>
-            {list}
+            <SourcesTabs list={list} />
           </section>,
           panel,
         )}

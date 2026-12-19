@@ -200,8 +200,16 @@ export function CopyRulePreviewDialog({
       const result = await runCopyRule(identity, { ruleId: rule.rule_id, limit: ROWS, revision: answer.revision });
       // Only an answer that says it wrote is a run: a server one build behind ignores the
       // run's fields and previews again.
-      if (result.dry_run === false) setRan(result);
-      else setRefusal({ text: ONLY_PREVIEWS, state: "warning", again: false });
+      if (result.dry_run === false) {
+        setRan(result);
+        // The run is now the rule's last run: the rule is read again so the page's Schedule
+        // cell says so. A read that fails leaves the cell as it was, and the run stays made.
+        listCopyRules(identity, { ruleId: rule.rule_id })
+          .then(({ rules }) => {
+            if (rules[0]) onRule(rules[0]);
+          })
+          .catch(() => undefined);
+      } else setRefusal({ text: ONLY_PREVIEWS, state: "warning", again: false });
     } catch (e) {
       const known = runRefusal(e);
       setRefusal(

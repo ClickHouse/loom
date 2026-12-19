@@ -2,7 +2,7 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 erasure | sources | memory | namespace | instructions | repo-group | docs | agent-use |
 rename-plan | lookup | suites | definitions | learnings | stewardship | tasks | git-hook |
-runs | guardrails | why | pr | catch-up | questions`:
+runs | guardrails | why | pr | catch-up | questions | parity`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -26,8 +26,8 @@ SDK_COMMANDS = {
     "skill": "List and read the server's skills, check a skill folder, save one as a draft, "
     "publish, reject, archive or delete it, write a published skill to a folder, report "
     "which revisions were fetched, and fork another namespace's skill (`loom skill --help`).",
-    "copy-rule": "Preview a namespace's copy rule or run it to propose each new match, "
-    "consent to its schedule, and list a namespace's rules (`loom copy-rule --help`).",
+    "copy-rule": "Preview a namespace's copy rule or run it to propose each new match for "
+    "review, consent to its schedule, and list a namespace's rules (`loom copy-rule --help`).",
     "proposals": "List a namespace's pending proposals, read one whole, accept or reject by "
     "the hash of the text that was read, and read or set the namespace's review rule "
     "(`loom proposals --help`).",
@@ -58,10 +58,11 @@ SDK_COMMANDS = {
     "memory.set|get|search`); preview one change over a set of memories and apply a plan "
     "file; preview the merges of an agent's near-duplicates and merge the clusters named by "
     "hash; make a memory kept for one session, branch or person apply everywhere; list, "
-    "dismiss and undecline user corrections; copy a memory into another namespace "
-    "(`loom memory --help`).",
+    "dismiss and undecline user corrections; write a live copy of a memory into another "
+    "namespace now (`loom memory --help`).",
     "namespace": "List the namespaces you reach, show and set a namespace's settings, list "
-    "and apply its tune drafts, take a namespace up and join one (`loom namespace --help`).",
+    "and apply its tune drafts, take a namespace up, join one and decide join requests "
+    "(`loom namespace --help`).",
     "instructions": "Render one instruction file into the files other coding agents read, "
     "and check the copies for drift (`loom instructions --help`).",
     "repo-group": "List, set and delete the repository groups of an org: named sets of code "
@@ -104,6 +105,8 @@ SDK_COMMANDS = {
     "there, with the runs behind each pull request (`loom catch-up --help`).",
     "questions": "List the agent questions for you, read one, answer it or dismiss it "
     "(`loom questions --help`).",
+    "parity": "Replay a baseline system's recorded queries under read-only tokens and report "
+    "coverage, recall and identifier parity (`loom parity --help`).",
 }
 
 

@@ -31,6 +31,7 @@ import weakref
 from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -42,6 +43,7 @@ from server.core import (
     unconfirmed,
     write_deadline,
 )
+from server.core.background import retrieve_task
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
@@ -576,8 +578,12 @@ async def _pool_connect(*args: Any, **kwargs: Any) -> Any:
 def _note_statement(record: Any) -> None:
     """Count a pooled statement in the bag of the request that ran it. asyncpg calls this
     soon after the statement, in a copy of the caller's context; the release that follows
-    yields to the loop first, so the count is complete once the connection is back."""
+    yields to the loop first, so the count is complete once the connection is back. The
+    governance guard sees the statement in the same context (`observe_pg`)."""
     request_work.note_pg_statement(record.elapsed * 1000)
+    from server.core import governance_journal
+
+    governance_journal.observe_pg(record.query)
 
 
 async def _pool_for_loop() -> Any:
@@ -980,11 +986,6 @@ def _terminate(conn: Any) -> None:
         conn.terminate()
 
 
-def retrieve_task(task: asyncio.Task[Any]) -> None:
-    if not task.cancelled():
-        task.exception()
-
-
 def _guarded(
     work: Awaitable[Any], ended: Callable[[], None] | None = None
 ) -> asyncio.Task[SystemExit | KeyboardInterrupt | None]:
@@ -1274,21 +1275,24 @@ def dedicated(
     statement_timeout_ms: int = 0,
     marked: bool = True,
     session_class: Literal["short", "long"] = "short",
+    wait_s: float | None = None,
 ) -> AbstractAsyncContextManager[Any]:
     """A connection of its own, outside the pool, with no client timeout and no server
-    statement timeout unless `statement_timeout_ms` asks for one: for work that runs as
-    long as it takes (migrations, an erasure's deletes), and for a session the pool must
-    not hold (a recount's advisory lock; a source write's is on `lock_session`).
-    A CLI process's first one checks the deployment (`expect_deployment`).
-    `statement_timeout_ms` bounds its statements as a startup value (a RESET ALL keeps
-    it); `marked` False leaves the tenancy marker out (`loom doctor` reads a session
-    without it). It opens on a place of `session_class`, or on the saga's `reserve_long`
-    place (PgSessionBusyError past `acquire_wait_s`)."""
+    statement timeout unless `statement_timeout_ms` asks for one: for work that runs as long
+    as it takes (migrations, an erasure's deletes), and for a session the pool must not hold
+    (a recount's advisory lock; a source write's is on `lock_session`). A CLI process's
+    first one checks the deployment (`expect_deployment`). `statement_timeout_ms` bounds its
+    statements as a startup value (a RESET ALL keeps it); `marked` False leaves the tenancy
+    marker out (`loom doctor` reads a session without it). It opens on a place of
+    `session_class`, or on the saga's `reserve_long` place (PgSessionBusyError past
+    `acquire_wait_s`, or past `wait_s` when that is shorter: a caller with less time left).
+    """
+    timeout_s = acquire_wait_s()
     return _session(
         statement_timeout_ms=statement_timeout_ms,
         marked=marked,
         session_class=session_class,
-        timeout_s=acquire_wait_s(),
+        timeout_s=timeout_s if wait_s is None else min(timeout_s, wait_s),
     )
 
 
@@ -1723,15 +1727,33 @@ def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+    """The rows of `sql` as a ClickHouse read returns them: dicts, times naive UTC. No row
+    holds text Postgres cannot store (`unstorable`), so a statement that matches rows on its
+    arguments matches none when one holds such text, and is not sent; a caller whose list
+    argument is an exclusion (`<> ALL`, `NOT ... = ANY`) leaves those elements out first."""
+    if unstorable(args):
+        return []
+    return [_naive_times(row) for row in await fetch(sql, *args)]
+
+
+def _naive_times(record: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(record)
+    for column, value in out.items():
+        if isinstance(value, datetime) and value.tzinfo is not None:
+            out[column] = value.astimezone(UTC).replace(tzinfo=None)
+    return out
+
+
 async def table_stats(tables: Sequence[str]) -> list[Any]:
     """Vacuum statistics of these `loom` tables: dead rows counted since the statistics
     last started, the row estimate vacuum and analyse leave (-1 before either ran), the
-    seconds since the last vacuum (None with none on record) and the age of the table's
-    oldest unfrozen transaction id."""
+    seconds since the last vacuum (None with none on record), the age of the table's
+    oldest unfrozen transaction id, and its bytes with its indexes and TOAST."""
     return await fetch(
         "SELECT c.relname AS table, coalesce(s.n_dead_tup, 0) AS dead_tuples, c.reltuples, "
         "extract(epoch FROM now() - greatest(s.last_autovacuum, s.last_vacuum)) AS vacuum_age, "
-        "age(c.relfrozenxid) AS xid_age "
+        "age(c.relfrozenxid) AS xid_age, pg_total_relation_size(c.oid) AS bytes "
         "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
         "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
         "WHERE n.nspname = 'loom' AND c.relname = ANY($1::text[])",
@@ -2034,20 +2056,11 @@ async def lock_thread_user(conn: Any, org: str, user_id: str, *, exclusive: bool
 POLICY_LOCK_KEY = "hashtextextended('loom.policy/' || k.org || '/' || k.scope, 0)"
 
 
-async def bump_policy(org: str, scope: str = "*") -> None:
-    """Advance a policy generation (org '' for the deployment's): an admission that
-    reached its verdict under the old policy starts over (`pg_memory.commit_versions`).
-    Fails closed: the change answers 503 until the generation moves, and its retry
-    moves it."""
-    if not enabled():
-        return
-    async with transaction() as conn:
-        await bump_policy_in(conn, org, scope)
-
-
 async def bump_policy_in(conn: Any, org: str, scope: str = "*") -> None:
-    """`bump_policy` in the caller's transaction, taken last: the org's memory commits wait
-    on its lock until the commit."""
+    """Advance a policy generation (org '' for the deployment's) in the caller's
+    transaction, so an admission that reached its verdict under the old policy starts over
+    (`pg_memory.commit_versions`). Taken last: the org's memory commits wait on its lock
+    until the commit."""
     # After every commit that holds the policy shared (`pg_memory.commit_versions`).
     await conn.execute(
         f"SELECT pg_advisory_xact_lock({POLICY_LOCK_KEY}) "

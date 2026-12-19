@@ -249,6 +249,7 @@ def test_a_rule_by_slack_id_asks_for_no_scope(world: _World) -> None:
     assert world.slack.requests == []
 
 
+@pytest.mark.usefixtures("draw_scope")
 def test_a_refused_token_answers_credential_refused_for_a_rule(world: _World) -> None:
     from server.knowledge.domain.source_rules import Rule, parse_rule
     from tests.unit.slack_fake import refused

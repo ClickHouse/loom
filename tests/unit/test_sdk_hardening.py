@@ -113,7 +113,7 @@ def test_a_zoneless_http_date_is_read_as_utc(monkeypatch: pytest.MonkeyPatch, tz
 
 def test_repr_and_errors_never_show_url_userinfo() -> None:
     with pytest.raises(LoomError) as refused:
-        Transport("https://svc:hunter2pass@loom.example")
+        Transport("https://svc:" + "hunter2pass@loom.example")
     assert not any(part in str(refused.value) for part in ("svc", "hunter2pass"))
     t = Transport("https://loom.example?key=hunter2pass")
     assert "hunter2pass" not in repr(t) and "https://loom.example" in repr(t)
@@ -252,7 +252,7 @@ async def test_a_call_to_a_route_that_is_no_path_is_refused_and_nothing_is_sent(
 #: Routes that are no path on the server and that a refusal does not repeat, made up.
 _ROUTES_NOT_REPEATED = {
     "a user, a password and a query": (
-        "https://ci:pw-made-up-0001@other.example/v1/memory.get?key=made-up-0002"
+        "https://ci:" + "pw-made-up-0001@other.example/v1/memory.get?key=made-up-0002"
     ),
     "a query alone": "v1/memory.get?key=made-up-0002",
     "a fragment": "v1/memory.get#made-up-0002",

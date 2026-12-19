@@ -7,6 +7,7 @@ held alone: the other groups' vectors are kept."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -433,3 +434,103 @@ def test_a_rebuild_stages_the_group_it_cannot_name_without_a_vector(by_org, monk
     assert out.rows_waiting == 1
     assert out.retry_after_s == 30.0
     assert (out.rows[1]["embedding"], out.rows[1]["embedding_dim"]) == ([0.5, 0.5], 2)
+
+
+@pytest.fixture
+def plain_http_embedder(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Any, list[Any]]]:
+    """The configured embedder, keyless at a plain-HTTP host, on the model client, whose
+    wire keeps each request and answers one vector per text; no identity header reads the
+    namespace, and `secret` is restricted in acme."""
+    import httpx
+
+    from server.auth import directory as directory_mod
+    from server.clients import _http
+    from server.embedding import compatible
+    from tests.unit.test_endpoint_posture import _Directory
+
+    sent: list[Any] = []
+
+    def wire(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        texts = json.loads(request.content)["input"]
+        data = [{"index": i, "embedding": [0.5, 0.5]} for i in range(len(texts))]
+        return httpx.Response(200, json={"data": data})
+
+    client = _http._build(
+        transport=httpx.MockTransport(wire), event_hooks={"request": [_http._on_request]}
+    )
+    monkeypatch.setattr(compatible, "get_model_client", lambda: client)
+    monkeypatch.setattr(settings, "inference_identity_headers_json", "")
+    monkeypatch.setattr(settings, "inference_customer_header", "")
+    monkeypatch.setattr(settings, "embedding_base_url", "http://emb.internal:8080/v1")
+    switch_off()
+    kept = directory_mod._directory
+    directory_mod.use_directory(_Directory(frozenset({"secret"})))  # type: ignore[arg-type]
+    embedder = compatible.CompatibleEmbedder(
+        model="m", dim=2, api_key="", base_url=settings.embedding_base_url
+    )
+    yield embedder, sent
+    directory_mod.use_directory(kept)
+
+
+async def test_a_restricted_namespace_is_held_from_a_plain_http_embedder_with_no_attempt(
+    plain_http_embedder, monkeypatch
+) -> None:
+    """With no identity header reading the namespace, an org's rows still go in one call
+    per namespace: the restricted one is held, the org's others are embedded."""
+    from server.llm import endpoint_posture
+    from server.memory.workers import embedding as w
+
+    embedder, sent = plain_http_embedder
+    rows = [
+        {"org": "acme", "namespace": ns, "memory_key": ns, "content_excerpt": ns, "agent": "a"}
+        for ns in ("secret", "open")
+    ]
+    rows = [{**r, "user_id": "-", "embed_attempts": 2} for r in rows]
+    out = await w._embed_rows(embedder, rows)
+    assert out == [(None, w.HELD), ([0.5, 0.5], "")]  # the open namespace's vector is kept
+    assert [json.loads(r.content)["input"] for r in sent] == [["open"]]  # none of `secret`
+    hold = rows[0]["embed_retry_at"] - w.utc_now()
+    assert timedelta(seconds=endpoint_posture.HOLD_S - 60) < hold
+    assert hold <= timedelta(seconds=endpoint_posture.HOLD_S)
+    assert rows[0]["embed_attempts"] == 2 and "embed_retry_at" not in rows[1]
+    # Allowed with a reason, the host takes the restricted group's text.
+    monkeypatch.setattr(
+        settings, "model_endpoint_insecure_allowed", '{"emb.internal": "lab model server"}'
+    )
+    holds._reset_for_tests()
+    again = await w._embed_rows(embedder, rows[:1])
+    assert again == [([0.5, 0.5], "")] and json.loads(sent[-1].content)["input"] == ["secret"]
+
+
+async def test_a_rebuild_holds_a_mirrors_chunks_and_embeds_the_orgs_others(
+    plain_http_embedder, monkeypatch
+) -> None:
+    """An org whose only restricted content is a mirror: re-embedding its chunks at a
+    plain-HTTP endpoint sends none of the mirror's text and stages its rows to retry."""
+    from server.core import naming
+    from server.insights.app import provider_rebuild_batch as batch
+    from server.llm import endpoint_posture
+
+    embedder, sent = plain_http_embedder
+    monkeypatch.setattr(
+        batch,
+        "_inputs",
+        lambda table, rows, source, _held: (
+            [r["content"] for r in rows],
+            [(i, "embedding") for i in range(len(rows))],
+        ),
+    )
+    monkeypatch.setattr(
+        batch, "_empty_target_row", lambda t, row, m: {**row, "embedding": [], "embedding_dim": 0}
+    )
+    mirror = naming.new_mirror_name()
+    rows = [
+        {"org": "acme", "namespace": ns, "content": f"text of {ns}"}
+        for ns in ("docs", mirror, "notes")
+    ]
+    out = await batch.rebuild_batch("chunks", rows, embedder)
+    assert (out.rows_waiting, out.retry_after_s) == (1, endpoint_posture.HOLD_S)
+    assert out.rows[1]["embedding"] == []
+    assert [r["embedding"] for r in (out.rows[0], out.rows[2])] == [[0.5, 0.5]] * 2
+    assert [json.loads(r.content)["input"] for r in sent] == [["text of docs"], ["text of notes"]]

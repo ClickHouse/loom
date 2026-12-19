@@ -19,8 +19,10 @@ from fastapi.testclient import TestClient
 import server.auth.bearer as bearer_mod
 from server.auth.fanout import Fanout
 from server.auth.jwt import AuthInfo, TokenError
+from server.core.read_envelope import Coverage
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._search_plan import answered
 
 ORG, NS = "o", "n"
 
@@ -90,8 +92,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             seen["limit"].append((namespace, op_name, kw.get("traffic_class")))
             return None  # the gate treats a None answer as "does not apply"
 
-    async def _sections(**_kw: Any) -> dict[str, Any]:
-        return {k: dict(v) for k, v in _PAYLOAD.items()}
+    async def _sections(*_a: Any) -> tuple[dict[str, Any], Coverage]:
+        return answered({k: dict(v) for k, v in _PAYLOAD.items()})
 
     async def _fanout(org: str, *_: object) -> Fanout:
         return Fanout(org=org, namespaces=(NS,), cap=32)
@@ -110,6 +112,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(policy_gate, "gate", _policy)
     monkeypatch.setattr(ratelimit_mod, "get_limiter", lambda: _Limiter())
     monkeypatch.setattr(handler_mod, "search_sections", _sections)
+    # The stand-in sections read no knowledge scope.
+    monkeypatch.setattr(
+        "server.memory.app.loom_search.plan._prepare_knowledge", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr("server.auth.fanout.resolve_fanout", _fanout)
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
     for mod in (mcp_call, mcp_outcome):

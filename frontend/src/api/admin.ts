@@ -36,7 +36,7 @@ export async function getAgentSpend(
 }
 
 /** The last `days` days, today included, as the inclusive UTC dates the cost ops take. */
-function lastDays(days: number): { from_date: string; to_date: string } {
+export function lastDays(days: number): { from_date: string; to_date: string } {
   const day = (d: Date) => d.toISOString().slice(0, 10);
   const today = new Date();
   return { from_date: day(new Date(today.getTime() - (days - 1) * 86_400_000)), to_date: day(today) };
@@ -165,7 +165,7 @@ export interface MentorHint {
   ops: string[];
   // The counts the rule fired on — checkable, never a value. For a hint about one key or
   // one key prefix, also the name `mentor.brief` read from the request ledger for this
-  // brief; for `tracker_unused`, also the names of the tracker org's sources.
+  // brief; for `tracker_unused`, also the names of the org's tracker sources.
   evidence: Record<string, unknown>;
   // The plane of the first of the hint's ops that has one (a `planes` name); null or absent
   // (a server a release behind) when none does.
@@ -279,6 +279,9 @@ export interface NamespaceInfo {
   /** Whether the namespace is the caller's own, where a writer sets its Record
    *  conversations switch. A server that does not answer it sends no field. */
   own?: boolean;
+  /** The caller may change the settings as the owner a first write named, until someone
+   *  else joins. Absent from a server a release behind. */
+  completes_registration?: boolean;
   /** null/undefined = inherit the server default; false = this namespace declined
    *  to have its prompt/completion text captured. */
   capture_generation_io?: boolean | null;
@@ -607,6 +610,9 @@ export interface AdminUserRow {
   is_org_admin?: boolean | null;
   last_active: string | null;
   has_password_auth: boolean;
+  /** True for a service account's subject (`sa:…`), false with evidence of a person, null
+   *  without evidence either way; absent from a server a release behind. */
+  is_service_account?: boolean | null;
 }
 
 export interface AdminUsersResult {
@@ -615,6 +621,9 @@ export interface AdminUsersResult {
   total_pending_elevations: number;
   total_active_last_7d: number;
   platform_admins_configured: string[];
+  /** How many hold a live org admin row of the org; `org.admin.remove` keeps the last one.
+   *  Null or absent where the server keeps none or does not say. */
+  org_admin_count?: number | null;
   /** Pass as `cursor` for the next page; null on the last. */
   next_cursor?: string | null;
   /** Inputs this server does not know (a release behind), named rather than refused. */
@@ -1200,7 +1209,24 @@ export async function listPolicyDecisions(
 // Shape backed by /v1/cost.summary — field names mirror the backend
 // (loom.agent_cost_rollup MV). Do NOT rename here; the server controls
 // these.
-export type CostGroupDim = "namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model";
+export type CostGroupDim =
+  | "namespace"
+  | "agent"
+  | "day"
+  | "operation"
+  | "memory_key"
+  | "user_id"
+  | "model"
+  // A caller-declared turn, the server's run and the session: each the only dimension.
+  | "prompt_id"
+  | "run_id"
+  | "session_id"
+  | "bot"
+  | "source"
+  | "idp_group";
+
+/** What a summary reads beside the ledger: storage and index memory per namespace, compute per row. */
+export type CostMeasure = "storage" | "index_memory" | "compute";
 
 export interface CostRow {
   day: string | null;
@@ -1209,6 +1235,14 @@ export interface CostRow {
   user_id: string | null;
   // Grouped by model: the model whose own cost the row books ('' = no model call).
   model: string | null;
+  // Grouped by bot: the bot the calls ran as ('' = none recorded).
+  bot?: string | null;
+  // Grouped by source: its id ('' = work of no source) and name, a removed source's included
+  // ('' = an id the registry no longer holds, or a source outside what the caller reads).
+  source?: string | null;
+  source_name?: string | null;
+  // Grouped by identity-provider group: `group:<id>` ('' = a caller in no group).
+  idp_group?: string | null;
   operation: string;
   ops: number;
   errors: number;
@@ -1218,12 +1252,63 @@ export interface CostRow {
   latency_p50_ms: number;
   latency_p95_ms: number;
   latency_p99_ms: number;
+  // Ops that called a model with no price; by model, the ops whose calls of this model had
+  // none. Absent from a server that does not count them.
+  unpriced_ops?: number;
+  // Estimated tokens the row's ops handed back (`response_tokens_basis`), not provider usage.
+  response_tokens?: number | null;
+  response_tokens_basis?: string;
+  // Grouped by turn, run or session: the id ('' = the undeclared group) and the turn's own
+  // figures. Absent on every other grouping.
+  prompt_id?: string | null;
+  run_id?: string | null;
+  session_id?: string | null;
+  started_at?: string | null;
+  calls?: number | null;
+  calls_empty?: number | null;
+  loom_ms?: number | null;
+  provider_wait_ms?: number | null;
+  first_evidence_ms?: number | null;
+  top_ops?: { op: string; n: number }[] | null;
+  // With measures: bytes on disk and loaded index bytes (namespace rows), CPU seconds, and
+  // their cost at the deployment's unit prices (null when no measure the row holds has a price).
+  storage_bytes?: number | null;
+  index_memory_bytes?: number | null;
+  compute_cpu_s?: number | null;
+  estimated_cost_usd?: number | null;
+}
+
+/** `/v1/cost.summary`'s answer. Grouped by identity-provider group the rows overlap: the
+ *  totals count each call once. */
+export interface CostSummary {
+  rows: CostRow[];
+  total_ops: number;
+  total_unpriced_ops?: number;
+  total_cost_usd?: number;
+  total_storage_bytes?: number | null;
+  total_index_memory_bytes?: number | null;
+  total_compute_cpu_s?: number | null;
+  total_estimated_cost_usd?: number | null;
+  // True when a measure read has a unit price: each estimated cost is an estimate at those prices.
+  estimated?: boolean;
+  // The first day the query log holds in the window; compute before it is not counted.
+  compute_from?: string | null;
+  // The request fields the server did not apply: `measures` from a server a release behind.
+  ignored_args?: string[] | null;
+  // The group_by values the server accepts; absent from a server that lists none.
+  group_by_values?: string[];
 }
 
 export async function listCostRollup(
   id: Pick<Identity, "org" | "namespace">,
-  opts: { days?: number; groupBy?: CostGroupDim[]; orgWide?: boolean; includeCache?: boolean } & RequestOpts = {},
-): Promise<{ rows: CostRow[]; total_ops: number }> {
+  opts: {
+    days?: number;
+    groupBy?: CostGroupDim[];
+    orgWide?: boolean;
+    includeCache?: boolean;
+    measures?: CostMeasure[];
+  } & RequestOpts = {},
+): Promise<CostSummary> {
   const body: Record<string, unknown> = {
     org: id.org,
     ...lastDays(opts.days ?? 7),
@@ -1238,6 +1323,8 @@ export async function listCostRollup(
   // Omit namespace for the org-wide operator view — the backend then scopes by
   // role (platform/org admin → every namespace; everyone else → their own).
   if (!opts.orgWide) body.namespace = id.namespace;
+  // The measures read every org-keyed table and the query log: sent only when asked for.
+  if (opts.measures?.length) body.measures = opts.measures;
   return post("/v1/cost.summary", body, opts.signal);
 }
 
@@ -1375,10 +1462,26 @@ export interface SettingChange {
   cleared: boolean;
 }
 
+/** Mirrors `ClickHouseFloor`: the oldest ClickHouse replica's version against Loom's floor. */
+export interface ClickHouseFloor {
+  // Null when the version could not be read.
+  version: string | null;
+  // The oldest release Loom runs on: the version's line's patch where the floor names
+  // the line, else the floor line's patch, e.g. "26.8.66.20".
+  floor: string;
+  // Null when the version is unread.
+  admitted: boolean | null;
+}
+
+/** Mirrors `SettingsListOutput`. `clickhouse` is absent from a server that does not report it. */
+export interface SettingsList {
+  settings: SettingRow[];
+  clickhouse?: ClickHouseFloor | null;
+}
+
 /** POST /v1/admin/settings.list — every setting's value in force on the replica that answers. */
-export async function adminSettingsList(opts: RequestOpts = {}): Promise<SettingRow[]> {
-  const out = await post<{ settings: SettingRow[] }>("/v1/admin/settings.list", {}, opts.signal);
-  return out.settings;
+export async function adminSettingsList(opts: RequestOpts = {}): Promise<SettingsList> {
+  return post<SettingsList>("/v1/admin/settings.list", {}, opts.signal);
 }
 
 /** Mirrors `SettingWarningSource`: a source a warning names. */

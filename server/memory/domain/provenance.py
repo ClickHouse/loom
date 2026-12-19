@@ -208,6 +208,8 @@ pipeline_session_owner_var: ContextVar[str] = ContextVar("loom_pipeline_session_
 EXTRACTION_WORKER_ACTOR: Final = "process:extraction-worker"
 # The opener of every correction the curator's pass prepares.
 CURATOR_ACTOR: Final = "process:curator"
+# The suggestion pass's own principal when a job names no enqueuer.
+LINK_SUGGESTIONS_ACTOR: Final = "process:link-suggestions-worker"
 
 
 @contextmanager
@@ -260,6 +262,9 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",
+        LINK_SUGGESTIONS_ACTOR,
+        # The live_registration_check worker's notice of a refused live source.
+        "process:live_check",
         "process:loom",
         # The decision_cascade worker's review leg (`decision_review.RECONCILE_ACTOR`).
         "process:loom-review-reconcile",

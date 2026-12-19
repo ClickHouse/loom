@@ -377,7 +377,9 @@ reply's `kept_old_edge` lists an `other_successors` key that no entry covered, s
 call with that `successor_key`. Before an update (`loom_memory_update`) or a verification,
 first send the `keep_call` of each entry whose `successor` is at another key, or remove the
 edge (`memory.link` with `tombstone: true`) if the user says the memory no longer rests on
-it: an update settles the note but leaves the edge on a memory that will not change again. A
+it: an update settles the note but leaves the edge on a memory that will not change again.
+A tombstone retracts only your own row: a reply with `other_authors` above 0 means another
+writer's row keeps the edge and its note, so tell the user its writer can remove it. A
 delete (`loom_memory_delete`) needs neither. An update clears every such note without a
 word, so read a memory with `loom_memory_get` before you update it. Call
 `loom_op memory.verify` only when the user says the text itself is right. Writing one of

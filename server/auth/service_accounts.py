@@ -27,7 +27,7 @@ from typing import Any
 
 from server.auth import pg_service_accounts
 from server.auth.fail_closed import note_unreadable
-from server.core import mode_steps, pg
+from server.core import governance_journal, mode_steps, pg
 from server.core.datetimes import as_aware_utc
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
@@ -326,9 +326,18 @@ async def _add_lineage(org: str, name: str, by: str, above: list[str]) -> None:
         if pg.enabled():
             row = await pg_service_accounts.made_below_row(org, name, by, above)
             if row is not None:
-                with identity_write(org):
-                    lineage = sorted({*row["lineage"], *above})
-                    await pg_service_accounts.set_lineage(org, name, lineage)
+                lineage = sorted({*row["lineage"], *above})
+
+                async def set_lineage() -> None:
+                    with identity_write(org):
+                        await pg_service_accounts.set_lineage(org, name, lineage)
+
+                await governance_journal.governed_write(
+                    "loom.service_accounts",
+                    [{**row, "lineage": lineage}],
+                    set_lineage,
+                    stored=[row],
+                )
             return
         ch = get_client()
         with own_write_reads():
@@ -342,10 +351,15 @@ async def _add_lineage(org: str, name: str, by: str, above: list[str]) -> None:
         lineage = sorted({*row["lineage"], *above})
         # Every column carried, past the version read, as `revoked_row` does.
         version = max(time.time_ns(), int(row["version"]) + 1)
-        with identity_write(org):
-            await ch.insert(
-                "loom.service_accounts", [{**row, "lineage": lineage, "version": version}]
-            )
+        changed = {**row, "lineage": lineage, "version": version}
+
+        async def write() -> None:
+            with identity_write(org):
+                await ch.insert("loom.service_accounts", [changed])
+
+        await governance_journal.governed_write(
+            "loom.service_accounts", [changed], write, stored=[row]
+        )
 
 
 # Names a pass revokes at once: each is a lease round trip and an insert.
@@ -367,12 +381,13 @@ _BELOW = (
 )
 
 
-async def revoke_created_by(subjects: list[str], *, revoked_by: str) -> set[str]:
+async def revoke_created_by(subjects: list[str], *, revoked_by: str, org: str = "") -> set[str]:
     """Mark revoked each token any of `subjects` made, directly or through
     their tokens, whose token the revocations kill, so its name comes free;
-    one made after a cutoff stays live. A retry finds only what an earlier
-    try left. Returns the `sa:` subjects of every unexpired token found dead,
-    those an earlier try marked included."""
+    one made after a cutoff stays live. With `org`, only that org's tokens, judged by its
+    own SCIM revocations too (`revocation.cutoffs`); '' for every org's. A retry finds only
+    what an earlier try left. Returns the `sa:` subjects of every unexpired token found
+    dead, those an earlier try marked included."""
     from server.auth import revocation
     from server.auth.delegation import MAX_CHAIN_DEPTH
     from server.core.ch import get_client, own_write_reads
@@ -398,14 +413,16 @@ async def revoke_created_by(subjects: list[str], *, revoked_by: str) -> set[str]
                         f"WHERE {_MADE_BY} AND {_UNEXPIRED}",
                         params={"subs": chunk},
                     )
+            if org:
+                rows = [r for r in rows if r["org"] == org]
             # Read after the list, so it tells whether each token listed is dead.
-            revoked = await revocation.cutoffs(chunk, permanent=True)
+            revoked = await revocation.cutoffs(chunk, permanent=True, org=org)
             # Only those still dead: a row listed revoked is judged again, as the gate would.
             dead |= {
                 str(r["sa_subject"]) for r in rows if not r["live"] and _is_dead(r, revoked, dead)
             }
             live = [r for r in rows if r["live"]]
-            dead |= await _revoke_all(live, chunk, revoked, dead, revoked_by)
+            dead |= await _revoke_all(live, chunk, revoked, dead, revoked_by, org)
             # Revoked ones too: a retry still reaches what their tokens made.
             made |= {str(r["sa_subject"]) for r in rows}
         made -= seen
@@ -444,12 +461,14 @@ async def _revoke_all(
     revoked: dict[str, int | None],
     dead: set[str],
     revoked_by: str,
+    revocations_org: str,
 ) -> set[str]:
     """Revoke those of the rows `found` whose token is dead, each name claimed
     as a create claims it and read again under it: a revoked copy of a row
     read before must not replace a newer one with the name. A task holds one
     claim at a time, so two passes over the same names never wait on each
-    other in a cycle, and each row that lands stays revoked for a retry.
+    other in a cycle, and each row that lands stays revoked for a retry. A token made
+    since the list is judged by the revocations in `revocations_org`, as `revoked` was.
     Returns the `sa:` subjects revoked."""
     from server.auth import revocation
     from server.auth.grant_claims import service_account_change
@@ -480,20 +499,32 @@ async def _revoke_all(
             # A token made since the list may postdate `revoked` (a reactivation's).
             now_revoked = revoked
             if row["sa_subject"] not in listed:
-                now_revoked = await revocation.cutoffs(sorted(_above(row)), permanent=True)
+                above = sorted(_above(row))
+                now_revoked = await revocation.cutoffs(above, permanent=True, org=revocations_org)
             if not _is_dead(row, now_revoked, dead):
                 return None
-            if pg.enabled():
-                with identity_write(org):
-                    await pg_service_accounts.revoke(
-                        org, name, revoked_at=naive_utc_now_seconds(), revoked_by=revoked_by
-                    )
-                return str(row["sa_subject"])
-            revoked_copy = revoked_row(
-                row, revoked_at=naive_utc_now_seconds(), revoked_by=revoked_by
+            now = naive_utc_now_seconds()
+            revoked_copy = (
+                {**row, "revoked_at": now, "revoked_by": revoked_by}
+                if pg.enabled()
+                else revoked_row(row, revoked_at=now, revoked_by=revoked_by)
             )
-            with identity_write(org):
-                await ch.insert("loom.service_accounts", [revoked_copy])
+
+            async def write() -> None:
+                with identity_write(org):
+                    if pg.enabled():
+                        await pg_service_accounts.revoke(
+                            org,
+                            name,
+                            revoked_at=revoked_copy["revoked_at"],
+                            revoked_by=revoked_by,
+                        )
+                        return
+                    await ch.insert("loom.service_accounts", [revoked_copy])
+
+            await governance_journal.governed_write(
+                "loom.service_accounts", [revoked_copy], write, stored=[row]
+            )
             return str(row["sa_subject"])
 
     try:

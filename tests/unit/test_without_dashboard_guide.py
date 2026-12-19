@@ -148,6 +148,7 @@ _NO_VIEW = {
     "git-hook": "installs a hook in a checkout; it calls no operation",
     "rename-plan": "its operation has no dashboard control",
     "pr": "its operation has no dashboard control",
+    "parity": "replays recorded reads against a server and checks thresholds; no page shows a replay",
 }
 # The operation of each family whose reason is that it has no dashboard control.
 _NO_VIEW_OPS = {"rename-plan": "code.rename_plan", "pr": "decision.pr_block"}

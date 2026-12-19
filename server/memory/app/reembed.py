@@ -144,7 +144,7 @@ def in_database_sql(
     table: str, cols: list[str], *, model: str, dim: int, credentials: str, where_sql: str
 ) -> str:
     """`INSERT INTO loom.<table> SELECT …` that re-embeds inside ClickHouse
-    with `aiEmbed` (26.7+): the vector columns become
+    with `aiEmbed`: the vector columns become
     `aiEmbed(<text>, <model>, map('credentials', <named collection>))` cast to
     the column type, model/dim columns are rewritten, the version column is
     bumped the way `rewrite_row` bumps it, every other column is copied. Pure

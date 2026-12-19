@@ -599,9 +599,10 @@ class IngestionTotals(BaseModel):
     cancelled: int | None = None
     # When the oldest open job was queued; null when none is open.
     oldest_open_queued_at: datetime | None = None
-    # This server's settings: the ingest worker runs (LOOM_KNOWLEDGE_INGEST_ENABLED), and an
-    # extractor is configured (LOOM_DOCUMENT_EXTRACTOR_URL or LOOM_DOCUMENT_EXTRACTORS_JSON).
-    # Another replica may be set otherwise; the jobs say what happened.
+    # This server's settings: the ingest worker runs (LOOM_KNOWLEDGE_INGEST_ENABLED), and a
+    # document extractor is configured (LOOM_DOCUMENT_EXTRACTOR_URL, or a document format's
+    # route in LOOM_DOCUMENT_EXTRACTORS_JSON; a transcriber's `audio` or `video` route does
+    # not count). Another replica may be set otherwise; the jobs say what happened.
     worker_enabled: bool
     # Null when the extractor settings could not be read (`skipped` says why).
     extractor_configured: bool | None = None

@@ -2942,12 +2942,10 @@ def test_a_search_op_outside_the_three_is_refused(
 
 
 def test_a_request_id_the_transport_accepts_is_accepted_in_a_report() -> None:
-    """The wire model holds its own copy of the transport's pattern; the two accept the
-    same ids, the one the transport makes up included."""
-    from server.knowledge.api.models_reports import REQUEST_ID_PATTERN, KnowledgeReportSearch
-    from server.transport._common import _CALLER_REQUEST_ID, request_id_from
-
-    assert REQUEST_ID_PATTERN == f"^{_CALLER_REQUEST_ID.pattern}$"
+    """The wire model accepts exactly the ids the transport keeps, the one the transport
+    makes up included."""
+    from server.core.request_ids import CALLER_REQUEST_ID, request_id_from
+    from server.knowledge.api.models_reports import KnowledgeReportSearch
 
     def accepted(request_id: str) -> bool:
         try:
@@ -2958,7 +2956,7 @@ def test_a_request_id_the_transport_accepts_is_accepted_in_a_report() -> None:
 
     made_up = request_id_from("not an id")
     samples = ["a", "A.b_c-9", "x" * 64, made_up, "", "x" * 65, "a b", "a\n", "é", "a/b"]
-    in_transport = [bool(_CALLER_REQUEST_ID.fullmatch(s)) for s in samples]
+    in_transport = [bool(CALLER_REQUEST_ID.fullmatch(s)) for s in samples]
     assert [accepted(s) for s in samples] == in_transport
     assert in_transport == [True] * 4 + [False] * 6
 

@@ -116,9 +116,7 @@ describe("callReason", () => {
         star,
         "team",
       ),
-    ).toBe(
-      `Needs writer on team. This token acts as viewer there: ${LIMITS}`,
-    );
+    ).toBe(`Needs writer on team. This token acts as viewer there: ${LIMITS}`);
     // A delegated token's row outside its claim.
     const delegated: WhoAmI = { ...token(["WRITER"], ["team"]), delegated: true };
     const outside = [{ ...row("admin"), namespace: "notes" }];

@@ -2,7 +2,8 @@
 (the base URL, the token, the token's unverified claims), how they report a failed call
 and when they send a refused one once more (`shed_wait_s`), and the lines a command that
 words an answer prints on standard error for what the server did not apply and what the
-answer is missing (`print_notes`);
+answer is missing (`print_notes`), or for a field the command sent that the server did not
+apply (`refuse_unapplied`);
 a command that sends many calls and prints counts ends with each distinct line and the
 number of calls that carried it (`run_notes`, `count_notes`); and a command line printed
 for the person to run next (`printed_command`, `session_words`, `sdk_words`,
@@ -28,7 +29,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -674,6 +675,49 @@ def print_notes(*answers: object) -> None:
     sys.stdout.flush()
     for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
         print(note, file=sys.stderr)
+
+
+# ---- a field the command sent and the server did not apply ------------------------
+# A server a release behind serves a call without the fields it does not know and names
+# them in `ignored_args`. A command that sent such a field reports it as not applied and
+# exits 1, never as a success; `print_notes` stays for the fields it did not send.
+
+NOT_APPLIED_LINE: Final = "not applied by this server: {fields}; {then}"
+THEN_RETRY: Final = "try again after the upgrade"
+
+
+def stored_without(fields: Sequence[str], what: str = "the call") -> str:
+    """The end of the line for a write the server stored without `fields`, which a retry
+    would not change: 'the server stored the call without it' (one field) or '... without
+    them'."""
+    return f"the server stored {what} without {'them' if len(fields) > 1 else 'it'}"
+
+
+def not_applied_line(fields: Sequence[str], then: str = THEN_RETRY) -> str:
+    """`NOT_APPLIED_LINE` for `fields`, or for 'a field' when none is named."""
+    return NOT_APPLIED_LINE.format(fields=", ".join(fields) or "a field", then=then)
+
+
+def unapplied(answer: object, sent: Iterable[str]) -> list[str]:
+    """The fields of `sent` that the answer's `ignored_args` names, in the order sent."""
+    ignored = answer.get("ignored_args") if isinstance(answer, Mapping) else None
+    named = (
+        {name for name in ignored if isinstance(name, str)} if isinstance(ignored, list) else set()
+    )
+    return [field for field in sent if field in named]
+
+
+def refuse_unapplied(answer: object, sent: Iterable[str], *, then: str = THEN_RETRY) -> int | None:
+    """On standard error, `NOT_APPLIED_LINE` for the fields of `sent` the answer ignored,
+    and 1; None when every sent field was applied. A command whose write stands passes its
+    `then` (`stored_without(...)`), so it never tells the person to resend that write."""
+    missed = unapplied(answer, sent)
+    if not missed:
+        return None
+    # A script reads standard output alone, and reads it whole before this line.
+    sys.stdout.flush()
+    print(not_applied_line(missed, then), file=sys.stderr)
+    return 1
 
 
 # ---- a printed command ------------------------------------------------------------

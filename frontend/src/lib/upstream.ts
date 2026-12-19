@@ -70,6 +70,12 @@ export const COMPARE = "Compare";
 export const EDIT = "Edit";
 export const OPEN = "Open";
 export const STILL_HOLDS = "Still holds after this change";
+/** Sets the resting memory aside too, for its premise, offered on the four kinds. */
+export const SET_ASIDE_TOO = "Set this aside too";
+/** The two answers to a premise that holds again: bring the memory set aside for it back, or
+ *  settle the note and leave it set aside. */
+export const RESTORE = "Restore";
+export const KEEP_SET_ASIDE = "Keep set aside";
 export const UNKNOWN = "Could not check what this rests on.";
 export const READING = "Reading the texts";
 export const GONE_LINK = "This link was removed, so there is nothing to settle.";
@@ -97,6 +103,10 @@ export const changeWords = (kind: string) => kind.replaceAll("_", " ");
 /** Whether Compare has a text to show: a revision's versions, or the last text of an upstream
  *  that was superseded or retired, beside what replaced it when that is readable. */
 export const comparable = (kind: string) => kind === "revised" || kind === "superseded" || kind === "retired";
+
+/** A change of the upstream's state, not its claim: it names no version the rows stood
+ *  behind. */
+export const isStateChange = (kind: string) => kind === "refuted" || kind === "set_aside" || kind === "reinstated";
 
 /** What happened to the upstream, after its key: " was revised on 3 Dec by bob", " stopped
  *  being valid on 3 Dec". An expiry, and a change no writer made, name nobody. */
@@ -126,10 +136,14 @@ export function textOf(at: string | null | undefined, by: string | null | undefi
 }
 
 /** A version step's label: "Stood behind the text of 3 Dec by alice · 4 memories". A row
- *  that was not live at the key when it last stood behind it stood behind no text. */
+ *  that was not live at the key when it last stood behind it stood behind no text; a state
+ *  change names no text, so its step says only the count. */
 export function stepLabel(step: Step, withTime: boolean): string {
-  const what = step.at ? textOf(step.at, step.by, withTime) : "no live text at this key";
-  return `Stood behind ${what} · ${memories(step.entries.length)}`;
+  const n = memories(step.entries.length);
+  if (step.at) return `Stood behind ${textOf(step.at, step.by, withTime)} · ${n}`;
+  return step.entries.some((e) => isStateChange(e.upstream.change))
+    ? n
+    : `Stood behind no live text at this key · ${n}`;
 }
 
 /** A revised upstream's two texts, the one the rows stood behind first: "the text of 3 Dec
@@ -173,6 +187,9 @@ export const rowNames = {
   restOnInstead: (row: string, successor: string) => `Rest on ${successor} instead: ${row}`,
   keepResting: (row: string, up: string) => `Still holds; keep resting on ${up}: ${row}`,
   noLongerRestsOn: (row: string, up: string) => `No longer rests on ${up}: ${row}`,
+  setAsideToo: (row: string, up: string) => `${SET_ASIDE_TOO}: ${row}, upstream ${up}`,
+  restore: (row: string, up: string) => `${RESTORE}: ${row}, upstream ${up}`,
+  keepSetAside: (row: string, up: string) => `${KEEP_SET_ASIDE}: ${row}, upstream ${up}`,
   edit: (row: string) => `Edit ${row}`,
   open: (row: string) => `Open ${row}`,
   step: (label: string, k: number, up: string) => `${label}, for these ${memories(k)}, upstream ${up}`,
@@ -186,19 +203,28 @@ export const lineNames = {
   keepResting: (up: string) => `Still holds; keep resting on ${up}`,
   stillHolds: (up: string) => `${STILL_HOLDS}, upstream ${up}`,
   noLongerRestsOn: (up: string) => `No longer rests on ${up}`,
+  setAsideToo: (up: string) => `${SET_ASIDE_TOO}, upstream ${up}`,
+  restore: (up: string) => `${RESTORE}, upstream ${up}`,
+  keepSetAside: (up: string) => `${KEEP_SET_ASIDE}, upstream ${up}`,
 };
 
 /** Which settle a person picked: re-affirm, re-point to the successor, re-affirm a replaced
- *  upstream where it is, or remove the link. */
-export type SettleKind = "still" | "repoint" | "keep" | "remove";
+ *  upstream where it is, remove the link, set the resting memory aside too, or, under a
+ *  premise that holds again, restore the memory or keep it set aside. */
+export type SettleKind = "still" | "repoint" | "keep" | "remove" | "aside" | "restore" | "keepAside";
+/** The settles that change the resting memory's state, each a `memory.set_aside` call. */
+export type AsideKind = "aside" | "restore";
+/** The settles of an edge, each a `memory.link` call: Keep set aside re-affirms the edge. */
+export type LinkKind = Exclude<SettleKind, AsideKind>;
+export const isAsideKind = (kind: SettleKind): kind is AsideKind => kind === "aside" || kind === "restore";
 
 /** The rows a settle reaches at the keys it covers, and how many of them other writers wrote. */
 export type Reach = { rows: number; others: number };
 
-/** The confirm a settle asks before it runs over `k` memories, reaching `reach` rows at their
- *  keys. `c` is the upstream change the rows rest on. */
+/** The confirm a settle of the edge asks before it runs over `k` memories, reaching `reach`
+ *  rows at their keys. `c` is the upstream change the rows rest on. */
 export function confirmOf(
-  kind: SettleKind,
+  kind: LinkKind,
   c: UpstreamChange,
   k: number,
   reach: Reach,
@@ -210,6 +236,12 @@ export function confirmOf(
   const settle = `This settles the note on every row at ${k === 1 ? "this key" : "these keys"}: ${all}, ${others.toLocaleString()} of them written by others.`;
   const hold = k === 1 ? "Does this memory still hold" : `Do these ${memories(k)} still hold`;
   const successor = c.successor?.key ?? "";
+  if (kind === "keepAside")
+    return {
+      title: `${KEEP_SET_ASIDE}?`,
+      message: `${key} holds again since ${day}. ${k === 1 ? "This memory stays" : `These ${memories(k)} stay`} set aside. ${settle} ${NOT_VERIFIED}`,
+      confirmLabel: KEEP_SET_ASIDE,
+    };
   if (kind === "remove")
     return {
       title: `No longer rests on ${key}?`,
@@ -248,12 +280,23 @@ export function confirmOf(
   };
 }
 
-export const progressLine = (done: number, total: number) =>
-  `${done.toLocaleString()} of ${total.toLocaleString()} re-affirmed`;
+/** What a settle did to each row, as its progress and result lines say it. */
+const SETTLED: Record<SettleKind, string> = {
+  still: "re-affirmed",
+  repoint: "re-affirmed",
+  keep: "re-affirmed",
+  remove: "removed",
+  aside: "set aside",
+  restore: "restored",
+  keepAside: "kept set aside",
+};
+
+export const progressLine = (kind: SettleKind, done: number, total: number) =>
+  `${done.toLocaleString()} of ${total.toLocaleString()} ${SETTLED[kind]}`;
 
 /** The result a settle announces: "12 re-affirmed, 1 refused". */
 export function resultLine(kind: SettleKind, done: number, refused: number): string {
-  const said = kind === "remove" ? `${done.toLocaleString()} removed` : `${done.toLocaleString()} re-affirmed`;
+  const said = `${done.toLocaleString()} ${SETTLED[kind]}`;
   return refused > 0 ? `${said}, ${refused.toLocaleString()} refused` : said;
 }
 
@@ -557,9 +600,11 @@ export function useSettleMemory(): number {
  *  and on one by two relations). */
 export const entryId = (e: UpstreamEntry) => JSON.stringify([e.ref, e.upstream.key, e.upstream.relation]);
 
-/** The rows that stood behind one upstream version. */
+/** The rows that stood behind one upstream version. A state change names none; a reinstated
+ *  one forms a step apart from a refuted or set-aside one, since other settles answer it. */
 export interface Step {
   versionThen: string | null;
+  reinstated: boolean;
   at: string | null;
   by: string | null;
   entries: UpstreamEntry[];
@@ -588,10 +633,12 @@ export function groupEntries(entries: UpstreamEntry[]): Group[] {
     g.entries.push(e);
     if (timeOf(e.upstream.changed_at) > timeOf(g.head.upstream.changed_at)) g.head = e;
     const then = e.upstream.version_then ?? null;
-    let step = g.steps.find((s) => s.versionThen === then);
+    const reinstated = e.upstream.change === "reinstated";
+    let step = g.steps.find((s) => s.versionThen === then && s.reinstated === reinstated);
     if (!step) {
       step = {
         versionThen: then,
+        reinstated,
         at: e.upstream.version_then_at ?? null,
         by: e.upstream.version_then_by ?? null,
         entries: [],
@@ -603,10 +650,12 @@ export function groupEntries(entries: UpstreamEntry[]): Group[] {
   return [...groups.values()];
 }
 
-/** Whether two steps of a group share a day and a writer, so their labels need the time. */
+/** Whether two steps of a group that name a text share a day and a writer, so their labels
+ *  need the time. */
 export function stepsNeedTime(steps: Step[]): boolean {
   const seen = new Set<string>();
   for (const s of steps) {
+    if (!s.at) continue;
     const id = `${dayOf(s.at)}\u0000${s.by ?? ""}`;
     if (seen.has(id)) return true;
     seen.add(id);
@@ -660,7 +709,7 @@ const keepCall = (c: UpstreamChange, fromKey: string, namespace: string): KeepCa
 });
 
 /** The call `kind` sends for a change's edge from `fromKey`, in `namespace`. */
-export function callFor(kind: SettleKind, c: UpstreamChange, fromKey: string, namespace: string): LinkCall {
+export function callFor(kind: LinkKind, c: UpstreamChange, fromKey: string, namespace: string): LinkCall {
   if (kind === "remove") return { namespace, from_key: fromKey, to_key: c.key, relation: c.relation, tombstone: true };
   const keep = keepCall(c, fromKey, namespace);
   if (kind === "repoint" && replacedElsewhere(c)) return { ...keep, successor_key: c.successor.key };
@@ -678,30 +727,51 @@ export const alsoRestOnCall = (
   namespace: string,
 ): KeepCallArguments => ({ ...keepCall(c, fromKey, namespace), successor_key: other });
 
-const callId = (c: LinkCall) =>
-  JSON.stringify([
-    c.namespace,
-    c.from_key,
-    c.to_key,
-    c.relation,
-    "successor_key" in c ? (c.successor_key ?? null) : null,
-    "tombstone" in c,
-  ]);
+/** The `memory.set_aside` call Set this aside too sends for `row`: reason `premise`, with the
+ *  upstream's key `to_key` as its note, which the row's set-aside label quotes; with
+ *  `restore`, the call Restore sends to bring the row back. */
+export type AsideCall = { namespace: string; from_key: string; to_key: string; row: RowRef; restore: boolean };
+export type SettleCall = LinkCall | AsideCall;
+
+/** Set `row`, which rests on `c`, aside too, or with `restore` bring it back, in `namespace`. */
+export const asideCall = (c: UpstreamChange, row: RowRef, namespace: string, restore = false): AsideCall => ({
+  namespace,
+  from_key: row.key,
+  to_key: c.key,
+  row,
+  restore,
+});
+
+const callId = (c: SettleCall) =>
+  JSON.stringify(
+    "row" in c
+      ? // A set-aside or a restore acts as the row's user and reaches that user's rows at
+        // the key and the team's: one call per user.
+        [c.namespace, c.from_key, c.to_key, c.row.user_id, c.restore]
+      : [
+          c.namespace,
+          c.from_key,
+          c.to_key,
+          c.relation,
+          "successor_key" in c ? (c.successor_key ?? null) : null,
+          "tombstone" in c,
+        ],
+  );
 
 /** What one call of a run answered. */
-export type CallOutcome = { call: LinkCall; result: LinkResult } | { call: LinkCall; error: unknown };
+export type CallOutcome<C, R> = { call: C; result: R } | { call: C; error: unknown };
 
 /** Send each distinct call once, 4 at a time (copies of one key share one edge, so they
  *  share one call), reporting each answer as it lands. Every answer's `notes_settled` goes
  *  into the settle memory. */
-export async function runSettles(
-  calls: LinkCall[],
-  send: (call: LinkCall) => Promise<LinkResult>,
-  onEach: (outcome: CallOutcome) => void,
-): Promise<CallOutcome[]> {
+export async function runSettles<C extends SettleCall, R extends { notes_settled?: SettledNote[] }>(
+  calls: C[],
+  send: (call: C) => Promise<R>,
+  onEach: (outcome: CallOutcome<C, R>) => void,
+): Promise<CallOutcome<C, R>[]> {
   const distinct = [...new Map(calls.map((c) => [callId(c), c])).values()];
-  return inTurn(distinct, AT_ONCE, async (call): Promise<CallOutcome> => {
-    let outcome: CallOutcome;
+  return inTurn(distinct, AT_ONCE, async (call): Promise<CallOutcome<C, R>> => {
+    let outcome: CallOutcome<C, R>;
     try {
       const result = await send(call);
       rememberSettled(result.notes_settled, { namespace: call.namespace, fromKey: call.from_key });

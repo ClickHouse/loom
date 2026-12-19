@@ -93,6 +93,17 @@ def test_the_head_is_keyed_and_indexed_as_its_readers_read_it() -> None:
     assert "WHERE retention_days > 0 OR warm_days > 0" in sql
 
 
+def test_the_per_person_indexes_hold_what_the_reads_compare() -> None:
+    """An index on another expression than the reads' keys would never be used
+    (tests/integration/test_person_indexes_pg.py reads the plans)."""
+    sql = " ".join((MIGRATION.parent / "122_namespaces_person_indexes.sql").read_text().split())
+    for column in ("owner_email", "contact_email"):
+        assert f"ON loom.namespaces ({pg_registry.index_key(column)}) WHERE active;" in sql
+        key = pg_registry.index_key(pg_registry.folded(column))
+        assert f"ON loom.namespaces (org, {key});" in sql
+    assert f"USING gin ({pg_registry.index_keys('released_aliases')})" in sql
+
+
 def _row(**over: Any) -> dict[str, Any]:
     return {"org": "acme", "namespace": "ns", **over}
 
@@ -379,12 +390,13 @@ async def test_an_account_write_waits_after_its_grant(
     # A slow sender never stops the owner's grant, nor a caller's later steps.
     from types import SimpleNamespace
 
-    from server.auth import self_signup
+    from server.auth import namespace_rows, self_signup
 
     async def grant(org: str, namespace: str, subject: str, **k: Any) -> None:
         owing.steps.append("grant")
 
     monkeypatch.setattr(self_signup, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(namespace_rows, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr(self_signup, "insert_owner_grant", grant)
     account = {"org": "acme", "subject": "alice", "contact_email": "", "ch": object()}
     await self_signup.provision_account(namespace="alice", index_role="", **account)

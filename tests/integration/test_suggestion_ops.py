@@ -127,7 +127,15 @@ def test_count_only_matches_the_page_total(control_plane_url: str, mint_test_tok
     writer = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"])
     page = _call(control_plane_url, writer, {"namespace": ns, "limit": 1}).json()
     count = _call(control_plane_url, writer, {"namespace": ns, "count_only": True}).json()
-    assert count == {"suggestions": [], "total": page["total"], "next_cursor": "", "hidden": 0}
+    # Both say alike whether the pass makes suggestions here (`off` on a server without the
+    # pass's model).
+    assert count == {
+        "suggestions": [],
+        "total": page["total"],
+        "next_cursor": "",
+        "hidden": 0,
+        "paused_reason": page["paused_reason"],
+    }
     assert page["total"] == 3 and len(page["suggestions"]) == 1 and page["next_cursor"]
 
 
@@ -143,10 +151,14 @@ def test_viewer_may_list(control_plane_url: str, mint_test_token: Any) -> None:
 def test_unknown_namespace_is_empty(control_plane_url: str, mint_test_token: Any) -> None:
     ns = f"sugg-none-{uuid.uuid4().hex[:8]}"
     writer = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"])
+    paused = set()
     for body in ({}, {"count_only": True}, {"memory_keys": ["row/000"]}):
         r = _call(control_plane_url, writer, {"namespace": ns, **body})
         assert r.status_code == 200, r.text
-        assert r.json() == {"suggestions": [], "total": 0, "next_cursor": "", "hidden": 0}
+        answer = r.json()
+        paused.add(answer.pop("paused_reason"))
+        assert answer == {"suggestions": [], "total": 0, "next_cursor": "", "hidden": 0}
+    assert len(paused) == 1
 
 
 async def _seed_the_bound(org: str, namespace: str) -> None:

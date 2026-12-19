@@ -12,8 +12,9 @@ import jwt as pyjwt
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from server.auth.bearer import auth_unavailable, bearer_token
+from server.auth.bearer import auth_unavailable, bearer_token, refused_acting_for
 from server.auth.context import reads_past_claims
+from server.auth.gateway import effective_auth
 from server.auth.jwt import AuthUnavailable, TokenError, authenticate_token
 from server.observability.metrics import record_auth_refusal
 from server.settings import settings
@@ -100,6 +101,12 @@ async def whoami(request: Request) -> dict[str, object]:
     within that account's live grants.
     `reads_org`: the gate admits it in its own org past the namespaces its claim names
     and its grants.
+    `effective_subject` and `impersonated_by`: the subject a call sent with this
+    request's `X-Loom-On-Behalf-Of` runs as, resolved as the op transports resolve the
+    header, and the trusted caller acting for it: `""` when the header is ignored, and
+    for an end user's token the service that signed it. The acted-for subject is not
+    checked, so any subject may be named, and the answer echoes only the name sent,
+    never its roles, groups or grants.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -126,6 +133,10 @@ async def whoami(request: Request) -> dict[str, object]:
         # Transient: the token may be fine. authenticated=false would make the SPA
         # drop it, so answer 503 and let the client retry.
         raise auth_unavailable(e) from e
+    try:
+        acting = effective_auth(info, request.headers.get("X-Loom-On-Behalf-Of") or "")
+    except PermissionError as e:  # a subject no trusted caller may act for
+        raise refused_acting_for(e) from e
 
     try:
         header = pyjwt.get_unverified_header(token)
@@ -154,6 +165,8 @@ async def whoami(request: Request) -> dict[str, object]:
         "kid": header.get("kid"),
         "exp": unverified_claims.get("exp"),
         "iat": unverified_claims.get("iat"),
+        "effective_subject": acting.subject,
+        "impersonated_by": acting.impersonated_by,
     }
     if info.ns_roles:
         body["ns_roles"] = dict(info.ns_roles)

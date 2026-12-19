@@ -16,8 +16,7 @@ from pydantic import BaseModel, Field
 class AdminUsersInput(BaseModel):
     org: str
     namespace: str | None = None
-    # Also list subjects with neither a contact email nor a password (service accounts);
-    # off, they are left out.
+    # Also list the subjects of the service-account form (`sa:…`); off, they are left out.
     include_service_accounts: bool = False
     # Users per page, in subject order; 1 to 1,000.
     limit: int = Field(default=200, ge=1, le=1000)
@@ -36,7 +35,7 @@ class UserNamespaceGrant(BaseModel):
 
 class UserSummary(BaseModel):
     subject: str
-    # Empty for service-account / programmatic callers.
+    # Empty for a service account, and for a person who has not given one.
     contact_email: str
     grants: list[UserNamespaceGrant]
     is_platform_admin: bool
@@ -46,8 +45,14 @@ class UserSummary(BaseModel):
     # admin rows (Postgres with no router), where none can be made.
     is_org_admin: bool | None = False
     last_active: datetime | None = None
-    # Distinguishes human signups from token-only / SSO-bridged identities.
+    # Signs in with a password on a namespace it owns.
     has_password_auth: bool = False
+    # True for a subject of the service-account form (`sa:…`). False with evidence of a
+    # person: a contact email or a password on a namespace it owns, the namespace Loom
+    # provisions for a person's token (`personal-…`), or an audit row a person's token
+    # wrote. None without evidence either way, as for a person granted before their first
+    # call.
+    is_service_account: bool | None = None
 
 
 class AdminUsersOutput(BaseModel):
@@ -67,3 +72,6 @@ class AdminUsersOutput(BaseModel):
     # The configured platform-admin identities, sorted; empty unless the caller is a
     # platform admin (or auth is off).
     platform_admins_configured: list[str]
+    # The org's live org admins, counted across all pages: `org.admin.remove` refuses the
+    # last one. None where org admins are not kept, or the page lists no user.
+    org_admin_count: int | None = None

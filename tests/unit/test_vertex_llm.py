@@ -8,7 +8,7 @@ import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import nullcontext
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import google.auth
 import httpx
@@ -16,6 +16,7 @@ import pytest
 from google.auth import transport
 from google.auth.exceptions import DefaultCredentialsError
 
+from server.clients import _retry
 from server.clients._http import _build, _on_request
 from server.core.errors import AssistantUpstreamError, GatewayRequiredError
 from server.llm import customer, traits, vertex, vertex_auth
@@ -49,7 +50,7 @@ def credentials(monkeypatch: pytest.MonkeyPatch) -> Credentials:
     monkeypatch.setattr(traits, "_TRAITS", {})
     monkeypatch.setattr(settings, "vertex_project", _PROJECT)
     monkeypatch.setattr(settings, "vertex_location", "us-central1")
-    monkeypatch.setattr(settings, "llm_retry_max_wait_s", 0)
+    monkeypatch.setattr(_retry, "_sleep", AsyncMock())  # a retry's backoff waits no time
     return adc
 
 

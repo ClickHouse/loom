@@ -1,14 +1,15 @@
 """namespace.tune's document drafts against a live Loom + ClickHouse.
 
-Six text documents whose sections are longer than the chunk size, and a Parquet file
+Six prose documents whose sections are longer than the prose window, and a Parquet file
 ingested through the wire whose job runs in this process with no extractor configured, as a
 knowledge_ingest worker pass runs one, so it fails `format_unavailable` as production fails
 it on a deployment with no extractor for Parquet.
-Tune cuts the documents again in process and reports the cut: every section is cut, and
-since the test embedder states its input limit, the nearest larger size that cuts at most
-the rule's share of sections, with every input under the limit, is drafted. The Parquet file is named in `skipped` with no route drafted: as a source to
-upload again when the server's extractor declares Parquet, else as one no configured
-extractor declares. Decision extraction is said to take no instructions, the same sample
+Tune cuts the documents again in process and reports the cut of their content class:
+every section is cut, and since the test embedder states its input limit, the nearest
+larger prose window that cuts at most the rule's share of sections, within the limit less
+the margin, is drafted. The Parquet file is named in `skipped` with no route drafted: as
+a source to upload again when the server's extractor declares Parquet, else as one no
+configured extractor declares. Decision extraction is said to take no instructions, the same sample
 comes back on a second call, and nothing is written: the document rows and chunks are as
 they were.
 """
@@ -29,7 +30,7 @@ from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
-SECTION = "word " * 800  # 4,000 characters, more than the default chunk size
+SECTION = "word " * 800  # 4,000 characters, more than the default prose window holds
 
 
 async def _op(c: httpx.AsyncClient, op: str, **body: Any) -> dict[str, Any]:
@@ -133,18 +134,22 @@ async def test_tune_cuts_the_documents_again_and_writes_nothing(
     sample = out["chunking"]
     assert sample["documents"] == 6 and sample["unread"] == 0 and sample["population"] == 6
     assert sample["cap"] == 50
+    assert sample["classes"] == {"prose": 6}
     cur = sample["current"]
+    assert (cur["content_class"], cur["window_tokens"]) == ("prose", 400)
     assert cur["sections"] == 18 and cur["sections_cut"] == 18
-    assert cur["chunks"] > 18 and cur["max_chars"] <= cur["size"]
-    # The test embedder states its input limit: no sampled chunk is over it, and a larger
-    # size that cuts at most the rule's share of sections is drafted.
+    assert cur["chunks"] > 18 and 0 < cur["max_input_tokens"] <= 400
+    # The test embedder states its input limit, so the largest window it allows keeps
+    # each section whole, and a larger window that cuts at most the rule's share of
+    # sections is drafted.
     assert sample["input_token_limit"] == FakeNGramEmbedder.max_input_tokens
-    assert cur["over_input_limit"] == 0
     assert again["chunking"] == sample
     drafts = [p for p in out["proposals"] if p["target"] == "settings.knowledge_chunking"]
     assert len(drafts) == 1, out["proposals"]
+    assert drafts[0]["apply"]["args"]["name"] == "knowledge_window_tokens_prose"
     after = drafts[0]["preview"]["after"]
-    assert after["size"] > cur["size"] and after["over_input_limit"] == 0
+    assert after["window_tokens"] > cur["window_tokens"]
+    assert after["max_input_tokens"] <= after["window_tokens"]
     assert after["sections_cut"] <= CUT_SHARE * after["sections"]
     targets = {p["target"] for p in out["proposals"]}
     skipped = out["skipped"]

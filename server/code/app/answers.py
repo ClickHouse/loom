@@ -51,7 +51,7 @@ from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.core.errors import error_kind
 from server.embedding.embedder import served_model_label
-from server.llm import customer
+from server.llm import customer, endpoint_posture
 from server.llm.traits import is_complete_stop
 from server.memory.domain import served_label
 from server.observability import degradations
@@ -239,13 +239,19 @@ async def _grounded_answer(
         units = units + await _expand_mechanism(repo, org, ns, question, units, ctx.model)
     memory = await _inject_memory_context(question, _asking_org(org))
     try:
-        synthesis = await _synthesize(
-            llm,
-            question,
-            units,
-            memories=[f"[{m.label}] {m.text}" if m.label else m.text for m in memory.items],
-            history=history,
-        )
+        # Judged by the namespace of each unit a search over several namespaces served, and
+        # by the bound memory namespace its excerpts come from.
+        with (
+            endpoint_posture.carrying(u.namespace for u in units),
+            endpoint_posture.carrying([(memory.org, memory.namespace)] if memory.items else []),
+        ):
+            synthesis = await _synthesize(
+                llm,
+                question,
+                units,
+                memories=[f"[{m.label}] {m.text}" if m.label else m.text for m in memory.items],
+                history=history,
+            )
     except customer.HOLDS:
         raise
     except Exception as exc:  # noqa: BLE001 — return cited evidence when synthesis is unavailable

@@ -82,6 +82,9 @@ export const PAGE_OP_MIN_ROLE = {
   "consolidations.list": "viewer",
   "conflicts.allowlist_list": "viewer",
   "memory.proposals": "viewer",
+  // The Review queue's Suggestions tab: its list, and its Accept and Reject.
+  "memory.suggestions": "viewer",
+  "memory.suggestion_decide": "writer",
   // The Memories view's "Usage audit" panel offers the button only to a role that reaches
   // `namespace.audit`; the mentor brief reads the ledger for one agent, and a viewer of the
   // namespace may ask.
@@ -204,6 +207,9 @@ export const PAGE_OP_MIN_ROLE = {
   // rows ticked on it.
   "memory.apply": "writer",
   "memory.verify": "writer",
+  // Set this aside too, on the Review queue's Upstream changes tab and the memory drawer's
+  // Upstream changes section, and the drawer's Restore of a set-aside memory.
+  "memory.set_aside": "writer",
   // Every upstream-note settle (the Review queue's Upstream changes tab, the memory drawer's
   // Upstream changes section and its Rests on…), and the counts of what rests on a memory
   // shown before a change.

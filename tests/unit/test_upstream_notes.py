@@ -437,6 +437,78 @@ async def test_an_edge_without_a_declaration_stays_without_one(
         assert [w["declared_at"] for w in plan.writes] == [None]
 
 
+async def test_a_repoint_removes_every_authors_row_of_the_old_edge(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each author holds a row of the edge; with no live row left at the old key the edge
+    # leaves it whoever declared it, or the other author's row would keep it live there.
+    from server.memory.domain.upstream import Successor
+
+    up = store.versions[2]
+    store.versions.append(
+        replace(up, version=up.version + 1, status="superseded", superseded_by="s2")
+    )
+
+    async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
+        return {"s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-"), "human:a")}
+
+    monkeypatch.setattr(upstream, "successor_chains", successor_chains)
+    stored = [
+        _edge_row("assumption/pg", author="ana", created_at=DECLARED, declared_at=DECLARED),
+        _edge_row("assumption/pg", author="bo", created_at=DECLARED, declared_at=DECLARED),
+        _edge_row("assumption/pg", author="cy", created_at=DECLARED, tombstoned_at=DECLARED),
+    ]
+    plan = await _plan(
+        monkeypatch,
+        stored,
+        _edge_row("assumption/pg"),
+        reaffirm=True,
+        successor_key="assumption/pg-v2",
+    )
+    assert [(w["to_key"], w["author"], w["tombstoned_at"] is None) for w in plan.writes] == [
+        ("assumption/pg-v2", "bo", True),
+        ("assumption/pg", "ana", False),
+        ("assumption/pg", "bo", False),
+    ]
+
+
+async def test_a_removal_another_author_still_holds_settles_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The upstream changed after the edge was declared, so the edge holds a note: the
+    # caller's tombstone settles it only once no other author's row keeps the edge live.
+    gone = _edge_row("assumption/pg", author="bo", tombstoned_at=T0.replace(tzinfo=None))
+    ana = _edge_row("assumption/pg", author="ana", created_at=DECLARED, declared_at=DECLARED)
+    bo = ana | {"author": "bo"}
+    held = await _plan(monkeypatch, [ana, bo], dict(gone))
+    assert held.notes_settled == []
+    alone = await _plan(monkeypatch, [bo], dict(gone))
+    assert [n.upstream_key for n in alone.notes_settled] == ["assumption/pg"]
+
+
+async def test_a_record_check_reads_an_edge_of_two_authors_once(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import upstream_settle
+
+    seen: list[list[str]] = []
+
+    async def watched_edge_rows(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        row = _edge_row("assumption/pg", created_at=DECLARED, declared_at=DECLARED)
+        return [row, row | {"author": "bo"}]
+
+    async def open_notes(
+        _org: str, _ns: str, _key: str, live: list[dict[str, Any]], *_: Any, **__: Any
+    ) -> dict[Any, Any]:
+        seen.append([str(r["author"]) for r in live])
+        return {}
+
+    monkeypatch.setattr(operator_edges, "watched_edge_rows", watched_edge_rows)
+    monkeypatch.setattr(upstream_settle, "_open_notes", open_notes)
+    check = await upstream_settle.check_edges("o", DEP, [], "the lock order", op="decision.record")
+    assert seen == [["bo"]] and list(check.live) == [("assumption/pg", "depends_on")]
+
+
 async def test_other_writers_rows_at_the_key_are_counted(store: Store) -> None:
     store.versions.append(ver("decisions/db", "dep-b", -10, "d1", agent="b"))
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE, with_others=True)

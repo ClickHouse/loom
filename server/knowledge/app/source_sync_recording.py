@@ -460,7 +460,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     if result.full and result.complete:
         listed_ids = {f["id"] for f in items}
         result.waits = {k: v for k, v in result.waits.items() if k in listed_ids}
-    stored = await sync.stored_copies_with_room(src, result)
+    stored = await sync.stored_copies_with_room(src, result, listed=[f["uri"] for f in items])
     for meta in metas:
         f = source.listed[meta.item_id]
         prior = stored.get(f["id"])

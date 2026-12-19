@@ -86,13 +86,13 @@ async def test_gate_failure_is_closed(bound, monkeypatch) -> None:
 def tracker_sources(monkeypatch):
     from tests.unit.test_tracker_binding_op import tracker_credentials_json, tracker_sources_json
 
-    monkeypatch.setattr(settings, "tracker_org", "clickhouse")
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
         tracker_sources_json(
             '{"ClickHouse/ClickHouse": "tracker-clickhouse", "ClickHouse/example-private": "tracker-priv"}',
             restricted="tracker-priv",
+            org="clickhouse",
         ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())

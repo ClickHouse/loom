@@ -347,7 +347,7 @@ def _add_reembed_parser(sub: Any) -> None:
         "--in-database",
         default="",
         metavar="NAMED_COLLECTION",
-        help="Re-embed inside ClickHouse with aiEmbed (ClickHouse 26.7+): the "
+        help="Re-embed inside ClickHouse with aiEmbed: the "
         "named collection holding provider/endpoint/api_key. One INSERT … SELECT per "
         "table instead of a Python loop; refuses when an embed-text switch is on, and "
         "with a customer or identity header set or the inference gateway required "

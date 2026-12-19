@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.core import content_deliveries, lease_writes, pg, pg_lease
+from server.core import content_deliveries, lease_writes, pg, pg_lease, retention_stamps
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_row_value, sha256_value
 from server.memory.store import (
@@ -360,6 +360,38 @@ async def test_a_delivery_send_answers_refusal_locked_while_an_erasure_holds_the
     with pytest.raises(refusals.RefusalLocked):
         await _deliver(stores, send)
     assert stores.inserted == {} and stores.unfenced()
+
+
+@pytest.mark.parametrize("send", ["memory_row", "document"])
+async def test_a_delivery_send_reads_its_retention_stamps_before_its_transaction(
+    stores: _Stores, send: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The send holds its transaction's pooled connection through the insert, and the
+    stamper reads Postgres: it reads once, before the transaction, so no send waits for a
+    second connection while it holds one. Every stamped row takes that read."""
+    reads: list[int | None] = []
+
+    async def stamper(_ch: Any, _table: str, rows: list[dict[str, Any]]) -> float:
+        reads.append(_open.get())
+        for r in rows:
+            r.update(retention_days=7, org_retention_days=30, warm_days=3)
+        return time.monotonic()
+
+    async def insert(table: str, rows: Any, **kw: Any) -> None:
+        await retention_stamps.stamp_rows(stores, table, rows)  # as `ch.insert` does
+        await _Stores.insert(stores, table, rows, **kw)
+
+    monkeypatch.setattr(retention_stamps, "_stamper", stamper)
+    monkeypatch.setattr(stores, "insert", insert)
+    await _deliver(stores, send)
+    assert reads == [None]
+    sent = {t: r for t, r in stores.inserted.items() if retention_stamps.stamped(t)}
+    assert sent
+    for table, rows in sent.items():
+        stores.checked_before(table)
+        assert {(r["retention_days"], r["org_retention_days"], r["warm_days"]) for r in rows} == {
+            (7, 30, 3)
+        }
 
 
 @pytest.mark.parametrize("send", ["memory_row", "document"])

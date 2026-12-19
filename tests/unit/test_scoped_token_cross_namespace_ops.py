@@ -279,8 +279,8 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
     async def _none(*_: Any, **__: Any) -> None:
         return None
 
-    async def _nobody_else(*_: Any, **__: Any) -> bool:
-        return False
+    async def _nobody_else(*_: Any, **__: Any) -> set[str]:
+        return set()
 
     async def _alone(org: str, subject: str) -> list[str]:
         return [subject]
@@ -293,7 +293,7 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
         monkeypatch.setattr(module, "account_change", _held)
     monkeypatch.setattr(namespaces_repo, "fetch_row", _fetch_row)
     monkeypatch.setattr(grant_cache, "changed", _none)
-    monkeypatch.setattr(grants_repo, "held_by_another", _nobody_else)
+    monkeypatch.setattr(grants_repo, "held_by_others", _nobody_else)
     monkeypatch.setattr(grants_repo, "insert_rows", _grant_rows)
     monkeypatch.setattr(registry, "subject_aliases", _alone)
     monkeypatch.setattr("server.auth.directory.directory", _Names)
@@ -441,22 +441,25 @@ def test_a_token_with_a_write_claim_takes_a_new_name_only_inside_it(
     ]
 
 
-def test_the_owner_completes_a_first_writes_namespace_only_with_a_token_that_writes_it(
+def test_the_owner_completes_a_first_writes_namespace_only_with_its_own_token(
     http: TestClient, directory: _Directory
 ) -> None:
     """The subject's first write registered `z`, which its owner may complete without an
-    admin grant. A token acts for that owner there only where the gate admits it at writer:
-    not when its map leaves `z` out, holds viewer there, or holds writer while its write
-    claim (`ns_write`) leaves `z` out."""
+    admin grant, with a token it uses itself (`principal_own`). A token with a role map
+    reaches no further than its claim, whatever it holds on `z`, and neither does an
+    unscoped token whose write claim (`ns_write`) leaves `z` out."""
+    own = {"subject": SUBJECT, "org": ORG, "namespaces": ["home"], "roles": ["writer"]}
     for token in (
         _token(MAP),
         _token({**MAP, "z": "viewer"}),
-        _token({**MAP, "z": "writer"}, writes=["a"]),
+        _token({**MAP, "z": "writer"}),
+        mint_token(**own, write_namespaces=["a"], ttl_seconds=300, is_service_account=False),
     ):
         r = _post(http, "namespace.register", _register("z"), token)
         assert _refused(r), r.text
     assert directory.written == []
-    r = _post(http, "namespace.register", _register("z"), _token({**MAP, "z": "writer"}))
+    token = mint_token(**own, ttl_seconds=300, is_service_account=False)
+    r = _post(http, "namespace.register", _register("z"), token)
     assert r.status_code == 200, r.text
     assert directory.names() == [("loom.namespaces", "z")]
 

@@ -112,7 +112,7 @@ def bots(monkeypatch, auth_attempts) -> dict[str, Any]:
     async def emit(event_type: str, **kw: Any) -> str:
         return ""
 
-    async def not_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def not_revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return False
 
     active = {"triage", "docs", "deploys"}
@@ -434,7 +434,7 @@ def test_a_bot_disabled_while_its_token_is_made_gets_a_dead_one(bots, monkeypatc
         await asyncio.sleep(1.1)  # the request waits past the disable's cutoff
         return found
 
-    async def subjects_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return False  # the check ran before the disable
 
     monkeypatch.setattr(revocation, "_loaded", True)
@@ -521,7 +521,7 @@ def test_a_slow_revocation_lookup_does_not_stretch_a_token_past_its_proof(
 ) -> None:
     clock = [time.time()]
 
-    async def slow_lookup(subjects: list[str], *, issued_at: int) -> bool:
+    async def slow_lookup(subjects: list[str], *, issued_at: int, org: str) -> bool:
         clock[0] += 10
         return False
 
@@ -932,6 +932,16 @@ def test_an_exchange_naming_no_client_finds_its_trust_by_issuer_and_claims(
     bots["registered"]["fleet2"] = {**bots["registered"]["fleet"], "name": "fleet2"}
     r = exchange(_ci_token(bots, agent_id="a1"))
     assert r.status_code == 400 and "several trusts" in r.json()["error_description"]
+
+
+def test_a_trust_condition_ending_in_a_star_takes_any_value_under_its_prefix(bots) -> None:
+    """`deploy` trusts `ref: refs/heads/*` through `star_patterns.matches`, the matcher an
+    end-user issuer's required claims use; this module keeps no copy of it."""
+    assert not hasattr(machines, "matches")
+    c = TestClient(oauth_app())
+    assert _exchange(c, _ci_token(bots, ref="refs/heads/release/1")).status_code == 200
+    r = _exchange(c, _ci_token(bots, ref="refs/heads"))
+    assert r.status_code == 400 and "'ref' does not match" in r.json()["error_description"]
 
 
 def test_a_workload_token_living_longer_than_the_trust_allows_is_refused(bots) -> None:
@@ -1404,7 +1414,7 @@ def test_a_revoked_platform_admin_bot_gets_nothing(bots, monkeypatch) -> None:
     """Disabling the bot cuts off `sa:cp`: its exchange is refused from then on."""
     _platform_admin_trust(bots)
 
-    async def revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
         return "sa:cp" in subjects
 
     monkeypatch.setattr(revocation, "subjects_revoked", revoked)

@@ -35,6 +35,7 @@ from loom.erasure import speaker_request_from_preview
 
 from server.knowledge.domain import reports as rules
 from server.knowledge.domain.discussion import Participant
+from server.knowledge.domain.removals import Decided
 from tests.integration import _lineage as lineage
 from tests.integration import _speakers
 from tests.integration._eventually import eventually
@@ -240,6 +241,7 @@ async def test_a_rule_removal_reads_taken_until_the_held_meeting_is_removed(
         pass_id="p_rr",
         actor="worker:knowledge-retention",
         held=_Held([uri]),
+        decided=Decided("rule"),
         rule_id="r_1",
     )
     assert removed.deferred == [uri]

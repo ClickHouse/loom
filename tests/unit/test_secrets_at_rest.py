@@ -197,7 +197,14 @@ def test_every_sealed_postgres_column_is_resealed() -> None:
     }
     assert found == named
     # The repository registry's head keeps ClickHouse's column name.
-    repos = ("loom.code_repos", ("org", "namespace"), "github_token_enc", "code_repos.token", "")
+    repos = (
+        "loom.code_repos",
+        ("org", "namespace"),
+        "github_token_enc",
+        (),
+        "code_repos.token",
+        "",
+    )
     assert repos in PG_SEALED
 
 
@@ -227,8 +234,12 @@ async def test_under_postgres_the_registry_tokens_are_resealed_in_the_head_alone
     async def no_root(kid: str) -> str:
         return ""
 
+    async def no_pending(ch: object) -> None:
+        return None
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr("server.auth.pg_keyring.root_record", no_root)
+    monkeypatch.setattr(cli, "_refuse_pending_model_change", no_pending)
     monkeypatch.setattr(mode_steps, "_passed", set())
     monkeypatch.setattr(mode_steps, "open_steps", unpassed)
     with pytest.raises(mode_steps.StepOpen, match=pg_code_repos.STEP):
@@ -283,6 +294,9 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
                 # No signing key here; the root's record is never read as one.
                 assert "AND kid <> 'default'" in sql
                 return []
+            if "FROM loom.provider_configuration" in sql:
+                assert args == ("",)
+                return []  # no model provider configuration here
             # Read in key order from past the cursor: one page holds every row.
             assert args == ("", "") and f"LIMIT {secrets._PG_BATCH}" in sql
             if "FROM loom.code_repos" in sql:
@@ -306,7 +320,13 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
     key = "loom.org_oidc_connections.client_secret_sealed"
     keys = "loom.signing_keys.sealed_key"
     repo_key = "loom.code_repos.github_token_enc"
-    resealed = {keys: 0, key: 1, repo_key: 1}
+    resealed = {
+        keys: 0,
+        key: 1,
+        repo_key: 1,
+        "loom.provider_configuration.envelope": 0,
+        "loom.provider_configuration.progress": 0,
+    }
     assert await secrets.reseal_postgres(dry_run=True) == (resealed, {key: ["beta/c-2"]})
     assert written == {}
     counts, unopened = await secrets.reseal_postgres(dry_run=False)
@@ -403,8 +423,8 @@ async def test_reseal_rewrites_only_what_the_previous_root_opens(
             if "qa_sources" not in sql:
                 return []
             return [
-                {"org": "o", "name": "a", "password_enc": stale, "version": 4},
-                {"org": "o", "name": "b", "password_enc": current, "version": 9},
+                {"org": "o", "name": "a", "active": True, "password_enc": stale, "version": 4},
+                {"org": "o", "name": "b", "active": True, "password_enc": current, "version": 9},
             ]
 
         async def insert(self, table: str, rows: list[dict], settings: dict) -> None:
@@ -425,28 +445,36 @@ async def test_reseal_rewrites_only_what_the_previous_root_opens(
 
 
 @pytest.mark.asyncio
-async def test_reseal_clears_a_removed_repositorys_token_and_never_lists_it(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("table", "key", "column", "purpose"),
+    [
+        ("loom.code_repos", "namespace", "github_token_enc", "code_repos.token"),
+        ("loom.qa_sources", "name", "password_enc", "qa_sources.password"),
+    ],
+    ids=["repository", "tracker-source"],
+)
+async def test_reseal_clears_a_removed_registry_rows_credential_and_never_lists_it(
+    monkeypatch: pytest.MonkeyPatch, table: str, key: str, column: str, purpose: str
 ) -> None:
-    """No build reads a removed repository's fetch token: one only the previous root opens
-    is written empty, not sealed again, and one neither root opens is not listed as a
-    credential to enter again. An active row's token is sealed again, or listed."""
+    """No build reads a removed repository's fetch token or a removed tracker source's
+    password: one only the previous root opens is written empty, not sealed again, and one
+    neither root opens is not listed as a credential to enter again. An active row's value
+    is sealed again, or listed."""
     from server.cli import secrets as cli
 
-    purpose = "code_repos.token"
     monkeypatch.setattr(settings, "jwt_secret", "lost-root-secret")
-    unopenable = seal(purpose, "ghp-lost")
+    unopenable = seal(purpose, "lost-credential")
     monkeypatch.setattr(settings, "jwt_secret", "old-root-secret")
-    stale = seal(purpose, "ghp-stale")
+    stale = seal(purpose, "stale-credential")
     monkeypatch.setattr(settings, "jwt_secret", "new-root-secret")
     monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
     stored = [
-        {"org": "acme", "namespace": ns, "active": active, "github_token_enc": enc, "version": 4}
-        for ns, active, enc in (
-            ("code-live", True, stale),
-            ("code-removed", False, stale),
-            ("code-live-lost", True, unopenable),
-            ("code-removed-lost", False, unopenable),
+        {"org": "acme", key: name, "active": active, column: enc, "version": 4}
+        for name, active, enc in (
+            ("live", True, stale),
+            ("removed", False, stale),
+            ("live-lost", True, unopenable),
+            ("removed-lost", False, unopenable),
         )
     ]
 
@@ -454,7 +482,7 @@ async def test_reseal_clears_a_removed_repositorys_token_and_never_lists_it(
         inserted: list = []
 
         async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
-            return [dict(r) for r in stored] if "FROM loom.code_repos FINAL" in sql else []
+            return [dict(r) for r in stored] if f"FROM {table} FINAL" in sql else []
 
         async def insert(self, table: str, rows: list[dict], settings: dict) -> None:
             self.inserted.append((table, rows))
@@ -464,17 +492,17 @@ async def test_reseal_clears_a_removed_repositorys_token_and_never_lists_it(
 
     ch = Ch()
     counts, lost, _ = await cli.reseal_all(ch, dry_run=True)
-    assert counts["loom.code_repos.github_token_enc"] == 2 and ch.inserted == []
+    assert counts[f"{table}.{column}"] == 2 and ch.inserted == []
     # The publish hook's dry run fails on a value to enter again: the active row's alone.
-    assert lost == {"loom.code_repos.github_token_enc": ["acme/code-live-lost"]}
+    assert lost == {f"{table}.{column}": ["acme/live-lost"]}
     await cli.reseal_all(ch, dry_run=False)
-    [(table, rows)] = ch.inserted
-    written = {r["namespace"]: r for r in rows}
-    assert table == "loom.code_repos" and set(written) == {"code-live", "code-removed"}
-    assert written["code-removed"] == {**stored[1], "github_token_enc": "", "version": 5}
-    assert written["code-live"]["version"] == 5
+    [(written_to, rows)] = ch.inserted
+    written = {r[key]: r for r in rows}
+    assert written_to == table and set(written) == {"live", "removed"}
+    assert written["removed"] == {**stored[1], column: "", "version": 5}
+    assert written["live"]["version"] == 5
     monkeypatch.setattr(settings, "jwt_secret_previous", "")
-    assert unseal(purpose, written["code-live"]["github_token_enc"]) == "ghp-stale"
+    assert unseal(purpose, written["live"][column]) == "stale-credential"
 
 
 @pytest.mark.asyncio
@@ -652,7 +680,9 @@ async def test_a_wrong_previous_root_is_refused_and_unopened_values_are_counted(
 
         async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
             if "qa_sources" in sql:
-                return [{"org": "o", "name": "a", "password_enc": stale, "version": 4}]
+                return [
+                    {"org": "o", "name": "a", "active": True, "password_enc": stale, "version": 4}
+                ]
             return []
 
         async def insert(self, table: str, rows: list[dict], settings: dict) -> None:

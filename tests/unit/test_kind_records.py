@@ -139,7 +139,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise RuntimeError("ClickHouse is down")
         w.edges += rows
 
-    async def edge_rows_out(
+    async def author_rows_out(
         org: str, ns: str, keys: list[str], *, relations: Any, ch: Any = None
     ) -> list[dict[str, Any]]:
         w.edge_reads += 1
@@ -194,7 +194,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(records, "write_record", record_write)
     monkeypatch.setattr(ops, "link_edge", link_edge)
     monkeypatch.setattr(kind_status, "recompute", recompute)
-    monkeypatch.setattr(operator_edges, "edge_rows_out", edge_rows_out)
+    monkeypatch.setattr(operator_edges, "author_rows_out", author_rows_out)
     monkeypatch.setattr(kind_records, "kind_heads", kind_heads)
     monkeypatch.setattr(kind_records, "assessed_fields", assessed_fields)
     return w
@@ -249,6 +249,7 @@ def _held(
     tombstoned: bool = False,
     assessed: str = "a-80",
     linked: bool = False,
+    author: str = "agent:a",
 ) -> dict[str, Any]:
     """A stored edge out of the experiment, written by an experiment.record call whose
     record's assessment id was `assessed`, or with `linked` by memory.link, which names
@@ -258,6 +259,7 @@ def _held(
         "from_key": EXP,
         "to_key": to_key,
         "relation": relation,
+        "author": author,
         "evidence": [] if linked else ["experiment.record", f"assessed:{assessed}"],
         "created_at": at,
         "declared_at": at,
@@ -895,6 +897,26 @@ def test_a_changed_outcome_tombstones_and_writes_in_one_insert(world: _World) ->
     with pytest.raises(RuntimeError):
         _experiment(tests=tests)
     assert len(world.link_calls) == 1 and world.recomputed == []
+
+
+def test_a_changed_outcome_removes_every_authors_row_of_the_one_it_replaces(
+    world: _World,
+) -> None:
+    # Another author linked the same outcome: a tombstone of one row would leave the edge
+    # live on the other's, and the hypothesis read as assessed both ways.
+    world.held = [
+        _held("hyp:a", "refutes"),
+        _held("hyp:a", "refutes", author="human:eli"),
+        _held("hyp:a", "refutes", author="agent:old", tombstoned=True),
+    ]
+    _experiment(tests=[{"key": "hyp:a", "outcome": "supports"}])
+    ((*removed, wrote),) = world.link_calls
+    assert sorted((r["relation"], r["author"]) for r in removed) == [
+        ("refutes", "agent:a"),
+        ("refutes", "human:eli"),
+    ]
+    assert all(r["tombstoned_at"] is not None for r in removed)
+    assert (wrote["relation"], wrote["tombstoned_at"]) == ("supports", None)
 
 
 def test_unlisted_hypotheses_keep_their_edges(world: _World) -> None:

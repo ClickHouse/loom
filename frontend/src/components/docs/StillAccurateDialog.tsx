@@ -8,7 +8,7 @@ import { docsCount, docsText } from "../../lib/docsText";
 import { ApiError } from "../../lib/errors";
 import { asSentence, errorLine } from "../../lib/errorWords";
 import { type WriteConflict, conflictOf, overRevision } from "../../lib/guardedWrite";
-import { notApplied } from "../../lib/notApplied";
+import { NotAppliedError, requireApplied } from "../../lib/notApplied";
 import { declaration, openParts, partLine } from "../../lib/trust";
 import { toast } from "../Toast";
 import { WriteConflictNotice } from "../WriteConflictNotice";
@@ -140,6 +140,8 @@ export function StillAccurateDialog({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // A confirm an older server answered without applying: the note stays to send again.
+  const [unapplied, setUnapplied] = useState("");
   // The server's note when the section's code changed again since the commit read.
   const [moved, setMoved] = useState<string | null>(null);
   const [conflict, setConflict] = useState<WriteConflict | null>(null);
@@ -159,17 +161,14 @@ export function StillAccurateDialog({
     }
     setBusy(true);
     setError("");
+    setUnapplied("");
     try {
       const answer = await confirmSections(target, target.sourceUri, {
         confirm: confirmEntries(mark),
         note: note.trim(),
         ...overRevision(target.revision ?? 0),
       });
-      const ignored = notApplied(answer, ["confirm"]);
-      if (ignored.length) {
-        setError(docsText("ui.not_supported_write", { field: ignored[0] }));
-        return;
-      }
+      requireApplied("knowledge.update_metadata", answer, ["confirm"], { labels: { confirm: title } });
       // Both conflicts answer `outcome: "conflict"`; only the code's names a confirm entry.
       if (answer.confirm_results?.some((r) => r.result === "conflict")) {
         setMoved(answer.note ?? "");
@@ -184,6 +183,10 @@ export function StillAccurateDialog({
       onOpenChange(false);
       onConfirmed();
     } catch (e) {
+      if (e instanceof NotAppliedError) {
+        setUnapplied(e.message);
+        return;
+      }
       const changed = changedDecision(e);
       if (!changed) {
         setError(errorLine(e));
@@ -261,6 +264,7 @@ export function StillAccurateDialog({
           />
         )}
         {conflict && <WriteConflictNotice act="edit" conflict={conflict} onReload={onReload} />}
+        {unapplied && <Alert role="status" state="warning" text={unapplied} />}
         {error && <Alert role="alert" state="danger" text={error} />}
       </div>
       <ModalFooter>

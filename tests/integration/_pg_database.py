@@ -81,12 +81,17 @@ async def _journal_partitions(conn: Any) -> None:
 
 @contextlib.asynccontextmanager
 async def own_database(
-    *, journal: bool = True, threads_copied: bool = True, locale: str = ""
+    *,
+    journal: bool = True,
+    threads_copied: bool = True,
+    saved_copied: bool = True,
+    locale: str = "",
 ) -> AsyncIterator[str]:
     """The DSN of a new database holding every Postgres migration and, with `journal`, the
     journal partitions a commit needs, of `locale` when given. With `threads_copied` it
     records the copy of ClickHouse's thread rows as ended, as a booted deployment's database
-    does, so erasure steps on the thread heads run."""
+    does, so erasure steps on the thread heads run, and with `saved_copied` the copy of the
+    saved messages, so a CLI saga runs."""
     dsn = os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
     import asyncpg
 
@@ -109,6 +114,12 @@ async def own_database(
             async with _connect() as conn:
                 await conn.execute(
                     "INSERT INTO loom.threads_backfill (id, copied_through) VALUES (true, now())"
+                )
+        if saved_copied:
+            async with _connect() as conn:
+                await conn.execute(
+                    "INSERT INTO loom.saved_states_backfill (id, copied_through) "
+                    "VALUES (true, now())"
                 )
         yield target
     finally:

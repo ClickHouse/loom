@@ -173,6 +173,67 @@ def test_drain_carries_the_embedders_and_the_unpriced_count() -> None:
     assert acc.unpriced_calls == 0 and acc.embed_by_model == {} and acc.breakdown() == []
 
 
+def _add_unpriced_mix(acc: _Accumulator) -> _Accumulator:
+    """Three calls the price table cannot price and one it can."""
+    acc.add_llm("unpriced-model-x", 10, 10)
+    acc.add_embed("unpriced-embed-x", 10)
+    # A charge's dollars are its caller's reserve, not a price: the call is still unpriced.
+    acc.add_charge("unpriced-model-x", 0.01)
+    acc.add_llm("gpt-4.1-mini", 1000, 100)
+    return acc
+
+
+_UNPRICED_BY_MODEL = {"unpriced-model-x": 2, "unpriced-embed-x": 1, "gpt-4.1-mini": 0}
+
+
+def test_each_call_of_a_model_without_a_price_is_counted() -> None:
+    acc = _add_unpriced_mix(_Accumulator())
+    assert acc.unpriced_calls == 3
+    assert {e.model: e.unpriced for e in acc.breakdown()} == _UNPRICED_BY_MODEL
+    snap = acc.drain()
+    assert snap.unpriced_calls == 3 and acc.unpriced_calls == 0
+
+
+def test_a_model_priced_for_the_other_protocol_is_unpriced() -> None:
+    """An embedding model named on an LLM call, or the reverse, has no price for that call."""
+    acc = _Accumulator()
+    acc.add_llm("text-embedding-3-large", 100, 10)
+    acc.add_charge("text-embedding-3-large", 0.01)
+    acc.add_embed("gpt-4.1-mini", 100)
+    assert acc.unpriced_calls == 3
+
+
+def test_a_zero_priced_model_is_priced() -> None:
+    acc = _Accumulator()
+    acc.add_llm("fake-echo-1", 100, 10)
+    acc.add_embed("fake-ngram-1024", 100)
+    acc.add_llm("local", 100, 10)
+    assert acc.unpriced_calls == 0
+    assert all(e.unpriced == 0 for e in acc.breakdown())
+
+
+def test_the_ledger_row_carries_the_unpriced_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from server.observability.cost_accumulator import isolated_op
+    from server.workers.cost_event import emit_worker_cost_event_for
+
+    rows: list[AgentEvent] = []
+    monkeypatch.setattr(
+        "server.observability.events.get_emitter", lambda: SimpleNamespace(emit=rows.append)
+    )
+    with isolated_op() as acc:
+        _add_unpriced_mix(acc)
+        emit_worker_cost_event_for(org="o", namespace="n", operation="worker.w", started=0.0)
+    with isolated_op() as acc:
+        acc.add_llm("fake-echo-1", 100, 10)
+        emit_worker_cost_event_for(org="o", namespace="n", operation="worker.w", started=0.0)
+    unpriced, fake = (event.to_row() for event in rows)
+    assert unpriced["unpriced_calls"] == 3
+    assert {entry[0]: entry[8] for entry in unpriced["cost_by_model"]} == _UNPRICED_BY_MODEL
+    assert fake["unpriced_calls"] == 0
+
+
 def _event(**fields: Any) -> AgentEvent:
     return AgentEvent(
         ts=datetime.now(UTC),

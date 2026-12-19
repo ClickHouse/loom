@@ -233,7 +233,7 @@ describe("a removal request opened by an administrator", () => {
     });
     const exclude = await screen.findByRole("dialog", { name: /Exclude/ });
     expect(within(exclude).getByRole("radio", { name: "Delete for good now" })).toBeChecked();
-    await userEvent.type(within(exclude).getByRole("textbox"), SOURCE);
+    await userEvent.type(within(exclude).getByRole("textbox", { name: `Type ${SOURCE} to confirm` }), SOURCE);
     await userEvent.click(within(exclude).getByRole("button", { name: "Delete for good" }));
     await waitFor(() => expect(updateReport).toHaveBeenCalledTimes(1));
     expect(vi.mocked(updateReport).mock.calls[0][2]).toEqual({
