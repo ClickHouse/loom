@@ -346,11 +346,19 @@ _PATHS: dict[str, PathRule] = {
     ),
     "authority.move": PathRule(
         "replace",
-        frozenset({"pg:loom.memory_current", "pg:loom.memory_revisions"}),
+        frozenset(
+            {
+                "pg:loom.knowledge_datasets",
+                "pg:loom.knowledge_heads",
+                "pg:loom.memory_current",
+                "pg:loom.memory_revisions",
+            }
+        ),
         "cli",
         reason=(
-            "replaces a scope's Postgres heads and revisions with the copy ClickHouse holds, "
-            "which serves in their place, run by the authority mover"
+            "replaces a scope's Postgres memory and document heads, revisions and datasets "
+            "with the copy ClickHouse holds, which serves in their place, run by the "
+            "authority mover"
         ),
     ),
     "pg.boot_copy": PathRule(
