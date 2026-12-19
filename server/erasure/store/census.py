@@ -792,9 +792,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # The knowledge plane: chunk text, and the whole documents with their uploaded
     # originals, every version. A user's are the ones they wrote (`user_id`), and the
     # documents that name them as the person who published a revision from a draft,
-    # protected it or showed its hidden passages (`PERSON_COLUMNS`), whose names the step
-    # blanks; an original shared with another writer's document stays, so originals are
-    # counted by namespace only.
+    # protected it or showed its hidden passages (`PERSON_COLUMNS`), whose names
+    # `document_people.scrub` blanks; an original shared with another writer's document
+    # stays, so originals are counted by namespace only.
     Substrate("loom.chunks", UID, "chunks.supersede", "chunks.supersede"),
     # The postings of loom.chunks: the words of each chunk's text and, on its chunk row,
     # its address and writer. A namespace counts every row; a user the chunk rows that
@@ -978,6 +978,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # blocking keys and the identity decisions) and fails while any of the rows it deleted
     # is still stored.
     "entity_names.prune": (),
+    # Rewrites a user's name on rows of `loom.documents`, which `documents.tombstone`
+    # owns in the census and whose count includes the versions that name the user, and
+    # fails while a version still names them.
+    "document_people.scrub": (),
     "agent_events.scrub": (
         "loom.agent_events",
         "loom.agent_events_private",
@@ -1699,7 +1703,9 @@ async def residue_census(
     passes an erasure with rows live."""
     with decision_reads():
         out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
-        held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+        held_ns, held, originals = await _pg_held(
+            org, scope_type, scope_value, spellings or (), ch=ch
+        )
         out.update(
             await pg_residue(
                 org,
@@ -1708,6 +1714,7 @@ async def residue_census(
                 spellings=spellings or (),
                 held_documents=held,
                 held_namespaces=held_ns,
+                held_originals=originals,
             )
         )
         if scope_type != "session":
@@ -1722,11 +1729,12 @@ async def _pg_held(
     spellings: Sequence[str],
     *,
     ch: _CHClient | None,
-) -> tuple[list[str], list[tuple[str, str]]]:
+) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
     """The scope's held namespaces and the documents a legal hold keeps, whose Postgres
-    rows are not residue."""
+    rows are not residue, and for a user scope the originals those documents name, whose
+    upload records are not either."""
     if not pg.enabled() or scope_type == "session":
-        return [], []
+        return [], [], []
     return await steps_held.held_addresses(org, scope_type, scope_value, spellings=spellings, ch=ch)
 
 
@@ -1919,7 +1927,9 @@ async def evidence_census(
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     errors: dict[str, Exception] = {}
     try:
-        held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+        held_ns, held, originals = await _pg_held(
+            org, scope_type, scope_value, spellings or (), ch=ch
+        )
         out.update(
             await pg_residue(
                 org,
@@ -1928,6 +1938,7 @@ async def evidence_census(
                 spellings=spellings or (),
                 held_documents=held,
                 held_namespaces=held_ns,
+                held_originals=originals,
             )
         )
         if scope_type != "session":  # a pre-copy holds nothing of a session

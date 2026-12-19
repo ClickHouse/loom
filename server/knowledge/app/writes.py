@@ -1147,12 +1147,13 @@ async def commit_text(
     turn_map: TurnMap | None = None,
     moved_from: DocumentRow | None = None,
 ) -> CommitResult | write_outcome.Settled | drafts.DraftStored:
-    """What a text write does inside its source's claim, which its caller holds (this
-    takes none): it reads the source's head again, refuses a head that is not
-    `read_version` (HeadMoved, 409), judges the write again over that head and the
-    documents its `replaces` names (`_verdict`, first, as `prepare_text` does), plans and
-    settles it again over a head that moved since `prepare_text` read it (a guarded write
-    stores nothing when it is `unchanged` or a `conflict` there). A write judged a `draft`
+    """What a text write does inside its source's claim, which its caller holds beside
+    the claim of `moved_from`'s address (this takes none): it reads the source's head
+    again, refuses a head that is not `read_version` (HeadMoved, 409), judges the write
+    again over that head and the documents its `replaces` names (`_verdict`, first, as
+    `prepare_text` does), plans and settles it again over a head that moved since
+    `prepare_text` read it (a guarded write stores nothing when it is `unchanged` or a
+    `conflict` there). A write judged a `draft`
     is held for a person (`drafts.store_draft`, `unchanged` when the head holds it), and a
     publish without the embedding of an earlier draft verdict is 503 `rules_changed`;
     any other stores the chunks and the document row over that head, so the write lands
@@ -1405,6 +1406,19 @@ async def _rebuild(
     return _Rebuilt(settled, await document_effects.after_publish(ctx))
 
 
+def _claim_of(
+    body: KnowledgeAddInput, moved_from: DocumentRow | None
+) -> AbstractAsyncContextManager[None]:
+    """The claim a text write of `body` holds: its source's, and with it the address of
+    `moved_from`, the live document it replaces under another address. 503 `source_busy`
+    when another write holds either past the wait; nothing is written then."""
+    if moved_from is None:
+        return source_claims.holding_source(body.org, body.namespace, body.source_uri)
+    return source_claims.holding_sources(
+        body.org, body.namespace, [body.source_uri, moved_from.source_uri]
+    )
+
+
 async def _commit_or_rebuild(
     p: PreparedText | write_outcome.Settled,
     body: KnowledgeAddInput,
@@ -1420,10 +1434,12 @@ async def _commit_or_rebuild(
 ) -> CommitResult | write_outcome.Settled | _Rebuilt | drafts.DraftStored:
     """`commit_text` under the source's claim, and a write that settles `unchanged` with
     links rebuilt there, judged as `review_route` ('': `route`); any other settled write
-    takes no claim."""
+    takes no claim. A write that names `moved_from` holds that document's address with
+    its own as one claim: it reads the document there and stores its sticky columns, so
+    a user erasure that rewrote a name at that address waits for this write too."""
     if isinstance(p, write_outcome.Settled) and not _rebuilds(p, links):
         return p
-    async with source_claims.holding_source(body.org, body.namespace, body.source_uri):
+    async with _claim_of(body, moved_from):
         r = (
             p
             if isinstance(p, write_outcome.Settled)
@@ -1636,10 +1652,12 @@ async def handle_knowledge_upsert(
     original download (the head's bytes hold the removed turns). Never a field of the op.
 
     `moved_from`: the live document of the same org and namespace this write replaces
-    under another address, for the repository documents leg to pass: a write at an
-    address that holds no live document reads it again under its claim and stores the
-    sticky columns (`STICKY_COLUMNS`) it then holds, none when it is no longer a live
-    document of the same writer, and a live document at the address keeps its own. The
+    under another address, for the repository documents leg to pass: the write holds
+    that address with its own as one claim (503 `source_busy` when another write holds
+    either), and a write at an address that holds no live document reads it again under
+    the claim and stores the sticky columns (`STICKY_COLUMNS`) it then holds, none when
+    it is no longer a live document of the same writer, and a live document at the
+    address keeps its own. The
     caller leaves out a document that was under legal hold, or that an erasure waited
     on, when it read the namespace's holds, and sends no `hidden`. Never a field of the
     op, so no request copies another document's settings.

@@ -1,11 +1,14 @@
 """The filter an erasure's document statements carry for legal holds, as values: each
 mode's fragment and parameters per table kind, which documents and originals each mode
-keeps, and the fallback to `outside` when the held lists do not fit HELD_PARAMS bound
-parameters."""
+keeps, the fallback to `outside` when the held lists do not fit HELD_PARAMS bound
+parameters, and that every filter built under server/ to leave held documents out names
+the held originals."""
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from typing import Any
 
 from server.core import ch_params
@@ -15,6 +18,8 @@ from server.erasure.domain.held_scope import (
     HeldScope,
     include,
 )
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _one_each(values: Sequence[Any]) -> Iterable[Sequence[Any]]:
@@ -76,6 +81,46 @@ def test_lists_past_held_params_fall_back_to_outside() -> None:
     assert out.predicate("pending") == ("", {})
 
 
+def test_by_address_leaves_out_every_waited_held_document_past_what_one_exclusion_fits() -> None:
+    """Fails when the filter by address stops at what one ClickHouse filter binds, names
+    a document that is not held or a held one that is not waited on, holds keys a
+    ClickHouse statement would read, or is not marked as one by address: a Postgres
+    statement under it leaves out exactly the held addresses waited on, in the held
+    order, as two arrays."""
+    from server.erasure.store import steps_pg
+
+    docs = tuple(("legal", f"doc://{i}", "") for i in range(HELD_PARAMS + 2))
+    addresses = [(ns, uri) for ns, uri, _ in docs]
+    many = HeldScope(namespaces=("legal",), docs=docs, doc_keys=tuple(range(len(docs))))
+    assert many.exclusion(_one_each) is None
+    f = many.by_address({*addresses, ("legal", "doc://not-held")})
+    assert f == DocFilter(
+        mode="exclude", docs=tuple(addresses), namespaces=("legal",), by_address=True
+    )
+    sql, args = steps_pg._pg_doc_filter(f)
+    assert sql == (
+        " AND NOT (namespace, source_uri) IN (SELECT * FROM unnest($3::text[], $4::text[]))"
+    )
+    assert list(zip(*args, strict=True)) == addresses
+    # Waited on in part, in any order, and not at all: the held namespaces stay named.
+    some = many.by_address({addresses[3], addresses[0]})
+    assert some == DocFilter(
+        mode="exclude", docs=(addresses[0], addresses[3]), namespaces=("legal",), by_address=True
+    )
+    assert many.by_address(set()) == DocFilter(
+        mode="exclude", namespaces=("legal",), by_address=True
+    )
+    # The filters of a run beside a hold are not by address.
+    fits = HeldScope(namespaces=("legal",), docs=docs[:1], doc_keys=(0,))
+    page = include(ch_params.chunks, addresses[:1], [0], [], [])
+    assert page is not None
+    assert [x.by_address for x in (fits.exclusion(_one_each), fits.outside(), page)] == [
+        False,
+        False,
+        False,
+    ]
+
+
 def test_include_keeps_to_what_it_names() -> None:
     f = include(ch_params.chunks, [("legal", "doc://a")], [11], [21, 22], [("legal", "s")])
     assert f is not None and f.mode == "include"
@@ -125,3 +170,70 @@ def test_the_scope_keeps_every_original_of_a_held_namespace_but_the_erasable() -
     assert not SCOPE.keeps_object("legal", "sha-free")
     assert not SCOPE.keeps_object("other", "sha-held")
     assert HeldScope(namespaces=()).empty() and not SCOPE.empty()
+
+
+def test_exclude_carries_the_held_documents_originals() -> None:
+    """A filter that leaves the held documents out names the originals they name, whole,
+    for the Postgres statement that keeps a user's upload records of them: the filter of
+    a run beside a hold and a replay's filter by address alike, whichever documents the
+    replay's erasure waits on. A filter that leaves the held namespaces out names none,
+    as no record of a held namespace goes under it, nor does a filter that keeps to what
+    it names."""
+    held = HeldScope(
+        namespaces=("legal",),
+        docs=(("legal", "doc://a", ""),),
+        doc_keys=(11,),
+        blobs=(("legal", "sha-held"), ("legal", "sha-also")),
+    )
+    exclude = held.exclusion(ch_params.chunks)
+    assert exclude is not None and exclude.blobs == ()
+    assert exclude.held_blobs == held.blobs
+    for waited in ({("legal", "doc://a")}, set()):
+        by_address = held.by_address(waited)
+        assert by_address.held_blobs == held.blobs and by_address.blobs == ()
+    assert held.outside().held_blobs == ()
+    page = include(ch_params.chunks, [("legal", "doc://a")], [11], [21], [("legal", "sha-free")])
+    assert page is not None and page.held_blobs == ()
+
+
+def _mode_of(call: ast.Call) -> ast.expr | None:
+    """The `mode` a `DocFilter(...)` call passes, by keyword or as its first argument."""
+    by_keyword = [k.value for k in call.keywords if k.arg == "mode"]
+    return by_keyword[0] if by_keyword else call.args[0] if call.args else None
+
+
+# The forms of the filter that carry no list of held originals, each with why no upload
+# record of a held original goes under it.
+_NO_HELD_ORIGINALS = {
+    "outside": "it leaves every record of the held namespaces to the pages of originals",
+    "include": "it takes the records of the originals it names alone, and names no held one",
+}
+
+
+def test_every_filter_built_to_leave_held_documents_out_passes_the_held_originals() -> None:
+    """Every `DocFilter(...)` call under server/ passes `held_blobs`, unless its mode is a
+    literal `_NO_HELD_ORIGINALS` exempts with its reason: the field's default names no
+    original, and a filter that leaves held documents out with it keeps no upload record
+    of a held original. The builders of the `exclude` form, the one of a run beside a
+    hold and a replay's by address, pass the list."""
+    unset: list[str] = []
+    carrying: list[str] = []
+    modes: set[str] = set()
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+            if name != "DocFilter":
+                continue
+            mode = _mode_of(node)
+            literal = mode.value if isinstance(mode, ast.Constant) else None
+            modes.add(str(literal))
+            if literal in _NO_HELD_ORIGINALS:
+                continue
+            where = f"{path.relative_to(ROOT)}:{node.lineno}"
+            passes = any(k.arg == "held_blobs" for k in node.keywords)
+            (carrying if passes else unset).append(where)
+    assert modes == {"exclude", *_NO_HELD_ORIGINALS}  # the scan reads every builder
+    assert unset == []
+    assert carrying
