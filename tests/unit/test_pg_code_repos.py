@@ -617,16 +617,16 @@ async def test_sql_access_takes_restricted_repositories_from_the_head(
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
         if "loom.code_repos" not in sql:
-            return []  # no org owes the namespace registry a delivery
+            return [{"org": ORG, "namespace": "hr"}]  # the namespace registry's head
         head["reads"].append((sql, args))
         return [{"org": ORG, "namespace": "code-owed"}]
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    ch = _Recorder([{"org": ORG, "namespace": "hr"}])
+    ch = _Recorder()
     # A restriction committed and not yet delivered to the mirror counts.
     assert await sql_access.restricted(ORG, ch=ch) == {(ORG, "code-owed"), (ORG, "hr")}
     assert await sql_access.restricted("*", ch=ch) == {(ORG, "code-owed"), (ORG, "hr")}
-    assert all("code_repos" not in s for s in ch.sent)
+    assert ch.sent == []
     # One org's rows by the head's key; every org's with no filter on it.
     (one, one_args), (every, every_args) = head["reads"]
     assert "WHERE org = $1 AND" in one and one_args == (ORG,)

@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from server.core.ch import CHClient, ExternalCHClient
     from server.knowledge.app import saved_boot
     from server.knowledge.app.threads_boot import Copied
+    from server.insights.app.sql_surface_pg import Verdict
 
 
 class OrgNotHeld(SystemExit):
@@ -556,15 +557,18 @@ def run_postgres_migrations() -> int:
 
 def run_postgres_copies(*, one_time_steps: bool) -> int:
     """Under Postgres, `loom migrate`'s last step once its files applied, on one client: the
-    copy of the document sources' sync rows (`source_states_boot`), then, with
-    `one_time_steps`, the copies of the conversation threads (`threads_boot.walk`) and of
-    the saved messages (`saved_boot.walk`), with no row bound, and the one-time steps of the
-    first Postgres boot that have not passed (`boot.carry_moved_queues`), which carry the
-    tables this release moves to Postgres. Here with no startup probe to outlast and before
-    any server starts, so the next boot has none of them to run."""
+    copy of the document sources' sync rows (`source_states_boot`), then the SQL surface's
+    source views pointed at Postgres, with a new password when Loom owns its role
+    (`sql_surface_pg.point`; a surface that stays closed is reported, not a failure), then,
+    with `one_time_steps`, the copies of the conversation threads (`threads_boot.walk`) and
+    of the saved messages (`saved_boot.walk`), with no row bound, and the one-time steps of
+    the first Postgres boot that have not passed (`boot.carry_moved_queues`), which carry
+    the tables this release moves to Postgres. Here with no startup probe to outlast and
+    before any server starts, so the next boot has none of them to run."""
     from server import boot
     from server.core import pg, pg_profile
     from server.core.ch import get_client
+    from server.insights.app import sql_surface_pg
     from server.knowledge.app import saved_boot, source_states_boot, threads_boot
 
     async def _go() -> int:
@@ -579,6 +583,10 @@ def run_postgres_copies(*, one_time_steps: bool) -> int:
             await pg_profile.check_recorded_deployment(ch)
             states = await source_states_boot.copy_at_boot(ch)
             print(f"  ✓ Postgres: {states} document source sync state(s) copied")
+            # Before the one-time steps: the grants' copy refuses while the views read
+            # ClickHouse.
+            doing = "pointing the SQL surface at Postgres"
+            _print_sql_surface(await sql_surface_pg.point(ch, rotate=True))
             if one_time_steps:
                 doing = "the copy of the conversation threads"
                 threads = await threads_boot.walk(ch, say=_threads_progress)
@@ -627,6 +635,23 @@ def _saved_progress(copied: saved_boot.Copied) -> None:
             f"  · Postgres: {copied.heads} saved conversation message(s) copied so far",
             flush=True,
         )
+
+
+def _print_sql_surface(verdict: Verdict) -> None:
+    """`loom migrate`'s line for the SQL surface: a surface that stays closed or went
+    unprobed is reported, not a failure."""
+    if verdict.closed:
+        print(f"  ✗ Postgres: the SQL surface admits no row: {verdict.closed}", file=sys.stderr)
+    elif verdict.unpointed:
+        print(f"  · Postgres: {verdict.unpointed}")
+    elif verdict.unprobed:
+        print(
+            "  ! Postgres: the SQL surface reads its grants from Postgres, but its probe did "
+            f"not run: {verdict.unprobed}",
+            file=sys.stderr,
+        )
+    else:
+        print("  ✓ Postgres: the SQL surface reads its grants from Postgres")
 
 
 def run_fenced_migrations(

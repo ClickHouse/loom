@@ -7,8 +7,9 @@ clock (`updated_at`, whole seconds, a second past the row it replaces), its mirr
 but for an autoregistration the org's `namespaces` generation, which names the namespace so
 the registry caches of every process drop that row alone, and, for a row the claim cap reads
 account ties from (`grants`), the org's grants generation and policy. A writer answers once
-the sender landed its row, as its last step (`landing`), so the SQL surface, which reads
-the mirror outside Loom's barrier, sees it as on main. A row is written whole, as an insert
+the sender landed its row, as its last step (`landing`), so a ClickHouse statement that
+reads the mirror outside Loom's barrier sees it as on main (the SQL surface reads the head,
+`server.insights.app.sql_surface_pg`). A row is written whole, as an insert
 replaces it in ClickHouse: a column it leaves out takes the table's default.
 
 ClickHouse-only deployments never run this module's statements: each caller branches on

@@ -2,7 +2,8 @@
 that holds each self-service repository entry with its sealed fetch token, and its
 ClickHouse table of the same name a security mirror (`server.core.pg_mirrors`) without
 `github_token_enc`, which only the table's sender writes (docs/architecture/storage-layout.md,
-"Mirrors"). The SQL surface views read the mirror's restricted rows.
+"Mirrors"). The SQL surface views read the head's restricted rows, through Postgres
+(`server.insights.app.sql_surface_pg`).
 
 Every write is one transaction: the head row, versioned under its row lock above both its
 last version and the Postgres clock in nanoseconds, its mirror delivery, and its org's mark

@@ -833,13 +833,15 @@ as a late commit) and one ClickHouse refused until it was parked. A task's event
 land in the order its transitions committed: readers order by `seq`. A heartbeat's event has
 no outbox row; it is an unawaited async insert after its commit.
 
-**Mirrors.** The `namespaces` mirror, a `code_repos` mirror without credentials and the
-`sql_access` mirror, in the cell's ClickHouse, serve the ClickHouse statements that join
-them (worker scans and the security-definer SQL surface views, which leave out restricted
-namespaces by them). A statement admits or filters rows through each, so each is a security
-mirror: a stale row is an open grant (`server/core/pg_mirrors.py`).
-`tests/unit/test_moved_access_tables.py` names each statement that reads the `namespaces`
-mirror and what keeps it there; every other read of the registry reads its head.
+**Mirrors.** The `namespaces` mirror and a `code_repos` mirror without credentials, in the
+cell's ClickHouse, serve the ClickHouse statements that join them (worker scans). A
+statement admits or filters rows through each, so each is a security mirror: a stale row is
+an open grant (`server/core/pg_mirrors.py`). `tests/unit/test_moved_access_tables.py` names
+each statement that reads the `namespaces` mirror and what keeps it there; every other read
+of the registry reads its head. The SQL surface reads its grants and the restricted
+namespaces and repositories from Postgres at query time, through PostgreSQL-engine tables,
+so `sql_access` has no mirror and the surface's views read neither of these
+([SQL surface](../reference/sql-surface.md#under-the-postgres-authority)).
 
 - The head's commit inserts a `loom.mirror_deliveries` row naming the table and the key.
   One sender per table, cell-wide (the `mirror_sender/<table>` lease, beside the
@@ -874,15 +876,14 @@ mirror and what keeps it there; every other read of the registry reads its head.
   backlog never delays another org's reads.
 
 The wave that moves each head builds its mirror before any view reads it (wave 1 for
-`namespaces` and `sql_access`, wave 3 for `code_repos`). Two kinds of write answer only once
-the sender has landed their rows, else 503 `PUBLICATION_PENDING` with `committed: true` past
+`namespaces`, wave 3 for `code_repos`). Two kinds of write answer only once the sender has
+landed their rows, else 503 `PUBLICATION_PENDING` with `committed: true` past
 `LOOM_PG_MIRROR_WAIT_S`, as a memory write does, and their replay answers the same until
 they land (a code op's answer that reports undone work, and its replay, excepted, below):
 
-- a change that narrows what a scan or a view may take (a namespace deactivated, opted
-  out or restricted, or registered restricted, a repository likewise, an SQL-access
-  revoke), on its mirror rows, so no row of it is written before the views can leave it
-  out;
+- a change that narrows what a scan or a view may take (a namespace deactivated, opted out
+  or restricted, or registered restricted, a repository likewise), on its mirror rows, so no
+  row of it is written before the views can leave it out;
 - a write that is a synchronous mutation today, so that the next read sees it (a
   compaction tombstone, a save and an unsave), on its projection rows.
 
@@ -935,7 +936,8 @@ keeps its key's own version and is reconciled after a restore by its anti-join a
 `memory_revisions`, `shared` follows `shared_current` (`shared_follow_heads`), and
 `documents` is reconciled from `knowledge_heads`, a document with no head kept as
 restored. `sql_access` grants, its wildcards (`namespace = '*'` for one org, `org = '*'`
-for every org) included, reach only the cell's ClickHouse, whose user a SQL user is.
+for every org) included, stay in the cell: its Postgres holds them, and its ClickHouse,
+whose user a SQL user is, reads them there.
 
 An erasure saga's steps that change identity tables (`grants.revoke`,
 `groups.remove_member`, `personal.retire`, and `collections.forget_owner`) run idempotently
@@ -1513,8 +1515,8 @@ snapshot.
   `memory_served_daily`, `query_nodes`, `code_unit_signal`, among them). The deliberate
   exceptions: tables of a cell rather than a tenant (assets by path, `worker_status` by
   worker), the provider caches (tenant rows keyed by model, which keep their key),
-  `audit_checkpoints` by window, `loom_telemetry.sli_minute` by SLO class, and the
-  `sql_access` mirror by user, which its readers filter by `currentUser()`.
+  `audit_checkpoints` by window, `loom_telemetry.sli_minute` by SLO class, and
+  ClickHouse-only `sql_access` by user, which its readers filter by `currentUser()`.
 - **Narrowest types.** `LowCardinality(String)` for org, namespace, agent, kinds and
   models; `Enum8` for statuses; `DateTime` unless milliseconds are read;
   `CODEC(ZSTD(3))` on text over a few hundred bytes; `Delta, ZSTD` on monotone integers
@@ -1733,7 +1735,7 @@ them (`server/erasure/store/provider_copies.py`).
 | `embedder_calibration`   | RMT(version) `embedder_model`                              | Postgres `embedder_calibration`                                | Derived    | no content | 3    | one row per embedder model, adopted by every replica; rebuilt by a recalibration, at embedding cost; named in `server/memory/store/calibration.py`                                                                                                                                                                                                                                                                                              |
 | `analysis_secrets`       | RMT(version) `id`                                          | Postgres `analysis_secrets`                                    | SoR        | no content | 1    | sealed `insights.query` scope key and analyst password, written as literals into its ClickHouse's row policies (`server/insights/domain/analysis.py`); named in `server/insights/store/analysis.py`, `server/cli/secrets.py`                                                                                                                                                                                                                    |
 | `assistant_service`      | RMT(version) `id`                                          | Postgres `assistant_service`                                   | SoR        | no content | 1    | retained sealed provisioning metadata; no native assistant read or write path; root-key rotation preserves it until operator-approved retirement; named in `server/cli/secrets.py`                                                                                                                                                                                                                                                              |
-| `sql_access`             | RMT(updated_at) `(user_name, org, namespace)`              | Postgres `sql_access` + ClickHouse mirror                      | SoR (head) | no content | 1    | which SQL user reads which org and namespace through the `sql_v1_*` views ClickHouse grants it by name: a grant, so its head and its revocations are in Postgres; the views read the mirror by `currentUser()`, and a revoke answers once its mirror rows have landed; its wildcard grants (`namespace = '*'`, `org = '*'`) are rows like the rest; named in `server/insights/store/sql_access.py`, `server/identity/store/namespace_census.py` |
+| `sql_access`             | RMT(updated_at) `(user_name, org, namespace)`              | Postgres `sql_access`                                          | SoR (head) | no content | 1    | which SQL user reads which org and namespace through the `sql_v1_*` views ClickHouse grants it by name: a grant, so its head and its revocations are in Postgres; the views read it there at query time through PostgreSQL-engine tables, filtered by `currentUser()`, so a revoke answers at its commit; its wildcard grants (`namespace = '*'`, `org = '*'`) are rows like the rest; named in `server/insights/store/sql_access.py`, `server/identity/store/namespace_census.py` |
 | `analysis_canary`        | RMT `id`                                                   | stays                                                          | SoR        | no content | —    | must stay in ClickHouse: `insights.query` reads it through the same row policies as real data; named in `server/insights/domain/analysis.py`                                                                                                                                                                                                                                                                                                    |
 | `storage_authority`      | RMT(epoch) `tuple()`                                       | stays                                                          | SoR        | no content | —    | ClickHouse's half of the pairing with Postgres's `authority` row (the deployment id); named in `server/core/pg_profile.py`                                                                                                                                                                                                                                                                                                                      |
 | `authority_copy`         | MT `tuple()`                                               | stays                                                          | Coord      | no content | —    | set while a `loom authority migrate` pre-copy exists, so an erasure, a redaction, an org deletion and a privacy purge also reach the copy ([authority migration](authority-migration.md)); named in `server/core/authority_copy.py`                                                                                                                                                                                                             |
@@ -2251,7 +2253,7 @@ that cross the stores](#statements-that-cross-the-stores)):
 
 | Wave | Tables                                                                                                                                                                                                                                                                                                                                                                                                                       | Why                                                                             |
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| 1    | the tables whose Wave column says 1, and with them the mover with `table_moves`, `move_acks`, the process registry (with `_provider_participants`) and `jobs`; tokens, keys, identities, grants, namespaces, collections, configuration and secrets, the blacklist, the org model switch and retention default, with cache generations and the `namespaces` and `sql_access` mirrors; extraction and namespace policies      | security reads that today depend on `FINAL` or a fail-closed cache              |
+| 1    | the tables whose Wave column says 1, and with them the mover with `table_moves`, `move_acks`, the process registry (with `_provider_participants`) and `jobs`; tokens, keys, identities, grants, namespaces, collections, configuration and secrets, the blacklist, the org model switch and retention default, with cache generations and the `namespaces` mirror; extraction and namespace policies      | security reads that today depend on `FINAL` or a fail-closed cache              |
 | 2    | the tables whose Wave column says 2, and with them `cursors`, `write_marks`; the queues, outboxes and webhook registrations, knowledge uploads and ingestion cancels, coverage watches, `carry_acks`; tasks and runs; in place, the `knowledge_ingestions` rebuild, `task_events.event_id` and, in Postgres mode, the code-link worker's read of the journal                                                                 | correctness that today rests on read-back claims and keys outside a transaction |
 | 3    | the tables whose Wave column says 3, and with them `operator_edges`, `context_offloads`, `conflict_allowlist`, `revision_relations`, the graph validity rows, and user-written state beyond memory heads: `shared`, working memory, records, briefs, guides, visits, conversation states, registrations; in place, version rows for the conversation tables' mutations, and the rebuilds a redaction owes the derived tables | read-your-writes for state users write and read by key                          |
 | 4    | the tables whose Wave column says 4, the merges inside ClickHouse: `term_df`, `doc_lengths`, row links; in place, the `code_term_df` feed and the row-link backfill, the `org` rebuild of `usage_acted_credits` with the pair digest on `memory_usage_events`, then the vector levers                                                                                                                                        | bytes and parts, proven ranking-neutral                                         |
@@ -2334,8 +2336,7 @@ requirement below; the first wave's pull request is reviewed on them all:
    authority ([runner directives](../development/migrations.md#runner-directives)). A
    ClickHouse-only deployment swaps in no refusing view. A table that splits into a
    Postgres head and a ClickHouse projection (`shared`, `memory_records`, `agent_runs`,
-   `operator_edges`, the `namespaces`, `code_repos` and `sql_access` mirrors) keeps its
-   name, and a mirror that leaves a column behind (the sealed credentials of `code_repos`)
+   `operator_edges`, the `namespaces` and `code_repos` mirrors) keeps its name, and a mirror that leaves a column behind (the sealed credentials of `code_repos`)
    is rebuilt without it and swapped in whole at the flip, or by the one-time step of a
    full-stop release's first boot; a write to it by a process older than N after the flip is
    the rollback the flip forbids. A table that splits by role keeps its name for the role
@@ -2617,16 +2618,17 @@ committed after it:
   may go is undone: an org's model calls switched off, an extraction policy tightened, a
   revocation, a revoke, a group removal, a signing-key retirement or rotation, a service
   account or machine identity removed, a blacklist addition, an SQL-access revoke, a
-  namespace restricted, deactivated or opted out. The SQL surface and the scans that
-  join a mirror stay closed after a ClickHouse restore until the mirrors are
-  republished.
+  namespace restricted, deactivated or opted out. The scans that join a mirror stay closed
+  after a ClickHouse restore until the mirrors are republished; the SQL surface reads the
+  grants and the restricted namespaces and repositories from Postgres, never from a
+  restored copy.
 - Every projection of a Postgres head that is not journaled (`operator_edges`, `agent_runs`,
-  `namespaces`, `code_repos`, `sql_access`, and `knowledge_ingestions` from
-  `knowledge_jobs`) is rebuilt whole from its heads after a restore of either store
-  (`loom reconcile --restored` rebuilds the `namespaces` mirror into a twin, exchanges it in
-  and deletes the table's deliveries), so a projection row of a head the restore lost is not
-  served; every read that uses one as a delete or access filter (the SQL surface views, live
-  conversation reads, graph joins) fails closed until that rebuild is done. The rebuild of
+  `namespaces`, `code_repos`, and `knowledge_ingestions` from `knowledge_jobs`) is rebuilt
+  whole from its heads after a restore of either store (`loom reconcile --restored` rebuilds
+  the `namespaces` mirror into a twin, exchanges it in and deletes the table's deliveries),
+  so a projection row of a head the restore lost is not served; every read that uses one as
+  a delete or access filter (live conversation reads, graph joins) fails closed until that
+  rebuild is done. The rebuild of
   `knowledge_ingestions` keeps only the jobs Postgres cannot hold (keys it cannot store, or
   a row a build that predates `knowledge_jobs` wrote), a job whose `knowledge_jobs` row the
   restore lost leaving with it; `datasets` is the named exception its row describes, and
