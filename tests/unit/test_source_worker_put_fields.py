@@ -6,7 +6,6 @@ The registry, the lease table and the documents are in memory."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 from typing import Any
 
@@ -139,23 +138,34 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
     versions: list[int] = []
     chunk_rows: list[dict[str, Any]] = []
     inside = most = 0
+    count = 8
     # Each upload plans its chunks in a worker thread (`writes.plan_text`), so the uploads
     # reach their chunk insert and their document row apart, in the order their threads
-    # end, which also orders their versions: each step waits for the eight.
+    # end, which also orders their versions: each step waits for all of them.
     together, all_in = asyncio.Event(), asyncio.Event()
     landed: dict[int, asyncio.Event] = {}
+    deadline: list[float] = []
+
+    async def gathered(event: asyncio.Event) -> None:
+        """`event`, waited for until one deadline shared by every wait; past it, every
+        waiter goes on, so uploads that cannot overlap fail the sentinel at once."""
+        if not deadline:
+            deadline.append(asyncio.get_running_loop().time() + 5)
+        try:
+            async with asyncio.timeout_at(deadline[0]):
+                await event.wait()
+        except TimeoutError:
+            event.set()
 
     async def insert_one(row: Any, **_: Any) -> None:
         # The newest version lands first: each row waits for the next newer one to land.
         version = int(row["version"])
         landed[version] = asyncio.Event()
-        if len(landed) == len(uploads):
+        if len(landed) == count:
             all_in.set()
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(all_in.wait(), timeout=5)
-            newer = [v for v in landed if v > version]
-            if newer:
-                await asyncio.wait_for(landed[min(newer)].wait(), timeout=5)
+        await gathered(all_in)
+        if newer := [v for v in landed if v > version]:
+            await gathered(landed[min(newer)])
         # As ReplacingMergeTree(version) reads it: the highest version is the live row.
         library.writes += 1
         versions.append(version)
@@ -168,10 +178,9 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
         nonlocal inside, most
         inside += 1
         most = max(most, inside)
-        if inside == len(uploads):
+        if inside == count:
             together.set()
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(together.wait(), timeout=5)
+        await gathered(together)
         inside -= 1
         chunk_rows.extend(dict(row) for row in batch)
         return await library.insert_chunks(batch, ch=ch)
@@ -184,7 +193,7 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
             revision=f"r{n}",
             tags=[f"upload:{n}", f"state:{n % 2}"],
         )
-        for n in range(8)
+        for n in range(count)
     ]
     scope = {"org": ops.ORG, "namespace": ops.HOME, "name": "notes", "claim": claim}
 
@@ -199,10 +208,10 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
                 )
             )
 
-    assert [answer.status for answer in asyncio.run(send())] == ["stored"] * 8
-    assert most == 8  # the sentinel: the uploads overlapped
+    assert [answer.status for answer in asyncio.run(send())] == ["stored"] * count
+    assert most == count  # the sentinel: the uploads overlapped
     # Eight versions of one address, landed newest first, and one of them the live row.
-    assert len(set(versions)) == 8 and versions == sorted(versions, reverse=True)
+    assert len(set(versions)) == count and versions == sorted(versions, reverse=True)
     assert library.copies(src.source_id) == [uri]
     live = library.docs[uri]
     assert live["version"] == max(versions)
