@@ -26,7 +26,7 @@ from typing import Any, NamedTuple
 
 from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
 from .sync_binding import SyncBackend, SyncBinding
-from .sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
+from .sync_types import Listed, Page, ReaderError, ReportsOptions, SourceReader, SyncDocument
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +61,8 @@ _COUNTS = (
 )
 # What a put may answer besides `stored`; each is a count of the same name.
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget"})
+# What a put answers when the source holds the document at its revision afterwards.
+_PUT_HELD = frozenset({"stored", "unchanged"})
 # A reader's codes that concern one document: it is counted and the turn goes on.
 _ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied"})
 # The codes a commit's `error` may name.
@@ -121,6 +123,8 @@ class TurnReport:
     counts: dict[str, int] = field(default_factory=dict)
     # Copies the turn's commits retired.
     retired: int = 0
+    # The reader's own counts for the turn, from a reader that reports them.
+    reader_stats: dict[str, int] = field(default_factory=dict)
 
 
 class _Spent(Exception):
@@ -191,13 +195,15 @@ async def run_turn(
         return TurnReport("stopped")
     report = await turn.run()
     log.info(
-        "source turn: source=%r outcome=%s listing=%s error=%s counts=%s retired=%d",
+        "source turn: source=%r outcome=%s listing=%s error=%s counts=%s retired=%d "
+        "reader_stats=%s",
         turn.source,
         report.outcome,
         report.listing,
         report.error,
         report.counts,
         report.retired,
+        report.reader_stats,
     )
     return report
 
@@ -253,6 +259,8 @@ class _Turn:
         self._absent_held = False
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
+        # The bound reader, when it reports its options and counts.
+        self._reports: ReportsOptions | None = None
 
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
@@ -264,12 +272,14 @@ class _Turn:
             error=error,
             counts=dict(self._counts),
             retired=self._retired,
+            reader_stats=self._reports.counters() if self._reports else {},
         )
 
     async def run(self) -> TurnReport:
         listing, error, paced = "partial", "", 0
         try:
             reader = await self._backend.bind(self._binding)
+            self._reports = reader if isinstance(reader, ReportsOptions) else None
             listing = await self._sync(reader)
         except ClaimLost:
             return self._report("lost")
@@ -308,25 +318,29 @@ class _Turn:
     ) -> None:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
-        never carries one that a failed commit asked for."""
+        never carries one that a failed commit asked for. The last commit carries the
+        reader's options and counts, from a reader that reports them: a server that
+        does not read them names them ignored and records the rest."""
         if checkpoint is None:
             checkpoint = self._checkpoint
         self._seq += 1
-        answer = await self._loom.commit(
-            {
-                **self._scope(),
-                "seq": self._seq,
-                "checkpoint": checkpoint,
-                "counts": dict(self._counts),
-                "done": done,
-                "listing": listing,
-                "error": error,
-                "observations": [
-                    {"document_id": document_id, "kind": kind}
-                    for document_id, kind in observations or []
-                ],
-            }
-        )
+        arguments: dict[str, Any] = {
+            **self._scope(),
+            "seq": self._seq,
+            "checkpoint": checkpoint,
+            "counts": dict(self._counts),
+            "done": done,
+            "listing": listing,
+            "error": error,
+            "observations": [
+                {"document_id": document_id, "kind": kind}
+                for document_id, kind in observations or []
+            ],
+        }
+        if done and self._reports is not None:
+            arguments["reader_options"] = self._reports.options()
+            arguments["reader_stats"] = self._reports.counters()
+        answer = await self._loom.commit(arguments)
         if answer.get("status") != "ok":
             raise LoomError("UNREADABLE")
         self._checkpoint = checkpoint
@@ -425,7 +439,11 @@ class _Turn:
                 observed = [(gone, "gone") for gone in page.gone if gone in stored]
                 for item in page.items:
                     seen.add(item.id)
-                    kind = await self._document(reader, item, stored.get(item.id))
+                    kind, moved = await self._document(reader, item, stored.get(item.id))
+                    if moved:
+                        # The copy is stored under the id the page moved to, which the
+                        # absence check must not report.
+                        seen.add(moved)
                     if kind:
                         observed.append((item.id, kind))
                 await self._page(observed, page.checkpoint)
@@ -474,17 +492,20 @@ class _Turn:
                 )
         return "complete"
 
-    async def _document(self, reader: SourceReader, item: Listed, held: _Copy | None) -> str:
+    async def _document(
+        self, reader: SourceReader, item: Listed, held: _Copy | None
+    ) -> tuple[str, str]:
         """Sync one listed document, whose stored copy is `held`. The answer is the
-        observation the copy earned: `gone`, `denied` or '' for none."""
+        observation the copy earned (`gone`, `denied` or '' for none) and the id the
+        reader fetched the document under when that is not the listed one, else ''."""
         counts = self._counts
         if held and held.searchable and item.revision and held.revision == item.revision:
             counts["unchanged"] += 1
-            return ""
+            return "", ""
         if held is None and (self._over_budget or self._at_cap):
             # Nothing to compare or retire, and its put would not be sent.
             counts["over_budget" if self._over_budget else "over_cap"] += 1
-            return ""
+            return "", ""
         if self._puts >= self._limits.documents_per_turn or self._now() >= self._deadline:
             raise _Spent
         try:
@@ -494,29 +515,46 @@ class _Turn:
                 raise
             if e.code == "too_large":
                 counts["too_large"] += 1
-                return ""
+                return "", ""
             if held and e.code == "protocol":
                 # A fetch that found nothing fails as any unreadable answer does; only
                 # the reader's own removal check says the document is gone.
                 if await reader.removed(item.id, deadline=self._deadline) == "gone":
-                    return "gone"
+                    return "gone", ""
             counts["failed"] += 1
-            return "denied" if held and e.code == "denied" else ""
+            return ("denied" if held and e.code == "denied" else ""), ""
+        if document.id == item.id:
+            await self._put(document, held)
+            return "", ""
+        # The upstream moved the document to another id. Its upload is compared with the
+        # copy at that id, never the one at the listed id, so an unchanged page is not
+        # sent again each turn. Once the moved one is held the listed copy is retired:
+        # the upstream's own answer is that the document lives elsewhere.
+        at_moved = None
+        if 0 < len(document.id) <= _ID_CHARS:
+            at_moved = (await self._stored([document.id])).get(document.id)
+        stored = await self._put(document, at_moved)
+        return ("gone" if held and stored else ""), document.id
+
+    async def _put(self, document: SyncDocument, held: _Copy | None) -> bool:
+        """Upload `document`, whose stored copy is `held`, unless that copy is current.
+        The answer says whether the source holds the document at its revision now."""
+        counts = self._counts
         if held and held.searchable and document.revision and held.revision == document.revision:
             counts["unchanged"] += 1
-            return ""
+            return True
         if self._over_budget:
             counts["over_budget"] += 1
-            return ""
+            return False
         try:
             arguments = {**self._scope(), **_upload(document)}
         except UnicodeError:  # text that is not UTF-8 is no document
             counts["failed"] += 1
-            return ""
+            return False
         most = self._limits.max_put_bytes
         if most is not None and len(json.dumps(arguments)) > most:
             counts["too_large"] += 1
-            return ""
+            return False
         if not await self._backend.still_bound(self._binding):
             raise ReaderError("reconnect_required")
         self._puts += 1
@@ -525,11 +563,11 @@ class _Turn:
         except LoomError as e:
             if e.code == _PUT_TOO_LARGE:
                 counts["too_large"] += 1
-                return ""
+                return False
             if e.code not in _ONE_PUT:
                 raise
             counts["failed"] += 1
-            return ""
+            return False
         status = answer.get("status")
         if status == "stored":
             counts["uploaded"] += 1
@@ -539,7 +577,7 @@ class _Turn:
             self._over_budget = self._over_budget or status == "over_budget"
         else:
             raise LoomError("UNREADABLE")
-        return ""
+        return status in _PUT_HELD
 
 
 def _upload(document: SyncDocument) -> dict[str, Any]:

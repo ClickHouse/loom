@@ -248,7 +248,7 @@ channel refused for its size
 ## The sitemap reader
 
 `SitemapReader` reads a public documentation site: the listing is the site's sitemap,
-a document is one HTML page, and the reach is one `https` origin. It needs no mapping
+a document is one HTML page or its Markdown source, and the reach is one `https` origin. It needs no mapping
 and no `ToolCaller`. `SitemapSite` is its reader class in the service worker's
 `READERS`, under the name `sitemap`: it admits a profile and answers a new
 `SitemapReader` for each turn. The profile's keys, the network rules and what the
@@ -277,16 +277,37 @@ answered 200, parsed to its end, stayed under the reader's bounds and named a pa
 file was left unread, and the listing named fewer than `max_pages` pages. A `gone` list
 is always empty.
 
-**Fetch.** One GET of the page. A status other than 200, a redirect and a 500
+**Fetch.** With `markdown_alternate`, the page's Markdown source first: one GET with a
+Markdown `Accept`, of the path the index maps the page to in `llms_txt` mode, else the
+page's path with `root_document` or `suffix` added. A 200 in a Markdown media type
+within `max_page_bytes` is the document, its text as sent and its title the first
+level-one heading outside a fence; every other answer that does not end the turn, a
+500 and a redirect included, leaves the page to be read. The index is read once a turn,
+and its links map paths only: no page is listed from it. Then one GET of the page. With
+`follow_redirects: same_origin`, a 301, 302, 303, 307 or 308 whose `Location` resolves
+to a path of the origin that the profile's prefixes and `robots.txt` admit is fetched
+once more, at the same pinned address; the document's id and link are that path. A
+redirect to another origin, to a path not admitted, or to a second redirect refuses with
+`protocol`, as does every redirect under `never`. A status other than 200, a 500
 included, a body that is not `text/html` and a `Content-Type` character set other than
 UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a body over
 `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and the text.
+With `drop_leading_blockquote_prefix`, a quoted block at the top of either text, after
+blank lines and one level-one heading, whose first line starts with the prefix is
+removed with the blank lines after it, before the revision is taken.
 A list item is indented by the lists around it, eight levels at most, so the text
 stays within a small multiple of the page's size. The revision is the listed
 `<lastmod>`, and the SHA-256 of the text when the listing gave none. The document's
 media type is `text/markdown`. Its tags are `path:<segment>` for each of the first
 `path_tag_segments` segments of its path, in lower case, without a segment whose tag
 would be over 64 characters: none at the profile's default of 0.
+
+**Report.** `options` answers the profile's options a person reads on the source, the
+prefix lists and the note's text left out, and `counters` the turn's counts above 0:
+Markdown sources stored and fallen back from, index links to another origin and an
+index not read, and redirects followed and refused by cause. A reader with both
+methods is a `ReportsOptions`, and the engine sends what they answer with the turn's
+last commit.
 
 **Removal.** `removed` answers `gone` for a page that answers 404 or 410, when this
 reader's listing read the sitemap before that answer and the sitemap answers again
@@ -449,7 +470,10 @@ A turn, in order:
 4. **List.** `list_since` is given the claim's checkpoint and `full`. A listed document
    whose copy is searchable and has the listed revision is skipped. Any other is
    fetched, and uploaded with `put` unless its copy is searchable and has the fetched
-   revision. A text over 64 KiB is sent as one gzip member. A `put` declares the
+   revision. A document the reader fetched under another id, a page that redirected, is
+   compared with the copy at that id and never with the listed id's; once the source
+   holds it at its revision, the listed id's copy is reported `gone`, and the full
+   listing's absence check counts the new id as listed. A text over 64 KiB is sent as one gzip member. A `put` declares the
    document's `mime_type`, `text/plain` unless the reader set `text/markdown`, and
    carries the document's `tags`. A `put` the server refuses for the one document, as
    for a tag it does not store, is counted `failed`. Before each `put` the engine
@@ -468,15 +492,17 @@ A turn, in order:
    next turn lists that page, and reports its removals, again. `absent` observations
    follow the last page.
 7. **Done.** The last commit is `done`, with `listing: complete` when the listing reached
-   its end and, when the turn failed, its `error`.
+   its end and, when the turn failed, its `error`. From a bound reader that is a
+   `ReportsOptions` it also carries `reader_options` and `reader_stats`; a server that
+   does not read them names them in `ignored_args` and records the rest.
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
-| Observation | Evidence                                                                                         |
-| ----------- | ------------------------------------------------------------------------------------------------ |
-| `gone`      | A page's `gone` list names the id, or its fetch failed with `protocol` and `removed` answered so |
-| `denied`    | Its fetch failed with `denied`                                                                   |
-| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id  |
+| Observation | Evidence                                                                                                                                                                     |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
+| `denied`    | Its fetch failed with `denied`                                                                                                                                               |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                              |
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a

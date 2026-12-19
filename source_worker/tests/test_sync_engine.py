@@ -11,6 +11,7 @@ import ast
 import asyncio
 import base64
 import builtins
+import dataclasses
 import gzip
 import hashlib
 import io
@@ -1526,3 +1527,131 @@ async def test_a_put_a_suite_holds_is_counted_and_the_turn_goes_on() -> None:
     assert (report.outcome, report.error, report.listing) == ("done", "", "complete")
     assert len(server.sent("put")) == 4 and len(server.copies) == 3
     assert server.commits[-1]["error"] == ""
+
+
+class _Reporting(_Upstream):
+    """`_Upstream` that reports its options and counts, and that fetches each document
+    `moved` names under the id it moved to, as a reader that follows a redirect."""
+
+    def __init__(self, documents: dict[str, str]) -> None:
+        super().__init__(documents)
+        self.moved: dict[str, str] = {}
+        # The revision a moved document is fetched at, by the id it moved to.
+        self.revisions_moved: dict[str, str] = {}
+        self.followed = 0
+
+    def options(self) -> dict[str, Any]:
+        return {"follow_redirects": "same_origin", "markdown_alternate": {"mode": "suffix"}}
+
+    def counters(self) -> dict[str, int]:
+        return {"redirects_followed": self.followed} if self.followed else {}
+
+    async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        document = await super().fetch(document_id, deadline=deadline)
+        final = self.moved.get(document_id)
+        if final is None:
+            return document
+        self.followed += 1
+        return dataclasses.replace(
+            document, id=final, revision=self.revisions_moved.get(final, document.revision)
+        )
+
+
+async def test_a_moved_document_is_kept_under_its_new_id_and_its_old_copy_retired() -> None:
+    """Fails when a document the reader fetched under another id is sent again although
+    the copy at that id is current, leaves the copy at the listed id in place, or is
+    reported absent by the full listing that names only the listed id."""
+    upstream, server = _Reporting({"a": "text a", "old": "text moved"}), _Server()
+    upstream.moved = {"old": "new"}
+    server.hold("old", "r-before", "text before the move")
+    # An earlier turn stored the document under the id it moved to.
+    server.hold("new", upstream.revision("old"), "text moved")
+
+    report = await _turn(server, upstream)
+
+    assert [put["document_id"] for put in server.sent("put")] == ["a"]
+    assert ["new"] in [ask.get("document_ids") for ask in server.sent("stored")]
+    assert server.observed() == [("old", "gone")]
+    assert sorted(server.copies) == ["a", "new"] and report.retired == 1
+    assert report.counts == {**_NO_COUNTS, "listed": 2, "uploaded": 1, "unchanged": 1}
+    assert (report.listing, report.error) == ("complete", "")
+
+
+async def test_a_moved_document_is_never_compared_with_the_copy_at_its_listed_id() -> None:
+    """Fails when the copy at the listed id, at the revision the moved document has,
+    is taken for the moved document's copy: nothing would be uploaded, and that copy
+    would still be retired."""
+    upstream, server = _Reporting({"old": "text moved"}), _Server(full=False)
+    upstream.moved, upstream.revisions_moved = {"old": "new"}, {"new": "r-moved"}
+    server.hold("old", "r-moved", "text before the move")
+
+    await _turn(server, upstream)
+
+    assert [put["document_id"] for put in server.sent("put")] == ["new"]
+    assert server.observed() == [("old", "gone")] and sorted(server.copies) == ["new"]
+
+
+async def test_the_copy_at_the_listed_id_stays_until_the_moved_document_is_held() -> None:
+    """Fails when the copy at a listed id is retired while the document it moved to was
+    not stored, so the source would hold neither."""
+    upstream, server = _Reporting({"old": "text moved"}), _Server()
+    upstream.moved = {"old": "new"}
+    server.hold("old", "r-before", "text before the move")
+    server.over_budget = True
+
+    report = await _turn(server, upstream)
+
+    assert server.observed() == [] and sorted(server.copies) == ["old"]
+    assert report.counts["over_budget"] == 1
+    server.over_budget = False
+    await _turn(server, upstream)
+    assert server.observed() == [("old", "gone")] and sorted(server.copies) == ["new"]
+
+
+async def test_the_last_commit_carries_what_the_reader_reports() -> None:
+    """Fails when a reader's options and counts are missing from the turn's last commit,
+    are sent on an earlier one, fail the wire fixture's check, are sent by a reader
+    that does not report them, or are sent when no reader was bound."""
+    upstream, server = _Reporting({"a": "text a", "b": "text b", "old": "text moved"}), _Server()
+    upstream.moved = {"old": "new"}
+
+    report = await _turn(server, upstream)
+
+    *earlier, last = server.commits
+    assert earlier and not any(
+        {"reader_options", "reader_stats"} & commit.keys() for commit in earlier
+    )
+    assert last["done"] and last["reader_options"] == upstream.options()
+    assert last["reader_stats"] == {"redirects_followed": 1} == report.reader_stats
+
+    plain = _Server()
+    report = await _turn(plain, _four())
+    assert not any({"reader_options", "reader_stats"} & commit.keys() for commit in plain.commits)
+    assert report.reader_stats == {}
+
+    refused, backend = _Server(), _Backend(_Reporting({"a": "text a"}))
+    backend.refusal = "mapping_changed"
+    await _turn(refused, backend)
+    assert [commit["done"] for commit in refused.commits] == [True]
+    assert not {"reader_options", "reader_stats"} & refused.commits[0].keys()
+
+
+async def test_a_last_commit_a_server_partly_ignored_has_landed() -> None:
+    """Fails when the turn takes a last commit whose answer names the reader's report in
+    `ignored_args`, as a server one build behind answers it, for one that did not land."""
+
+    class _Behind(_Server):
+        def _commit(self, arguments: dict[str, Any]) -> ToolResult:
+            answer = super()._commit(arguments)
+            named = [key for key in ("reader_options", "reader_stats") if key in arguments]
+            if answer.is_error or not named:
+                return answer
+            return _ok({**answer.structured, "ignored_args": named})
+
+    upstream, server = _Reporting({"a": "text a"}), _Behind()
+
+    report = await _turn(server, upstream)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    assert server.commits[-1]["done"] and server.claim == ""
+    assert sorted(server.copies) == ["a"]

@@ -1494,6 +1494,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `permission_evidence` | `str` | Whether the read check holds a current listing of the provider's permissions (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no person owns, the namespace's administrators; '' to anyone else. |
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
+| `reader_options` | `dict[str, Any] \| None` | The reader profile's options as the worker last reported them, on a source assigned to a worker subject; None for every other source, and before the first sync pass that reports them. |
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
 | `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
 | `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
@@ -1893,6 +1894,8 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `listing` | `Literal['complete', 'partial']` | `'partial'` | With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. |
 | `error` | `str` | `''` | With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protocol, internal, access_revoked; '' when it did not. |
 | `observations` | `list[KnowledgeSourceWorkerObservation]` | *(computed)* | Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one the source holds no copy of is ignored. |
+| `reader_options` | `dict[str, bool \| int \| str \| dict[str, bool \| int \| str] \| None] \| None` | `None` | With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of nesting and 4,096 bytes as JSON. |
+| `reader_stats` | `dict[str, int] \| None` | `None` | With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

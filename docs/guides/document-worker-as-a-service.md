@@ -280,16 +280,19 @@ answers while the site is down.
 }
 ```
 
-| Key                 | Value                                                                                                                      |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `origin`            | The site's `https://host[:port]`. Required. A profile with a `credential_file` is refused.                                 |
-| `sitemap_path`      | The path of the sitemap or of the sitemap index. Default `/sitemap.xml`.                                                   |
-| `include_prefixes`  | A page is listed when its path starts with one of these. Default `["/"]`.                                                  |
-| `exclude_prefixes`  | A page whose path starts with one of these is not listed. Default none.                                                    |
-| `max_pages`         | The pages one listing names at most, 1 to 50,000. Required.                                                                |
-| `max_page_bytes`    | The bytes read of one page, 1 to 4,000,000. Required.                                                                      |
-| `delay_ms`          | The wait before each request after a turn's first, 200 to 60,000 milliseconds. Default 200.                                |
-| `path_tag_segments` | The leading path segments [a page is tagged with](#search-one-section-of-the-site), 0 to 3. Default 0, which sends no tag. |
+| Key                              | Value                                                                                                                           |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `origin`                         | The site's `https://host[:port]`. Required. A profile with a `credential_file` is refused.                                      |
+| `sitemap_path`                   | The path of the sitemap or of the sitemap index. Default `/sitemap.xml`.                                                        |
+| `include_prefixes`               | A page is listed when its path starts with one of these. Default `["/"]`.                                                       |
+| `exclude_prefixes`               | A page whose path starts with one of these is not listed. Default none.                                                         |
+| `max_pages`                      | The pages one listing names at most, 1 to 50,000. Required.                                                                     |
+| `max_page_bytes`                 | The bytes read of one page, 1 to 4,000,000. Required.                                                                           |
+| `delay_ms`                       | The wait before each request after a turn's first, 200 to 60,000 milliseconds. Default 200.                                     |
+| `path_tag_segments`              | The leading path segments [a page is tagged with](#search-one-section-of-the-site), 0 to 3. Default 0, which sends no tag.      |
+| `markdown_alternate`             | Where a page's [Markdown source](#markdown-sources) is read first. Default none: every page is read as HTML.                    |
+| `follow_redirects`               | `never`, or `same_origin` to follow [one redirect on the origin](#a-page-that-moved). Default `never`.                          |
+| `drop_leading_blockquote_prefix` | The start of a [note at the top of each page](#a-leading-note) that is left out of its copy, 1 to 100 characters. Default none. |
 
 Every path starts with one `/`. An unknown key, a value outside its range and a missing
 bound stop the process when it starts, as for any profile its reader does not admit.
@@ -313,7 +316,8 @@ loom knowledge source assign --namespace team-docs --name product-docs \
   its link is the URL, and its revision is its `<lastmod>`.
 - **It reads what changed.** A page whose copy has the listed `<lastmod>` is not
   requested. Any other page is fetched with one GET, converted to Markdown text and
-  uploaded as `text/markdown`, with the tags `path_tag_segments` asks for. The title is
+  uploaded as `text/markdown`, with the tags `path_tag_segments` asks for. A page with
+  a [Markdown source](#markdown-sources) is stored as that source. Otherwise the title is
   the page's `<title>`. The text is that of `<main>`, of the `<article>` elements in a
   page without `<main>`, and of the body otherwise, without scripts, styles,
   navigation, page headers and footers, asides and forms. Headings, lists, code blocks,
@@ -372,6 +376,91 @@ loom call knowledge.search --namespace team-docs query="rotate a token" \
 `path_tag_segments` is part of the profile's digest, as every key is: set or change it,
 print the digest again and assign each source with the digest `--check` prints.
 
+### Markdown sources
+
+A site that publishes the Markdown each page is built from gives a better copy than its
+HTML: code blocks, tables and headings as their author wrote them. With
+`markdown_alternate`, the reader asks for a page's Markdown source before the page:
+
+```json
+"markdown_alternate": {"mode": "suffix", "suffix": ".md", "root_document": "index.md"}
+```
+
+| Key             | Value                                                                                                                                                    |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`          | `suffix`, or `llms_txt` to read the site's index first. Required.                                                                                        |
+| `suffix`        | Added to a page's path to name its source: `/guide/install` reads `/guide/install.md`. A `.` and up to 15 lower-case letters or digits. Default `.md`.   |
+| `root_document` | Added to a path that ends in `/`: `/docs/` reads `/docs/index.md`. Up to 64 letters, digits, `.`, `_` or `-`, not starting with `.`. Default `index.md`. |
+| `index_path`    | The index `llms_txt` reads. Default `/llms.txt`.                                                                                                         |
+
+- **A source is stored as written.** It is requested with
+  `Accept: text/markdown, text/x-markdown` and read up to `max_page_bytes`. An answer
+  of 200 in one of those media types is the page's document, its text byte for byte:
+  the page's id, link, revision and tags, and as its title the first level-one heading
+  outside a fenced code block, else the page's path.
+- **Any other answer reads the page.** A source that is not found, redirects, answers
+  500 or another media type, is over `max_page_bytes` or names a character set the
+  reader does not decode leaves the page to be read as HTML, as without the option.
+  A page with a query has no source, and a source `robots.txt` disallows is not
+  requested. A 429, a 503 with `Retry-After` or another 5xx ends the turn, as for a
+  page.
+- **`llms_txt` reads the index once a turn**, up to 1,000,000 bytes. Each Markdown link
+  to a path on the origin names a source: a path that ends in `/` and `root_document`
+  is the source of that directory's page, and one that ends in `suffix` the source of
+  the page without it. A relative link is read against `index_path`. The first link of a page wins, a link to another
+  origin is not used, and the index maps `max_pages` pages at most. A page the index
+  does not name takes the `suffix` rule. An index that is not found, or that
+  `robots.txt` disallows, maps no page; a 429 or a 5xx ends the turn, as for a sitemap
+  file. The index lists no page: the sitemap does.
+
+### A page that moved
+
+With `follow_redirects: same_origin`, a page that answers 301, 302, 303, 307 or 308 is
+read once more, at the path its `Location` names. That path must be on the profile's
+origin, under an include prefix and no exclude prefix, and left to the reader by
+`robots.txt`, and its answer must not redirect again; any other redirect counts the
+page in `sync.unconverted`, as every redirect does under `never`.
+
+The page is stored under the path it was read at, linked there. Once that copy is
+stored, or was already current, the copy at the listed path is retired, so a search
+finds the page once. The listed path then holds no copy, so each turn requests it,
+follows the redirect and compares the revision with the stored copy. A sitemap that
+names the new path in place of the old one saves those requests.
+
+### A leading note
+
+Some sites open each page with a quoted note for its readers, such as
+`> Note: this page is generated from the API definition.` With
+`drop_leading_blockquote_prefix` set to `Note:`, the copy leaves it out. The note is the
+first block of the page, after blank lines and at most one level-one heading, whose
+first line starts with `>` and, after `>` and one optional space, with the prefix. Its
+lines up to the next blank line, and the blank lines after them, are removed; every
+other byte is kept, and a quote further down is never touched. The rule applies to a
+Markdown source and to a page read as HTML alike, and a page without a `<lastmod>`
+takes its revision from the text without the note.
+
+### The reader's report
+
+The last commit of each turn that reads the source reports the reader's options and what it counted, which
+`knowledge.source.list` and `inspect` show as the source's `reader_options` and
+`sync.reader_stats` ([the reader's report](../features/knowledge.md#the-readers-report)).
+The options are `sitemap_path`, `max_pages`, `delay_ms`, `path_tag_segments`,
+`follow_redirects`, `markdown_alternate`, without `index_path` in `suffix` mode, and
+`drop_leading_blockquote_prefix` as `true` or `false`: the prefix lists and the note's
+text stay in the profile. A counter is reported when the turn counted it:
+
+| Counter                          | Counts                                                                                                    |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `markdown_stored`                | Pages stored from their Markdown source.                                                                  |
+| `markdown_fallback`              | Pages read as HTML because their Markdown source was not read.                                            |
+| `index_foreign`                  | Links of the index to another origin, which are not used.                                                 |
+| `index_unread`                   | An index that was not read: `robots.txt` disallows it, or it answered a redirect or a 4xx other than 429. |
+| `redirects_followed`             | Redirects followed: the path each named was requested.                                                    |
+| `redirects_refused_other_origin` | Redirects to another origin.                                                                              |
+| `redirects_refused_excluded`     | Redirects to a path that the prefixes or `robots.txt` leave out.                                          |
+| `redirects_refused_second_hop`   | Redirects whose target redirected again.                                                                  |
+| `leading_notes_stripped`         | Pages whose leading note was removed.                                                                     |
+
 ### The reader's network rules
 
 These hold for every profile. No profile key, setting or environment variable relaxes
@@ -380,8 +469,10 @@ does not hold.
 
 - **One origin.** Every request goes to the profile's `https` origin. A `<loc>` on
   another host, scheme or port is not listed, and a path that names another host or
-  holds a `..` segment is refused before a request. No redirect is followed: a page
-  that redirects is counted as unconverted.
+  holds a `..` segment is refused before a request. A redirect is followed only with
+  `follow_redirects: same_origin`, one hop to a page of the origin that the reader may
+  read ([a page that moved](#a-page-that-moved)); any other redirect counts the page as
+  unconverted. A Markdown source that redirects is not followed.
 - **One public address a turn.** The origin's name is resolved once a turn, every
   request of the turn goes to that address, and the certificate is verified for the
   origin's name. An origin with a private, loopback or link-local address is not asked:
@@ -409,10 +500,13 @@ does not hold.
 
 ### What the reader does not read
 
-- A page the sitemap does not name. The reader follows no link.
-- A page behind a sign-in. The reader sends no credential and follows no redirect to a
-  sign-in page.
-- A PDF, or any other answer that is not `text/html`.
+- A page the sitemap does not name. The reader follows no link, the index's included:
+  the index names the source of a listed page, never a page to list.
+- A page behind a sign-in. The reader sends no credential and follows no redirect to
+  another origin. A profile that follows redirects on a site whose sign-in page is on
+  the origin leaves its path out with `exclude_prefixes`.
+- A PDF, or any other answer that is not `text/html`, or, for a Markdown source,
+  `text/markdown` or `text/x-markdown`.
 - A page whose `Content-Type` header names a character set other than UTF-8, US-ASCII,
   ISO-8859-1 or Windows-1252. A page whose header names none is read as UTF-8, whatever
   its `<meta charset>` says.
@@ -422,15 +516,15 @@ does not hold.
 
 ### What ends a turn and what is counted
 
-| At the origin                                                                    | Result                                                          |
-| -------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| 429, or 503 with `Retry-After`                                                   | The turn ends `failed` with `rate_limited`.                     |
-| 500 from `robots.txt` or a sitemap file, another 5xx, or a connection that fails | The turn ends `failed` with `upstream_unavailable`.             |
-| No sitemap at `sitemap_path`                                                     | Every turn ends `failed` with `upstream_unavailable`.           |
-| A `sitemap_path` that `robots.txt` disallows                                     | Every turn ends `failed` with `protocol`.                       |
-| A page that answers 500, redirects or is not `text/html`                         | The page is counted in `sync.unconverted` and the turn goes on. |
-| A page over `max_page_bytes`                                                     | The page is counted in `sync.unconverted_reasons.too_large`.    |
-| A file of a sitemap index that is not found                                      | The other files are listed, and the listing retires nothing.    |
+| At the origin                                                                         | Result                                                          |
+| ------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| 429, or 503 with `Retry-After`                                                        | The turn ends `failed` with `rate_limited`.                     |
+| 500 from `robots.txt` or a sitemap file, another 5xx, or a connection that fails      | The turn ends `failed` with `upstream_unavailable`.             |
+| No sitemap at `sitemap_path`                                                          | Every turn ends `failed` with `upstream_unavailable`.           |
+| A `sitemap_path` that `robots.txt` disallows                                          | Every turn ends `failed` with `protocol`.                       |
+| A page that answers 500, a redirect the reader does not follow, or is not `text/html` | The page is counted in `sync.unconverted` and the turn goes on. |
+| A page over `max_page_bytes`                                                          | The page is counted in `sync.unconverted_reasons.too_large`.    |
+| A file of a sitemap index that is not found                                           | The other files are listed, and the listing retires nothing.    |
 
 A turn that failed retires no copy. It is retried from the committed checkpoint, after
 six hours at the default full-listing interval.

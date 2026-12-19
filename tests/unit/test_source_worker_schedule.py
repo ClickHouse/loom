@@ -233,9 +233,9 @@ def test_a_count_of_absent_observations_is_read_for_its_own_turn_alone() -> None
 
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     """Fails when a reader is shown the checkpoint or the turn's id, the counts, the
-    copies the turn retired or the retirement it holds land under another name than the
-    sync block's, or the copies a held count was measured against are shown when
-    nothing is held."""
+    copies the turn retired, the retirement it holds or the reader's own counts land
+    under another name than the sync block's, or the copies a held count was measured
+    against are shown when nothing is held."""
     detail = _ended(
         {
             "checkpoint": "cursor-1",
@@ -244,6 +244,7 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
             "retired": 5,
             "absent_held": 6,
             "copies": 40,
+            "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
         },
         listing="partial",
         error="rate_limited",
@@ -267,6 +268,7 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "removed": 5,
         "unconverted": 3,
         "unconverted_reasons": {"too_large": 1, "over_cap": 2},
+        "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
     }
     waiting = _ended({"copies": 40}, listing="partial", error="access_revoked")
     shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
@@ -275,6 +277,13 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     listed = _ended({}, listing="complete")
     shown = schedule.shown(listed, version=VERSION, interval=INTERVAL, now=NOW)
     assert shown["last_full_at"] == listed["last_full_at"] != ""
+    # A state no reader reported counts in, or one whose counts do not read, shows none.
+    assert shown["reader_stats"] == {}
+    for stored in ("2", ["markdown_fallback"], {"markdown_fallback": "2"}):
+        unread = schedule.shown(
+            {"reader_stats": stored}, version=VERSION, interval=INTERVAL, now=NOW
+        )
+        assert unread["reader_stats"] in ({}, {"markdown_fallback": 0})
 
 
 @pytest.mark.parametrize(

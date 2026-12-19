@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, runtime_checkable
 
 ReaderCode = Literal[
     "reconnect_required",
@@ -111,3 +111,14 @@ class SourceReader(Protocol):
     async def removed(
         self, document_id: str, *, deadline: float
     ) -> Literal["gone", "present", "unknown"]: ...
+
+
+@runtime_checkable
+class ReportsOptions(Protocol):
+    """A reader that reports its profile's options and its own counts for the turn,
+    which the turn's last commit carries for the source's readers to see. Neither holds
+    a credential or a document's id, title or text."""
+
+    def options(self) -> dict[str, Any]: ...
+
+    def counters(self) -> dict[str, int]: ...

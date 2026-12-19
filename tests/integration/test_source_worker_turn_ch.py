@@ -254,6 +254,64 @@ def test_a_partial_listing_reads_reader_bound(
     )
 
 
+def test_the_readers_report_of_a_done_commit_is_shown_to_every_viewer(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when the reader's options and counts a turn's last commit sent are not what
+    `knowledge.source.list` and `inspect` show a viewer, when an earlier commit of the
+    turn stores them, or when a commit over their bound or one that names the source in
+    another namespace writes anything."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-report"
+    )
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME, "name": "notes"}
+    commit = "knowledge.source.worker.commit"
+    options = {
+        "follow_redirects": "same_origin",
+        "markdown_alternate": {"mode": "suffix", "suffix": ".md"},
+        "drop_leading_blockquote_prefix": False,
+    }
+    stats = {"markdown_stored": 2, "redirects_followed": 1}
+
+    def entry(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        answer = _post(control_plane_url, viewer, op, body)
+        assert answer.status_code == 200, answer.text[:300]
+        if op == "knowledge.source.list":
+            (source,) = answer.json()["sources"]
+            return dict(source)
+        return dict(answer.json())
+
+    turn = _claimed(control_plane_url, worker, org)
+    report = {"reader_options": options, "reader_stats": stats}
+    step = _post(
+        control_plane_url, worker, commit, {**at, "claim": turn["claim"], "seq": 1, **report}
+    )
+    assert step.status_code == 200, step.text[:300]
+    listed = entry("knowledge.source.list", {"org": org, "namespace": HOME})
+    assert (listed["reader_options"], listed["sync"]["reader_stats"]) == (None, {})
+
+    last = {**at, "claim": turn["claim"], "seq": 2, "done": True, "listing": "complete"}
+    over = {f"k{n}": {"a": "x" * 200, "b": "x" * 200} for n in range(16)}
+    refused = _post(control_plane_url, worker, commit, {**last, "reader_options": over})
+    assert refused.status_code == 422, refused.text[:300]
+    assert "x" * 200 not in refused.text
+    # The worker subject also writes another namespace, which holds no source of the name.
+    wider = mint_test_token(org=org, namespaces=[HOME, "fleet-x"], roles=["writer"], subject=WORKER)
+    elsewhere = _post(control_plane_url, wider, commit, {**last, **report, "namespace": "fleet-x"})
+    assert elsewhere.status_code == 409, elsewhere.text[:300]
+    assert elsewhere.json()["detail"]["code"] == "CLAIM_LOST"
+    assert _shown(control_plane_url, viewer, org)["status"] == ""
+
+    ended = _post(control_plane_url, worker, commit, {**last, **report})
+    assert ended.status_code == 200, ended.text[:300]
+    listed = entry("knowledge.source.list", {"org": org, "namespace": HOME})
+    inspected = entry("knowledge.source.inspect", at)
+    for shown in (listed, inspected):
+        assert (shown["reader_options"], shown["sync"]["reader_stats"]) == (options, stats)
+        assert shown["sync"]["status"] == "ok"
+
+
 def test_two_concurrent_claims_give_one_turn(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:

@@ -79,6 +79,7 @@ from server.core.ratelimit import Slot, admit_route, caller_slot, org_charged
 from server.core.shielded import finish_cleanup, shielded
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import (
+    READER_OPTIONS_MAX_BYTES,
     KnowledgeSourceWorkerAttention,
     KnowledgeSourceWorkerClaimInput,
     KnowledgeSourceWorkerClaimOutput,
@@ -578,6 +579,19 @@ def _next_due_s(after: dict[str, Any], version: int, interval: int, now: datetim
     return max(0, math.ceil(wait.total_seconds()))
 
 
+def _reader_report(input: KnowledgeSourceWorkerCommitInput) -> dict[str, Any]:
+    """What the reader reports of itself, stored with the turn's end; a field a worker
+    leaves out keeps what the last turn sent. Options over their bound refuse the commit
+    before anything is written."""
+    options = input.reader_options
+    if options is not None and len(json.dumps(options).encode("utf-8")) > READER_OPTIONS_MAX_BYTES:
+        raise ValidationError(f"reader_options: at most {READER_OPTIONS_MAX_BYTES:,} bytes")
+    if not input.done:
+        return {}
+    report = {"reader_options": options, "reader_stats": input.reader_stats}
+    return {key: value for key, value in report.items() if value is not None}
+
+
 async def handle_knowledge_source_worker_commit(
     input: KnowledgeSourceWorkerCommitInput,
 ) -> KnowledgeSourceWorkerCommitOutput:
@@ -585,6 +599,7 @@ async def handle_knowledge_source_worker_commit(
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
+    report = _reader_report(input)
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
     most = min(
         int(settings.knowledge_source_retire_documents_per_pass), source_retirements.ASSIGNED_PAGE
@@ -661,6 +676,7 @@ async def handle_knowledge_source_worker_commit(
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
             **_absent_state(absent, turn_id, listed_all=input.done and whole),
+            **report,
         )
         await store.write_state(
             src.org,

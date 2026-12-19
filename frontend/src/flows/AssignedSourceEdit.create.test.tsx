@@ -223,7 +223,9 @@ describe("assigning a source to a worker subject from Add a source", () => {
     expect(describedBy(text("Worker subject"))).toBe(
       "The subject of the agent that reads the source. It cannot be your own.",
     );
-    expect(describedBy(text("Reader"))).toBe("The reader the host uses for this connection, as the host names it.");
+    expect(describedBy(text("Reader"))).toBe(
+      "The reader the host uses for this connection, as the host names it. The reader's options are set in the worker's profile and appear on the source after its first sync.",
+    );
     expect(describedBy(text("Profile digest"))).toBe("Enter 64 hexadecimal characters.");
     expect(describedBy(text("Items"))).toBe("1 to 1,000 ids, one a line. Every reader of the namespace sees them.");
     expect(describedBy(number("Document limit"))).toBe("The most documents this source keeps.");

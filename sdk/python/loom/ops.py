@@ -21282,6 +21282,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     permission_evidence: NotRequired[str]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
+    reader_options: NotRequired[Optional[dict[str, Any]]]
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
@@ -21342,6 +21343,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     outside_bound: NotRequired[str]
     next_due_at: NotRequired[str]
     paused_until: NotRequired[str]
+    reader_stats: NotRequired[dict[str, int]]
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
     slack_old_reply_edits_reflected_at: NotRequired[str]
@@ -21521,6 +21523,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
+    reader_options: NotRequired[Optional[dict[str, Any]]]
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
@@ -22081,6 +22084,10 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
+    reader_options: NotRequired[
+        Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
+    ]
+    reader_stats: NotRequired[Optional[dict[str, int]]]
 
 
 class KnowledgeSourceWorkerCounts(TypedDict, total=False):
@@ -22117,6 +22124,10 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
+    reader_options: NotRequired[
+        Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
+    ]
+    reader_stats: NotRequired[Optional[dict[str, int]]]
 
 
 class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):

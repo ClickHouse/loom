@@ -5,9 +5,10 @@ input: a claim is a bearer secret for one turn, and a payload is a document's te
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
@@ -21,6 +22,27 @@ from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
 STORED_PAGE_MAX = 500  # not a setting: the stored op's wire contract
+READER_KEYS_MAX = 16  # not a setting: the commit op's wire contract
+READER_OPTIONS_MAX_BYTES = 4096  # not a setting: the commit op's wire contract
+_READER_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")
+
+
+def _reader_key(key: str) -> str:
+    # Checked here and not as a pattern of the key: a map's JSON Schema keeps
+    # `additionalProperties`, which every SDK generator reads as a map.
+    if not _READER_KEY.fullmatch(key):
+        raise ValueError(
+            "a key is a lower-case letter, then up to 39 lower-case letters, digits or _"
+        )
+    return key
+
+
+_ReaderKey = Annotated[str, AfterValidator(_reader_key)]
+_ReaderLeaf = (
+    bool | Annotated[int, Field(ge=0, le=10_000_000)] | Annotated[str, Field(max_length=200)]
+)
+_ReaderKeys = Field(max_length=READER_KEYS_MAX, fail_fast=True)
+ReaderOptionValue = _ReaderLeaf | Annotated[dict[_ReaderKey, _ReaderLeaf], _ReaderKeys] | None
 
 
 class KnowledgeSourceWorkerClaimInput(BaseModel):
@@ -214,6 +236,19 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more "
         "than 500; one the source holds no copy of is ignored.",
         fail_fast=True,
+    )
+    reader_options: Annotated[dict[_ReaderKey, ReaderOptionValue], _ReaderKeys] | None = Field(
+        default=None,
+        description="With `done`: the reader profile's options as the worker reads them, "
+        "shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one "
+        "level of nesting and 4,096 bytes as JSON. None keeps what the last turn sent.",
+    )
+    reader_stats: Annotated[dict[_ReaderKey, Annotated[int, Field(ge=0)]], _ReaderKeys] | None = (
+        Field(
+            default=None,
+            description="With `done`: the reader's own counts for the turn, such as Markdown "
+            "fallbacks and redirects followed or refused. None keeps the last turn's.",
+        )
     )
 
 

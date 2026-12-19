@@ -3,8 +3,10 @@
 The profile names one https origin, and that origin is the reader's whole reach. The
 rules below hold for every request and no profile key, setting or variable relaxes one:
 
-- Only the profile's origin is asked: a `<loc>` on another origin is not listed, and no
-  redirect is followed.
+- Only the profile's origin is asked: a `<loc>` on another origin is not listed. No
+  redirect is followed unless the profile sets `follow_redirects: same_origin`, and then
+  one hop, to a page of the origin that the profile's prefixes and `robots.txt` leave to
+  the reader; a second redirect is refused.
 - The origin's name is resolved once a turn, and every request of the turn goes to
   that one address, which must be public.
 - One request is open at a time, with the profile's delay before the next.
@@ -16,7 +18,8 @@ rules below hold for every request and no profile key, setting or variable relax
   and a sitemap file it disallows is not requested.
 
 The reader sends no credential and no cookie, reads only `text/html` pages the sitemap
-names, and reports a removal only on the origin's own not-found answer.
+names and, with `markdown_alternate`, their Markdown sources, and reports a removal only
+on the origin's own not-found answer.
 """
 
 from __future__ import annotations
@@ -25,11 +28,12 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
-from urllib.parse import unquote
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
+from urllib.parse import unquote, urljoin
 from xml.parsers import expat
 
 import httpx
@@ -64,6 +68,32 @@ MIN_DELAY_MS = 200
 REQUEST_TIMEOUT_S = 30.0
 # The characters of a tag a put stores at most; an upload with a longer one is refused.
 MAX_TAG_CHARS = 64
+# The `Accept` header of every request but a Markdown source's, and of that one.
+_ACCEPT = "text/html, application/xml, text/xml, text/plain"
+_MARKDOWN_ACCEPT = "text/markdown, text/x-markdown"
+# The media types a page and a page's Markdown source are read as.
+_HTML_TYPES = frozenset({"text/html"})
+MARKDOWN_TYPES = frozenset({"text/markdown", "text/x-markdown"})
+# The bytes read of the Markdown index, once a turn.
+MAX_INDEX_BYTES = 1_000_000
+# The answers that name another path for a page.
+REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+# The characters of a text option a turn's last commit reports; a longer one is left out.
+MAX_OPTION_CHARS = 200
+# What a turn counts, each reported when it is above 0.
+COUNTERS = (
+    "markdown_stored",
+    "markdown_fallback",
+    "index_foreign",
+    "index_unread",
+    "redirects_followed",
+    "redirects_refused_other_origin",
+    "redirects_refused_excluded",
+    "redirects_refused_second_hop",
+    "leading_notes_stripped",
+)
+# A Markdown link's target: `](target)`, `](<target>)` or `](target "title")`.
+_LINK_RE = re.compile(r"\]\(\s*<?([^()<>\s]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 # The character sets a page may declare; any other is not decoded.
 _CHARSETS = {
     "utf-8": "utf-8",
@@ -76,6 +106,19 @@ _CHARSETS = {
 
 _Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Resolver = Callable[[str], Awaitable[_Address | None]]
+
+
+class _MarkdownAlternate(Strict):
+    """Where a page's Markdown source is read. `suffix`: the page's path with `suffix`
+    appended, or `root_document` for a path that ends in `/`. `llms_txt`: the source the
+    Markdown index at `index_path` links for the page, else the suffix rule."""
+
+    mode: Literal["suffix", "llms_txt"]
+    suffix: Annotated[str, Field(min_length=1, max_length=16, pattern=r"^\.[a-z0-9]+$")] = ".md"
+    root_document: Annotated[
+        str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
+    ] = "index.md"
+    index_path: str = "/llms.txt"
 
 
 class _Config(Strict):
@@ -94,6 +137,15 @@ class _Config(Strict):
     # The leading path segments a page is tagged with, a `path:<segment>` tag each; 0
     # sends no tag.
     path_tag_segments: Annotated[int, Field(ge=0, le=3)] = 0
+    # A page's Markdown source is stored as it is, in place of the HTML conversion.
+    markdown_alternate: _MarkdownAlternate | None = None
+    # `same_origin` follows one redirect to a page the reader may read.
+    follow_redirects: Literal["never", "same_origin"] = "never"
+    # A blockquote at the top of a page, below its title, whose text starts with this is
+    # removed.
+    drop_leading_blockquote_prefix: Annotated[str, Field(min_length=1, max_length=100)] | None = (
+        None
+    )
 
 
 def _is_path(value: str) -> bool:
@@ -316,6 +368,82 @@ def _charset(headers: httpx.Headers) -> str:
     return "utf-8"
 
 
+def _h1(line: str) -> str | None:
+    """The text of `line` when it is an ATX level-one heading, without a closing run of
+    `#`; else None."""
+    rest = line.lstrip(" ")
+    if len(line) - len(rest) > 3 or not (rest == "#" or rest.startswith(("# ", "#\t"))):
+        return None
+    text = rest[1:].strip(" \t")
+    head = text.rstrip("#")
+    # A closing run counts after a space or a tab, or as the whole text.
+    if not head or (head != text and head[-1] in " \t"):
+        return head.rstrip(" \t")
+    return text
+
+
+def _fence(line: str) -> str:
+    """The run of three or more backticks or tildes that opens or closes a fenced code
+    block on `line`; '' for any other line."""
+    rest = line.lstrip(" ")
+    mark = rest[:1]
+    if len(line) - len(rest) > 3 or mark not in ("`", "~"):
+        return ""
+    run = rest[: len(rest) - len(rest.lstrip(mark))]
+    return run if len(run) >= 3 else ""
+
+
+def _markdown_title(text: str) -> str:
+    """The first level-one heading of a Markdown text outside its fenced code blocks; ''
+    when there is none."""
+    fence = ""
+    for line in text.splitlines():
+        run = _fence(line)
+        if fence:
+            # A block closes at a run of its own mark, as long or longer, with nothing after.
+            if run[:1] == fence[:1] and len(run) >= len(fence) and not line.strip()[len(run) :]:
+                fence = ""
+        elif run:
+            fence = run
+        elif (title := _h1(line)) is not None:
+            return title
+    return ""
+
+
+def _strip_leading_note(text: str, prefix: str) -> tuple[str, bool]:
+    """`text` without the blockquote at its top, below blank lines and one level-one
+    heading, when the quote's first line starts with `prefix`: the quote's lines up to
+    the first blank line, and the blank lines after it. Every other byte is kept. The
+    second value says whether a quote was removed."""
+    lines = text.splitlines(keepends=True)
+
+    def blank_from(at: int) -> int:
+        while at < len(lines) and not lines[at].strip():
+            at += 1
+        return at
+
+    start = blank_from(0)
+    if start < len(lines) and _h1(lines[start].rstrip("\r\n")) is not None:
+        start = blank_from(start + 1)
+    if start == len(lines) or not lines[start].startswith(">"):
+        return text, False
+    if not lines[start][1:].removeprefix(" ").startswith(prefix):
+        return text, False
+    end = start
+    while end < len(lines) and lines[end].strip():
+        end += 1
+    return "".join(lines[:start] + lines[blank_from(end) :]), True
+
+
+def _fitting(options: dict[str, Any]) -> dict[str, Any]:
+    """`options` without a text longer than a commit reports."""
+    return {
+        name: value
+        for name, value in options.items()
+        if not (isinstance(value, str) and len(value) > MAX_OPTION_CHARS)
+    }
+
+
 @dataclass(frozen=True, repr=False)
 class _Answer:
     """One answer: its status and headers, and for a 200 the bytes read of its body.
@@ -382,12 +510,14 @@ class _Origin:
         *,
         limit: int,
         deadline: float,
-        media_type: str = "",
+        media_types: frozenset[str] = frozenset(),
+        accept: str = _ACCEPT,
         feed: Callable[[bytes], bool] | None = None,
     ) -> _Answer:
-        """The answer to a GET of `path`. A 200 body is read up to `limit` bytes: into
-        the answer, or into `feed` until it answers False. With `media_type`, a body
-        of another type is not read. `deadline` is on the running loop's clock."""
+        """The answer to a GET of `path`, asked with `accept`. A 200 body is read up to
+        `limit` bytes: into the answer, or into `feed` until it answers False. With
+        `media_types`, a body of another type is not read. `deadline` is on the running
+        loop's clock."""
         if not _is_path(path):
             raise ReaderError("protocol")
         try:
@@ -395,7 +525,7 @@ class _Origin:
                 if self._asked:
                     await self._sleep(self._delay_s)
                 self._asked = True
-                return await self._send(path, limit, media_type, feed)
+                return await self._send(path, limit, media_types, accept, feed)
         except (TimeoutError, httpx.TimeoutException):
             raise ReaderError("timeout") from None
         except AddressResolutionError as error:
@@ -418,7 +548,12 @@ class _Origin:
         return self._pinned
 
     async def _send(
-        self, path: str, limit: int, media_type: str, feed: Callable[[bytes], bool] | None
+        self,
+        path: str,
+        limit: int,
+        media_types: frozenset[str],
+        accept: str,
+        feed: Callable[[bytes], bool] | None,
     ) -> _Answer:
         request = httpx.Request(
             "GET",
@@ -426,7 +561,7 @@ class _Origin:
             headers={
                 "host": self._url.netloc.decode("ascii"),
                 "user-agent": AGENT,
-                "accept": "text/html, application/xml, text/xml, text/plain",
+                "accept": accept,
                 "accept-encoding": "identity",
             },
             extensions={
@@ -437,7 +572,9 @@ class _Origin:
         response = await self._transport.handle_async_request(request)
         try:
             headers = response.headers
-            if response.status_code != 200 or (media_type and _media_type(headers) != media_type):
+            if response.status_code != 200 or (
+                media_types and _media_type(headers) not in media_types
+            ):
                 return _Answer(response.status_code, headers)
             if headers.get("content-encoding", "identity").strip().lower() != "identity":
                 raise ReaderError("protocol")
@@ -474,6 +611,33 @@ class SitemapReader:
         # Whether this reader's listing read the sitemap: without it a not-found
         # answer may be a lost origin.
         self._readable = False
+        # The Markdown index's source of each page it lists, once read.
+        self._indexed: dict[str, str] | None = None
+        self._counts = dict.fromkeys(COUNTERS, 0)
+
+    def options(self) -> dict[str, Any]:
+        """The profile's options a person reads on the source: no prefix list, which
+        can be long, of the leading-note prefix only whether it is set, and the index
+        path only when the index is read. A text over MAX_OPTION_CHARS is left out."""
+        config = self._config
+        alternate = config.markdown_alternate
+        unread = {"index_path"} if alternate is not None and alternate.mode == "suffix" else set()
+        shown: dict[str, Any] = {
+            "sitemap_path": config.sitemap_path,
+            "max_pages": config.max_pages,
+            "delay_ms": config.delay_ms,
+            "path_tag_segments": config.path_tag_segments,
+            "follow_redirects": config.follow_redirects,
+            "markdown_alternate": None
+            if alternate is None
+            else _fitting(alternate.model_dump(exclude=unread)),
+            "drop_leading_blockquote_prefix": config.drop_leading_blockquote_prefix is not None,
+        }
+        return _fitting(shown)
+
+    def counters(self) -> dict[str, int]:
+        """The turn's counts that are above 0."""
+        return {name: count for name, count in self._counts.items() if count}
 
     async def _robots(self, deadline: float) -> list[_Rule]:
         """The origin's rules for this reader, read once a turn. A `robots.txt` that
@@ -600,7 +764,7 @@ class SitemapReader:
         if not self._admits(document_id, await self._robots(deadline)):
             raise ReaderError("protocol")
         answer = await self._origin.get(
-            document_id, limit=limit, deadline=deadline, media_type="text/html"
+            document_id, limit=limit, deadline=deadline, media_types=_HTML_TYPES
         )
         # A 500 is the page's own failure: the origin answered, and the pages after
         # this one may be read. Any other answer that asks for a wait or reports an
@@ -609,26 +773,156 @@ class SitemapReader:
             answer.refuse()
         return answer
 
+    def _count(self, name: str) -> None:
+        self._counts[name] += 1
+
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
-        answer = await self._page(document_id, self._config.max_page_bytes, deadline)
+        alternate = self._config.markdown_alternate
+        if alternate is not None:
+            if not self._admits(document_id, await self._robots(deadline)):
+                raise ReaderError("protocol")
+            found = await self._alternate(alternate, document_id, deadline)
+            if found is not None:
+                self._count("markdown_stored")
+                return self._document(document_id, *found)
+            self._count("markdown_fallback")
+        path, answer = await self._followed(document_id, deadline)
         if answer.cut:
             raise ReaderError("too_large")
-        # A redirect, a not-found answer and a page that is not HTML are no document;
-        # `removed` is the call that reports the page gone.
+        # A redirect not followed, a not-found answer and a page that is not HTML are
+        # no document; `removed` is the call that reports the page gone.
         if answer.status != 200 or _media_type(answer.headers) != "text/html":
             raise ReaderError("protocol")
         title, text = to_markdown(answer.body.decode(_charset(answer.headers), "replace"))
-        lastmod = self._listed.get(document_id, "")
+        return self._document(path, title, text)
+
+    def _document(self, path: str, title: str, text: str) -> SyncDocument:
+        """The document of the page at `path`, linked to the page itself. Its revision
+        is the page's own `<lastmod>`, else its text's hash."""
+        prefix = self._config.drop_leading_blockquote_prefix
+        if prefix is not None:
+            text, stripped = _strip_leading_note(text, prefix)
+            if stripped:
+                self._count("leading_notes_stripped")
+        lastmod = self._listed.get(path, "")
         return SyncDocument(
-            id=document_id,
-            title=title or document_id,
+            id=path,
+            title=title or path,
             text=text,
-            link=self._origin.origin + document_id,
+            link=self._origin.origin + path,
             revision=lastmod or hashlib.sha256(text.encode()).hexdigest(),
             modified_at=_modified(lastmod),
-            tags=_path_tags(document_id, self._config.path_tag_segments),
+            tags=_path_tags(path, self._config.path_tag_segments),
             mime_type="text/markdown",
         )
+
+    async def _alternate(
+        self, alternate: _MarkdownAlternate, page: str, deadline: float
+    ) -> tuple[str, str] | None:
+        """The title and text of the Markdown source of `page`; None when it has none
+        to read. A page with a query has none, and so has one whose source the origin's
+        rules disallow, answers anything but Markdown within the page bound, or
+        redirects: a source is never followed, and its absence removes nothing."""
+        if "?" in page:
+            return None
+        path = None
+        if alternate.mode == "llms_txt":
+            path = (await self._index(alternate, deadline)).get(page)
+        if path is None:
+            path = page + (alternate.root_document if page.endswith("/") else alternate.suffix)
+        if not _is_path(path) or not robots_allows(await self._robots(deadline), path):
+            return None
+        answer = await self._origin.get(
+            path,
+            limit=self._config.max_page_bytes,
+            deadline=deadline,
+            media_types=MARKDOWN_TYPES,
+            accept=_MARKDOWN_ACCEPT,
+        )
+        # As for a page: its own 500 leaves the turn going.
+        if answer.status != 500:
+            answer.refuse()
+        if answer.status != 200 or answer.cut or _media_type(answer.headers) not in MARKDOWN_TYPES:
+            return None
+        try:
+            text = answer.body.decode(_charset(answer.headers), "replace")
+        except ReaderError:
+            return None
+        return _markdown_title(text), text
+
+    async def _index(self, alternate: _MarkdownAlternate, deadline: float) -> dict[str, str]:
+        """The Markdown index's source path of each page it links one for, read once a
+        turn up to MAX_INDEX_BYTES: a link to a path ending in `/` and the root
+        document is the source of that directory's page, and one ending in the suffix
+        the source of the page without it. The first link of a page wins, and
+        `max_pages` pages are kept. An index that is not read, or that the origin's
+        rules disallow, links none."""
+        if self._indexed is not None:
+            return self._indexed
+        self._indexed = {}
+        if not robots_allows(await self._robots(deadline), alternate.index_path):
+            self._count("index_unread")
+            return self._indexed
+        body = bytearray()
+
+        def keep(chunk: bytes) -> bool:
+            body.extend(chunk)
+            return True
+
+        answer = await self._origin.get(
+            alternate.index_path,
+            limit=MAX_INDEX_BYTES,
+            deadline=deadline,
+            accept=_MARKDOWN_ACCEPT,
+            feed=keep,
+        )
+        answer.refuse()
+        if answer.status != 200:
+            self._count("index_unread")
+            return self._indexed
+        base = self._origin.origin + alternate.index_path
+        root = "/" + alternate.root_document
+        for target in _LINK_RE.findall(body.decode("utf-8", "replace")):
+            path = self._origin.path_of(urljoin(base, target))
+            if path is None:
+                self._count("index_foreign")
+                continue
+            if path.endswith(root):
+                page = path[: -len(alternate.root_document)]
+            elif path.endswith(alternate.suffix):
+                page = path[: -len(alternate.suffix)]
+            else:
+                continue
+            self._indexed.setdefault(page, path)
+            if len(self._indexed) >= self._config.max_pages:
+                break
+        return self._indexed
+
+    async def _followed(self, page: str, deadline: float) -> tuple[str, _Answer]:
+        """The page's path and answer: with `follow_redirects: same_origin`, the path a
+        redirect names and its answer, after one hop. A redirect to another origin, to
+        a page the reader may not read or to a second redirect raises `protocol`."""
+        limit = self._config.max_page_bytes
+        answer = await self._page(page, limit, deadline)
+        if self._config.follow_redirects == "never" or answer.status not in REDIRECT_STATUSES:
+            return page, answer
+        location = answer.headers.get("location", "")
+        if not location:
+            raise ReaderError("protocol")
+        target = self._origin.path_of(urljoin(self._origin.origin + page, location))
+        if target is None:
+            self._count("redirects_refused_other_origin")
+            raise ReaderError("protocol")
+        if not self._admits(target, await self._robots(deadline)):
+            self._count("redirects_refused_excluded")
+            raise ReaderError("protocol")
+        # The same pinned address as every request of the turn.
+        second = await self._page(target, limit, deadline)
+        if second.status in REDIRECT_STATUSES:
+            self._count("redirects_refused_second_hop")
+            raise ReaderError("protocol")
+        self._count("redirects_followed")
+        return target, second
 
     async def removed(
         self, document_id: str, *, deadline: float
@@ -676,10 +970,12 @@ class SitemapSite:
         if upstream is None or upstream.sends_credential or not https_origin(upstream.origin):
             raise ValueError("a sitemap profile names an https origin and no credential file")
         self._config = _Config.model_validate_json(json.dumps(dict(profile.config)))
+        alternate = self._config.markdown_alternate
         paths = (
             self._config.sitemap_path,
             *self._config.include_prefixes,
             *self._config.exclude_prefixes,
+            *((alternate.index_path,) if alternate else ()),
         )
         if not all(map(_is_path, paths)):
             raise ValueError("a sitemap profile's paths start with one slash")

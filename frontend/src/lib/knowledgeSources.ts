@@ -84,6 +84,9 @@ export interface KnowledgeSourceSync {
   /** On a source whose last turn ended rate_limited, when its upstream budget lets the next
    *  request out; "" otherwise, and absent from an older server. */
   paused_until?: string;
+  /** Only on an assigned source: what its reader counted in the last turn that reported it,
+   *  by name. Absent from an older server. */
+  reader_stats?: Record<string, number>;
   /** Slack only: every change Slack's history shows made before this time is reflected in
    *  Loom; moves about once a day. "" until every channel was read again once; absent from
    *  an older server. */
@@ -269,6 +272,10 @@ export interface EffectiveRetention {
   clock: "item_time" | "ingest_time";
 }
 
+/** A reader option's value: a word, a number, a switch, or one level of those by name. */
+type ReaderOptionLeaf = string | number | boolean;
+export type ReaderOptions = Record<string, ReaderOptionLeaf | Record<string, ReaderOptionLeaf> | null>;
+
 export interface KnowledgeSource {
   /** Whether an active legal hold names the source, the holds that do, the source's
    *  documents any hold preserves, and per cause the deletions of its documents that wait
@@ -357,6 +364,9 @@ export interface KnowledgeSource {
    *  Absent or "" on any other. */
   worker_subject?: string;
   reader?: string;
+  /** Only on an assigned source: the reader profile's options as its worker last reported
+   *  them; null before the first turn that reports them, absent from an older server. */
+  reader_options?: ReaderOptions | null;
   managed_by?: string;
   /** Only on an assigned source: the most documents it imports. */
   max_documents?: number;
@@ -2713,6 +2723,26 @@ export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
   return s.kind === "mcp";
 }
 
+/** An assigned source's reader options as sentences: the ones its worker's profile sets
+ *  that change what is stored. Its worker reports them with each sync, so a source no sync
+ *  has reported them for says when they appear. */
+export function readerOptionLines(options: ReaderOptions | null | undefined): string[] {
+  if (!options) return ["Reader options: shown after the first sync."];
+  const lines: string[] = [];
+  const alternate = options.markdown_alternate;
+  if (alternate && typeof alternate === "object") {
+    const suffix = `by suffix (${String(alternate.suffix ?? "")})`;
+    lines.push(
+      alternate.mode === "llms_txt"
+        ? `Markdown alternates: from ${String(alternate.index_path ?? "")}, else ${suffix}.`
+        : `Markdown alternates: ${suffix}.`,
+    );
+  }
+  if (options.follow_redirects === "same_origin") lines.push("Redirects: one hop on the same site.");
+  if (options.drop_leading_blockquote_prefix === true) lines.push("Leading note removed.");
+  return lines.length ? lines : ["Reader options: none set."];
+}
+
 /** A worker row an administrator assigned to a worker subject: the server names who syncs
  *  it and who manages it. The subject that assigned it edits, pauses, resumes and removes
  *  it. */
@@ -3362,7 +3392,8 @@ export const ASSIGN_WORDS = {
   workerSubject: "Worker subject",
   workerSubjectNote: "The subject of the agent that reads the source. It cannot be your own.",
   reader: "Reader",
-  readerNote: "The reader the host uses for this connection, as the host names it.",
+  readerNote:
+    "The reader the host uses for this connection, as the host names it. The reader's options are set in the worker's profile and appear on the source after its first sync.",
   host: "From the host",
   hostNote: "Copy these three values from the host that runs the worker. Loom refuses a turn whose values differ.",
   ref: "Connection reference",

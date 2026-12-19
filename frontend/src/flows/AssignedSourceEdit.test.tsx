@@ -167,6 +167,58 @@ describe("AssignedSourceEditDialog", () => {
     useStore.setState({ whoami: null, sessionExpired: false });
   });
 
+  // Fails when the options a sitemap worker reported are not shown read-only under the
+  // reader, each as its sentence, or when a report that sets none of them reads as one
+  // that was never made.
+  it("shows the reader options the worker reported", async () => {
+    const options = {
+      sitemap_path: "/sitemap.xml",
+      max_pages: 1000,
+      delay_ms: 200,
+      path_tag_segments: 0,
+      follow_redirects: "same_origin",
+      markdown_alternate: { mode: "suffix", suffix: ".md", root_document: "index.md" },
+      drop_leading_blockquote_prefix: true,
+    };
+    serve({ inspect: () => ({ ...DETAIL, reader: "sitemap", reader_options: options }) });
+    open();
+    await documents();
+    for (const line of [
+      "Markdown alternates: by suffix (.md).",
+      "Redirects: one hop on the same site.",
+      "Leading note removed.",
+    ])
+      expect(screen.getByText(line)).toBeInTheDocument();
+    expect(screen.queryByText("Reader options: shown after the first sync.")).toBeNull();
+    // Read-only: the dialog sends back the assignment, and no option is a field.
+    expect(screen.queryByRole("textbox", { name: /markdown|redirect/i })).toBeNull();
+    cleanup();
+
+    const index = { mode: "llms_txt", suffix: ".md", root_document: "index.md", index_path: "/llms.txt" };
+    serve({
+      inspect: () => ({
+        ...DETAIL,
+        reader_options: { ...options, markdown_alternate: index, follow_redirects: "never" },
+      }),
+    });
+    open();
+    await documents();
+    expect(screen.getByText("Markdown alternates: from /llms.txt, else by suffix (.md).")).toBeInTheDocument();
+    expect(screen.queryByText("Redirects: one hop on the same site.")).toBeNull();
+    cleanup();
+
+    const unset = {
+      ...options,
+      markdown_alternate: null,
+      follow_redirects: "never",
+      drop_leading_blockquote_prefix: false,
+    };
+    serve({ inspect: () => ({ ...DETAIL, reader_options: unset }) });
+    open();
+    await documents();
+    expect(screen.getByText("Reader options: none set.")).toBeInTheDocument();
+  });
+
   // Fails when Save can be used before a review, or when the panel lacks the policy
   // sentence, the copy sentence, the later-matches sentence or the count.
   it("review shows the rule before save", async () => {
@@ -185,6 +237,8 @@ describe("AssignedSourceEditDialog", () => {
     expect(sent(INSPECT)).toEqual([{ ...NS, name: "notes" }]);
     expect(screen.getByText("Synced by sa:fleet:scout with the reader wiki_pages.")).toBeInTheDocument();
     expect(screen.getByText("Selection: documents named one by one.")).toBeInTheDocument();
+    // No sync has reported the reader's options yet.
+    expect(screen.getByText("Reader options: shown after the first sync.")).toBeInTheDocument();
     // Nothing differs from what was read: there is nothing to review.
     expect(button("Review")).toBeDisabled();
     expect(button("Save")).toBeDisabled();

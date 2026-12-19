@@ -626,19 +626,24 @@ def _access_rule(
     )
 
 
-def _assignment(src: KnowledgeSource) -> tuple[dict[str, Any], AssignedSourceConfig | None]:
+def _assignment(
+    src: KnowledgeSource, state: dict[str, str] | None
+) -> tuple[dict[str, Any], AssignedSourceConfig | None]:
     """What list and inspect show every reader of the namespace of a source assigned to
     a worker subject, which holds no private detail (its items, who syncs it, through
-    which reader, who manages it, and the key range its copies are stored under), and
-    the stored assignment. ({}, None) for any other row."""
+    which reader with which options as its sync state `state` holds them, who manages
+    it, and the key range its copies are stored under), and the stored assignment. ({},
+    None) for any other row."""
     try:
         config, items = decode_assigned_source(src)
     except AssignedSourceRefused:
         return {}, None
+    detail = domain.json_object((state or {}).get("detail", ""))
     shown = {
         "items": [{"id": item.id} for item in items],
         "worker_subject": src.worker_subject,
         "reader": config.reader,
+        "reader_options": schedule.reader_options(detail),
         "managed_by": src.registrant_subject,
         "max_documents": config.max_documents,
         # The start of every address the worker's upload writes (`assigned_uri`).
@@ -983,7 +988,7 @@ async def handle_knowledge_source_list(
     )
     for s in found:
         owned, details = await _source_access(s, caller)
-        assigned, assignment = _assignment(s)
+        assigned, assignment = _assignment(s, states.get(s.name))
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))
         slack = (
@@ -1155,13 +1160,14 @@ async def handle_knowledge_source_inspect(
         caller = _Caller()
         viewer = _WorkerViewer(caller)
         owned, details = await _source_access(src, caller)
-        assigned, assignment = _assignment(src)
-        # A worker source's state is read for its `sync` or its `worker` block.
+        # A worker source's state is read for its `sync` or its `worker` block, and an
+        # assigned source's for its reader's options.
         states = (
             await store.read_states(src.org, src.namespace, {src.name: src.source_id})
             if details or domain.is_worker_source(src)
             else {}
         )
+        assigned, assignment = _assignment(src, states.get(src.name))
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
         lists = await exclusion_store.read(src.org, src.namespace, [src.name])
         excluded = _exclusions(src, lists.get(src.name))
