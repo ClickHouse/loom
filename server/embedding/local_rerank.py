@@ -52,7 +52,7 @@ _RECHECK_S = 0.25
 # not a setting: the threads up to which each pair runs in a batch of its own, and the batch
 # above them. A batch pads every pair to its longest, so one passage dense in tokens
 # (identifiers, hashes, symbols) makes every pair in its batch cost as much, in time and
-# memory. Up to six threads batches gain nothing; above them, batches of four score 5 to 13%
+# memory. Up to six threads, batches gain nothing; above them, batches of four score 5 to 13%
 # faster than one pair at a time (more with more threads) for about 80 MB more at the peak,
 # where one batch of every pair would let one dense passage slow them all.
 ONE_PAIR_MAX_THREADS = 6

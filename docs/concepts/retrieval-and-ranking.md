@@ -155,17 +155,17 @@ together. It scores the first 30 candidates of the pool, orders them by score (t
 fused order) and keeps the rest after them. A deployment serves the aliases
 `LOOM_LOCAL_RERANKERS` lists (`jina-v1-tiny` by default; empty turns it off), where the
 `local-embedder` extra is installed (the image and Loom Lite have it). A name the server
-cannot run (an alias it does not serve, or any alias without fastembed) is refused (422),
-as is a code or knowledge search default naming one at start. Its files are pinned by
-sha256, and only the image carries `jina-v1-tiny`. Any alias whose files are missing,
-`jina-v1-tiny` on Loom Lite and a source install and `jina-v1-turbo` everywhere, is
-fetched from `huggingface.co` the first time a search names it, where its model directory
-is writable and the host is reachable; under the Helm chart's read-only root
-filesystem that takes a derived image or a writable directory ([local
-reranker](../operations/deployment.md#providers)). Searches keep their
-fused order until it lands. While a model loads, or while one search's inference runs
-and another waits for it, a search keeps its fused order at once and says so in
-`degraded`. The query an inference reads is cut to its first 2,000 characters.
+cannot run (an alias it does not serve, or any alias without fastembed) is refused
+(422), as is a code or knowledge search default naming one at start. Its files are
+pinned by sha256, and only the image carries `jina-v1-tiny`. Any alias whose files are
+missing, `jina-v1-tiny` on Loom Lite and a source install and `jina-v1-turbo`
+everywhere, is fetched from `huggingface.co` the first time a search names it, where its
+model directory is writable and the host is reachable; under the Helm chart's read-only
+root filesystem that takes a derived image or a writable directory ([local
+reranker](../operations/deployment.md#providers)). Searches keep their fused order until
+it lands. While a model loads, or while one search's inference runs and another waits
+for it, a search keeps its fused order at once and says so in `degraded`. The query an
+inference reads is cut to its first 2,000 characters.
 
 Pass `rerank` when the order of the pool matters more than one more call per search. To
 measure that on your own queries, run each query with `rerank` and with `rerank="none"`

@@ -977,8 +977,8 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   asked for twice more, after its `Retry-After` (at most 10 s), else after 1 s and 2 s;
   any other error fails the fetch at once.
 - **Local reranker.** `LOOM_LOCAL_RERANKERS` lists the `builtin:local` aliases the
-  deployment serves: `jina-v1-tiny` by default, `jina-v1-tiny,jina-v1-turbo` for both, and
-  empty to turn it off. A request or namespace naming another gets a 422 naming the setting,
+  deployment serves: `jina-v1-tiny` by default, `jina-v1-tiny,jina-v1-turbo` for both, or
+  none when empty. A request or namespace naming another gets a 422 naming the setting,
   and a code or knowledge search default naming one stops startup; a live change of the
   knowledge default naming one is refused, and a stored override a replica cannot run is
   ignored there. Without fastembed (the `local-embedder` extra, which the image has), a
@@ -1005,8 +1005,8 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   175 MB when `jina-v1-tiny` loaded (205 MB for `jina-v1-turbo`) and peaked about 75 MB
   higher while it scored 30 candidates of 300 to 800 characters one at a time, as a
   process with up to six threads does; with more threads it scores them four at a time,
-  which peaked about 155 MB higher on text dense in tokens. ONNX Runtime keeps that
-  working memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
+  which peaked about 155 MB higher on dense text. ONNX Runtime keeps that working
+  memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
   inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
   divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
   finds both taken, whose rerank timeout passes while it waits, or whose `search.query`
