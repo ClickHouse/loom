@@ -130,6 +130,7 @@ def _store(
     records: Answer | None = None,
     calls: Answer | None = None,
     late: Answer | None = None,
+    ledger_late: Answer | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
@@ -142,12 +143,13 @@ def _store(
     rows after its one completed erasure; `kept` the heads an earlier apply kept with what
     it cleared beside their value; `records` the typed records of a redacted version's key
     (`kind_records`); `calls` the `memory.delete` calls that asked for its tombstones, its
-    delete's by default (`_proofs`); `late` the receipts of erasures but a session's
-    (`_late_erasures`)."""
+    delete's by default (`_proofs`); `late` the receipts of erasures but a session's, and
+    `ledger_late` the completed ledger rows past the live ledger (`_late_erasures`)."""
     ch = _instances(_authority(RecordingCH()), older_build, clock, audit_days, changes, audit_ttl)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     # The receipts' read joins the starts of the runs they name: routed first.
     ch.on("AS run_from", sessions or [])
+    ch.on("completed_at AS receipt_at", ledger_late or [])
     ch.on("AS receipt_at", late or [])
     ch.on("event_type = 'erasure.started'", started or [])
     held = [
@@ -338,7 +340,7 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     captured = capsys.readouterr()
     assert captured.err == ""
     assert captured.out.strip().endswith(
-        "erasure 1, memory_delete 1, redaction 1, refusal 1, blacklist 1, grant_revoke 1"
+        "erasure 1, memory_delete 1, redaction 1, refusal 1, blacklist 1, grant_revoke 1, late_erasure 0"
     )
 
 
@@ -1865,15 +1867,31 @@ def test_the_export_names_an_erasure_the_store_completed_that_the_ledger_read_le
     late = [
         receipt | {"id": "e-old", "receipt_at": "2000-01-01 00:00:05"},
         receipt | {"id": "e-1", "receipt_at": "2000-01-01 00:00:00"},  # the ledger's
+        # An apply's rerun after the store's own completion: the latest stands.
+        receipt | {"id": "e-band", "receipt_at": "2000-01-01 00:00:09"},
+    ]
+    # The ledger's last day holds a completion whose receipt never landed, a speaker's
+    # with no scope shown, and e-band's own, earlier, row.
+    ledger_late = [
+        receipt | {"id": "e-lost", "receipt_at": "2000-01-01 00:00:02"},
+        {"id": "e-sp", "org": "o", "scope_type": "speaker", "scope_value": ""}
+        | {"receipt_at": "2000-01-01 00:00:03"},
+        receipt | {"id": "e-band", "receipt_at": "2000-01-01 00:00:04"},
     ]
     out = tmp_path / "carry.jsonl"
-    assert asyncio.run(restore_carry.export(_store(late=late), out)) == 0
+    store = _store(late=late, ledger_late=ledger_late)
+    assert asyncio.run(restore_carry.export(store, out)) == 0
     lines = [json.loads(line) for line in out.read_text().splitlines()[1:]]
-    named = [e for e in lines if e["kind"] == restore_carry.LATE]
-    assert named == [
-        {"kind": restore_carry.LATE, "at": "2000-01-01T00:00:05+00:00", "id": "e-old"} | receipt
+    named = [
+        (e["id"], e["at"][-14:-6], e["scope_value"]) for e in lines if e["kind"] == "late_erasure"
     ]
-    assert lines[-1] == {"kind": "end", "entries": 7}
+    assert named == [
+        ("e-lost", "00:00:02", "u9"),
+        ("e-sp", "00:00:03", ""),
+        ("e-old", "00:00:05", "u9"),
+        ("e-band", "00:00:09", "u9"),
+    ]
+    assert lines[-1] == {"kind": "end", "entries": 10}
     # The apply reads the record whole: the kind is one of its own.
     assert restore_carry._checked(out)["format"] == restore_carry.FORMAT
 
@@ -1923,7 +1941,7 @@ def test_an_unfinished_speaker_erasure_of_the_copy_fences_no_write(
     rc = _run(_record(tmp_path, _refusal(AFTER)), apply=False, ch=copy.ch)
     assert rc == restore_carry.UNCARRIED_EXIT
     out = capsys.readouterr().out
-    assert "a speaker's erasure fences no write, and no command runs it again: send" in out
+    assert "run `erasure.speaker_preview` for the speaker again and send" in out
     assert "fails while it runs" not in out
 
 

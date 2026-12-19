@@ -496,15 +496,23 @@ _SESSION_ERASURES = (
 # The receipt of each erasure of the store but a session's, which `_SESSION_ERASURES`
 # reads, with its latest time: `erasure.completed` names the scope as the saga shows it
 # (`saga._audit_completed`), and outlives the ledger row for the audit log's retention
-# (`_late_erasures`). An apply's own are left out.
+# (`_late_erasures`). An apply's rerun is a completion too: it may be the only receipt.
 _RECEIPTS = (
     "SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     "JSONExtractString(subject, 'scope_type') AS scope_type, "
     "JSONExtractString(subject, 'scope_value') AS scope_value, max(ts) AS receipt_at "
     "FROM loom.audit_log WHERE event_type = 'erasure.completed' "
     "AND JSONExtractString(subject, 'scope_type') != 'session' "
-    "AND NOT JSONExtractBool(subject, 'restore_carry') "
     "GROUP BY id, org, scope_type, scope_value ORDER BY receipt_at"
+)
+# The completed ledger rows but a session's that the live ledger leaves out and its TTL
+# has not dropped yet, the last day of the 90: the receipt of one is written best effort
+# (`saga._audit_completed`). A speaker's stored scope is never shown.
+_LEDGER_LATE = (
+    "SELECT toString(id) AS id, org, scope_type, if(scope_type = 'speaker', '', scope_value) "
+    "AS scope_value, completed_at AS receipt_at FROM loom.erasure_requests FINAL "
+    "WHERE status = 'completed' AND scope_type != 'session' AND NOT ({live}) "
+    "AND completed_at IS NOT NULL"
 )
 # The record's kind of an erasure the store completed that it does not carry: its request
 # is older than the live ledger, and an apply names it (`_uncarried_erasures`).
@@ -1429,15 +1437,33 @@ async def _late_erasures(
     row of it leaves with the ledger's TTL a day after the export at most: the record
     names each by its scope and its latest completion."""
     from server.core.ch_stream import stream_rows
+    from server.erasure.domain.scopes import shown_scope
+    from server.erasure.store.ledger import LIVE_LEDGER
 
     read = {str(r["id"]) for r in held}
-    late: list[dict[str, Any]] = []
+    late: dict[str, dict[str, Any]] = {}
+    ledger = await ch.query_all(_LEDGER_LATE.format(live=LIVE_LEDGER))
+    for r in ledger:
+        if r["scope_type"] != "speaker":
+            r["scope_value"] = shown_scope(str(r["scope_type"]), str(r["scope_value"]))
     # The whole audit log, streamed: a read under the read limit could fail the export.
-    async for r in stream_rows(ch, _RECEIPTS, {}):
-        if str(r["id"]) not in read and kept(str(r["org"])):
-            at = _when(r.pop("receipt_at"))
-            late.append({"kind": LATE, "at": at, **{c: str(v) for c, v in r.items()}})
-    return late
+    async for r in _chained(ledger, stream_rows(ch, _RECEIPTS, {})):
+        if (erasure_id := str(r["id"])) in read or not kept(str(r["org"])):
+            continue
+        at = _at(r.pop("receipt_at"))
+        if erasure_id not in late or at > late[erasure_id]["completed"]:
+            late[erasure_id] = {"completed": at, **{c: str(v) for c, v in r.items()}}
+    entries = sorted(late.values(), key=lambda e: e["completed"])
+    return [{"kind": LATE, "at": _when(e.pop("completed")), **e} for e in entries]
+
+
+async def _chained(
+    rows: list[dict[str, Any]], more: AsyncIterator[dict[str, Any]]
+) -> AsyncIterator[dict[str, Any]]:
+    for r in rows:
+        yield r
+    async for r in more:
+        yield r
 
 
 async def _open_sessions(
@@ -1665,7 +1691,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         except BaseException:
             await in_thread(out.unlink, missing_ok=True)  # never a partial record
             raise
-    shown = ", ".join(f"{step.kind} {counts[step.kind]}" for step in _STEPS)
+    shown = ", ".join(f"{kind} {counts[kind]}" for kind in (*(step.kind for step in _STEPS), LATE))
     print(f"wrote {out}: {shown}")
     return 0
 
@@ -1941,8 +1967,9 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
         )
     if sessions_left:
         print(
-            "loom restore-carry: the record may lack session erasures since the point: "
-            "send `erasure.request` for each session erased since then that no line names",
+            "loom restore-carry: the record may lack session erasures since the point, and "
+            "erasures completed since whose request is older than the record's: send "
+            "`erasure.request` for each scope erased since then that no line names",
             file=sys.stderr,
         )
     return UNCARRIED_EXIT if uncarried or sessions_left or run.deletes_left else 0
@@ -2214,9 +2241,11 @@ def _to_finish(row: dict[str, Any]) -> str:
             f"send `erasure.request` for the session again ({_SCOPE_OF})"
         )
     if row["scope_type"] == "speaker":
+        # The row holds the stored form, which `erasure.request` refuses.
         return (
-            "a speaker's erasure fences no write, and no command runs it again: send "
-            f"`erasure.request` for its scope again ({_SCOPE_OF})"
+            "a speaker's erasure fences no write, and no command runs it again: run "
+            "`erasure.speaker_preview` for the speaker again and send `erasure.request` "
+            "with the scope it answers"
         )
     if _abandoned(row):
         return (
