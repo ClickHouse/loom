@@ -778,10 +778,10 @@ org (`--org`, default `dev`). It creates two namespaces named from one run id, w
 only to them and erases only them when it ends; a name `namespace.get` finds, or a
 registration that fails, stops the run before its first write. It exits 0 when every
 check passes, 1 when one fails and 2 when the run cannot finish: the server is down or
-answers 5xx or 429, a namespace cannot be claimed, the scenario is not fully written, the
-ingestion B's first record stamp falls within a second of ingestion A's last, a `known_as_of` read
-is still `pending` after `--settle-timeout-s` (300 s), any other error stops the run
-before the checks are scored, or the CSV cannot be written. A checked read refused with
+answers 5xx or 429, a namespace cannot be claimed, the scenario is not fully written,
+ingestion B's first record stamp falls within a second of ingestion A's last, a
+`known_as_of` read is still `pending` after `--settle-timeout-s` (300 s), any other error
+stops the run before the checks are scored, or the CSV cannot be written. A checked read refused with
 any other 4xx fails its check. The run takes about the settle window (the ClickHouse read
 and write timeouts plus a margin, 150 s by default), because a `known_as_of` newer than
 that answers `pending`: the harness polls until the read settles and uses no fixed sleep.
