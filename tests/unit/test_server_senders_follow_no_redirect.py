@@ -108,8 +108,9 @@ def test_only_the_shared_client_factory_asks_a_client_to_follow_a_redirect() -> 
     follows a redirect by hand that is not one of three. The factory reads the request
     a redirect names. `_vendor.py` raises `Redirected` with the address a redirect
     names, and `recording.py` is the one module that reads that address. The sitemap
-    reader's profile option shares the keyword's name: its clients follow none, and the
-    one same-origin redirect it reads itself is pinned by `test_sitemap_reader.py`."""
+    reader's profile option shares the keyword's name: it sends through a transport, which
+    follows none, and the one same-origin redirect it reads itself is pinned by
+    `test_sitemap_reader.py`."""
     asked: dict[str, set[str]] = {}
     unread, hops, moved = set(), set(), set()
     for name, text, tree in _modules():
