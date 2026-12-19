@@ -1183,6 +1183,249 @@ async def test_a_postgres_restore_replay_keeps_the_head_of_a_held_document(
     assert heads[kept] == "<erased>"
 
 
+def _ch_copy(ch_sync: Any, org: str, tables: tuple[str, ...]) -> dict[str, Any]:
+    """The backup of a ClickHouse drill: the org's rows of `tables`."""
+    return {
+        t: ch_sync.query(
+            f"SELECT * FROM loom.{t} WHERE org = {{o:String}}",
+            settings=_SEQUENTIAL,
+            parameters={"o": org},
+        )
+        for t in tables
+    }
+
+
+def _ch_put_back(ch_sync: Any, org: str, backup: dict[str, Any]) -> None:
+    """The restore of a ClickHouse drill: the org's rows as `backup` holds them."""
+    for t, rows in backup.items():
+        ch_sync.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": org})
+        if rows.result_rows:
+            ch_sync.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
+
+
+def _holds(api: Any) -> dict[str, tuple[str, list[str]]]:
+    """The namespace's holds, released ones too: hold id -> (state, its targets)."""
+    listed = api.ok("knowledge.legal_hold.list", include_released=True)
+    return {h["hold_id"]: (h["state"], [t["value"] for t in h["targets"]]) for h in listed["holds"]}
+
+
+def _hold_versions(ch_sync: Any, org: str) -> set[tuple[Any, ...]]:
+    """Every stored version of the org's holds in ClickHouse: (hold number, state, version)."""
+    return _ch_rows(
+        ch_sync, "SELECT hold_no, state, version FROM loom.legal_holds WHERE org = {o:String}", org
+    )
+
+
+async def _hold_lines(
+    restored: str, point: datetime, *, apply: bool, ch: Any, ch_sync: Any, org: str
+) -> set[str]:
+    """What a reconcile prints about the holds of `org`, each line stripped. The reconcile
+    acts on every org of the database, so its totals count other tests' holds."""
+    from server.cli import restore as cli_restore
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        if restored == "postgres":
+            rc = await reconciled_live(restored, point, apply=apply, ch=ch)
+        else:
+            rc = await cli_restore.reconcile(restored, point, apply=apply, ch=ch, steps=[])
+    sys.stdout.write(out.getvalue())
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_sync)}"
+    return {
+        line.strip()
+        for line in out.getvalue().splitlines()
+        if "legal hold H-" in line and f"org {org}," in line
+    }
+
+
+async def _placed_before_and_after(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, prefix: str
+) -> tuple[Any, str, str, str, datetime, dict[str, Any]]:
+    """(admin, user, a, b, point, backup): the user's documents `a` and `b`. Hold H-1 on
+    `a` is placed before the point; after it hold H-2 is placed on `b` and H-1 released.
+    The backup holds the org's ClickHouse rows at the point."""
+    from tests.integration.test_erasure_legal_holds import _admin, _Api, _place, _release
+
+    org, tag = unique_org(prefix), uuid.uuid4().hex[:6]
+    ns, user = f"rr-{tag}", f"u-{tag}@acme.com"
+    a, b = f"doc://a-{tag}.md", f"doc://b-{tag}.md"
+    writer = mint_test_token(
+        org=org,
+        namespaces=[ns],
+        roles=["writer"],
+        subject=user,
+        read_user_id=user,
+        is_service_account=False,
+    )
+    author = _Api(control_plane_url, writer, org, ns)
+    author.add(a)
+    author.add(b)
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    assert _place(api, a) == "H-1"
+    backup = _ch_copy(ch_client, org, (*_CH_TABLES, *_CH_DOCUMENT_TABLES))
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)  # the point is before everything below, at a second's grain
+    assert _place(api, b) == "H-2"
+    assert _release(api, "H-1")["released"] is True
+    return api, user, a, b, point, backup
+
+
+async def test_a_clickhouse_restore_gets_the_holds_written_since_from_their_record(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """After a ClickHouse restore the reconcile writes into ClickHouse the recorded row of
+    each hold ClickHouse lacks or holds at an older version: the hold placed after the
+    point is active with its target and the one released after it is released, so a
+    delete of the first's document is refused and of the second's runs. The dry run names
+    both holds and writes nothing."""
+    api, _user, a, b, point, backup = await _placed_before_and_after(
+        control_plane_url, mint_test_token, ch_client, "restorechholds"
+    )
+    org = api.org
+    in_force = {"H-2": ("active", [b]), "H-1": ("released", [a])}
+    assert _holds(api) == in_force
+
+    _ch_put_back(ch_client, org, backup)
+    restored = _hold_versions(ch_client, org)
+    assert {(no, state) for no, state, _ in restored} == {(1, "active")}
+
+    lines = await _hold_lines(
+        "clickhouse", point, apply=False, ch=stores, ch_sync=ch_client, org=org
+    )
+    assert lines == {
+        f"legal hold H-2: org {org}, namespace {api.ns}, active, ClickHouse lacks",
+        f"legal hold H-1: org {org}, namespace {api.ns}, released, released since",
+    }
+    assert _hold_versions(ch_client, org) == restored  # a dry run writes nothing
+
+    lines = await _hold_lines(
+        "clickhouse", point, apply=True, ch=stores, ch_sync=ch_client, org=org
+    )
+    assert len(lines) == 2, lines
+    assert _holds(api) == in_force
+    refused = api.call("knowledge.delete", source_uri=b)
+    assert refused.status_code == 423, refused.text[:400]
+    assert refused.json()["detail"]["hold_ids"] == ["H-2"]
+    assert api.ok("knowledge.delete", source_uri=a)["deleted"] is True
+    # A second run finds ClickHouse level with the record.
+    assert (
+        await _hold_lines("clickhouse", point, apply=False, ch=stores, ch_sync=ch_client, org=org)
+        == set()
+    )
+
+
+async def test_a_clickhouse_restore_replay_runs_beside_the_holds_written_since(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """The replay of a user erasure after a ClickHouse restore runs beside the holds as
+    their record holds them: it keeps the user's document under the hold placed after the
+    point, with its wait row, and erases the one whose hold was released after the
+    point."""
+    from tests.integration.test_erasure_legal_holds import _rows
+
+    api, user, a, b, point, backup = await _placed_before_and_after(
+        control_plane_url, mint_test_token, ch_client, "restorechreplay"
+    )
+    org, ns = api.org, api.ns
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    assert _waits(ch_client, org) == {(b, "waiting")}
+    assert _rows(ch_client, "loom.documents", org, ns, a) == 0
+
+    _ch_put_back(ch_client, org, backup)
+    assert _rows(ch_client, "loom.documents", org, ns, a) > 0  # the document came back
+    assert _waits(ch_client, org) == set()
+
+    rc = await _reconcile_clickhouse(point, stores, org)
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
+    assert _rows(ch_client, "loom.chunks", org, ns, b) > 0
+    assert _rows(ch_client, "loom.documents", org, ns, a) == 0
+    assert _waits(ch_client, org) == {(b, "waiting")}
+    status = api.ok("erasure.status", erasure_id=out["erasure_id"])
+    assert status["held_skipped"] == 1
+    assert [w["hold_id"] for w in status["waiting_on_holds"]] == ["H-2"]
+
+
+async def _recorded(org: str) -> set[tuple[Any, ...]]:
+    """The org's hold record in Postgres: (hold number, state, version)."""
+    from server.core import pg
+
+    rows = await pg.fetch(
+        "SELECT hold_no, state, version FROM loom.legal_holds WHERE org = $1", org
+    )
+    return {(int(r["hold_no"]), str(r["state"]), int(r["version"])) for r in rows}
+
+
+async def test_a_postgres_restore_gets_the_holds_it_lacks_recorded_from_clickhouse(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a Postgres restore the reconcile records each hold the record lacks or holds
+    at an older version, at its ClickHouse version, and writes no ClickHouse row. The walk
+    pages inside the namespace, between two of its hold numbers; the dry run names the
+    holds and writes nothing."""
+    from server.core import boot_copies, pg
+    from server.knowledge.store import pg_legal_holds
+    from tests.integration.test_erasure_legal_holds import _admin, _place, _release
+
+    org, tag = unique_org("restorepgholds"), uuid.uuid4().hex[:6]
+    ns = f"rp-{tag}"
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    uris = [f"doc://{n}-{tag}.md" for n in ("a", "b", "c")]
+    for uri in uris:
+        api.add(uri)
+        _place(api, uri)
+    point = datetime.now(UTC)
+    assert _release(api, "H-2")["released"] is True
+    stored = _hold_versions(ch_client, org)
+    newest = {
+        (no, state, version)
+        for no, state, version in stored
+        if version == max(v for n, _, v in stored if n == no)
+    }
+    assert await _recorded(org) == newest
+    assert {(no, state) for no, state, _ in newest} == {
+        (1, "active"),
+        (2, "released"),
+        (3, "active"),
+    }
+
+    # The restore: H-1 as it was, H-2 before its release, H-3 not placed yet.
+    older = min(v for n, _, v in stored if n == 2)
+    await pg.execute(
+        "UPDATE loom.legal_holds SET state = 'active', version = $2 WHERE org = $1 AND hold_no = 2",
+        org,
+        older,
+    )
+    await pg.execute("DELETE FROM loom.legal_holds WHERE org = $1 AND hold_no = 3", org)
+    restored = await _recorded(org)
+    monkeypatch.setattr(boot_copies, "PAGE", 2)
+
+    lines = await _hold_lines("postgres", point, apply=False, ch=stores, ch_sync=ch_client, org=org)
+    assert lines == {
+        f"legal hold H-2: org {org}, namespace {ns}, released",
+        f"legal hold H-3: org {org}, namespace {ns}, active",
+    }
+    assert await _recorded(org) == restored  # a dry run writes nothing
+
+    lines = await _hold_lines("postgres", point, apply=True, ch=stores, ch_sync=ch_client, org=org)
+    assert len(lines) == 2, lines
+    assert await _recorded(org) == newest
+    assert _hold_versions(ch_client, org) == stored
+    # An older version offered to the record replaces nothing.
+    (released,) = await pg_legal_holds.page((org, ns, 1), 1)
+    assert released["hold_no"] == 2 and released["state"] == "released"
+    assert await pg_legal_holds.record([released | {"state": "active", "version": older}]) == 0
+    assert await _recorded(org) == newest
+    assert (
+        await _hold_lines("postgres", point, apply=False, ch=stores, ch_sync=ch_client, org=org)
+        == set()
+    )
+
+
 def _twin_rows(ch_sync: Any, org: str) -> set[tuple[Any, ...]]:
     """The org's refusal rows in ClickHouse's twin, each by its Postgres key."""
     rows = ch_sync.query(

@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from server.code.domain.index.repo_documents import ADDRESS_ROOT
-from server.core import ch_params, governance_journal, pg, pg_registry
+from server.core import boot_copies, ch_params, governance_journal, pg, pg_registry
 from server.core.ch import sequential_reads
 from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -31,7 +31,7 @@ from server.knowledge.domain.legal_holds import (
     released_sql,
     source_names_of,
 )
-from server.knowledge.store import mirrors
+from server.knowledge.store import mirrors, pg_legal_holds
 
 TABLE = "loom.legal_holds"
 COLS = (
@@ -188,8 +188,66 @@ async def last_number(org: str, namespace: str, *, ch: _CHClient | None = None) 
 
 
 async def write(hold_row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
-    """One whole version row."""
+    """One whole version row, and under the Postgres authority its record after it: the
+    record never holds a change ClickHouse did not take."""
     await _ch(ch).insert(TABLE, [hold_row])
+    await record([hold_row])
+
+
+async def record(hold_rows: Sequence[Mapping[str, Any]]) -> None:
+    """Under the Postgres authority, record each row where the record lacks its hold or
+    holds an older version (`pg_legal_holds`); nothing under the ClickHouse authority."""
+    if pg.enabled():
+        await pg_legal_holds.record(hold_rows)
+
+
+async def copy_page(
+    after: str | None, *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The newest row of each hold of the page past the cursor `after` (None at the start),
+    in key order, and the next page's cursor, None once the page was the table's tail
+    (`boot_copies.walk`). The walk binds a hold number as a String, which ClickHouse
+    compares with the column as a number."""
+    return await boot_copies.walk(_ch(ch), TABLE, pg_legal_holds.KEY, pg_legal_holds.COLUMNS, after)
+
+
+async def behind_record(
+    recorded: Sequence[tuple[str, str, int, int]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, int], tuple[int, str]]:
+    """Of the recorded holds, each (org, namespace, hold number, version), the keys
+    ClickHouse lacks or holds at an older version, each with the newest version ClickHouse
+    stores and that version's state: (0, '') for a hold it lacks. Every version counts, so
+    no FINAL; a key with no row joins as 0 only with `join_use_nulls = 0`."""
+    found: dict[tuple[str, str, int], tuple[int, str]] = {}
+    with sequential_reads():
+        for part in ch_params.chunks(list(recorded)):
+            rows = await _ch(ch).query_all(
+                "SELECT r.org AS org, r.namespace AS namespace, r.hold_no AS hold_no, "
+                "h.have AS have, h.state AS state FROM (SELECT k.1 AS org, k.2 AS namespace, "
+                "k.3 AS hold_no, k.4 AS recorded FROM (SELECT arrayJoin("
+                "{keys:Array(Tuple(String, String, UInt32, UInt64))}) AS k)) AS r "
+                "LEFT JOIN (SELECT org, namespace, hold_no, max(version) AS have, "
+                f"argMax(state, version) AS state FROM {TABLE} "
+                "WHERE (org, namespace, hold_no) IN (SELECT k.1, k.2, k.3 "
+                "FROM (SELECT arrayJoin({keys:Array(Tuple(String, String, UInt32, UInt64))}) "
+                "AS k)) GROUP BY org, namespace, hold_no) AS h "
+                "ON h.org = r.org AND h.namespace = r.namespace AND h.hold_no = r.hold_no "
+                "WHERE h.have < r.recorded SETTINGS join_use_nulls = 0",
+                params={"keys": list(part)},
+            )
+            for r in rows:
+                key = (str(r["org"]), str(r["namespace"]), int(r["hold_no"]))
+                found[key] = (int(r["have"]), str(r["state"]))
+    return found
+
+
+async def write_back(
+    hold_rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None
+) -> None:
+    """Recorded rows inserted as recorded, version included: the readers' FINAL serves
+    each over the older versions ClickHouse holds, which stay as a change leaves them."""
+    if hold_rows:
+        await _ch(ch).insert(TABLE, [dict(r) for r in hold_rows])
 
 
 async def marked_candidates(

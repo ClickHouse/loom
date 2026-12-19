@@ -205,6 +205,11 @@ PG_EXEMPT: dict[str, str] = {
         "by the namespace erasure"
     ),
     "loom.record_schemas": _CONFIG,
+    "loom.legal_holds": (
+        "the record of the namespace's legal holds, which no request reads: a matter and "
+        "its targets, no document text; a namespace with an active hold is never removed, "
+        "and the namespace erasure scrubs a released hold to its number in both stores"
+    ),
     "loom.knowledge_source_exclusions": (
         "a source's exclusion list; each row names the source id it was written for and a "
         "source reads only a list written for its own id, so a later owner of the name "

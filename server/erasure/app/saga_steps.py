@@ -306,14 +306,17 @@ async def _step_delete_document_drafts_by_ns(org: str, namespace: _NS) -> int:
 async def _step_release_erased(org: str, namespace: _NS) -> int:
     """The namespace's legal holds placed by the second the erasure was recorded in:
     active ones marked `erased_at` (they keep enforcing, and a release writes them
-    scrubbed), released ones scrubbed to their numbers. A hold placed later is neither."""
+    scrubbed), released ones scrubbed to their numbers, in ClickHouse and then in their
+    record. A hold placed later is neither."""
     from server.knowledge.app import legal_holds
 
     cut = recorded_at()
     marked = await legal_holds.mark_erased(org, namespaces_of(namespace), placed_before=cut)
-    return marked + await ledger_steps.scrub_released_holds_by_namespace(
+    scrubbed = await ledger_steps.scrub_released_holds_by_namespace(
         org, namespace, placed_before=cut
     )
+    await legal_holds.record(scrubbed)
+    return marked + len(scrubbed)
 
 
 async def _step_delete_discussion_turns_by_user(org: str, user_id: str) -> int:

@@ -34,6 +34,7 @@ from server.erasure.domain.scopes import PERSON_COLUMNS
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.knowledge.app import (
     latch_boot,
+    legal_holds_boot,
     source_states_boot,
     sources_boot,
     state_restore,
@@ -124,6 +125,13 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(source_states_boot, "copy_at_boot", _zero_knowledge)
     monkeypatch.setattr(sources_boot, "copy_after_restore", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "request_full_listings", _zero_knowledge)
+
+    # Nor any legal hold the restored store is behind on.
+    async def no_holds(*a: Any, **k: Any) -> legal_holds_boot.Brought:
+        return legal_holds_boot.Brought(0, [])
+
+    monkeypatch.setattr(legal_holds_boot, "write_back", no_holds)
+    monkeypatch.setattr(legal_holds_boot, "record_behind", no_holds)
 
 
 @pytest.fixture(autouse=True)
@@ -1039,6 +1047,102 @@ def test_refusals_not_copied_back_run_no_erasure(
     assert "refusals not copied back; run again" in capsys.readouterr().err
 
 
+def _hold_directions(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
+    """Both directions of the legal holds step, each adding its name and whether it
+    writes to `order`, and one hold behind in each."""
+    behind = legal_holds_boot.Behind("o", "n", 2, "released", legal_holds_boot.RELEASED)
+
+    async def write_back(ch: Any, *, apply: bool) -> legal_holds_boot.Brought:
+        order.append(f"write_back apply={apply}")
+        return legal_holds_boot.Brought(5, [behind])
+
+    async def record_behind(ch: Any, past: Any, *, apply: bool) -> legal_holds_boot.Brought:
+        order.append(f"record_behind apply={apply}")
+        return legal_holds_boot.Brought(5, [behind._replace(why="")])
+
+    monkeypatch.setattr(legal_holds_boot, "write_back", write_back)
+    monkeypatch.setattr(legal_holds_boot, "record_behind", record_behind)
+
+
+@pytest.mark.parametrize(
+    "restored, apply, ran, printed",
+    [
+        (
+            "clickhouse",
+            True,
+            ["write_back apply=True", "erase", "requeue", "reset"],
+            "  legal holds: 1 of 5 recorded written to ClickHouse "
+            "(0 ClickHouse lacks, 1 released since, 0 changed since)\n"
+            "    legal hold H-2: org o, namespace n, released, released since\n",
+        ),
+        (
+            "postgres",
+            True,
+            ["copy", "record_behind apply=True", "erase", "requeue", "reset"],
+            "  legal holds: 1 of 5 in ClickHouse recorded in Postgres\n"
+            "    legal hold H-2: org o, namespace n, released\n",
+        ),
+        (
+            "clickhouse",
+            False,
+            ["write_back apply=False"],
+            "  legal holds: 1 of 5 recorded to write to ClickHouse "
+            "(0 ClickHouse lacks, 1 released since, 0 changed since)\n"
+            "    legal hold H-2: org o, namespace n, released, released since\n",
+        ),
+        (
+            "postgres",
+            False,
+            ["record_behind apply=False"],
+            "  legal holds: 1 of 5 in ClickHouse to record in Postgres\n"
+            "    legal hold H-2: org o, namespace n, released\n",
+        ),
+    ],
+)
+def test_the_restored_store_gets_the_legal_holds_before_any_erasure_runs_again(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    restored: str,
+    apply: bool,
+    ran: list[str],
+    printed: str,
+) -> None:
+    """Fails when an erasure runs again before the restored store holds the other's newer
+    row of each legal hold, when a run writes the store that was not restored, or when a
+    dry run writes: a replay runs beside the holds the restored store holds."""
+    order: list[str] = []
+    _erasure_order(monkeypatch, order)
+    _hold_directions(monkeypatch, order)
+    rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=apply, ch=_CH(), steps=[]))
+    assert rc == 0
+    skipped = ("list", "republish", "knowledge_publish", "leases", "latch", "link_cursors")
+    assert [name for name in order if name not in skipped] == ran
+    assert printed in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
+def test_legal_holds_not_brought_forward_run_no_erasure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], restored: str
+) -> None:
+    """Fails when the reconcile runs an erasure again, or ends as done, on legal holds it
+    could not bring forward."""
+    order: list[str] = []
+    _erasure_order(monkeypatch, order)
+
+    async def unreachable(*a: Any, **k: Any) -> legal_holds_boot.Brought:
+        raise ConnectionError("store unreachable")
+
+    monkeypatch.setattr(legal_holds_boot, "write_back", unreachable)
+    monkeypatch.setattr(legal_holds_boot, "record_behind", unreachable)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=True, ch=_CH(), steps=steps))
+    assert rc == 1
+    assert "erase" not in order and "requeue" not in order and "reset" not in order
+    assert steps[-1].step == "legal_holds"
+    err = capsys.readouterr().err
+    assert "the legal holds were not brought forward, and no erasure was run again" in err
+
+
 @pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
 def test_a_restore_asks_every_document_index_to_be_built_again_after_the_erasures(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], restored: str
@@ -1292,6 +1396,7 @@ def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
         # No rows: one knowledge head can be held twice.
         "  hold: 2.000 s",
         "  source_cleanup: 3.000 s",
+        "  legal_holds: 0.000 s, rows: 0",
         "  erasures: 4.000 s, rows: 1",
         "  open_erasures: 5.000 s, rows: 1",
         "  index_reset: 9.000 s",
@@ -1332,14 +1437,15 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
                 "source_cleanup",
                 "source_requests",
                 "refusals",
+                "legal_holds",
                 "erasures",
                 "open_erasures",
                 "index_reset",
                 "redactions",
             ],
         ),
-        ("clickhouse", False, ["list", "source_cleanup"]),
-        ("postgres", False, ["list", "source_cleanup", "source_requests"]),
+        ("clickhouse", False, ["list", "source_cleanup", "legal_holds"]),
+        ("postgres", False, ["list", "source_cleanup", "source_requests", "legal_holds"]),
     ],
 )
 def test_each_step_that_runs_is_timed(
@@ -1540,6 +1646,7 @@ def test_json_prints_the_step_times_alone_on_stdout(
     assert [(s["step"], s["seconds"], s["rows"]) for s in steps] == [
         ("list", 1.0, 3),
         ("source_cleanup", 3.0, None),
+        ("legal_holds", 0.0, 0),
     ]
     assert all(s["started"] <= s["ended"] for s in steps)
     # The report goes to stderr.
@@ -1568,6 +1675,7 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
         "access_heads",
         "hold",
         "source_cleanup",
+        "legal_holds",
         "erasures",
         "open_erasures",
         "index_reset",

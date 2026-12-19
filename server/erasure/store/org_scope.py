@@ -362,6 +362,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.context_offloads", (("namespace", "text"), ("blob_key", "text"))),
     # The record schemas, with no ClickHouse mirror.
     Batch("loom.record_schemas", (("namespace", "text"), ("name", "text"))),
+    # The record of the legal holds; the org's ClickHouse delete removes the holds.
+    Batch("loom.legal_holds", (("namespace", "text"), ("hold_no", "integer"))),
     # The record heads; a head's field rows go with it (ON DELETE CASCADE).
     Batch(
         "loom.records",

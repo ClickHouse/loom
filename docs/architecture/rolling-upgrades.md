@@ -10643,6 +10643,21 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` and
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
+517. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
+     `119_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
+     migration, no wire field): under the Postgres authority every hold write of N
+     inserts its ClickHouse row and then records it in Postgres, the higher version kept.
+     The migration is additive and creates one table no other build reads, and every
+     hold read stays on ClickHouse, so N-1 serves beside N as before. N's first boot
+     records the holds ClickHouse holds. A hold N-1 writes beside N is not recorded by
+     that write: its next write on N records it, as does `loom reconcile` after a
+     Postgres restore, and until then a ClickHouse restore returns it to the restore
+     point. A missing or older record never moves a hold back: the reconcile inserts
+     into ClickHouse only a recorded row with a higher version than ClickHouse holds. A
+     rollback needs no step, since N-1 reads nothing of the record.
+     `tests/unit/test_legal_holds_record.py`, `tests/unit/test_restore_reconcile.py` and
+     `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

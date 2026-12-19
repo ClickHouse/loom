@@ -750,6 +750,17 @@ def _record_schemas(ch: Any, unfinished: Unfinished) -> Step:
     return record_schemas_boot.mode_step(ch, org_deletions.past_batches)
 
 
+def _legal_holds(ch: Any, unfinished: Unfinished) -> Step:
+    """The step ignores `unfinished`: a namespace erasure's `legal_holds.release_erased`
+    writes a hold's ClickHouse row and then its record, and the record keeps the newer
+    version whichever of the two writes first. It leaves out the orgs whose deletion has
+    passed its Postgres batches."""
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import legal_holds_boot
+
+    return legal_holds_boot.mode_step(ch, org_deletions.past_batches)
+
+
 def _shared_copy(ch: Any, unfinished: Unfinished) -> Step:
     from server.erasure.store import scope_reads
     from server.memory.app import shared_boot
@@ -866,6 +877,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
     # Each record schema name's newest row with its fields; the ClickHouse rows stay.
     "heads_copied:record_schemas": _record_schemas,
+    # Each legal hold's newest row, recorded; the ClickHouse rows stay and serve every read.
+    "heads_copied:legal_holds": _legal_holds,
     # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
     "shared_copy": _shared_copy,
     "shared_unpartition": _shared_unpartition,

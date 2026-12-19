@@ -320,6 +320,47 @@ before rolling back. Before `273_legal_hold_targets.sql` no hold names a mirrore
 or a repository, so every statement reads what the build before it reads; release such
 holds before rolling back below it. The rules are in [rolling upgrades](rolling-upgrades.md).
 
+## A restore
+
+Under the Postgres authority every hold write also records its row in Postgres
+`loom.legal_holds` (`119_legal_holds.sql`, `server/knowledge/store/pg_legal_holds.py`): one
+row per `(org, namespace, hold_no)` with the columns of the hold's newest ClickHouse row.
+A place, an update, a release, the erasure's mark and the erasure's scrub each insert the
+ClickHouse row and then upsert the record, which keeps the row with the higher version,
+and answer success only after both. The record therefore never holds a change ClickHouse
+did not take. A record write that fails fails the call and the ClickHouse row stays: the
+hold's next write records the newer row, and the repeat of an `update` that changes
+nothing, or of a `release` of a released hold, records the stored row. The matter name,
+the subjects and the targets are stored as JSON text, which holds any string ClickHouse
+stores, so no hold write is refused for its text. The namespace erasure scrubs a released
+hold's record with its ClickHouse row, an org's deletion deletes the org's rows, and no
+request reads the record: every hold read stays on ClickHouse.
+
+The first boot under the Postgres authority records the holds ClickHouse holds (the
+one-time step `heads_copied:legal_holds`, `server/knowledge/app/legal_holds_boot.py`),
+leaving out an org whose deletion has passed its Postgres batches.
+
+`loom reconcile` brings the holds of the store that was restored up to the other store's
+before it runs any erasure again, in one direction:
+
+- After a ClickHouse restore it inserts into ClickHouse each recorded row ClickHouse lacks
+  or holds at an older version, as recorded, version included. A hold placed after the
+  restore point is active with its targets, one released after it is released, and one
+  changed after it has its newer targets. The older versions the restore brought back stay
+  as any change leaves them; those of a hold released scrubbed are deleted by the release
+  leg's next pass, or by the replay of its namespace's erasure.
+- After a Postgres restore it records each hold's newest ClickHouse row the record lacks
+  or holds at an older version.
+
+The store that was not restored is not written, and no hold moves back to an older
+version. The dry run lists each hold it would write, and a failure of the step stops the
+reconcile before any erasure
+([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
+
+Under the ClickHouse authority there is one store and no record: a ClickHouse restore
+returns the holds to the backup's time, and an administrator places and releases again
+what changed since, before any server or worker starts.
+
 ## Erasures and legal holds
 
 An erasure never deletes a document a hold covers. Every step of an erasure that deletes
@@ -333,7 +374,8 @@ skipped wait for their holds, and the release leg erases them once no hold keeps
 The step that records them (`erasure_hold_waits.record`) runs at every run of the saga,
 whatever its checkpoint names: a step that runs again beside a hold placed since the last
 run skips a document, and the record writes its `waiting` row. A replay after a restore
-(`loom reconcile`) runs the same steps beside the holds `loom.legal_holds` has then.
+(`loom reconcile`) runs the same steps beside the holds `loom.legal_holds` has then,
+which the reconcile first brings up to their record ([a restore](#a-restore)).
 After a ClickHouse restore it runs the record last, and its completed row names the
 step; after a Postgres restore it writes no wait row, since ClickHouse has them, and
 reads them for the held heads that only a delivery still owes (the filter by address,
@@ -468,7 +510,10 @@ store's own copies) before an org is deleted.
 - `server/knowledge/domain/legal_holds.py`: the hold, its targets, `HeldSet`, the coverage
   SQL (`HELD_DOCUMENTS_SQL`) and `would_run_sha256`.
 - `server/knowledge/store/legal_holds.py`: every statement on `loom.legal_holds` and the
-  coverage reads.
+  coverage reads; `server/knowledge/store/pg_legal_holds.py`: the holds' record under the
+  Postgres authority.
+- `server/knowledge/app/legal_holds_boot.py`: the first boot's copy into the record, and
+  the two directions of `loom reconcile` (`write_back`, `record_behind`).
 - `server/knowledge/app/legal_holds.py`: `held_set`, `held_documents`, `assert_not_held`,
   `assert_tags_kept`, `table_ttl_reason`, the five handlers and the admin-only fields.
 - `server/knowledge/store/documents.py`: `_refuse_held`, the funnel's backstop.
@@ -504,6 +549,8 @@ store's own copies) before an org is deleted.
   `LOOM_RETENTION_DOCUMENTS_DAYS` and `LOOM_RETENTION_CHUNKS_DAYS` are the operator's to
   leave unset.
 - Only a namespace admin learns a hold's id or matter.
+- A reconcile writes only rows a hold write wrote, at their own versions, and never moves
+  a hold back to an older version: it places no hold and releases none.
 - An erasure skips every document a hold covers and finishes for it once no hold does; a
   namespace with an active hold is never removed. No document moves from an address an
   erasure waits on, or to one, until the release leg has run for it.

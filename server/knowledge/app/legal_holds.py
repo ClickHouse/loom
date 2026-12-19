@@ -1354,6 +1354,10 @@ async def handle_knowledge_legal_hold_update(
                 version=_version(hold),
             )
             await store.write(hold_row(hold))
+    if not changed:
+        # The repeat of a call whose record write failed changes nothing and brings the
+        # record up to the stored row.
+        await record([hold_row(hold)])
     return KnowledgeLegalHoldUpdateOutput(hold=await _answered(hold), would_run=wr, changed=changed)
 
 
@@ -1379,11 +1383,12 @@ async def handle_knowledge_legal_hold_release(
     input: KnowledgeLegalHoldReleaseInput,
 ) -> KnowledgeLegalHoldReleaseOutput:
     """Release a hold: as an update removing every target, with nothing to keep. A hold
-    already released answers `released: false` and writes nothing."""
+    already released answers `released: false` and writes no hold row; unless a dry run,
+    it records the stored row, as the repeat of a call whose record write failed needs."""
     org, ns, no = input.org, input.namespace, parse_hold_label(input.hold_id)
     hold = await _stored_hold(org, ns, no)
     if hold.state != "active":
-        return await _not_released(hold)
+        return await _not_released(hold, dry_run=input.dry_run)
     wr, digest = await would_run(org, ns, hold, hold.targets)
     if input.dry_run:
         return KnowledgeLegalHoldReleaseOutput(
@@ -1401,7 +1406,7 @@ async def handle_knowledge_legal_hold_release(
     async with _holds_lease(org, ns):
         hold = await _stored_hold(org, ns, no)
         if hold.state != "active":
-            return await _not_released(hold)
+            return await _not_released(hold, dry_run=False)
         wr, digest = await would_run(org, ns, hold, hold.targets)
         _require_confirm(hold, wr, digest, **confirm)  # this check binds
         done = _released(hold)
@@ -1409,10 +1414,18 @@ async def handle_knowledge_legal_hold_release(
     return KnowledgeLegalHoldReleaseOutput(released=True, would_run=wr, hold=await _answered(done))
 
 
-async def _not_released(hold: Hold) -> KnowledgeLegalHoldReleaseOutput:
+async def _not_released(hold: Hold, *, dry_run: bool) -> KnowledgeLegalHoldReleaseOutput:
+    if not dry_run:
+        await record([hold_row(hold)])
     return KnowledgeLegalHoldReleaseOutput(
         released=False, would_run=WouldRun(), hold=await _answered_stored(hold)
     )
+
+
+async def record(hold_rows: Sequence[Mapping[str, Any]]) -> None:
+    """Under the Postgres authority, record hold rows already stored in ClickHouse: one
+    upsert that changes nothing where the record is current, so it needs no lease."""
+    await store.record(hold_rows)
 
 
 async def mark_erased(org: str, namespaces: Sequence[str], *, placed_before: datetime) -> int:

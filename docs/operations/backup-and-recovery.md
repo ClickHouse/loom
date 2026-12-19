@@ -373,6 +373,11 @@ and a deployment has two stores to back up: Postgres and ClickHouse.
 | Postgres   | every memory head and revision, knowledge heads, ingestion jobs, the dataset catalog, idempotency answers                                                                                                     | 0 for acknowledged writes across a failover to the synchronous standby; a point-in-time restore loses what followed its point                                                                                                                                                                                                                                                                        | the HA manager's or the service's base backups and WAL archive |
 | ClickHouse | search documents and vectors, the chunks of knowledge documents and of long memory values, history past what Postgres keeps, analytics, traces, audit rows, the marks of document sections whose code changed | the time since its last backup, for what only it holds; memory revisions and knowledge documents Postgres holds are published again, but not their chunks nor their datasets' rows: `loom reconcile` names each knowledge source to re-chunk, or past 20 its namespace (`loom rechunk`), and each source to ingest again, and a long memory value is searchable by its excerpt until it is set again | the methods above                                              |
 
+The legal holds are in both stores: ClickHouse `loom.legal_holds` serves every read, and
+each hold write also records its row in Postgres `loom.legal_holds`. After a restore of
+either store, `loom reconcile` writes into it the holds the other store holds at a newer
+version ([a restore](../architecture/legal-holds.md#a-restore)).
+
 The recovery time of a restore is the store's own restore time plus `loom reconcile`,
 which runs again what the restored store lost of the other's record. For Postgres, the
 store's restore time is what the chosen restore takes on the cell's size: the drill's
@@ -533,6 +538,9 @@ says; then:
    latch again while a mirror is live or ClickHouse holds a mirror's documents, since the
    restore may have taken back a latch set after its point
    ([the session rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)).
+   Before it runs any erasure again, `--apply` brings the restored store's legal holds up
+   to the other store's (the `legal_holds` step below); if that step fails it exits 1 with
+   no erasure run, and is run again.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment. For a cell step 3 closed, reopen it with
@@ -542,6 +550,12 @@ says; then:
 6. After a ClickHouse restore, run each `loom rechunk` the reconcile printed, and upload and
    ingest again each source it names under "to ingest again": a knowledge document's chunks
    and a dataset's rows live in ClickHouse alone.
+
+Under the ClickHouse authority the legal holds live in ClickHouse alone, and a restore
+returns them to the backup's time: a hold placed since is absent, one released since is
+active, and a change of targets since is undone. After the restore, and before any worker
+or deleting request runs, list the holds (`loom holds list --all-namespaces --include-released`), place
+again each hold placed since the backup and release again each one released since.
 
 A [cell](../architecture/cells.md)'s Postgres carries org triggers that refuse a row for an
 org the cell holds no tenancy row for, and a `loom.tenancy` guard that refuses a tenancy
@@ -636,13 +650,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   checkpoint lists, and rewrites only a name set up to the second the erasure completed
   in, in Postgres's heads and owed rows and on ClickHouse's versions: a name set after
   that second is a write the erasure did not cover. A replay keeps the documents a legal
-  hold covers, as every run of the erasure does: it reads the holds from
-  `loom.legal_holds`, which a ClickHouse restore brings back as of the point, and after a
-  ClickHouse restore it writes the erasure's `waiting` rows of `loom.erasure_hold_waits`
-  again as its last step. In the restored table a hold released after the point is in
-  force again, so the replay keeps its documents: release it again once the deployment
-  is started, and the release leg erases them. A hold placed after the point is not in
-  the restored table, and the replay reads no such hold: place it again after the start.
+  hold covers, as every run of the erasure does: it reads the holds from ClickHouse
+  `loom.legal_holds`, which the legal holds step below has brought up to their record,
+  and after a ClickHouse restore it writes the erasure's `waiting` rows of
+  `loom.erasure_hold_waits` again as its last step. So it keeps the documents of a hold
+  placed after the point and erases those of a hold released after it.
   After a Postgres restore the replay reads the holds ClickHouse has, and its Postgres
   document steps leave the held documents out by address: those with a row of the
   erasure's scope in ClickHouse and, of the held heads that only a delivery still owes,
@@ -678,6 +690,20 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a ClickHouse restore, in the cleanup step: removes again each source worker
   registration whose account Postgres does not hold
   ([above](#connected-account-authority-after-a-restore));
+- before any erasure runs again (step `legal_holds`): brings the legal holds of the
+  restored store up to the other store's. Every hold write records its row in Postgres
+  `loom.legal_holds` after its ClickHouse insert
+  ([a restore](../architecture/legal-holds.md#a-restore)). After a ClickHouse restore the
+  step inserts into ClickHouse each recorded row ClickHouse lacks or holds at an older
+  version, so a hold placed after the point is active with its targets, one released
+  after it is released and one changed after it has its newer targets. After a Postgres
+  restore it records each hold's newest ClickHouse row the record lacks or holds at an
+  older version. It writes the restored store alone and moves no hold back to an older
+  version. It prints the number of holds it wrote, split after a ClickHouse restore into
+  those ClickHouse lacked, those released since and those changed since, and one line
+  for each with its org, namespace, hold id and state; the dry run prints the same for
+  what it would write. If it fails, the reconcile prints that the legal holds were not
+  brought forward, runs no erasure and exits 1: run it again;
 - after a Postgres restore with a document bucket, first, before the lease rows are
   emptied (step `originals`): relinks each catalog row that places its original's bytes in
   ClickHouse while ClickHouse holds none, the sweep having freed them after a move to the
