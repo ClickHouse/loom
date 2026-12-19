@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from server.cli.ops import rechunk_namespace
+from server.cli.ops import rechunk_documents
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
@@ -25,6 +25,7 @@ from server.memory.domain.provenance import pipeline_actor
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.embedder_tokens import TokenEmbedder, unit_vector
 from tests.unit.source_claims_fake import claims as claims  # the fixture
+from tests.unit.test_cli_rechunk_source import offline
 from tests.unit.test_document_row_builder import _doc
 from tests.unit.test_knowledge_upsert_turn_map import _map
 from tests.unit.test_knowledge_writes import _source, _Store
@@ -144,8 +145,9 @@ def test_a_rechunk_embeds_as_one(monkeypatch: pytest.MonkeyPatch) -> None:
         return [{"source_uri": "doc-a", "ingested_at": head.ingested_at}]
 
     monkeypatch.setattr(documents_repo, "list_with_chunk_counts", listed)
-    out = asyncio.run(rechunk_namespace(ORG, NS))
-    assert (out["rechunked"], out["failed"]) == (1, [])
+    offline(monkeypatch, TokenEmbedder(dim=4))
+    out = asyncio.run(rechunk_documents(ORG, NS, dry_run=False))
+    assert (out.rewritten, out.failed) == (1, [])
     assert calls.paths() == [("rechunk", ["doc-a"], True)]
 
 

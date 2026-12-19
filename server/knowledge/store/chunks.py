@@ -74,6 +74,17 @@ def _vectors_sql(at: str, addresses: str) -> str:
 _VECTORS_AT_LISTED_SQL = _vectors_sql(
     f"{_LISTED} AND embed_input_sha256 IN (SELECT sha FROM wanted)", _LISTED
 )
+# `live_inputs`: the embedding-input digests of the live chunks at the addresses of the
+# external table `listed` that hold a vector of the model's size, in chunk order. Two rows
+# of one chunk (a re-sent insert) count once.
+_LIVE_INPUTS_SQL = (
+    "SELECT source_uri, arrayMap(c -> c.2, arraySort(groupUniqArray((chunk_idx,"
+    " embed_input_sha256)))) AS inputs FROM loom.chunks"
+    " WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {em:String}"
+    f" AND {_LISTED} AND embedding_dim = {{dim:UInt16}}"
+    f" AND {live_chunk_sql(namespace='ns', model='em', addresses=_LISTED)}"
+    " GROUP BY source_uri LIMIT {n:UInt32}"
+)
 _VECTORS_PROBED_SQL = _vectors_sql("embed_input_sha256 IN {shas:Array(String)}", _PROBED)
 # Past this many rows read the probe throws and finds nothing. ClickHouse adds up the rows
 # of the granules its index analysis keeps as it goes, so in a namespace too large for the
@@ -743,6 +754,34 @@ async def live_versions_by_uri(
         },
     )
     return {str(r["source_uri"]): {int(v) for v in r["versions"]} for r in rows}
+
+
+async def live_inputs(
+    org: str,
+    namespace: str,
+    embedding_model: str,
+    embedding_dim: int,
+    source_uris: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """source_uri -> the embedding-input digests (`embed_input_sha256`) of its live chunks
+    under `embedding_model`, in chunk order, in one statement that reads digests and no
+    text; an address with none is absent. A chunk without an `embedding_dim` vector is
+    left out, so a document with one does not read as embedded. Keyed by address, not by
+    document version: a metadata edit stores a new version and keeps serving the chunks
+    of the one before. The addresses travel as an external table, so none is written
+    into the query log."""
+    if not source_uris:
+        return {}
+    ch = ch or _default_client()
+    params = {"org": org, "ns": namespace, "em": embedding_model, "dim": embedding_dim}
+    rows = await ch.query_all(
+        _LIVE_INPUTS_SQL,
+        params={**params, "n": len(source_uris)},
+        external_data=ExternalData(**_column_file("listed", "source_uri", source_uris)),
+    )
+    return {str(r["source_uri"]): [str(d) for d in r["inputs"]] for r in rows}
 
 
 async def delete_versions(

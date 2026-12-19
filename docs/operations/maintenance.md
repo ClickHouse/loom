@@ -69,16 +69,24 @@ before ClickHouse applies it; watch `system.mutations`.
   rebuilds the vector tables at the new width; `loom reembed` refuses a width the tables
   do not take, and editing `LOOM_EMBEDDING_DIM` alone makes every vector write answer 503
   `CODED_WIDTH_MISMATCH` while `/v1/health` reports `coded_width_mismatch`.
-- **`loom rechunk --org ORG --namespace NS`** re-runs every live document through
-  `knowledge.upsert` from its stored content, so documents pick up the current chunking,
-  chunk context and vectors (`--source-uri` for one document). Dry run until `--apply`.
-  The deployment's operator runs it, like every command on this page.
-  `knowledge.update_metadata` with `reindex=true` rewrites one text document the same
-  way through the API, and the chunk findings of
+- **`loom rechunk --org ORG --namespace NS`** cuts the namespace's live documents again
+  from their stored text under the current window settings and embedder, and writes
+  through `knowledge.upsert` each one whose windows changed, embedding only its new
+  windows (`--source NAME` for one source's documents, `--source-uri URI` for one
+  document). A document whose windows are unchanged gets no call and no write, and a file
+  `knowledge.ingest` stored from an upload is skipped
+  ([re-chunking](../features/knowledge.md#re-chunking-stored-documents)). Dry run until
+  `--apply`: the dry run's windows and cost are an upper bound, since a write also reuses
+  the vector of a window another document holds. `--json` prints the counts as one
+  object. It exits 0 when done, 1 when a document failed, 2 when it refused to start and
+  3 when the namespace's daily spend cap held it: run it again after the cap resets. A
+  run with `--apply` reports to the **Health** view as the worker `knowledge_rechunk`,
+  with a row each minute while it runs and its result at the end
+  ([worker status](./monitoring.md)). The deployment's operator runs it, like every
+  command on this page. `knowledge.update_metadata` with `reindex=true` rewrites one text
+  document through the API, and the chunk findings of
   [`knowledge.inspect`](../features/knowledge.md#inspecting-a-namespaces-documents) name
-  it before this command. Without `--source-uri` the command also rewrites each ingested
-  file as a text document: in a namespace that holds ingested files, run it for one text
-  document at a time.
+  it before this command.
 - **`loom lexical-stats-rebuild --org ORG --namespace NS`** recomputes the BM25 document
   frequencies, and the spelling counts of memory search's query spelling, from live rows.
   The views that fold them see only inserts, so supersession, tombstones and bulk deletes

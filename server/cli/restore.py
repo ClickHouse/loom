@@ -890,8 +890,8 @@ _RECHUNK_SOURCES = 20
 
 def _rechunk_lines(held: list[dict[str, Any]]) -> list[str]:
     """The `loom rechunk` to run, once the deployment is up, for each held source: by
-    `--source-uri`, or for a namespace with many, the namespace (which re-embeds every
-    live document in it)."""
+    `--source-uri`, or for a namespace with many, the namespace (which rewrites only the
+    documents whose live chunks differ from a cut of their text)."""
     by_ns: dict[tuple[str, str], list[str]] = {}
     for h in held:
         by_ns.setdefault((h["org"], h["namespace"]), []).append(h["source_uri"])
@@ -902,8 +902,8 @@ def _rechunk_lines(held: list[dict[str, Any]]) -> list[str]:
             lines += [f"  to re-chunk: {base} --source-uri {shlex.quote(u)} --apply" for u in uris]
         else:
             lines.append(
-                f"  to re-chunk: {base} --apply  ({len(uris)} sources; re-embeds every live "
-                "document of the namespace)"
+                f"  to re-chunk: {base} --apply  ({len(uris)} sources; reads every live "
+                "document of the namespace and rewrites the ones without their chunks)"
             )
     return lines
 

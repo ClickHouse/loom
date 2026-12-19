@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.cli.ops import rechunk_namespace
+from server.cli.ops import rechunk_documents
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
 from server.core.pg import PostgresUnavailableError
@@ -31,6 +31,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
 from tests.unit.source_claims_fake import claims as claims  # the fixture
+from tests.unit.test_cli_rechunk_source import offline
 from tests.unit.test_document_row_builder import _FakeEmbedder
 from tests.unit.test_knowledge_writes import _Store
 
@@ -252,8 +253,9 @@ def test_a_rechunk_carries_the_heads_map(monkeypatch: pytest.MonkeyPatch) -> Non
         return [{"source_uri": "zoom://m/1", "ingested_at": _head().ingested_at, "chunk_count": 1}]
 
     monkeypatch.setattr(documents_repo, "list_with_chunk_counts", listed)
-    out = asyncio.run(rechunk_namespace("acme", "team"))
-    assert (out["rechunked"], out["failed"]) == (1, [])
+    offline(monkeypatch, _FakeEmbedder())
+    out = asyncio.run(rechunk_documents("acme", "team", dry_run=False))
+    assert (out.rewritten, out.failed) == (1, [])
     (row,) = store.documents
     assert maps.reads == [[("team", "zoom://m/1", 2)]]
     assert maps.inserts == [[(row["revision"], row["doc_id"], "carried")]]
