@@ -1426,14 +1426,23 @@ async def test_each_event_loop_counts_its_own_waiter(stub_model: type[_StubCross
 
 @pytest.mark.asyncio
 async def test_a_score_count_that_does_not_match_keeps_the_input_order(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    async def _short(self: Any, query: str, passages: list[str], budget_s: float) -> list[float]:
+    async def _short(
+        self: Any, query: str, passages: list[str], budget_s: float, *, org: str
+    ) -> list[float]:
         return [1.0]
 
     monkeypatch.setattr(local_rerank.LocalReranker, "scores", _short)
     cands = _cands("a 1", "b 2")
-    assert await _local(cands) is cands
+    with caplog.at_level(logging.WARNING):
+        assert await _local(cands) is cands
+    assert _warned(caplog) == [
+        "builtin:local rerank failed (ValueError('1 scores for 2 candidates')); "
+        "falling back to input order"
+    ]
 
 
 @pytest.mark.asyncio
