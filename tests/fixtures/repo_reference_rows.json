@@ -150,6 +150,7 @@
     ["~/git/acme/api", ""],
     ["ci@/srv/git/acme/api.git", ""],
     ["ci@./git/acme/api", ""],
+    ["ci@../acme/api", ""],
     ["ci@~/git/acme/api", ""],
     ["\\\\corp\\share\\ci@team/acme/api", ""],
     ["\\Users\\ci@corp/acme/api", ""],
