@@ -10,7 +10,8 @@ their members and the tree; and, with the test ClickHouse (LOOM_CH_*), the boot 
 take every ClickHouse group and tree row, deleted ones too, turn each members array into
 rows, skip a member Postgres cannot store and leave the ClickHouse rows frozen, out of
 which a user erasure takes the user, so that a copy after a Postgres restore to before
-the first brings the user back nowhere."""
+the first brings the user back nowhere; and the memberships text holds any member as one
+line, which the cost scan's external table reads back as written."""
 
 from __future__ import annotations
 
@@ -125,7 +126,7 @@ async def test_a_principals_groups_come_from_its_member_rows(dsn: str) -> None:
     assert await sharing.groups_of(ORG, "user:bob") == ["group:audit", "group:finance"]
     assert await sharing.groups_of(ORG, "user:zed") == []
     assert await sharing.groups_with_members(ORG) == frozenset({"group:audit", "group:finance"})
-    rows = [json.loads(line) for line in (await pg_groups.memberships(ORG)).splitlines()]
+    rows = [json.loads(line) for line in (await pg_groups.memberships(ORG)).split("\n")]
     assert sorted((r["member"], r["group_id"]) for r in rows) == [
         ("user:amy", "finance"),
         ("user:bob", "audit"),
@@ -411,3 +412,26 @@ async def test_a_copy_after_a_postgres_restore_brings_an_erased_user_back_nowher
     assert again is not None and again["members"] == ["user:amy"]
     copied = await pg_groups.collection(org, "col-a")
     assert copied is not None and copied["owner"] == ""
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_any_member_text_is_one_memberships_line_that_clickhouse_reads_back(
+    dsn: str, client: CHClient
+) -> None:
+    """A member holding a quote, a backslash, a newline, a line separator or non-ASCII text
+    is one line of `memberships`: Postgres escapes what JSON needs and leaves U+2028 raw,
+    so the text splits on newlines alone, and the scan's external table reads each pair
+    back as written."""
+    from server.insights.store import cost
+
+    org = unique_org("groups-text")
+    odd = sorted(['user:a"b', "user:c\\d", "user:e\nf", "user:g\u2028h", "user:\u00e9"])
+    await pg_groups.write_group(_group(org=org, members=odd))
+    text = await pg_groups.memberships(org)
+    assert sorted(json.loads(line)["member"] for line in text.split("\n")) == odd
+    table = await cost.scan_table(org, ["idp_group"])
+    assert table is not None
+    rows = await client.query_all(
+        "SELECT member, group_id FROM memberships ORDER BY member", external_data=table
+    )
+    assert [(r["member"], r["group_id"]) for r in rows] == [(m, "finance") for m in odd]

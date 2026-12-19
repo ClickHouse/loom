@@ -3855,11 +3855,13 @@ class MemorySettings(BaseModel):
     duplicate_threshold: float = 0.97
 
     # ---- blacklist cache ----
-    # Blacklist cache invalidation: in-process invalidate_cache(), a one-row
-    # CH version watermark (loom.blacklist_version) polled at most every check
-    # interval (bounds cross-replica lag), and a hard TTL backstop. No Redis.
+    # Seconds between reads of the blacklist's change marker (bounds cross-replica lag):
+    # under ClickHouse-only, the one-row version watermark (loom.blacklist_version); under
+    # Postgres, how often a process without a fresh listener reads the blacklist cache
+    # generations.
     blacklist_version_check_interval_seconds: float = 2.0
-    # Seconds after which the blacklist cache reloads regardless of the version watermark.
+    # Seconds after which the blacklist cache reads every pattern again, whatever its change
+    # marker says.
     blacklist_cache_ttl_seconds: int = 300
 
     # ---- workers ----
@@ -9226,8 +9228,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.restore": {"decisions": 3000},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
-    # hand and one count. Not measured.
-    "knowledge.source.remove": {"assigned": 25000},
+    # hand and one count. "for_good": a removal with its documents, which removes the
+    # copies for good before it answers: up to 20 s of pages of privacy removals, then the
+    # page in hand, one count and the namespace administrators' notice. Not measured.
+    "knowledge.source.remove": {"assigned": 25000, "for_good": 26000},
     # "revoked": a last commit that reports revoked access, which retires the source's
     # copies before it answers: the commit itself, one count more, up to 10 s of pages
     # of knowledge.bulk_delete, then the page in hand and one count. Not measured.

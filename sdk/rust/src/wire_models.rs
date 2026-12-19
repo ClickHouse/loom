@@ -38488,6 +38488,8 @@ pub struct DocumentChecksHeld {
     pub failed: Option<Integer>,
     #[serde(default = "default_document_checks_held_unavailable")]
     pub unavailable: Option<Integer>,
+    #[serde(default = "default_document_checks_held_drifted")]
+    pub drifted: Option<Integer>,
     #[serde(default = "default_document_checks_held_content_sha256")]
     pub content_sha256: String,
 }
@@ -47260,6 +47262,8 @@ pub enum KnowledgeRestoreOutputPurgeCause {
     Erasure,
     #[serde(rename = "credential_revoked")]
     CredentialRevoked,
+    #[serde(rename = "source_removed")]
+    SourceRemoved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48264,6 +48268,19 @@ pub enum RuleInputKind {
     Document,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RuleInputReason {
+    #[serde(rename = "privacy")]
+    Privacy,
+    #[serde(rename = "legal")]
+    Legal,
+    #[serde(rename = "quality")]
+    Quality,
+    #[serde(rename = "other")]
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RuleInput {
@@ -48275,6 +48292,18 @@ pub struct RuleInput {
         deserialize_with = "present_value"
     )]
     pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reason: Option<Option<RuleInputReason>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub requester: Option<String>,
 }
 impl RuleInput {
     pub fn new(kind: RuleInputKind, value: std::collections::HashMap<String, String>) -> Self {
@@ -48282,10 +48311,24 @@ impl RuleInput {
             kind,
             value,
             note: None,
+            reason: None,
+            requester: None,
         }
     }
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+    pub fn reason(mut self, reason: RuleInputReason) -> Self {
+        self.reason = Some(Some(reason));
+        self
+    }
+    pub fn reason_null(mut self) -> Self {
+        self.reason = Some(None);
+        self
+    }
+    pub fn requester(mut self, requester: impl Into<String>) -> Self {
+        self.requester = Some(requester.into());
         self
     }
 }
@@ -48734,6 +48777,28 @@ pub struct KnowledgeSourceExcludeOutput {
     pub retired: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceExcludeInputMode {
+    #[serde(rename = "restorable")]
+    Restorable,
+    #[serde(rename = "privacy")]
+    Privacy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceExcludeInputReason {
+    #[serde(rename = "privacy")]
+    Privacy,
+    #[serde(rename = "legal")]
+    Legal,
+    #[serde(rename = "quality")]
+    Quality,
+    #[serde(rename = "other")]
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceExcludeInput {
@@ -48762,6 +48827,24 @@ pub struct KnowledgeSourceExcludeInput {
         deserialize_with = "present_value"
     )]
     pub remove: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mode: Option<KnowledgeSourceExcludeInputMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reason: Option<Option<KnowledgeSourceExcludeInputReason>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub requester: Option<String>,
 }
 impl KnowledgeSourceExcludeInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -48771,6 +48854,9 @@ impl KnowledgeSourceExcludeInput {
             name: name.into(),
             add: None,
             remove: None,
+            mode: None,
+            reason: None,
+            requester: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -48788,6 +48874,22 @@ impl KnowledgeSourceExcludeInput {
     }
     pub fn remove(mut self, remove: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.remove = Some(remove.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn mode(mut self, mode: KnowledgeSourceExcludeInputMode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+    pub fn reason(mut self, reason: KnowledgeSourceExcludeInputReason) -> Self {
+        self.reason = Some(Some(reason));
+        self
+    }
+    pub fn reason_null(mut self) -> Self {
+        self.reason = Some(None);
+        self
+    }
+    pub fn requester(mut self, requester: impl Into<String>) -> Self {
+        self.requester = Some(requester.into());
         self
     }
     pub async fn send(
@@ -49047,6 +49149,8 @@ pub struct KnowledgeSourceSync {
     pub next_due_at: String,
     #[serde(default = "default_knowledge_source_sync_paused_until")]
     pub paused_until: String,
+    #[serde(default = "default_knowledge_source_sync_reader_stats")]
+    pub reader_stats: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_knowledge_source_sync_slack_changes_reflected_at")]
     pub slack_changes_reflected_at: String,
     #[serde(default = "default_knowledge_source_sync_slack_reply_edits_reflected_at")]
@@ -49352,6 +49456,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub worker_subject: String,
     #[serde(default = "default_knowledge_source_inspect_output_reader")]
     pub reader: String,
+    #[serde(default = "default_knowledge_source_inspect_output_reader_options")]
+    pub reader_options: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_source_inspect_output_managed_by")]
     pub managed_by: String,
     #[serde(default = "default_knowledge_source_inspect_output_max_documents")]
@@ -49520,6 +49626,8 @@ pub struct KnowledgeSourceEntry {
     pub worker_subject: String,
     #[serde(default = "default_knowledge_source_entry_reader")]
     pub reader: String,
+    #[serde(default = "default_knowledge_source_entry_reader_options")]
+    pub reader_options: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_source_entry_managed_by")]
     pub managed_by: String,
     #[serde(default = "default_knowledge_source_entry_max_documents")]
@@ -50109,6 +50217,23 @@ pub struct KnowledgeSourceRemoveOutput {
     pub documents_on_hold: Integer,
     #[serde(default = "default_knowledge_source_remove_output_copies")]
     pub copies: String,
+    #[serde(default = "default_knowledge_source_remove_output_documents_withheld")]
+    pub documents_withheld: bool,
+    #[serde(default = "default_knowledge_source_remove_output_change_id")]
+    pub change_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceRemoveInputReason {
+    #[serde(rename = "privacy")]
+    Privacy,
+    #[serde(rename = "legal")]
+    Legal,
+    #[serde(rename = "quality")]
+    Quality,
+    #[serde(rename = "other")]
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50134,6 +50259,18 @@ pub struct KnowledgeSourceRemoveInput {
         deserialize_with = "present_value"
     )]
     pub delete_documents: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reason: Option<Option<KnowledgeSourceRemoveInputReason>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub requester: Option<String>,
 }
 impl KnowledgeSourceRemoveInput {
     pub fn new(name: impl Into<String>, confirm: impl Into<String>) -> Self {
@@ -50143,6 +50280,8 @@ impl KnowledgeSourceRemoveInput {
             name: name.into(),
             confirm: confirm.into(),
             delete_documents: None,
+            reason: None,
+            requester: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -50155,6 +50294,18 @@ impl KnowledgeSourceRemoveInput {
     }
     pub fn delete_documents(mut self, delete_documents: bool) -> Self {
         self.delete_documents = Some(delete_documents);
+        self
+    }
+    pub fn reason(mut self, reason: KnowledgeSourceRemoveInputReason) -> Self {
+        self.reason = Some(Some(reason));
+        self
+    }
+    pub fn reason_null(mut self) -> Self {
+        self.reason = Some(None);
+        self
+    }
+    pub fn requester(mut self, requester: impl Into<String>) -> Self {
+        self.requester = Some(requester.into());
         self
     }
     pub async fn send(
@@ -51380,6 +51531,68 @@ impl KnowledgeSourceWorkerObservation {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum KnowledgeSourceWorkerCommitInputReaderOptionsValue3Value {
+    Variant0(bool),
+    Variant1(Integer),
+    Variant2(String),
+}
+impl<'de> Deserialize<'de> for KnowledgeSourceWorkerCommitInputReaderOptionsValue3Value {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<bool>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant2(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for KnowledgeSourceWorkerCommitInputReaderOptionsValue3Value",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum KnowledgeSourceWorkerCommitInputReaderOptionsValue {
+    Variant0(bool),
+    Variant1(Integer),
+    Variant2(String),
+    Variant3(
+        std::collections::HashMap<String, KnowledgeSourceWorkerCommitInputReaderOptionsValue3Value>,
+    ),
+}
+impl<'de> Deserialize<'de> for KnowledgeSourceWorkerCommitInputReaderOptionsValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<bool>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant2(value));
+        }
+        if let Ok(value) = serde_json::from_value::<
+            std::collections::HashMap<
+                String,
+                KnowledgeSourceWorkerCommitInputReaderOptionsValue3Value,
+            >,
+        >(value.clone())
+        {
+            return Ok(Self::Variant3(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for KnowledgeSourceWorkerCommitInputReaderOptionsValue",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceWorkerCommitInput {
@@ -51434,6 +51647,31 @@ pub struct KnowledgeSourceWorkerCommitInput {
         deserialize_with = "present_value"
     )]
     pub observations: Option<Vec<KnowledgeSourceWorkerObservation>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub absence_cut: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reader_options: Option<
+        Option<
+            std::collections::HashMap<
+                String,
+                Option<KnowledgeSourceWorkerCommitInputReaderOptionsValue>,
+            >,
+        >,
+    >,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reader_stats: Option<Option<std::collections::HashMap<String, Integer>>>,
 }
 impl KnowledgeSourceWorkerCommitInput {
     pub fn new(name: impl Into<String>, claim: impl Into<String>, seq: impl Into<Integer>) -> Self {
@@ -51449,6 +51687,9 @@ impl KnowledgeSourceWorkerCommitInput {
             listing: None,
             error: None,
             observations: None,
+            absence_cut: None,
+            reader_options: None,
+            reader_stats: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -51481,6 +51722,35 @@ impl KnowledgeSourceWorkerCommitInput {
     }
     pub fn observations(mut self, observations: Vec<KnowledgeSourceWorkerObservation>) -> Self {
         self.observations = Some(observations);
+        self
+    }
+    pub fn absence_cut(mut self, absence_cut: bool) -> Self {
+        self.absence_cut = Some(absence_cut);
+        self
+    }
+    pub fn reader_options(
+        mut self,
+        reader_options: std::collections::HashMap<
+            String,
+            Option<KnowledgeSourceWorkerCommitInputReaderOptionsValue>,
+        >,
+    ) -> Self {
+        self.reader_options = Some(Some(reader_options));
+        self
+    }
+    pub fn reader_options_null(mut self) -> Self {
+        self.reader_options = Some(None);
+        self
+    }
+    pub fn reader_stats(
+        mut self,
+        reader_stats: std::collections::HashMap<String, Integer>,
+    ) -> Self {
+        self.reader_stats = Some(Some(reader_stats));
+        self
+    }
+    pub fn reader_stats_null(mut self) -> Self {
+        self.reader_stats = Some(None);
         self
     }
     pub async fn send(
@@ -53544,6 +53814,33 @@ pub struct KnowledgeSuitesGetOutputSuiteOrigin {
     pub report_id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuitePinKind {
+    #[serde(rename = "document_revision")]
+    DocumentRevision,
+    #[serde(rename = "memory_version")]
+    MemoryVersion,
+    #[serde(rename = "commit")]
+    Commit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuitePin {
+    pub kind: SuitePinKind,
+    #[serde(default = "default_suite_pin_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_suite_pin_key")]
+    pub key: String,
+    #[serde(default = "default_suite_pin_path")]
+    pub path: String,
+    #[serde(default = "default_suite_pin_revision")]
+    pub revision: String,
+    #[serde(default = "default_suite_pin_digest")]
+    pub digest: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SuiteCase {
@@ -53556,6 +53853,8 @@ pub struct SuiteCase {
     pub withdrawn: String,
     #[serde(default = "default_suite_case_origin")]
     pub origin: Vec<KnowledgeSuitesGetOutputSuiteOrigin>,
+    #[serde(default = "default_suite_case_pins")]
+    pub pins: Vec<SuitePin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53591,6 +53890,8 @@ pub struct KnowledgeSuitesGetOutput {
     pub drafts: Vec<SuiteDraft>,
     #[serde(default = "default_knowledge_suites_get_output_required")]
     pub required: bool,
+    #[serde(default = "default_knowledge_suites_get_output_drifted")]
+    pub drifted: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53740,6 +54041,85 @@ pub enum KnowledgeSuitesPublishInputSuiteCaseKind {
     MustNotState,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSuitesPublishInputSuitePinKind {
+    #[serde(rename = "document_revision")]
+    DocumentRevision,
+    #[serde(rename = "memory_version")]
+    MemoryVersion,
+    #[serde(rename = "commit")]
+    Commit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSuitesPublishInputSuitePin {
+    pub kind: KnowledgeSuitesPublishInputSuitePinKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub revision: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub digest: Option<String>,
+}
+impl KnowledgeSuitesPublishInputSuitePin {
+    pub fn new(kind: KnowledgeSuitesPublishInputSuitePinKind) -> Self {
+        Self {
+            kind,
+            namespace: None,
+            key: None,
+            path: None,
+            revision: None,
+            digest: None,
+        }
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+    pub fn revision(mut self, revision: impl Into<String>) -> Self {
+        self.revision = Some(revision.into());
+        self
+    }
+    pub fn digest(mut self, digest: impl Into<String>) -> Self {
+        self.digest = Some(digest.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSuitesPublishInputSuiteCase {
@@ -53764,6 +54144,12 @@ pub struct KnowledgeSuitesPublishInputSuiteCase {
         deserialize_with = "present_value"
     )]
     pub origin: Option<Vec<SuiteOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pins: Option<Vec<KnowledgeSuitesPublishInputSuitePin>>,
 }
 impl KnowledgeSuitesPublishInputSuiteCase {
     pub fn new(
@@ -53778,6 +54164,7 @@ impl KnowledgeSuitesPublishInputSuiteCase {
             expectation: None,
             withdrawn: None,
             origin: None,
+            pins: None,
         }
     }
     pub fn expectation(mut self, expectation: impl Into<String>) -> Self {
@@ -53790,6 +54177,10 @@ impl KnowledgeSuitesPublishInputSuiteCase {
     }
     pub fn origin(mut self, origin: Vec<SuiteOrigin>) -> Self {
         self.origin = Some(origin);
+        self
+    }
+    pub fn pins(mut self, pins: Vec<KnowledgeSuitesPublishInputSuitePin>) -> Self {
+        self.pins = Some(pins);
         self
     }
 }
@@ -53975,6 +54366,8 @@ pub struct SuiteCaseResult {
     pub baseline: SuiteCaseResultBaseline,
     pub candidate: SuiteCaseResultCandidate,
     pub change: SuiteCaseResultChange,
+    #[serde(default = "default_suite_case_result_drifted")]
+    pub drifted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53995,6 +54388,8 @@ pub struct KnowledgeSuitesResultsOutput {
     pub failed: Integer,
     #[serde(default = "default_knowledge_suites_results_output_unavailable")]
     pub unavailable: Integer,
+    #[serde(default = "default_knowledge_suites_results_output_drifted")]
+    pub drifted: Integer,
     #[serde(default = "default_knowledge_suites_results_output_runner")]
     pub runner: String,
     #[serde(default = "default_knowledge_suites_results_output_config")]
@@ -54103,6 +54498,8 @@ pub struct KnowledgeSuitesSubmitResultsOutput {
     pub passed: Integer,
     pub failed: Integer,
     pub unavailable: Integer,
+    #[serde(default = "default_knowledge_suites_submit_results_output_drifted")]
+    pub drifted: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56526,6 +56923,8 @@ pub struct ChecksHeld {
     pub failed: Option<Integer>,
     #[serde(default = "default_checks_held_unavailable")]
     pub unavailable: Option<Integer>,
+    #[serde(default = "default_checks_held_drifted")]
+    pub drifted: Option<Integer>,
     #[serde(default = "default_checks_held_content_sha256")]
     pub content_sha256: String,
 }
@@ -70058,6 +70457,8 @@ pub struct ProposalChecks {
     pub unavailable: Integer,
     #[serde(default = "default_proposal_checks_required")]
     pub required: bool,
+    #[serde(default = "default_proposal_checks_drifted")]
+    pub drifted: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109613,6 +110014,9 @@ fn default_document_checks_held_failed() -> Option<Integer> {
 fn default_document_checks_held_unavailable() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_document_checks_held_drifted() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_document_checks_held_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -111507,6 +111911,9 @@ fn default_knowledge_source_sync_next_due_at() -> String {
 fn default_knowledge_source_sync_paused_until() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_reader_stats() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_knowledge_source_sync_slack_changes_reflected_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -111572,7 +111979,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -111612,6 +112019,10 @@ fn default_knowledge_source_inspect_output_worker_subject() -> String {
 }
 fn default_knowledge_source_inspect_output_reader() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_reader_options(
+) -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_managed_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -111883,7 +112294,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -111893,6 +112304,10 @@ fn default_knowledge_source_entry_worker_subject() -> String {
 }
 fn default_knowledge_source_entry_reader() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_entry_reader_options(
+) -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_managed_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -112077,6 +112492,12 @@ fn default_knowledge_source_remove_output_documents_on_hold() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_remove_output_copies() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_remove_output_documents_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_remove_output_change_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_rotate_output_crawl_proof() -> Option<KnowledgeSourceCrawlProof> {
@@ -112473,6 +112894,24 @@ fn default_knowledge_suites_get_output_suite_origin_report_id() -> String {
 fn default_suite_case_origin() -> Vec<KnowledgeSuitesGetOutputSuiteOrigin> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_suite_pin_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suite_pin_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suite_pin_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suite_pin_revision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suite_pin_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suite_case_pins() -> Vec<SuitePin> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_suites_get_output_cases() -> Vec<SuiteCase> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -112487,6 +112926,9 @@ fn default_knowledge_suites_get_output_drafts() -> Vec<SuiteDraft> {
 }
 fn default_knowledge_suites_get_output_required() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_suites_get_output_drifted() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_suite_head_source_uris() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -112530,6 +112972,9 @@ fn default_knowledge_suites_results_output_failed() -> Integer {
 fn default_knowledge_suites_results_output_unavailable() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_suites_results_output_drifted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_suites_results_output_runner() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -112545,11 +112990,17 @@ fn default_knowledge_suites_results_output_earlier() -> Integer {
 fn default_knowledge_suites_results_output_earlier_failed() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_suite_case_result_drifted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_suites_results_output_cases() -> Vec<SuiteCaseResult> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_suites_results_output_kinds() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_suites_submit_results_output_drifted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_synthesize_output_citations() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -112947,6 +113398,9 @@ fn default_checks_held_failed() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_checks_held_unavailable() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_checks_held_drifted() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_checks_held_content_sha256() -> String {
@@ -115205,6 +115659,9 @@ fn default_memory_proposal_advice_reasons() -> Vec<ProposalAdviceReason> {
 }
 fn default_proposal_checks_required() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_proposal_checks_drifted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_proposal_checks() -> Option<ProposalChecks> {
     serde_json::from_str("null").expect("schema default")

@@ -39,7 +39,8 @@ _STORED_ANSWER = (
     "erasure deletes the org's stored answers"
 )
 _SOURCE_CONTROLS = (
-    "a source's retention controls, changes or kept items: settings, ids and counts, no "
+    "a source's retention controls, changes or kept items: settings, ids, counts and who "
+    "confirmed or asked, no "
     "content; a row counts only for the source id it was written for, which a later "
     "owner's source does not carry, and the namespace erasure deletes them"
 )

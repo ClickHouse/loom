@@ -8,6 +8,7 @@ import { PROVIDER_LABELS } from "./connections";
 import { NotAppliedError, notApplied } from "./notApplied";
 import { listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
 import { parseChTime } from "./chTime";
+import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
@@ -22,6 +23,9 @@ export interface HeldDocument {
   passed?: number | null;
   failed?: number | null;
   unavailable?: number | null;
+  /** The revision's cases whose pinned evidence changed or is gone, left out of the counts;
+   *  absent from a server a release behind. */
+  drifted?: number | null;
   /** The hash results are recorded under. */
   content_sha256: string;
 }
@@ -81,6 +85,9 @@ export interface KnowledgeSourceSync {
   /** On a source whose last turn ended rate_limited, when its upstream budget lets the next
    *  request out; "" otherwise, and absent from an older server. */
   paused_until?: string;
+  /** Only on an assigned source: what its reader counted in the last turn that reported it,
+   *  by name. Absent from an older server. */
+  reader_stats?: Record<string, number>;
   /** Slack only: every change Slack's history shows made before this time is reflected in
    *  Loom; moves about once a day. "" until every channel was read again once; absent from
    *  an older server. */
@@ -266,6 +273,10 @@ export interface EffectiveRetention {
   clock: "item_time" | "ingest_time";
 }
 
+/** A reader option's value: a word, a number, a switch, or one level of those by name. */
+type ReaderOptionLeaf = string | number | boolean;
+export type ReaderOptions = Record<string, ReaderOptionLeaf | Record<string, ReaderOptionLeaf> | null>;
+
 export interface KnowledgeSource {
   /** Whether an active legal hold names the source, the holds that do, the source's
    *  documents any hold preserves, and per cause the deletions of its documents that wait
@@ -354,6 +365,9 @@ export interface KnowledgeSource {
    *  Absent or "" on any other. */
   worker_subject?: string;
   reader?: string;
+  /** Only on an assigned source: the reader profile's options as its worker last reported
+   *  them; null before the first turn that reports them, absent from an older server. */
+  reader_options?: ReaderOptions | null;
   managed_by?: string;
   /** Only on an assigned source: the most documents it imports. */
   max_documents?: number;
@@ -635,6 +649,55 @@ export interface SourceCopies {
   copies_delete_at?: string;
 }
 
+/** Why documents leave a source and who asked: an email address or a principal
+ *  (`user:<id>`); "" for the signed-in person, whom the server records. */
+export interface RemovalAsk {
+  reason: RemovalReason;
+  requester: string;
+}
+
+/** The reasons a removal records, as the server takes them (`removals.REASONS`). */
+export const REMOVAL_REASONS = ["privacy", "legal", "quality", "other"] as const;
+export type RemovalReason = (typeof REMOVAL_REASONS)[number];
+
+/** The words of a removal's reason and requester, and of the refusal of a requester. */
+export const REMOVAL_WORDS = {
+  reason: "Reason",
+  reasons: { privacy: "Privacy", legal: "Legal", quality: "Quality", other: "Other" },
+  requester: "Requester",
+  requesterHelp: (me: string) =>
+    `Who asked: an email address or a user id (user:<id>). Leave it empty for ${me || "yourself"}.`,
+  requesterInvalid: "The requester must be an email address or a user id (user:<id>).",
+  forGood: "Remove its documents for good (cannot be restored)",
+  forGoodBody: "Every copy of its documents is deleted, at once or over the next sync passes, and cannot be restored.",
+} as const satisfies { reasons: Record<RemovalReason, string> } & Record<string, unknown>;
+
+/** Whether a call was refused for its requester, which is neither an email address nor a
+ *  principal. */
+export function isRequesterInvalid(e: unknown): boolean {
+  return e instanceof ApiError && e.detail.reason === "requester_invalid";
+}
+
+/** A retirement that removed the source's documents for good, by what the server answered:
+ *  a mirrored source's count is withheld; what the request's bound left, the worker removes. */
+export function removedForGoodMessage(name: string, out: KnowledgeSourceRemoveResult): string {
+  if (out.documents_withheld) return `Retired ${name}; its copies are being removed for good`;
+  const left = out.documents_pending;
+  if (left === 0) return `Retired ${name}; its documents are removed for good`;
+  return `Retired ${name}; ${left === 1 ? "1 document is" : `${left} documents are`} still being removed for good`;
+}
+
+/** A removal for good a server a release behind answered: it names `reason` and `requester`
+ *  in `ignored_args` and retires the documents restorably, which a removal for good of the
+ *  retired source takes once every server runs this release. */
+export function notRemovedForGoodMessage(name: string): string {
+  return (
+    `Retired ${name}, but the server that answered is a release behind: its documents are retired restorably, ` +
+    `not removed for good. Once the upgrade completes, remove them for good with ` +
+    `loom knowledge source remove --name ${name} --confirm ${name} --delete-documents.`
+  );
+}
+
 export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"> {
   name: string;
   /** Live documents the recorded delete request covers; 0 when they are kept. */
@@ -642,6 +705,13 @@ export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"
   /** Of the source's live documents, those a legal hold preserves: they stay until the
    *  hold is released. 0 without the delete request; absent from an older server. */
   documents_on_hold?: number;
+  /** A removal for good of a mirrored source's documents: no count is answered. */
+  documents_withheld?: boolean;
+  /** A removal for good: the change that records it. */
+  change_id?: string;
+  /** The request fields the server did not read: a server a release behind names `reason`
+   *  and `requester` and retires the documents restorably. */
+  ignored_args?: string[];
 }
 
 export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies"> {
@@ -1451,7 +1521,6 @@ export const PRIVACY_WORDS = {
   adminOnly: "Only a namespace admin can change these.",
   retentionAdminOnly: "Only a namespace admin can change retention.",
   linksAdminOnly: "Only a namespace admin can change recording links.",
-  fleet: "Not every Loom server runs this version yet. Try again in a minute.",
   applied: "This change has already been applied.",
   typeName: "Type the source's name to confirm.",
   holds: "Loom couldn't read this namespace's legal holds. Try again in a minute.",
@@ -2656,10 +2725,10 @@ export const TICK_ONCE_POSTED = "Tick this box once the notice is posted in each
 export const ATTESTATION_HELP =
   "Check first: Loom confirms each channel is public and has the app. Then post the notice in each channel and tick this box. Loom records your name and the time.";
 
-/** Mirrored counts are withheld; only namespace access can report a document count. */
+/** A retirement that keeps a namespace source's documents (`removedForGoodMessage` words
+ *  one that removes them). Mirrored counts are withheld. */
 export function retiredMessage(
   name: string,
-  deleteDocuments: boolean,
   pending: number,
   enabled: boolean,
   access: KnowledgeSource["access"],
@@ -2677,12 +2746,7 @@ export function retiredMessage(
       : `Retired ${name}; its mirrored copies are queued for retirement once sync is on for this deployment`;
   if (access !== "namespace")
     return `Retired ${name}; its stored access mode decides whether imported copies are retired`;
-  if (!deleteDocuments) return `Retired ${name}; its documents stay`;
-  if (pending === 0) return `Retired ${name}; it has no documents left to retire`;
-  const docs = pending === 1 ? "1 document is" : `${pending} documents are`;
-  return enabled
-    ? `Retired ${name}; its ${docs} retired over the next sync passes`
-    : `Retired ${name}; its ${docs} retired once sync is on for this deployment`;
+  return `Retired ${name}; its documents stay`;
 }
 
 /** "40 documents" / "1000+ documents". */
@@ -2708,6 +2772,45 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
  *  its details, and answers its kind as `mcp` whichever marker the row carries. */
 export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
   return s.kind === "mcp";
+}
+
+/** The reader options a sentence of `readerOptionLines` words; it lists any other as sent. */
+const WORDED_READER_OPTIONS = new Set(["markdown_alternate", "follow_redirects", "drop_leading_blockquote_prefix"]);
+
+/** A reported option's value as `readerOptionLines` lists it: one level of values as its
+ *  first value with the rest in parentheses, as the CLI prints it. */
+function readerOptionValue(value: ReaderOptionLeaf | Record<string, ReaderOptionLeaf>): string {
+  if (typeof value !== "object") return String(value);
+  const [head = "", ...rest] = Object.values(value).map(String);
+  return rest.length ? `${head} (${rest.join(", ")})` : head;
+}
+
+/** An assigned source's reader options as sentences: the sitemap's Markdown sources,
+ *  redirects and leading note when its worker's profile sets them, then every other
+ *  option the reader reported as `name: value`, as any reader may report its own. A
+ *  worker whose reader reports them sends them with each sync, so a source no sync has
+ *  reported them for says when they appear, and for which readers. */
+export function readerOptionLines(options: ReaderOptions | null | undefined): string[] {
+  if (!options) return ["Reader options: shown after the first sync, for a reader that reports them."];
+  const lines: string[] = [];
+  const alternate = options.markdown_alternate;
+  if (alternate && typeof alternate === "object") {
+    const suffix = `Markdown sources: by suffix (${String(alternate.suffix ?? "")})`;
+    lines.push(
+      alternate.mode === "llms_txt"
+        ? `${suffix}, with the index ${String(alternate.index_path ?? "")} read.`
+        : `${suffix}.`,
+    );
+  }
+  if (options.follow_redirects === "same_origin") lines.push("Redirects: one hop on the same site.");
+  if (options.drop_leading_blockquote_prefix === true) lines.push("Leading note removed.");
+  const others = Object.entries(options).flatMap(([name, value]) =>
+    WORDED_READER_OPTIONS.has(name) || value === null || value === false
+      ? []
+      : [`${name}: ${readerOptionValue(value)}`],
+  );
+  if (others.length) lines.push(`Other options: ${others.join(", ")}.`);
+  return lines.length ? lines : ["Reader options: none set."];
 }
 
 /** A worker row an administrator assigned to a worker subject: the server names who syncs
@@ -2968,6 +3071,9 @@ export interface KnowledgeSourceExcludeResult {
   excluded: number;
   /** The addresses of the copies this call retired. */
   retired: string[];
+  /** The request fields the server did not read: one a release behind names `reason` and
+   *  `requester`. */
+  ignored_args?: string[];
 }
 
 /** Whether a source keeps an exclusion list: one whose copies live in the namespace
@@ -3089,9 +3195,13 @@ export function letInLabel(title: string): string {
   return `${LET_BACK_IN}: ${title}`;
 }
 
-/** The toast after the server excluded a document. */
-export function excludedToast(title: string): string {
-  return `Excluded ${title}. It left search.`;
+/** The toast after the server excluded a document; `unrecorded`: by a server a release
+ *  behind, which records neither why nor who asked. */
+export function excludedToast(title: string, unrecorded = false): string {
+  const said = `Excluded ${title}. It left search.`;
+  return unrecorded
+    ? `${said} The server that answered is a release behind and did not record the reason or requester.`
+    : said;
 }
 
 /** The toast after the server let a document back in. */
@@ -3359,7 +3469,8 @@ export const ASSIGN_WORDS = {
   workerSubject: "Worker subject",
   workerSubjectNote: "The subject of the agent that reads the source. It cannot be your own.",
   reader: "Reader",
-  readerNote: "The reader the host uses for this connection, as the host names it.",
+  readerNote:
+    "The reader the host uses for this connection, as the host names it. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
   host: "From the host",
   hostNote: "Copy these three values from the host that runs the worker. Loom refuses a turn whose values differ.",
   ref: "Connection reference",

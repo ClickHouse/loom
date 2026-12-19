@@ -2131,7 +2131,7 @@ people. While one serves:
   sign-in whose verified email is at an admitted domain gets an account in the org, tagged
   `org-sso`, whatever the deployment's JIT settings;
 - the deployment's own provider reads past every account and link a connection made and
-  every row of the org (`sso_links.env_scope`), so neither captures nor blocks the other.
+  every row of the org (`sso_links.reach`), so neither captures nor blocks the other.
 
 A session started through a connection keeps its id and issuer and refreshes at that
 provider. Its role at a refresh is the lower of the role it held and the connection's role
@@ -2515,9 +2515,14 @@ of its key in the same bulk write: a smaller request checks it, and a value past
 budget alone must be shortened. The Python SDK sends the coalesced sets refused this way
 again, in order, in batches the size of what the last request checked. Matching writes get
 422 `BLACKLISTED` on `memory.set` and the other write paths before anything is stored;
-`sweep=true` tombstones existing matches. Replicas invalidate their pattern caches from a
-one-row version watermark in `loom.blacklist_version`, checked every
-`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s).
+`sweep=true` tombstones existing matches. Under ClickHouse-only, replicas invalidate their
+pattern caches from a one-row version watermark in `loom.blacklist_version`, checked every
+`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s). Under the Postgres authority a change
+bumps its org's blacklist cache generation with its policy generation in one transaction
+and fails when its notice cannot be sent, and `LOOM_BLACKLIST_CACHE_TTL_SECONDS` (300 s)
+bounds how long a replica can miss one.
+[Refusal](../features/memory/conflicts-and-refusal.md#refusal-the-blacklist) says when each
+replica sees a change and which failures delay it.
 
 ## Prompt safety
 
@@ -3125,8 +3130,8 @@ no longer has the file and a lookup of that file reports it gone, trashed or out
 every folder of the source (for a tracker project's documents: a list read whole, every
 project on every page, and a lookup reporting the document not found, trashed, archived
 or in none of the source's projects), when the document sits at an address that is no
-longer its file's, or when a namespace admin asked (`knowledge.source.remove` with
-`delete_documents`); never on a fetch error or a recording its meeting store stopped
+longer its file's, or for good when a person removes the source with its documents
+(`knowledge.source.remove` with `delete_documents`, refused over MCP); never on a fetch error or a recording its meeting store stopped
 listing, and never touches a live document another
 writer or source holds ([document sources](../features/knowledge.md#syncing-a-source)).
 Any holder of a writer grant on the namespace may still `knowledge.delete` a synced

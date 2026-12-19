@@ -659,7 +659,8 @@ async def _remove_while_retired(
 async def _remove_all(
     src: KnowledgeSource | None, records: Sequence[Removal]
 ) -> Mapping[str, Verdict]:
-    """The store reported the documents gone: positive evidence, so they go."""
+    """The store reported the documents gone, or a person removed their source with its
+    documents for good: positive evidence, so they go."""
     return {r.removal_id: "remove" for r in records}
 
 
@@ -672,4 +673,5 @@ async def _cancel_all(
 
 register("*", "source_retired", _remove_while_retired)
 register("*", "store_retired", _remove_all)
+register("*", "source_removed", _remove_all)
 register("*", "copy_expired", _cancel_all)

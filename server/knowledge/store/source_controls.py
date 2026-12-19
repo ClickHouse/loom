@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import ch_params
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
@@ -25,6 +26,11 @@ TABLE_KEPT = "loom.knowledge_source_kept_items"
 KEPT_ITEMS_READ = 100_000  # not a setting: twice the default per-source document bound
 _CHANGES_READ = 10_000  # not a setting: a bound on one statement
 _FLEET_READ = 100_000  # not a setting: one row per source or change of the deployment
+_CHANGE_COLUMNS = (
+    "source_name, toString(source_id) AS source_id, change_id, cause, rule_id, state, "
+    "deletes_at, documents, by_type, previous, next, confirmed_by, created_at, changed_at, "
+    "reason, requester, version"
+)
 NIL_SOURCE_ID = "00000000-0000-0000-0000-000000000000"
 
 
@@ -138,9 +144,7 @@ async def read_changes(
     out: list[dict[str, Any]] = []
     for part in ch_params.chunks(sorted(set(names))):
         rows = await client.query_all(
-            "SELECT source_name, toString(source_id) AS source_id, change_id, cause, rule_id, "
-            "state, deletes_at, documents, by_type, previous, next, confirmed_by, created_at, "
-            f"changed_at, version FROM {TABLE_CHANGES} FINAL "
+            f"SELECT {_CHANGE_COLUMNS} FROM {TABLE_CHANGES} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_name IN {names:Array(String)} AND state IN {states:Array(String)} "
             "AND (state != 'applied' OR {since:Nullable(DateTime64(3, 'UTC'))} IS NULL "
@@ -156,6 +160,24 @@ async def read_changes(
         )
         out += [dict(r) for r in rows]
     return out
+
+
+async def removal_change_of(
+    org: str, namespace: str, name: str, source_id: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The change row a removal of the source id with its documents wrote (cause
+    `source_removed`), read on the primary; None when the removal kept its documents, or
+    was recorded by a build before the cause. One keyed statement, and a decision one: a
+    row missed retires restorably the copies of a removal for good."""
+    # toString: in WHERE, `source_id` names the select list's String alias of the column.
+    with sequential_reads(), decision_reads():  # written just before the retired row read
+        return await (ch or _default_client()).query_one(
+            f"SELECT {_CHANGE_COLUMNS} FROM {TABLE_CHANGES} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_name = {name:String} AND toString(source_id) = {source_id:String} "
+            "AND cause = 'source_removed' ORDER BY changed_at DESC LIMIT 1",
+            params={"org": org, "ns": namespace, "name": name, "source_id": source_id},
+        )
 
 
 def change_row(src: KnowledgeSource, change: Change, *, version: int) -> dict[str, Any]:
@@ -179,6 +201,8 @@ def change_row(src: KnowledgeSource, change: Change, *, version: int) -> dict[st
         "confirmed_by": change.confirmed_by,
         "created_at": change.created_at,
         "changed_at": change.changed_at,
+        "reason": change.reason,
+        "requester": change.requester,
         "version": version,
     }
 

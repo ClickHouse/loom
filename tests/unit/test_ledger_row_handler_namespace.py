@@ -1740,6 +1740,8 @@ _FILED_UNDER_NO_NAMESPACE = {
     "code.repo_group.delete": _GROUP_MEMBERS,
     "code.repo_group.list": _GROUP_MEMBERS,
     "code.repo_group.set": _GROUP_MEMBERS,
+    "tracker.source.set_audience": "the call writes the named tracker source's one "
+    "registry row, which holds every namespace the source serves",
 }
 
 

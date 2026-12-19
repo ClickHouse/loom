@@ -347,6 +347,8 @@ def test_the_journal_files() -> None:
         "285_discussion_turn_author_kind.sql",
         "286_memory_client_op_id.sql",
         "287_native_kind_options_gate.sql",
+        "288_suite_case_pins_gate.sql",
+        "289_removal_requester.sql",
     ]
 
 

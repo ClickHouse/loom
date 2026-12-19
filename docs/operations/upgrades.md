@@ -733,7 +733,7 @@ Upgrading to the first release after 1.4 does not roll: it is
     For the first query, remove each listed source (`knowledge.source.remove`), or
     delete its namespace again with the newer build, which retires it. For the second,
     remove each listed source with `knowledge.source.remove` and
-    `delete_documents=true`, which retires the documents it wrote back (it accepts a
+    `delete_documents=true`, which removes the documents it wrote back for good (it accepts a
     source already retired, by a later delete of its namespace for one), and delete with
     `memory.delete` the decision rows mined from them. A namespace erasure with the
     newer build does both, but it also erases everything written to the namespace since

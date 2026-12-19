@@ -1366,3 +1366,22 @@ async def test_a_job_limit_is_a_typed_refusal(
     _child(tmp_path, monkeypatch, "sys.exit(child.EXIT_RESOURCE_LIMIT)")
     r = await _extract()
     assert (r.status_code, r.json()["error"]["code"]) == (422, "resource_limit")
+
+
+async def test_windows_extraction_helper_has_no_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    runtime = SimpleNamespace(
+        command=lambda root, limits: ["python.exe"], environment=lambda root: {}
+    )
+    monkeypatch.setitem(sys.modules, "loom_extractor.windows_runtime", runtime)
+    monkeypatch.setattr(service.sys, "platform", "win32")
+    monkeypatch.setattr(service.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    launch = AsyncMock(side_effect=OSError("end probe"))
+    monkeypatch.setattr(service.asyncio, "create_subprocess_exec", launch)
+    with pytest.raises(OSError, match="end probe"):
+        await service.run_child(service.Config(token=TOKEN, windows_runtime=tmp_path), b"", {})
+    assert launch.call_args.kwargs["creationflags"] == 0x08000000

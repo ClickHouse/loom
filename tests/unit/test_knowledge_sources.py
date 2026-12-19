@@ -87,6 +87,11 @@ class _Store:
         self.turn_counts = {"turn": 0, "marker": 0, "section": 0, "pending": 0}
         self.precisions: dict[str, str] = {}
         self.turn_reads: list[tuple[Any, ...]] = []
+        # A removal for good: the change rows it wrote, the copies the request found
+        # removed (none: the worker removes them) and each notice to the administrators.
+        self.changes: list[dict[str, Any]] = []
+        self.removed_now = 0
+        self.mailed: list[dict[str, Any]] = []
 
     async def inactive_namespaces(self, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
         self.sequential.append(sequential_reads_active())
@@ -174,7 +179,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def _no_mirror(src: KnowledgeSource) -> bool:
         return False
 
-    async def _no_entry(src: KnowledgeSource) -> None:
+    async def _no_entry(src: KnowledgeSource, **_: Any) -> None:
         return None
 
     monkeypatch.setattr(app, "_queue_retirement", _no_mirror)
@@ -207,7 +212,37 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     from server.erasure.app import ledger_reads
 
     monkeypatch.setattr(ledger_reads, "open_namespace_erasures", _open)
+    _removal_for_good(fake, monkeypatch)
     return fake
+
+
+def _removal_for_good(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A removal for good on a fleet that runs its version, over `fake`."""
+    from server.identity.app import admin_mail
+    from server.knowledge.app import mirrors, source_retirements, source_rules
+
+    async def _fleet() -> None:
+        return None
+
+    async def _insert_changes(rows: list[dict[str, Any]]) -> None:
+        fake.changes.extend(rows)
+
+    async def _left(src: KnowledgeSource, change: Any, *, assigned: bool) -> int:
+        return change.documents - fake.removed_now
+
+    async def _mailed(*args: Any, **kwargs: Any) -> None:
+        fake.mailed.append({"args": args, **kwargs})
+
+    async def _mirror(org: str, namespace: str) -> str:
+        return ""
+
+    monkeypatch.setattr(source_rules, "require_privacy_fleet", _fleet)
+    monkeypatch.setattr(app.controls_store, "next_change_no", AsyncMock(return_value=7))
+    monkeypatch.setattr(app.controls_store, "change_next_version", AsyncMock(return_value=1))
+    monkeypatch.setattr(app.controls_store, "insert_changes", _insert_changes)
+    monkeypatch.setattr(source_retirements, "remove_removed", _left)
+    monkeypatch.setattr(admin_mail, "tell_source_admins", _mailed)
+    monkeypatch.setattr(mirrors, "live_mirror", _mirror)
 
 
 def _add(**kw: Any) -> KnowledgeSourceAddInput:
@@ -1556,7 +1591,8 @@ def test_remove_counts_documents_with_sequential_consistency(
     body = KnowledgeSourceRemoveInput(
         org=ORG, namespace=NS, name="design-decks", confirm="design-decks", delete_documents=True
     )
-    assert asyncio.run(app.handle_knowledge_source_remove(body)).documents_pending == 2
+    out = asyncio.run(app.handle_knowledge_source_remove(body))
+    assert out.documents_pending == 2 and fake.changes[0]["documents"] == 2
     assert seen == [True]
 
 
@@ -3932,10 +3968,12 @@ def test_dropping_governance_of_sources_with_none_sends_only_the_reads(
     governed: _Governed,
 ) -> None:
     asyncio.run(
-        app._drop_governance(ORG, NS, _sources(40, "mirror", access=domain.MIRRORED_ACCESS))
+        app._drop_governance(ORG, NS, _sources(40, "connected", credential_mode="connected"))
     )
     assert governed.sent == []
-    asyncio.run(app._drop_governance(ORG, NS, _sources(3, "served")))
+    # A mirrored source takes exclusions and document rules: its rows are read too.
+    mirrored = _sources(2, "mirror", access=domain.MIRRORED_ACCESS)
+    asyncio.run(app._drop_governance(ORG, NS, _sources(3, "served") + mirrored))
     assert [s for s, _ in governed.sent] == [
         "read controls",
         "read changes",

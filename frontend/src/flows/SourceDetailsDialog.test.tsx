@@ -1293,9 +1293,12 @@ describe("a source's exclusion list", () => {
     await press(user, "Exclude Runbook", excludeAsk("Runbook"));
     await waitFor(() => expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook"));
     expect(api.excludeFromSource).toHaveBeenCalledTimes(1);
-    expect(api.excludeFromSource).toHaveBeenCalledWith({ org: "acme", namespace: "docs" }, "decks", {
-      add: ["drive/a.md"],
-    });
+    expect(api.excludeFromSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "decks",
+      { add: ["drive/a.md"] },
+      null,
+    );
     expect(within(excluded).getByRole("listitem")).toHaveTextContent("id:drive/a.md");
     expect(within(documents).queryByText("Runbook")).toBeNull();
     expect(documents).toHaveTextContent("2 documents");
@@ -1325,9 +1328,12 @@ describe("a source's exclusion list", () => {
       answer: "Let back in",
     });
     await waitFor(() => expect(within(excluded).getAllByRole("listitem")).toHaveLength(1));
-    expect(api.excludeFromSource).toHaveBeenCalledWith({ org: "acme", namespace: "docs" }, "decks", {
-      remove: ["drive/old-1.md"],
-    });
+    expect(api.excludeFromSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "decks",
+      { remove: ["drive/old-1.md"] },
+      null,
+    );
     expect(excluded).not.toHaveTextContent("Old 1");
     expect(excluded).toHaveTextContent("1 excluded");
     expect(await section("Documents")).toHaveTextContent("3 documents");
