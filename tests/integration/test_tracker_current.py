@@ -78,6 +78,12 @@ async def test_each_component_reads_its_own_latest_snapshot(tracker_contract_db)
     ]
     risk = await _billing(db).component_risk_latest(db.org, db.billing, ["Widgets", "Legacy"])
     assert list(risk) == ["Widgets"] and risk["Widgets"]["bugs_without_test"] == 5
+    # each row says when its snapshot was taken and what it counted
+    counted = {"latest_per": "component", "window_days": 7}
+    assert all(r["counted"] == counted for r in (*gaps, *risk.values()))
+    # Widgets' latest snapshot is as old as the newest instance snapshot
+    assert risk["Widgets"]["snapshot_at"] == db.snapshot_at.replace(tzinfo=None)
+    assert gaps[1]["snapshot_at"] == db.snapshot_at.replace(tzinfo=None).isoformat()
 
 
 async def test_the_answer_says_what_it_counted(tracker_contract_db) -> None:

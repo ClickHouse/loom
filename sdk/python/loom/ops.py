@@ -36265,17 +36265,17 @@ class TemplateReadiness(TypedDict, total=False):
 class CurrentRuleView(TypedDict, total=False):
     "How the reads count one snapshot table: each key once, from its latest row."
 
-    table: Required[str]
     key: Required[str]
     snapshot_time: Required[str]
     retired: NotRequired[Optional[str]]
     tier: NotRequired[Optional["TierFilter"]]
     window_days: Required[int]
+    table: Required[str]
     text: Required[str]
 
 
 class TierFilter(TypedDict, total=False):
-    "The environments a rule keeps: a row whose `column` holds one of `keep`, or ''."
+    "The environments a rule keeps: a row whose `column` is one of `keep`, '' or NULL."
 
     column: Required[str]
     keep: Required[list[str]]

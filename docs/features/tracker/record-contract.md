@@ -469,10 +469,10 @@ current. The rules are part of the contract, one per table (`CURRENT` in
 
 The instance table has two optional columns for the rule:
 
-| Column        | Family | Meaning                                                                                                                                                                                                                                     |
-| ------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `is_retired`  | UInt   | `1` for an instance that no longer runs. A source without it and with a `state` column reads `1` for `deleted`, `terminated` and `retired` (an alias, see [Aliases](#aliases)); a `stopped` instance resumes on the same version and counts |
-| `environment` | String | the deployment tier, such as `production` or `staging`; `''` counts as any                                                                                                                                                                  |
+| Column        | Family | Meaning                                                                                                                                                                                                                                                        |
+| ------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `is_retired`  | UInt   | `1` for an instance that no longer runs; NULL reads as `0`. A source without it and with a `state` column reads `1` for `deleted`, `terminated` and `retired` (an alias, see [Aliases](#aliases)); a `stopped` instance resumes on the same version and counts |
+| `environment` | String | the deployment tier, such as `production` or `staging`; `''` or NULL counts as any                                                                                                                                                                             |
 
 The filters apply to a key's latest row, so an instance retired at its latest snapshot is
 left out even when an older snapshot shows it running. A source without `environment`
@@ -482,8 +482,10 @@ templates over the table answer `not_provided` naming the column
 ([optional tables](#optional-tables)). A mapped source derives `is_retired` from a mapped
 `state` in the same way.
 
-Each fleet answer (`version_exposure`, `version_limits` and a customer's `instances`)
-gives `snapshot_at`, the newest snapshot it counted, and `counted`, what it counted:
+Each answer over a snapshot table gives `snapshot_at`, the newest snapshot it counted,
+and `counted`, what it counted: the fleet answers (`version_exposure`, each
+`version_limits` row and a customer's `instances`), each `component_risk` and
+`test_gaps` row, and the `risk` of `tracker.component`:
 
 ```json
 {
@@ -506,7 +508,12 @@ Release 3.4: 1 instance(s) (1 running) across 1 org(s) at 2026-09-15; counted: l
 ```
 
 Without an `environment` column, `environments` reads
-`any (the source has no environment column)`.
+`any (the source has no environment column)`. A section that found no current row has no
+row to say what it counted, so the section carries `counted` itself:
+
+```text
+Components by untested-bug ratio: none (searched test_gaps; counted: latest per component in 7 days).
+```
 
 **Versions.** A version a question names matches the stored version that equals it and
 every version that extends it at a dot: `3.4` matches `3.4` and `3.4.1.7`, never `3.40`. A

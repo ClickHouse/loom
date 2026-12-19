@@ -35,7 +35,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.tracker.domain.columns import COLUMNS_READ, INSTANCES
-from server.tracker.domain.current import CURRENT, counted, counted_text, retired_from_state
+from server.tracker.domain.current import (
+    CURRENT,
+    counted_text,
+    retired_from_state,
+    rule_counted,
+)
 
 # --- the contract ------------------------------------------------------------
 
@@ -412,7 +417,7 @@ class ContractReport:
     def current(self) -> dict[str, str]:
         """How the reads count each snapshot table the source provides, in words."""
         return {
-            t: counted_text(counted(t, tier_applies=self.tier_applies(t)))
+            t: counted_text(rule_counted(t, tier_applies=self.tier_applies(t)))
             for t in CURRENT
             if self.provides(t)
         }

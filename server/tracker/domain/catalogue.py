@@ -29,7 +29,7 @@ from typing import Any
 from server.settings import settings
 from server.tracker.domain.columns import INSTANCE_VERSION, INSTANCES
 from server.tracker.domain.contract import SETTING_INPUT, ContractReport, lacking_in
-from server.tracker.domain.current import rule_needs
+from server.tracker.domain.current import CURRENT, rule_needs
 
 PUBLIC = "public"
 RESTRICTED = "restricted"
@@ -350,6 +350,13 @@ class Template:
                 *self.shows,
             ]
         )
+
+
+def current_table(t: Template) -> str | None:
+    """The snapshot table whose current rows `t` counts: the one whose rule inputs
+    (`current.rule_needs`) it needs. None for a template over no snapshot table, or over
+    one only in a part, which says what it counted itself."""
+    return next((table for table in CURRENT if set(rule_needs(table)) <= set(t.needs)), None)
 
 
 def step_needs(t: Template, params: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1170,6 +1177,7 @@ __all__ = [
     "Plan",
     "Step",
     "Template",
+    "current_table",
     "extract_anchors",
     "parts_alone_lacking",
     "parts_lacking",

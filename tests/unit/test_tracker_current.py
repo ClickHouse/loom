@@ -14,11 +14,11 @@ from server.tracker.domain.current import (
     CURRENT,
     CurrentRule,
     TierFilter,
-    counted,
     counted_text,
     current_params,
     current_sql,
     normalise_version,
+    rule_counted,
     rule_needs,
     rule_text,
     version_match_sql,
@@ -38,16 +38,17 @@ def test_the_latest_row_carries_every_column_and_the_filters_read_it_by_position
         f" FROM db.{INSTANCES}"
         " WHERE snapshotted_at >= now64(3) - INTERVAL {cur_window:UInt16} DAY"
         " GROUP BY instance_id)"
-        " WHERE tupleElement(_r, 3) = 0"
-        " AND (tupleElement(_r, 4) = '' OR tupleElement(_r, 4) IN {cur_keep:Array(String)}))"
+        " WHERE ifNull(tupleElement(_r, 3), 0) = 0"
+        " AND (ifNull(tupleElement(_r, 4), '') = ''"
+        " OR ifNull(tupleElement(_r, 4), '') IN {cur_keep:Array(String)}))"
     )
 
 
 def test_without_the_tier_column_every_environment_counts() -> None:
     sql = current_sql(INSTANCES, "db", ["state"], tier_applies=False)
     assert "environment" not in sql and "cur_keep" not in sql
-    assert sql.endswith("GROUP BY instance_id) WHERE tupleElement(_r, 2) = 0)")
-    assert counted(INSTANCES, tier_applies=False)["environments"] == (
+    assert sql.endswith("GROUP BY instance_id) WHERE ifNull(tupleElement(_r, 2), 0) = 0)")
+    assert rule_counted(INSTANCES, tier_applies=False)["environments"] == (
         "any (the source has no environment column)"
     )
 
@@ -79,7 +80,7 @@ def test_a_rule_needs_its_table_snapshot_time_and_retired_column() -> None:
 
 
 def test_a_read_says_what_it_counted() -> None:
-    c = counted(INSTANCES, tier_applies=True)
+    c = rule_counted(INSTANCES, tier_applies=True)
     assert c == {
         "latest_per": "instance_id",
         "window_days": 7,
@@ -89,7 +90,7 @@ def test_a_read_says_what_it_counted() -> None:
     assert counted_text(c) == (
         "latest per instance_id in 7 days, retired left out, environments production or unset"
     )
-    assert counted_text(counted(RISK, tier_applies=True)) == "latest per component in 7 days"
+    assert counted_text(rule_counted(RISK, tier_applies=True)) == "latest per component in 7 days"
     assert rule_text(RISK) == (
         "Each component counts once, from its row with the latest computed_at in the last 7 days."
     )
@@ -99,9 +100,6 @@ def test_a_read_says_what_it_counted() -> None:
 def test_the_version_rule_is_equal_or_a_prefix_at_a_dot() -> None:
     assert version_match_sql("ver") == (
         "(ver = {v:String} OR startsWith(ver, concat({v:String}, '.')))"
-    )
-    assert version_match_sql("cap", "w") == (
-        "(cap = {w:String} OR startsWith(cap, concat({w:String}, '.')))"
     )
     assert normalise_version("3.4.") == "3.4"
     assert normalise_version(" 3.4 ") == "3.4"
@@ -119,7 +117,7 @@ def test_the_version_rule_is_equal_or_a_prefix_at_a_dot() -> None:
     ],
 )
 def test_a_rule_refuses_an_unbounded_window_or_an_identifier_that_is_not_one(bad) -> None:
-    rule = {"key": "instance_id", "snapshot_time": "snapshotted_at", **bad}
+    rule = {"key": "instance_id", "snapshot_time": "snapshotted_at", "window_days": 7, **bad}
     with pytest.raises(ValidationError):
         CurrentRule.model_validate(rule)
 
@@ -206,6 +204,30 @@ def test_current_rows_on_clickhouse_local() -> None:
         current_params(INSTANCES),
     )
     assert [r["instance_id"] for r in rows] == [1, 3, 4]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_unset_retired_flag_or_environment_counts_on_clickhouse_local() -> None:
+    """A view may declare both columns `Nullable`: a NULL reads as live and as any
+    environment, as 0 and '' do, and never drops the instance."""
+    table = (
+        f"CREATE TABLE loom.{INSTANCES} (instance_id UInt64, snapshotted_at DateTime64(3),"
+        " is_retired Nullable(UInt8), environment Nullable(String)) ENGINE = Memory"
+    )
+    values = [
+        "(1, now64(3), NULL, NULL)",
+        "(2, now64(3), NULL, 'production')",
+        "(3, now64(3), 0, NULL)",
+        "(4, now64(3), 1, NULL)",
+        "(5, now64(3), NULL, 'staging')",
+    ]
+    rows = run(
+        [table, f"INSERT INTO loom.{INSTANCES} VALUES {', '.join(values)}"],
+        f"SELECT instance_id FROM {current_sql(INSTANCES, 'loom', [], tier_applies=True)}"
+        " ORDER BY instance_id",
+        current_params(INSTANCES),
+    )
+    assert [r["instance_id"] for r in rows] == [1, 2, 3]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

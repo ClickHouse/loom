@@ -21,7 +21,7 @@ from pydantic import (
 
 from server.core.read_envelope import Coverage
 from server.operations.base import CREDENTIAL, MCP_HIDDEN
-from server.tracker.domain.current import VERSION_RULE, TierFilter
+from server.tracker.domain.current import VERSION_RULE, CurrentRule
 from server.tracker.domain.scope import Audience
 
 # One frame, symbol, trace line or path: a deep template frame runs to a few thousand
@@ -104,7 +104,8 @@ class TrackerComponentInput(_TrackerIdentity):
 class TrackerComponentOutput(BaseModel):
     # Echo of the requested component.
     component: str
-    # The component's latest risk snapshot row (columns as the source holds them); `{}` when none.
+    # The component's current risk snapshot row (columns as the source holds them, with
+    # `snapshot_at` and `counted`, what the read counted); `{}` when none is in the window.
     risk: dict[str, Any] = Field(default_factory=dict)
     # Open issues in the component, most severe first: number, title, severity, labels,
     # versions, bisect outcome, flaky/crash flags, url.
@@ -290,7 +291,8 @@ class TrackerAnswerOutput(BaseModel):
     # [{template, title, access, params, why,
     #   status served|empty|restricted_required|not_provided|tracker_unavailable|planned,
     #   cites, rows (served), lacking (not_provided: the tables, columns or setting the
-    #   read needs)}]
+    #   read needs)}]. An empty section over a snapshot table also carries `counted`, what
+    #   the read counted, which a served section's rows carry themselves.
     sections: list[dict[str, Any]] = Field(default_factory=list)
     # one string per section: template(params) — what was searched
     searched: list[str] = Field(default_factory=list)
@@ -784,22 +786,11 @@ class TrackerContractInput(BaseModel):
     )
 
 
-class CurrentRuleView(BaseModel):
+class CurrentRuleView(CurrentRule):
     """How the reads count one snapshot table: each key once, from its latest row."""
 
     # The contract table the rule applies to.
     table: str
-    # The column a row is counted once per.
-    key: str
-    # The column that orders a key's rows; the latest in the window is current.
-    snapshot_time: str
-    # The column whose 1 on the current row leaves the key out; null when none.
-    retired: str | None = None
-    # The environment column and the values counted; a row with '' counts too, and a
-    # source without the column counts every environment. Null when none.
-    tier: TierFilter | None = None
-    # How many days back from now the latest row is looked for.
-    window_days: int
     # The rule in words.
     text: str
 

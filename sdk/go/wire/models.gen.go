@@ -6127,12 +6127,12 @@ type CuratorWithheldOpinion struct {
 
 // CurrentRuleView is a model used by Loom operations.
 type CurrentRuleView struct {
-	Table        string               `json:"table"`
 	Key          string               `json:"key"`
 	SnapshotTime string               `json:"snapshot_time"`
 	Retired      Optional[string]     `json:"retired,omitempty"`
 	Tier         Optional[TierFilter] `json:"tier,omitempty"`
 	WindowDays   int64                `json:"window_days"`
+	Table        string               `json:"table"`
 	Text         string               `json:"text"`
 }
 

@@ -6,6 +6,7 @@ one without an environment column counts every environment and says so."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -73,11 +74,20 @@ async def _read(monkeypatch: pytest.MonkeyPatch, reader: str) -> tuple[list[h.Ca
     return gate.statements, out
 
 
-async def _section(monkeypatch: pytest.MonkeyPatch, template: str) -> router.Section:
-    gate = h.RecordingGate({PRIV})
+# Each template's step parameters, after the version most of them take
+_PARAMS: dict[str, dict[str, Any]] = {
+    "customer_state": {"org_name": "Example Corp"},
+    "test_gaps": {},
+}
+
+
+async def _section(
+    monkeypatch: pytest.MonkeyPatch, template: str, respond: h.Respond = h.plausible_rows
+) -> router.Section:
+    gate = h.RecordingGate({PRIV}, respond=respond)
     monkeypatch.setattr(base, "_gate", gate)
     h.src.reset_cache_for_tests()
-    params = {"org_name": "Example Corp"} if template == "customer_state" else {"version": "3.4"}
+    params = _PARAMS.get(template, {"version": "3.4"})
     step = cat.Step(template, {**params, "limit": 10}, "")
     sec = await router._run_step(TrackerSource(h.ORG, PRIV), h.ORG, PRIV, step, True)
     assert gate.statements == [] or sec.status != "not_provided"
@@ -125,6 +135,68 @@ async def test_a_fleet_read_matches_the_version_and_says_what_it_counted(
     _, state = await _read(monkeypatch, "customer_state")
     assert state["instances"]["counted"] == out["counted"]
     assert "snapshot_at" in state["instances"]
+
+
+@pytest.mark.asyncio
+async def test_the_instance_reads_run_under_the_range_scan_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each instance statement groups every instance's rows in the window before it
+    filters: a range scan, never held to a point read's budget."""
+    _report()
+    budgets: dict[str, int | None] = {}
+    rows = base.SourceBase._rows
+
+    async def _rows(self: Any, tag: str, sql: str, params: Any, **kw: Any) -> Any:
+        budgets[tag] = kw.get("budget_ms")
+        return await rows(self, tag, sql, params, **kw)
+
+    monkeypatch.setattr(base.SourceBase, "_rows", _rows)
+    for reader in ("version_exposure", "version_limits", "customer_state"):
+        await _read(monkeypatch, reader)
+    instance_tags = ("exposure_totals", "exposure_tiers", "exposure_orgs", "version_limits")
+    text = base.SourceBase._text_budget()
+    assert {budgets[t] for t in (*instance_tags, "customer_instances")} == {text}
+
+
+@pytest.mark.asyncio
+async def test_risk_and_test_gap_rows_say_when_and_what_they_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _report()
+    risk_sql, risk = await _read(monkeypatch, "component_risk_latest")
+    gaps_sql, gaps = await _read(monkeypatch, "test_gap_components")
+    rows = [*risk.values(), *gaps]
+    assert rows and all(r["counted"] == {"latest_per": "component", "window_days": 7} for r in rows)
+    # each selects the key's latest snapshot time itself, beside its date
+    selected = [c.sql.split("FROM (SELECT _k")[0] for c in risk_sql + gaps_sql]
+    assert selected and all(re.search(r"[,\s]snapshot_at[,\s]", head) for head in selected)
+
+
+@pytest.mark.asyncio
+async def test_an_empty_read_over_current_rows_says_what_it_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stalled snapshot pipeline answers empty: the section has no row to say what it
+    counted, so it says it itself, in its answer and in its line. A release no current
+    instance runs is counted as none, never as a window without a snapshot."""
+    _report()
+    sec = await _section(monkeypatch, "test_gaps", h.no_rows)
+    assert sec.status == "empty"
+    assert sec.as_dict()["counted"] == {"latest_per": "component", "window_days": 7}
+    assert router.render_lines(router.TrackerAnswer(intent="", anchors={}, sections=[sec])) == [
+        "Components by untested-bug ratio: none (searched test_gaps; counted: latest per "
+        "component in 7 days)."
+    ]
+    sec = await _section(monkeypatch, "version_limits", h.no_rows)
+    assert sec.status == "empty" and sec.counted["latest_per"] == "instance_id"
+    sec = await _section(monkeypatch, "version_exposure", h.no_rows)
+    lines = router.render_lines(router.TrackerAnswer(intent="", anchors={}, sections=[sec]))
+    assert sec.status == "served" and "counted" not in sec.as_dict()
+    assert lines == [
+        "Release 3.4: 0 instance(s) (0 running) across 0 org(s); counted: latest per "
+        "instance_id in 7 days, retired left out, environments production or unset."
+    ]
 
 
 @pytest.mark.asyncio

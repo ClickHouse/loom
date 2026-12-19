@@ -137,8 +137,13 @@ def _create(ch_client: Any, database: str) -> None:
     for feature in FEATURES.values():
         for table, cols in feature.items():
             tables[table].update(cols)
-    optional = ("core_incidents", "support_cases", "slack_incidents", INSTANCES)
-    for table in (*optional, "component_risk_snapshot"):
+    for table in (
+        "core_incidents",
+        "support_cases",
+        "slack_incidents",
+        INSTANCES,
+        "component_risk_snapshot",
+    ):
         tables[table] = dict(COLUMNS_READ[table])
     tables["item_aliases"] = dict(OPTIONAL["item_aliases"])
     # the instances' `state` stands in for `is_retired`
@@ -166,7 +171,7 @@ def _fill(ch_client: Any, database: str) -> datetime:
     """The rows; returns the newest snapshot time of the instances table."""
     from server.tracker.domain.columns import INSTANCES
 
-    # stored at millisecond precision, as the table keeps it
+    # truncated to whole seconds, so each time round-trips through `DateTime64(3)` exactly
     now = datetime.now(UTC).replace(microsecond=0)
     issues = [
         ("acme/widgets#1", 1, "Widget crash", 0),

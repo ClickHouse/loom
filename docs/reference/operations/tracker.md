@@ -27,7 +27,7 @@ Answer a tracker question in prose — or from an artefact's anchors — by runn
 | --- | --- | --- |
 | `intent` | `str` | What the planner read the question as (e.g. `release_readiness`); "" when unclear. |
 | `anchors` | `dict[str, Any]` | The anchors the plan used: the prose's merged with the ones passed in. |
-| `sections` | `list[dict[str, Any]]` | [{template, title, access, params, why, status served\|empty\|restricted_required\|not_provided\|tracker_unavailable\|planned, cites, rows (served), lacking (not_provided: the tables, columns or setting the read needs)}] |
+| `sections` | `list[dict[str, Any]]` | [{template, title, access, params, why, status served\|empty\|restricted_required\|not_provided\|tracker_unavailable\|planned, cites, rows (served), lacking (not_provided: the tables, columns or setting the read needs)}]. |
 | `searched` | `list[str]` | one string per section: template(params) — what was searched |
 | `lines` | `list[str]` | Prose lines of the served sections with inline citations; empty with `explain_only`. |
 | `restricted` | `bool` | True when the answering tracker namespace is restricted. |
@@ -69,7 +69,7 @@ One component's risk snapshot and its open issues, most severe first.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `component` | `str` | Echo of the requested component. |
-| `risk` | `dict[str, Any]` | The component's latest risk snapshot row (columns as the source holds them); `{}` when none. |
+| `risk` | `dict[str, Any]` | The component's current risk snapshot row (columns as the source holds them, with `snapshot_at` and `counted`, what the read counted); `{}` when none is in the window. |
 | `open_issues` | `list[dict[str, Any]]` | Open issues in the component, most severe first: number, title, severity, labels, versions, bisect outcome, flaky/crash flags, url. |
 | `known` | `bool` | True when the tracker has a risk row or an open issue for the component. |
 | `tracker_unavailable` | `bool` | True when the source could not be read; the fields above are then empty, not a claim. |

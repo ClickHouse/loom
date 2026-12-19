@@ -20605,12 +20605,12 @@ export interface TemplateReadiness {
 }
 
 export interface CurrentRuleView {
-  table: string;
   key: string;
   snapshot_time: string;
   retired?: string | null;
   tier?: TierFilter | null;
   window_days: number;
+  table: string;
   text: string;
 }
 

@@ -517,6 +517,7 @@ class RestrictedReads(SourceBase):
                     WHERE {scopes["instances"]} AND {org_match}""",
                 {**tp, **cur.params},
                 cache_key=["instances", toks, cur.tier_applies],
+                budget_ms=self._text_budget(),
             ),
             "incidents": lambda: self._rows(
                 "customer_incidents",
@@ -626,6 +627,7 @@ class RestrictedReads(SourceBase):
                 WHERE {scope} AND {match}""",
                 params,
                 cache_key=["exp_t", v, held, cur.tier_applies],
+                budget_ms=self._text_budget(),
             ),
             "by_tier": lambda: self._rows(
                 "exposure_tiers",
@@ -636,6 +638,7 @@ class RestrictedReads(SourceBase):
                 GROUP BY tier, cloud, state ORDER BY instances DESC LIMIT 24""",
                 params,
                 cache_key=["exp_tiers", v, cur.tier_applies],
+                budget_ms=self._text_budget(),
             ),
             "top_orgs": lambda: self._rows(
                 "exposure_orgs",
@@ -646,6 +649,7 @@ class RestrictedReads(SourceBase):
                 GROUP BY org_name ORDER BY instances DESC LIMIT {{limit:UInt32}}""",
                 {**params, "limit": lim},
                 cache_key=["exp_orgs", v, lim, cur.tier_applies],
+                budget_ms=self._text_budget(),
             ),
         }
         got = await self._read_parts(reads, lacking)
@@ -718,6 +722,7 @@ class RestrictedReads(SourceBase):
             sql,
             {"v": v, "limit": lim, **cur.params},
             cache_key=["limits", v, lim, cur.tier_applies],
+            budget_ms=self._text_budget(),
         )
         return [
             {

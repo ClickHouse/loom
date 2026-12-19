@@ -368,32 +368,35 @@ class ItemReads(SourceBase):
         self, org: str, ns: str, components: list[str], *, unknown_lacks: bool = False
     ) -> dict[str, dict[str, Any]]:
         """Each component's current snapshot row (≤ 64): its latest within the rule's
-        window (`current.CURRENT`), so a component without a recent snapshot has none.
-        Snapshots are repository-agnostic aggregates (counts, ratios); any tracker
-        namespace serves them. An empty dict when the source lacks the snapshot's
-        counts: `tracker.component` and the ask route call this outside the router's
-        `needs`, as a part of their answer (`unknown_lacks`, see `lacking`)."""
+        window (`current.CURRENT`), so a component without a recent snapshot has none,
+        with `snapshot_at` and what it counted. Snapshots are repository-agnostic
+        aggregates (counts, ratios); any tracker namespace serves them. An empty dict
+        when the source lacks the snapshot's counts: `tracker.component` and the ask
+        route call this outside the router's `needs`, as a part of their answer
+        (`unknown_lacks`, see `lacking`)."""
         comps = sorted({str(c) for c in components if c})[:64]
         if not comps or await self.lacking(RISK_SNAPSHOT, unknown_lacks=unknown_lacks):
             return {}
         cur = await self._current(_RISK)
         current = cur.sql(*_RISK_ROW, key_filter="component IN {comps:Array(String)}")
         sql = f"""
-            SELECT component, toDate(snapshot_at) AS snapshot_date, snapshot_at AS computed_at,
+            SELECT component, toDate(snapshot_at) AS snapshot_date, snapshot_at,
                    {", ".join(_RISK_ROW)}
             FROM {current}
         """
         rows = await self._rows("risk", sql, {"comps": comps, **cur.params}, cache_key=comps)
-        return {str(r["component"]): r for r in rows}
+        return {str(r["component"]): {**r, "counted": cur.counted} for r in rows}
 
     async def test_gap_components(
         self, org: str, ns: str, *, limit: int = 10, min_bugs: int = 20, days: int = 365
     ) -> list[dict[str, Any]]:
         """Components by untested-bug ratio, each from its current snapshot row
-        (`current.CURRENT`), at least `min_bugs` bugs."""
+        (`current.CURRENT`) with `snapshot_at` and what it counted, at least `min_bugs`
+        bugs."""
         cur = await self._current(_RISK)
         sql = f"""
-            SELECT component, {", ".join(_GAP_ROW)}, toDate(snapshot_at) AS snapshot_date
+            SELECT component, {", ".join(_GAP_ROW)}, toDate(snapshot_at) AS snapshot_date,
+                   snapshot_at
             FROM {cur.sql(*_GAP_ROW)}
             WHERE total_bugs >= {{min_bugs:UInt32}}
             ORDER BY gap_ratio DESC, total_bugs DESC
@@ -407,7 +410,10 @@ class ItemReads(SourceBase):
             cache_key=[min_bugs, lim],
         )
         return [
-            {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in r.items()}
+            {
+                **{k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in r.items()},
+                "counted": cur.counted,
+            }
             for r in rows
         ]
 

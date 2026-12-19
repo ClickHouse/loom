@@ -341,6 +341,11 @@ class SourceBase:
             carry=("audience",) if audience else (),
         )
 
+    async def counted(self, table: str) -> dict[str, Any]:
+        """What a read over `table`'s current rows counts on this source, for an answer
+        with no row to say it (`CurrentRead.counted`)."""
+        return (await self._current(table)).counted
+
     async def _restricted_clause(self, table: str, alias: str, what: str) -> ScopeClause:
         self._require_restricted(what or table)
         column = await self._audience_column(table)
@@ -400,9 +405,10 @@ class SourceBase:
 
     @staticmethod
     def _text_budget() -> int:
-        """Budget of a range scan — a text-index read (160–730 ms
-        live) or the edge graph read: 300 ms is a point read's
-        budget, and neither of these is a point read."""
+        """Budget of a range scan — a text-index read (160–730 ms live), the edge graph
+        read, or a read of the instance table's current rows, which groups every
+        instance's rows in the window before any filter: 300 ms is a point read's budget,
+        and none of these is a point read."""
         return int(settings.tracker_live_text_budget_ms)
 
     async def _rows(

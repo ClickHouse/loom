@@ -101121,7 +101121,6 @@ pub struct TierFilter {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CurrentRuleView {
-    pub table: String,
     pub key: String,
     pub snapshot_time: String,
     #[serde(default = "default_current_rule_view_retired")]
@@ -101129,6 +101128,7 @@ pub struct CurrentRuleView {
     #[serde(default = "default_current_rule_view_tier")]
     pub tier: Option<TierFilter>,
     pub window_days: Integer,
+    pub table: String,
     pub text: String,
 }
 

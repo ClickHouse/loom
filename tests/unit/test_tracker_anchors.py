@@ -25,7 +25,7 @@ from server.tracker.app import source as tsrc
 from server.tracker.domain import catalogue as cat
 from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import INSTANCES
-from server.tracker.domain.current import counted, version_match_sql
+from server.tracker.domain.current import rule_counted, version_match_sql
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.domain.item_ids import legacy_id
 from server.tracker.store.source import contract_reports as reports
@@ -227,7 +227,7 @@ class _Src:
             "running": 110,
             "orgs": 40,
             "snapshot_at": "2026-09-15T06:00:00",
-            "counted": counted(INSTANCES, tier_applies=True),
+            "counted": rule_counted(INSTANCES, tier_applies=True),
             "by_tier": [
                 {"tier": "production", "cloud": "aws", "state": "running", "instances": 90}
             ],
@@ -243,7 +243,7 @@ class _Src:
                 "orgs": 2,
                 "examples": ["Acme"],
                 "snapshot_at": "2026-09-15T06:00:00",
-                "counted": counted(INSTANCES, tier_applies=True),
+                "counted": rule_counted(INSTANCES, tier_applies=True),
             }
         ]
 
@@ -284,7 +284,8 @@ async def test_router_runs_anchor_plans_and_renders_new_templates(monkeypatch) -
     )
     assert any("Acme: 12 instance(s), tiers production" in ln for ln in lines)
     assert any(
-        "cap 26.3.4: 4 instance(s) in 2 org(s) — INC-77 pins below 26.3.5" in ln for ln in lines
+        "cap 26.3.4: 4 instance(s) in 2 org(s) at 2026-09-15 — INC-77 pins below 26.3.5" in ln
+        for ln in lines
     )
     monkeypatch.setattr(tsrc, "tracker_source", lambda org, ns: _Src(restricted=False))
     ans = await router.answer(

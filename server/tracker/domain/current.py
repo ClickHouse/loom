@@ -6,7 +6,7 @@ are gone. Every statement over one reads its current rows instead (`current_sql`
 key, the row with the latest snapshot time within a window measured from now, so a
 stalled snapshot pipeline answers empty, never with stale rows presented as current. On
 the instance table a key whose latest row is retired, or names an environment the rule
-does not keep, is left out; an empty environment counts as any.
+does not keep, is left out; an unset environment ('' or NULL) counts as any.
 
 The rules are declared here, one per table, as part of the record contract. A source
 supplies the columns they name through its views, its `columns` renames or its mapping;
@@ -30,7 +30,7 @@ _IDENT = r"^[A-Za-z_][A-Za-z0-9_]{0,63}$"
 
 
 class TierFilter(ClosedModel):
-    """The environments a rule keeps: a row whose `column` holds one of `keep`, or ''."""
+    """The environments a rule keeps: a row whose `column` is one of `keep`, '' or NULL."""
 
     column: str = Field(..., pattern=_IDENT)
     keep: tuple[str, ...] = Field(..., min_length=1, max_length=16)
@@ -45,7 +45,7 @@ class CurrentRule(ClosedModel):
     snapshot_time: str = Field(..., pattern=_IDENT)
     retired: str | None = Field(default=None, pattern=_IDENT)
     tier: TierFilter | None = None
-    window_days: int = Field(default=7, ge=1, le=365)
+    window_days: int = Field(..., ge=1, le=365)
 
 
 CURRENT: Final[dict[str, CurrentRule]] = {
@@ -109,12 +109,14 @@ def current_sql(
     shown = [c for c in dict.fromkeys(cols) if c != rule.key]
     carried = list(shown)
     kept: list[str] = []
+    # a NULL compares as NULL, which drops the row: an unset retired flag or environment
+    # reads as live and as any environment, as '' and 0 do
     if rule.retired:
         carried.append(rule.retired)
-        kept.append(f"tupleElement(_r, {len(carried)}) = 0")
+        kept.append(f"ifNull(tupleElement(_r, {len(carried)}), 0) = 0")
     if rule.tier is not None and tier_applies:
         carried.append(rule.tier.column)
-        env = f"tupleElement(_r, {len(carried)})"
+        env = f"ifNull(tupleElement(_r, {len(carried)}), '')"
         kept.append(f"({env} = '' OR {env} IN {{cur_keep:Array(String)}})")
     select = [
         f"_k AS {rule.key}",
@@ -143,7 +145,7 @@ def current_params(table: str) -> dict[str, Any]:
     return params
 
 
-def counted(table: str, *, tier_applies: bool) -> dict[str, Any]:
+def rule_counted(table: str, *, tier_applies: bool) -> dict[str, Any]:
     """What a read over `table`'s current rows counted, for its answer: the key counted
     once, the window, and on the instance table that retired rows are left out and which
     environments count (any, named, when the source has no tier column)."""
@@ -161,7 +163,7 @@ def counted(table: str, *, tier_applies: bool) -> dict[str, Any]:
 
 
 def counted_text(c: Mapping[str, Any]) -> str:
-    """`counted` in words: "latest per instance_id in 7 days, retired left out,
+    """`rule_counted` in words: "latest per instance_id in 7 days, retired left out,
     environments production or unset"."""
     bits = [f"latest per {c['latest_per']} in {c['window_days']} days"]
     if "retired" in c:
@@ -219,7 +221,8 @@ class CurrentRead:
 
     @property
     def counted(self) -> dict[str, Any]:
-        return counted(self.table, tier_applies=self.tier_applies)
+        """What a read over these rows counted (`rule_counted`)."""
+        return rule_counted(self.table, tier_applies=self.tier_applies)
 
 
 # --- one version rule ------------------------------------------------------------
@@ -236,11 +239,10 @@ def normalise_version(v: str) -> str:
     return str(v or "").strip().rstrip(".")
 
 
-def version_match_sql(column: str, param: str = "v") -> str:
-    """`column` matches the bound version `param` (`VERSION_RULE`): it equals it, or
+def version_match_sql(column: str) -> str:
+    """`column` matches the version bound as `v` (`VERSION_RULE`): it equals it, or
     extends it at a dot."""
-    v = f"{{{param}:String}}"
-    return f"({column} = {v} OR startsWith({column}, concat({v}, '.')))"
+    return f"({column} = {{v:String}} OR startsWith({column}, concat({{v:String}}, '.')))"
 
 
 __all__ = [
@@ -250,12 +252,12 @@ __all__ = [
     "CurrentRead",
     "CurrentRule",
     "TierFilter",
-    "counted",
     "counted_text",
     "current_params",
     "current_sql",
     "normalise_version",
     "retired_from_state",
+    "rule_counted",
     "rule_needs",
     "rule_text",
     "version_match_sql",
