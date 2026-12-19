@@ -1002,20 +1002,21 @@ async def _remove_mirror(cfg: Any) -> bool:
     return await retire.remove_mirror_if_orphaned(cfg, configured_repos())
 
 
-def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
+def inherited_rules(src: code_repos.RepoConfig, *, group: str | None = None) -> dict[str, Any]:
     """How a branch added from `src` is indexed, the keywords of `_register`: the path
     prefixes and exclusion rules of the index it is added from (`embed_exclude` among the
     `columns`), so the two index the same paths and embed the same chunks, its compiler
     tier (`scip_producer`; in `columns` the further tiers and the TypeScript projects: a
     tier switched off there is off here) and what it takes in beyond the path rules.
     `src` is the entry as resolved, an operator's or a row, and an operator entry spells
-    the whole tree `("",)`, which a row holds as no prefix."""
+    the whole tree `("",)`, which a row holds as no prefix. `group` is the shard group the
+    row is stored with where that is not `src`'s own."""
     return {
         "path_prefixes": [p for p in src.path_prefixes if p],
         "exclude": list(src.exclude),
         "exclude_generated": src.exclude_generated,
         "scip_producer": src.scip_producer,
-        "columns": reg.indexing_columns(src),
+        "columns": reg.indexing_columns(src) | ({} if group is None else {"shard_group": group}),
     }
 
 
@@ -1094,8 +1095,6 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     # leaving the branch alone in its group): a repository split across groups by an
     # earlier build is moved before it grows.
     _require_one_group(input.org, src.repo, src.git_remote, src.shard_group)
-    rules = inherited_rules(src)
-    rules["columns"] = {**rules["columns"], "shard_group": _stored_group(input.org, src)}
     await _require_repo_room(input.org)
     try:
         head = await reg.remote_has_branch(
@@ -1118,7 +1117,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
         github_token=src.github_token,
-        **rules,
+        **inherited_rules(src, group=_stored_group(input.org, src)),
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,
