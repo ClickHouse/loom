@@ -1,7 +1,8 @@
 """`code.repos` with `repo=owner/name` answers with that
 repository's entries only, filtered before the status prefetch, and the key
-is the same owner/name reduction the plugin's shunt applies to the origin
-remote. Each of its rows says who can turn the trunk's documents on."""
+(`repo_slug`) is the last two parts of the registry's reduction of a name or a
+URL: one owner/name for each spelling of a repository. Each of its rows says
+who can turn the trunk's documents on."""
 
 from __future__ import annotations
 
@@ -105,7 +106,7 @@ def plane(monkeypatch):
     set_current_auth(None)
 
 
-def test_repo_slug_matches_the_shunts_reduction() -> None:
+def test_repo_slug_reduces_a_name_and_a_url_to_one_owner_name() -> None:
     for raw in (
         "ClickHouse/example-private",
         "git@github.com:ClickHouse/example-private.git",
@@ -152,6 +153,16 @@ async def test_no_repo_keeps_the_full_listing(plane) -> None:
     from server.code.api.models_repos import CodeReposInput
 
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+    assert len(out.repos) == 4
+
+
+@pytest.mark.asyncio
+async def test_a_url_with_a_host_alone_keeps_the_full_listing(plane) -> None:
+    """A URL with a host alone names no candidate, as a bare name names none: the answer
+    is the listing of every repository the caller may see."""
+    from server.code.api.models_repos import CodeReposInput
+
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG, repo="https://git.example"))
     assert len(out.repos) == 4
 
 
