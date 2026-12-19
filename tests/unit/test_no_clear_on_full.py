@@ -8,13 +8,12 @@ site not listed fails, and so does a listed one that no longer matches.
    `E.clear()`. A full cache that empties itself sends every key's next request to its
    miss read at once.
 2. Maps with no bound: a module-level empty dict or set that a function of its module writes
-   into, directly or by passing it to a parameter that some function writes into, and that
-   the module never measures with `len()`, directly or through a function of its own module
-   that writes and measures that parameter. A callee is matched by name alone: a parameter
-   any function of that name writes counts as written, and as measured only when every
-   function of the module so named that writes it also measures it. A map passed on through
-   a local name is not followed. Each listed one carries a reason that starts with a tag
-   saying why it stays small.
+   into, directly or by passing it to a parameter some function writes into, and that the
+   module never measures with `len()`. Callees are matched by name: a parameter that any
+   function so named writes counts as written, and as measured when every function of the
+   module so named that writes it also measures it. A map passed on through a local name is
+   not followed. Each listed one carries a reason that starts with a tag saying why it stays
+   small.
 3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
    one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
    other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
