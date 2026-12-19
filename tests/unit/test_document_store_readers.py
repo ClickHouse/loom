@@ -381,7 +381,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.ingest_run._rechecked": "writer",
     "knowledge.app.ingest_run._rechunk_or_reflag": "writer",
     "knowledge.app.ingest_run._refuse_early": "writer",
-    "knowledge.app.ingest_run._vectors": "writer",
     "knowledge.app.inspect._Inspect.chunks": "count",
     "knowledge.app.inspect._Inspect.decisions": "count",
     "knowledge.app.inspect._Inspect.documents": "count",
@@ -451,8 +450,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
+    # A write's stored vectors of the inputs it embeds: a vector, never a document's text.
+    "knowledge.app.vector_reuse._lookup": "writer",
     "knowledge.app.writes._bulk_delete": "writer",
+    "knowledge.app.writes._bulk_delete_judged": "writer",
     "knowledge.app.writes._delete": "writer",
+    "knowledge.app.writes._delete_found": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._replaced_now": "writer",
@@ -480,6 +483,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
 TABLE_MODULES: dict[str, str] = {
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
+    # The governance journal names the tables a removal path deletes from; it reads none.
+    "server/core/governance_journal.py": "text",
     "server/core/hashing.py": "text",
     "server/core/retention_stamps.py": "text",
     "server/core/schema/migrate.py": "text",

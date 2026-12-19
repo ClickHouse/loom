@@ -212,6 +212,23 @@ def test_a_hit_of_any_other_document_gets_none(stored: dict[str, Any]) -> None:
     assert stored["map_reads"] == [[]] and stored["row_reads"] == []
 
 
+def test_a_hit_in_a_bot_s_message_says_a_bot_wrote_it(stored: dict[str, Any]) -> None:
+    chat = {"offset_start_ms": None, "offset_end_ms": None, "recording_file": 0}
+    turns = [
+        _turn(1, "Monitor", start=0, end=100, author_kind="bot", **chat),
+        _turn(2, "Ana", start=100, end=200, author_kind="person", **chat),
+    ]
+    uri = "slack://T0123ABCD/C0123ABCD/1796306640.000000"
+    stored["maps"][("team", uri, 2)] = _map(turns, kind="chat", recording_files=0)
+    hit = _hit(10, 50, uri=uri)
+    hit._discussion_kind = "chat"
+    _attach([hit])
+    assert hit.discussion is not None
+    assert [(t.speaker, t.author_kind) for t in hit.discussion.turns] == [("Monitor", "bot")]
+    assert discussion_hits.wire_turn(turns[1]).author_kind == "person"
+    assert discussion_hits.wire_turn(_turn(3, start=0, end=1)).author_kind == ""
+
+
 def test_fifty_hits_in_three_namespaces_read_the_maps_once(stored: dict[str, Any]) -> None:
     hits = []
     for n in range(50):

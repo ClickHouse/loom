@@ -40,8 +40,9 @@ SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
     c
     for c in persisted_columns()
     # Capture provenance holds only for a write this deployment verified: a restored row
-    # is the restorer's import, of no captured origin.
-    if c not in ("org", "namespace", "memory_id", "capture_origin", "capture_sha256")
+    # is the restorer's import, of no captured origin, and answers no idempotency key.
+    if c
+    not in ("org", "namespace", "memory_id", "capture_origin", "capture_sha256", "client_op_id")
 )
 # Columns a snapshot selects as other than themselves: the usage counters a read serves
 # (a statement selecting them joins `usage_counters.usage_join`), and ids and JSON as text.

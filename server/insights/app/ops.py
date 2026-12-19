@@ -415,6 +415,47 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
         )
 
 
+# Memory search's text indexes (migration 275). Parts written before it lack them until
+# scripts/ops/materialize_partitions.py builds them.
+MEMORY_TEXT_INDEXES = {
+    "content_excerpt_text": "content_excerpt_lc",
+    "content_excerpt_stem_text": "content_excerpt_stem",
+    "content_excerpt_lemma_text": "content_excerpt_lemma",
+}
+MEMORY_TEXT_BUILD_COMMAND = (
+    "python -P -m scripts.ops.materialize_partitions --table memory_embeddings"
+    " --index content_excerpt_text --index content_excerpt_stem_text"
+    " --index content_excerpt_lemma_text --yes"
+)
+
+
+async def _memory_text_index_check(ch: Any) -> OpsHealthCheck:
+    """`warn` while an active part of loom.memory_embeddings lacks one of memory search's
+    text indexes: memory.search's lexical pool reads such a part whole."""
+    try:
+        lacking = await ops_store.parts_lacking("memory_embeddings", MEMORY_TEXT_INDEXES, ch=ch)
+    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+        return OpsHealthCheck(
+            name="memory_text_indexes",
+            status="fail",
+            detail=_probe_error("memory_text_indexes", e),
+            repair="check SELECT on loom.memory_embeddings and migration 275",
+        )
+    gaps = {name: n for name, n in lacking.items() if n}
+    return OpsHealthCheck(
+        name="memory_text_indexes",
+        status="warn" if gaps else "ok",
+        detail=(
+            "partial: memory word search — old parts of loom.memory_embeddings lack "
+            + ", ".join(f"{name} ({n})" for name, n in gaps.items())
+            if gaps
+            else "every part of loom.memory_embeddings carries memory search's text indexes"
+        ),
+        data={"parts_lacking": lacking},
+        repair=f"build them out of band: {MEMORY_TEXT_BUILD_COMMAND}" if gaps else "",
+    )
+
+
 # Session search's text indexes (migration 199), per table. Parts written before it lack
 # them until scripts/ops/materialize_partitions.py builds them.
 SESSION_TEXT_INDEXES = {
@@ -601,6 +642,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             )
 
     checks.append(await _clickhouse_parts_check(ch))
+    checks.append(await _memory_text_index_check(ch))
     checks.extend(await session_search_checks(ch))
 
     if counted != "read":

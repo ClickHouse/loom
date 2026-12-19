@@ -192,7 +192,8 @@ end of this section are the exceptions. The plugin sends:
   line and the output lines that name what failed), and pull request and commit
   identifier. The server stores none of it, summary or log, when the namespace has
   conversation logging off (`LOOM_SESSION_BRIEF=off` stops sending it);
-- token usage and the model name (Claude Code only);
+- token usage, the model name and the id of the prompt each turn answered (Claude Code
+  only);
 - after each edit in an indexed checkout, the outline of that file's uncommitted diff
   against `HEAD`, to `code.impact` (`LOOM_BLAST_RADIUS=off` stops it);
 - the first time a session changes a file in an indexed checkout, with an edit tool or a

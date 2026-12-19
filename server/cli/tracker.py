@@ -211,15 +211,36 @@ def _render_contract_report(rep: Any) -> list[str]:
     return lines
 
 
+def _render_audiences(checks: list[Any]) -> list[str]:
+    """One line per restricted namespace of a source, then its unmatched containers and
+    notes."""
+    lines: list[str] = []
+    for c in checks:
+        if c.ok:
+            lines.append(
+                f"  audience {c.namespace}: OK (containers {c.containers}, values {c.values})"
+            )
+        else:
+            lines.append(f"  audience {c.namespace}: FAIL, declares no audience; it serves nothing")
+        if c.unmatched_containers:
+            lines.append("    unmatched: " + ", ".join(c.unmatched_containers))
+        lines.extend(f"    {note}" for note in c.notes)
+    return lines
+
+
 def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
     """Read each configured tracker source's schema through its own credential
     and compare it with the record contract: required tables and columns,
-    optional tables, feature columns. Exit 0 when every checked source meets
-    it. Read-only."""
+    optional tables, feature columns, and whether each restricted namespace
+    declares an audience. Exit 0 when every checked source meets it and every
+    restricted namespace has one. Read-only."""
     import asyncio
+    import time
 
     async def _run() -> int:
+        from server.settings import settings
         from server.tracker.app import contract
+        from server.tracker.app.sources import audience_checks
         from server.tracker.domain import sources
         from server.tracker.store.source import qa_intel
 
@@ -255,10 +276,25 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
                     )
                     rc = 1
                     continue
-                reports[name] = rep.to_dict()
+                only = getattr(args, "namespace", "")
+                entries = [
+                    e
+                    for e in sources.namespace_entries().values()
+                    if not only or e.namespace == only
+                ]
+                # The operator reads every namespace's unmatched containers
+                checks = await audience_checks(
+                    name,
+                    ep.database,
+                    rep,
+                    entries,
+                    admin={e.namespace for e in entries},
+                    deadline=time.monotonic() + float(settings.tracker_source_check_timeout_s),
+                )
+                reports[name] = {**rep.to_dict(), "audiences": [c.model_dump() for c in checks]}
                 if not getattr(args, "json", False):
-                    print("\n".join(_render_contract_report(rep)))
-                rc = rc if rep.ok else 1
+                    print("\n".join(_render_contract_report(rep) + _render_audiences(checks)))
+                rc = rc if rep.ok and all(c.ok for c in checks) else 1
         finally:
             await qa_intel.close()
         if getattr(args, "json", False):
@@ -274,7 +310,8 @@ def register_tracker_contract_check(sub: Any) -> None:
         "tracker-contract-check",
         help="Read-only: does each tracker source's schema meet the record contract "
         "(docs/features/tracker/record-contract.md)? Names missing tables / columns, "
-        "optional tables present, feature columns. Exit 0 when every checked source meets it.",
+        "optional tables present, feature columns. Exit 0 when every checked source meets it "
+        "and every restricted namespace declares an audience.",
     )
     p.add_argument("--source", default="", help="check one source by name")
     p.add_argument("--namespace", default="", help="check the source of one tracker namespace")

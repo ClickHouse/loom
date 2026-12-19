@@ -74,7 +74,6 @@ class CodeHistoryReads(SourceBase):
         wall = "AND created_at < {before:DateTime64(3)}" if before else ""
         params: dict[str, Any] = {
             "paths": wanted,
-            "repos": repos,
             "lim": lim,
             "days": max(1, int(days)),
         }
@@ -87,9 +86,8 @@ class CodeHistoryReads(SourceBase):
                    arrayFilter(x -> has({{paths:Array(String)}}, x), affected_file_paths)
                        AS hit_paths
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}hasAny(affected_file_paths, {{paths:Array(String)}})
+            WHERE {self._item_scope()}hasAny(affected_file_paths, {{paths:Array(String)}})
               AND created_at > now() - INTERVAL {{days:UInt32}} DAY {wall}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY is_merged ASC, created_at DESC
             LIMIT {{lim:UInt32}}
             """,
@@ -132,10 +130,9 @@ class CodeHistoryReads(SourceBase):
                    arrayFilter(p -> startsWith(p, {{prefix:String}}), affected_file_paths)
                        AS touched
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}is_merged = 1 AND {ORIGINAL_PR_PRED}
+            WHERE {self._item_scope()}is_merged = 1 AND {ORIGINAL_PR_PRED}
               AND closed_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
               AND arrayExists(p -> startsWith(p, {{prefix:String}}), affected_file_paths)
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY closed_at DESC
             LIMIT {{limit:UInt32}}
         """
@@ -143,7 +140,7 @@ class CodeHistoryReads(SourceBase):
         rows = await self._rows(
             "prs_prefix",
             sql,
-            {"prefix": path_prefix, "days": self._window(days), "repos": repos, "limit": lim},
+            {"prefix": path_prefix, "days": self._window(days), "limit": lim},
             cache_key=[path_prefix, days, repos, lim],
             budget_ms=self._text_budget(),
         )
@@ -255,11 +252,10 @@ class CodeHistoryReads(SourceBase):
                                multiMatchAllIndices(diff, {{hunk_res:Array(String)}})))
                        AS hunk_symbols
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}is_merged = 1 AND is_backport_pr = 0 AND is_cherrypick_pr = 0
+            WHERE {self._item_scope()}is_merged = 1 AND is_backport_pr = 0 AND is_cherrypick_pr = 0
               AND is_sync_pr = 0 AND NOT startsWith(title, 'Backport')
               AND {window_sql}
               AND {scope}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY length(matched_symbols) DESC, added_weight DESC,
                      length(matched_patterns) DESC, length(matched_paths) DESC, closed_at DESC
             LIMIT {{limit:UInt32}}
@@ -276,7 +272,6 @@ class CodeHistoryReads(SourceBase):
             "dirs": want_dirs,
             "scope_pats": scope_pats or ["\x00loom-no-needle"],
             "meta_title_re": _SCAN_META_TITLE_RE,
-            "repos": repos,
             "limit": lim,
             "before": ch_datetime(before) if before else "1970-01-01 00:00:00",
             "after": ch_datetime(after) if after else "1970-01-01 00:00:00",
@@ -352,7 +347,6 @@ class CodeHistoryReads(SourceBase):
             "is_cherrypick_pr = 0",
             "is_sync_pr = 0",
             "NOT startsWith(title, 'Backport')",
-            "splitByChar('#', source_id)[1] IN {repos:Array(String)}",
         ]
         if want_versions:
             conds.append("minor_version IN {versions:Array(String)}")
@@ -364,13 +358,12 @@ class CodeHistoryReads(SourceBase):
             SELECT pr_number, title, author, closed_at, minor_version, url,
                    affected_file_paths, left(changelog_entry, 300) AS cl, left(body, 500) AS body
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}{" AND ".join(conds)}
+            WHERE {self._item_scope()}{" AND ".join(conds)}
             LIMIT {{limit:UInt32}}
         """
         wall = ch_datetime(before) if before else "1970-01-01 00:00:00"
         floor = ch_datetime(after) if after else "1970-01-01 00:00:00"
         params = {
-            "repos": repos,
             "versions": want_versions,
             "before": wall,
             "after": floor,
@@ -447,7 +440,6 @@ class CodeHistoryReads(SourceBase):
         lim = max(1, min(int(limit), 32))
         params = {
             "c": comp,
-            "repos": repos,
             "days": max(30, min(int(days), 730)),
             "min_lift": float(min_lift),
             "limit": lim,
@@ -481,11 +473,12 @@ class CodeHistoryReads(SourceBase):
         """Every merged original PR of the window with the three facts the
         risk calibration fits on and its label: author,
         lines added, files changed, merge time, and whether the record says
-        it was reverted (`is_reverted`, or the target of a `reverts` edge)
-        or an issue was traced to it (`caused_by`). One statement, oldest
-        first; the label subqueries are keyed reads on `edges`' first key
-        column. A pass-time read for the weekly refit, budgeted as a scan
-        (12,821 rows in 160–180 ms live)."""
+        it was reverted (`is_reverted`, or the target of a `reverts` edge
+        from a PR the namespace reads) or an issue it reads was traced to it
+        (`caused_by`). One statement, oldest first; the label subqueries are
+        keyed reads on `edges`' first key column, each beside the ids of the
+        PRs or issues the namespace reads. A pass-time read for the weekly
+        refit, budgeted as a scan."""
         repos = self.repos()
         if not repos:
             return []
@@ -493,21 +486,20 @@ class CodeHistoryReads(SourceBase):
         lim = max(100, min(int(limit), 50000))
         sql = f"""
             SELECT pr_number, author, additions, changed_files_count, closed_at, is_reverted,
-                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'reverts')
-                       AS revert_edge,
-                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'caused_by')
-                       AS caused_edge
+                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'reverts'
+                          AND from_id IN ({self._readable_ids("github_prs")})) AS revert_edge,
+                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'caused_by'
+                          AND from_id IN ({self._readable_ids("github_issues")})) AS caused_edge
             FROM {self.db}.github_prs FINAL
-            WHERE {self._privacy()}is_merged = 1 AND {ORIGINAL_PR_PRED}
+            WHERE {self._item_scope()}is_merged = 1 AND {ORIGINAL_PR_PRED}
               AND closed_at >= now() - INTERVAL {{months:UInt32}} MONTH
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY closed_at
             LIMIT {{limit:UInt32}}
         """
         rows = await self._rows(
             "pr_outcomes",
             sql,
-            {"months": span, "repos": repos, "limit": lim},
+            {"months": span, "limit": lim},
             cache_key=[span, repos, lim],
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
             ttl_s=3600.0,

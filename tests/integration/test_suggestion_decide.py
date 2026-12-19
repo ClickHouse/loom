@@ -226,8 +226,12 @@ async def test_reject_then_list_omits_it(ns: _Ns) -> None:
         "memory.suggestion_decide", who="person", ids=[s["id"]], decision="reject", note="no"
     )
     assert [(r["decided"], r["state"]) for r in out["results"]] == [(True, "rejected")]
-    listed = await ns.call("memory.suggestions", who="person")
+    # Read as the dashboard reads after its own decision: fresh, so any replica holds it.
+    listed = await ns.call("memory.suggestions", who="person", fresh=True)
     assert listed["suggestions"] == [] and listed["total"] == 0
+    assert "ignored_args" not in listed
+    counted = await ns.call("memory.suggestions", who="person", count_only=True, fresh=True)
+    assert counted["total"] == 0
     async with _in_process.stores():
         assert await store.rejected(ns.org, ns.namespace, [s["fingerprint"]])
     assert await ns.edges("auth/login", "depends_on") == []

@@ -32,7 +32,7 @@ from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
 
-from server.core import org_registry, pg
+from server.core import governance_journal, org_registry, pg
 from server.core.ch_writes import encodable_row
 from server.core.error_summary import error_summary
 from server.observability import pg_pipeline
@@ -133,14 +133,15 @@ async def delete_sent(claims: Sequence[Claimed]) -> None:
     """Delete the rows these claims sent, each while its claim still holds it."""
     if not claims:
         return
-    await pg.execute(
-        "DELETE FROM loom.task_outbox o "
-        "USING unnest($1::text[], $2::bigint[], $3::timestamptz[]) AS d(org, seq, lease_until) "
-        "WHERE o.org = d.org AND o.seq = d.seq AND o.lease_until = d.lease_until",
-        [c.org for c in claims],
-        [c.seq for c in claims],
-        [c.lease_until for c in claims],
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await pg.execute(
+            "DELETE FROM loom.task_outbox o "
+            "USING unnest($1::text[], $2::bigint[], $3::timestamptz[]) AS d(org, seq, lease_until) "
+            "WHERE o.org = d.org AND o.seq = d.seq AND o.lease_until = d.lease_until",
+            [c.org for c in claims],
+            [c.seq for c in claims],
+            [c.lease_until for c in claims],
+        )
 
 
 async def count_refusal(c: Claimed, error: BaseException, *, max_attempts: int) -> bool:

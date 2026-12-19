@@ -1,8 +1,8 @@
 """The sync turn of a `slack` source past its channel check: threads and channel-days
 written with turn maps and permalinks, leg 1 and the walk, the two answers a deletion
-needs, moved messages, the purge queues, stopped channels, the reply rounds and the
-errors that end one channel's legs, over a fake Slack (`tests.unit.slack_fake`) and
-recording fakes of the document store."""
+needs, moved messages, the copies an archive import wrote, the purge queues, stopped
+channels, the reply rounds and the errors that end one channel's legs, over a fake Slack
+(`tests.unit.slack_fake`) and recording fakes of the document store."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import asyncio
 import dataclasses
 import inspect
 import json
+import logging
 import time
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
@@ -21,7 +22,9 @@ import pytest
 
 from server.code.app.index import pass_budget
 from server.code.app.index.pass_budget import PassBudget
-from server.knowledge.app import document_state, source_sync, source_sync_slack
+from server.knowledge.api.models_sources import KnowledgeSourceRotateInput
+from server.knowledge.app import document_state, source_revocation, source_sync, source_sync_slack
+from server.knowledge.app import sources as app
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap
@@ -31,7 +34,7 @@ from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import PurgeResult
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
-from tests.unit.slack_fake import TEAM, TOKEN
+from tests.unit.slack_fake import TEAM, TOKEN, refused
 from tests.unit.test_knowledge_source_slack import (
     DESIGN,
     LEADERSHIP,
@@ -39,11 +42,13 @@ from tests.unit.test_knowledge_source_slack import (
     T0,
     _added,
     _detail,
+    _stored,
     _turn,
     _World,
 )
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
+from tests.unit.test_knowledge_sources import NS, ORG
 
 ANA, BEN = "U0000ANA1", "U0000BEN1"
 DAY = T0.replace(hour=12)  # 13 Dec 2026, after the channel's read_from
@@ -235,8 +240,18 @@ def _row(uri: str, file_id: str, revision: str, md: Mapping[str, Any]) -> dict[s
         "last_message_ts": md["source_last_message_ts"],
         "first_message_at": md["source_first_message_at"],
         "listing_sha256": md["source_listing_sha256"],
+        "import_job": str(md.get("source_import_job") or ""),
         "searchable": "1",
     }
+
+
+ARCHIVE_JOB = "ai_" + "c" * 24
+
+
+def _archived(docs: _Docs, *uris: str) -> None:
+    """Stored copies as an archive import wrote them."""
+    for uri in uris:
+        docs.rows[uri]["import_job"] = ARCHIVE_JOB
 
 
 @pytest.fixture
@@ -484,6 +499,142 @@ def test_a_day_that_lost_a_message_with_no_thread_in_its_span_is_removed(
     assert reread and reread[0].url.params["oldest"] == _ts(slack_domain.day_start(DAY.date()))
 
 
+# ---- archived copies --------------------------------------------------------------------
+
+
+def test_an_archived_thread_gone_from_the_listing_is_kept_and_never_asked_about(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an archived copy is removed on the API's absence answer: the API no
+    longer returning old history is no evidence it was deleted."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    world.slack.messages[DESIGN] = []
+    del world.slack.threads[(DESIGN, ts)]
+    world.advance(900)
+    result = _turn(world, src, monkeypatch)
+    assert docs.removals == [] and result.removed == 0 and uri in docs.rows
+    assert not _requests_of(world, "conversations.replies")
+
+
+def test_an_archived_thread_slack_no_longer_returns_is_kept_and_counted(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    # The listing still shows the parent with a new reply; then Slack has neither the thread
+    # nor its parent: the two answers that remove a live copy, both of them absences.
+    parent = world.slack.threads.pop((DESIGN, ts))[0]
+    parent.update(reply_count=2, latest_reply=_ts(DAY + timedelta(hours=2)))
+    listing = {"ok": True, "messages": [parent], "response_metadata": {"next_cursor": ""}}
+    world.slack.queue("conversations.history", httpx.Response(200, json=listing))
+    world.slack.messages[DESIGN] = []
+    world.advance(3601)
+    with caplog.at_level(logging.INFO, logger=source_sync_slack.log.name):
+        _turn(world, src, monkeypatch)
+    assert docs.removals == [] and uri in docs.rows
+    assert [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")] == [ts]
+    assert "kept 1 archived copies the API no longer returns" in caplog.text
+
+
+def test_an_archived_thread_slack_shows_deleted_is_removed(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the guard drops a removal Slack shows: a tombstone says the message was
+    deleted, not only that the API stopped returning it."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    parent = world.slack.threads.pop((DESIGN, ts))[0]
+    parent.update(subtype="tombstone", user="USLACKBOT", text="This message was deleted.")
+    world.advance(900)
+    with caplog.at_level(logging.INFO, logger=source_sync_slack.log.name):
+        _turn(world, src, monkeypatch)
+    assert docs.removals == [("store_deleted", [uri])]
+    assert "archived copies" not in caplog.text
+
+
+def test_an_archived_day_missing_from_the_listing_is_never_read_again_or_removed(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    world.slack.messages[DESIGN] = [_msg(DAY, "lunch?")]
+    _turn(world, src, monkeypatch)
+    day = _day_uri(DESIGN, DAY)
+    _archived(docs, day)
+    world.slack.messages[DESIGN] = []
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert docs.removals == [] and docs.retired == [] and len(docs.items) == 1
+    reread = [
+        r for r in _requests_of(world, "conversations.history") if "inclusive" in r.url.params
+    ]
+    assert reread == []
+
+
+def test_an_archived_thread_below_the_floor_moves_no_walk_and_no_reply_round_reads_it(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an archived copy's day lowers the walk's floor or a reply round re-reads
+    it: an import reaches years past what the API answers."""
+    src = _added(world)
+    floor = slack_domain.read_floor(T0.isoformat(), 30)
+    assert floor is not None
+    old = _ts(floor - timedelta(days=400))
+    uri = _thread_uri(DESIGN, old)
+    docs.put(uri, f"{DESIGN}/{old}")
+    _archived(docs, uri)
+    result = _turn(world, src, monkeypatch)
+    oldest = [float(r.url.params["oldest"]) for r in _requests_of(world, "conversations.history")]
+    assert oldest and min(oldest) >= float(_ts(floor))
+    assert not _requests_of(world, "conversations.replies")
+    assert docs.removals == [] and uri in docs.rows and result.status == "ok"
+
+
+def test_a_live_write_takes_an_archived_address_over(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live listing wins: once live sync rewrites an archived thread, its copy is
+    followed as any other and goes when Slack answers twice that it is gone."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    reply = _msg(DAY + timedelta(hours=2), "one more", BEN, thread_ts=ts)
+    world.slack.threads[(DESIGN, ts)].append(reply)
+    world.slack.threads[(DESIGN, ts)][0].update(reply_count=2, latest_reply=reply["ts"])
+    world.advance(3601)
+    _turn(world, src, monkeypatch)
+    assert docs.written()[-1] == uri and docs.rows[uri]["import_job"] == ""
+    world.slack.messages[DESIGN] = []
+    del world.slack.threads[(DESIGN, ts)]
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert docs.removals == [("store_deleted", [uri])]
+
+
+def test_a_channel_made_private_removes_its_archived_copies(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    _archived(docs, _thread_uri(DESIGN, ts))
+    world.slack.channel(DESIGN, "design", private=True)
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert docs.removals == [("channel_change", [_thread_uri(DESIGN, ts)])]
+
+
 # ---- stopped channels and holds ---------------------------------------------------------
 
 
@@ -715,6 +866,77 @@ def test_names_are_read_once_and_an_email_only_with_its_scope(
     _turn(world, src, monkeypatch)
     assert len(_requests_of(world, "users.info")) == 1  # the key without the email
     assert [p.email for p in docs.items[-1][1].turn_map.participants] == [""]
+
+
+def test_an_app_s_alert_is_written_from_its_attachment_and_marked_a_bot_s(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a message with no text but an attachment is written as `[no text]`, when
+    a member users.info calls a bot is written as a person, or when the turn does not
+    count the message it rendered from its attachment or the block that rendered nothing."""
+    src = _added(world)
+    app = "U0000APP1"
+    source_sync_slack._CACHE.clear()
+    world.slack.users[app] = {"id": app, "real_name": "Deploys", "is_bot": True, "profile": {}}
+    alert = {
+        **_msg(DAY, "", app),
+        "attachments": [{"title": "Deploy failed", "fields": [{"title": "Run", "value": "r-77"}]}],
+        "blocks": [{"type": "divider"}],
+    }
+    world.slack.messages[DESIGN] = [alert, _msg(DAY + timedelta(hours=1), "looking", BEN)]
+    result = _turn(world, src, monkeypatch)
+    ((_, day, _),) = docs.items
+    assert (
+        "Deploys (12:00 UTC): Deploy failed\nRun: r-77\n\nBen Ode (13:00 UTC): looking" in day.text
+    )
+    assert "[no text]" not in day.text
+    assert [t.author_kind for t in day.turn_map.turns] == ["bot", "person"]
+    assert [p.non_human for p in day.turn_map.participants] == [True, False]
+    assert result.kind_state["slack_rendered_rich"] == 1
+    assert result.kind_state["slack_skipped_block_types"] == {"divider": 1}
+    world.advance(4000)
+    again = _turn(world, src, monkeypatch)
+    assert len(docs.items) == 1, "an unchanged day with an attachment keeps its listing key"
+    assert again.kind_state["slack_rendered_rich"] == 0
+
+
+def test_a_day_is_rendered_again_only_until_its_listing_key_is_stored(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an attachment that adds no line (a colour bar whose fallback repeats the
+    text) moves the key a day without it would have, or when a day whose key moved while
+    its text did not is left with the stored key: every listing would then look up its
+    names, render it and count it again."""
+    src = _added(world)
+    bar = {"fallback": "Build 512 passed", "color": "good"}
+    message = _msg(DAY, "Build 512 passed", BEN, attachments=[bar])
+    world.slack.messages[DESIGN] = [message]
+    renders: list[str] = []
+    render = slack_domain.render
+
+    def counted(messages: Sequence[Mapping[str, Any]], **kw: Any) -> Any:
+        renders.append(kw["item_type"])
+        return render(messages, **kw)
+
+    monkeypatch.setattr(slack_domain, "render", counted)
+    _turn(world, src, monkeypatch)
+    ((_, day, _),) = docs.items
+    key = day.metadata["source_listing_sha256"]
+    assert key == slack_domain.listing_sha256(day.title, [{**message, "attachments": []}])
+    world.advance(4000)
+    again = _turn(world, src, monkeypatch)
+    assert renders == ["slack_channel_day"] and len(docs.items) == 1
+    assert again.kind_state["slack_rendered_rich"] == 0
+    uri = _day_uri(DESIGN, DAY)
+    docs.rows[uri]["listing_sha256"] = "0" * 64  # a key another build stored
+    world.advance(4000)
+    _turn(world, src, monkeypatch)
+    assert len(renders) == 2 and docs.written() == [uri, uri]
+    stored = docs.items[-1][1]
+    assert stored.text == day.text and stored.metadata["source_listing_sha256"] == key
+    world.advance(4000)
+    _turn(world, src, monkeypatch)
+    assert len(renders) == 2 and len(docs.items) == 2
 
 
 def test_a_day_whose_name_lookup_failed_stores_no_listing_key_and_is_written_again(
@@ -1575,3 +1797,114 @@ def test_a_rewrite_raises_the_queued_revision_and_keeps_its_first_time(docs: _Do
     other = _thread_uri(DESIGN, "1765627300.000100")
     asyncio.run(source_sync_slack._queue_purge(t, other))
     assert other not in t.purge_below
+
+
+# ---- a revoked token --------------------------------------------------------------------
+
+PURGE_DAYS = 3
+
+
+@pytest.fixture
+def receipts(world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The receipt rows a purge writes; its copies read from `docs`, its source and sync
+    state from the world's source store, and the period set to `PURGE_DAYS`."""
+    monkeypatch.setattr(source_revocation, "store", world.store)
+    monkeypatch.setattr(settings, "knowledge_source_revoked_purge_days", PURGE_DAYS)
+    rows: list[dict[str, Any]] = []
+
+    async def counts(org: str, ns: str, **kw: Any) -> dict[str, int]:
+        return {"purged": sum(len(uris) for _, uris in docs.removals)}
+
+    async def emit_strict(event_type: str, **kw: Any) -> str:
+        rows.append({"event_type": event_type, **kw})
+        return "h"
+
+    monkeypatch.setattr(source_revocation.removals_store, "state_counts", counts)
+    monkeypatch.setattr(source_revocation.audit, "emit_strict", emit_strict)
+    return rows
+
+
+def _revoked_turn(world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch) -> Any:
+    world.slack.queue("auth.test", refused("token_revoked"))
+    return _turn(world, src, monkeypatch)
+
+
+def test_a_token_revoked_past_the_period_has_its_copies_removed_and_one_receipt_written(
+    world: _World, docs: _Docs, receipts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    uris = _stored_threads(docs, 3)
+    since = world.now[0]
+    statuses = []
+    for hours in (0, 12, 12):
+        world.advance(hours * 3600)
+        statuses.append(_revoked_turn(world, src, monkeypatch).status)
+    assert statuses == ["credential_invalid", "credential_invalid", "credential_revoked"]
+    assert docs.removals == [] and world.slack.methods() == ["auth.test"]
+    # A turn that got no answer about the token keeps the clock.
+    world.slack.queue("auth.test", httpx.Response(503))
+    assert _turn(world, src, monkeypatch).status == "failed"
+    assert _detail(world)["revoked_since"] == slack_domain.iso_second(since)
+    world.advance((PURGE_DAYS - 1) * 86400 - 1)
+    _revoked_turn(world, src, monkeypatch)
+    assert docs.removals == []
+    world.advance(1)
+    purged = _revoked_turn(world, src, monkeypatch)
+    assert docs.removals == [("credential_revoked", uris)] and purged.removed == 3
+    assert receipts == []
+    # The turn that finds no copy left writes the receipt, and no later turn another.
+    for _ in range(2):
+        world.advance(900)
+        assert _revoked_turn(world, src, monkeypatch).status == "credential_revoked"
+    [row] = receipts
+    assert (row["event_type"], row["namespace"]) == ("knowledge.source.copies_purged", NS)
+    assert {k: row["subject"][k] for k in ("source", "cause", "removed", "deferred")} == {
+        "source": "eng-slack",
+        "cause": "credential_revoked",
+        "removed": 3,
+        "deferred": 0,
+    }
+    assert len(docs.removals) == 1
+    assert _detail(world)["revoked_purged_at"] == row["subject"]["done_at"]
+
+
+def test_a_rotation_before_the_period_ends_stops_the_clock_and_deletes_nothing(
+    world: _World, docs: _Docs, receipts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    _stored_threads(docs, 2)
+    _revoked_turn(world, src, monkeypatch)
+    world.advance((PURGE_DAYS - 1) * 86400)
+    assert _revoked_turn(world, src, monkeypatch).status == "credential_revoked"
+    body = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="eng-slack", credential=TOKEN)
+    asyncio.run(app.handle_knowledge_source_rotate(body))
+    assert _detail(world)["revoked_since"] == ""
+    # Refused again past the old clock's period: a new clock, and nothing removed.
+    world.advance(86400)
+    again = _revoked_turn(world, _stored(world), monkeypatch)
+    assert again.status == "credential_invalid"
+    assert _detail(world)["revoked_since"] == slack_domain.iso_second(world.now[0])
+    assert docs.removals == [] and receipts == []
+
+
+def test_a_passing_token_clears_the_clock(
+    world: _World, docs: _Docs, receipts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    _revoked_turn(world, src, monkeypatch)
+    world.advance(86400)
+    assert _turn(world, src, monkeypatch).status == "ok"
+    assert _detail(world)["revoked_since"] == ""
+
+
+def test_below_the_gate_a_revoked_token_s_copies_stay(
+    world: _World, docs: _Docs, receipts: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    _stored_threads(docs, 2)
+    _revoked_turn(world, src, monkeypatch)
+    world.fleet["ready"] = False
+    world.advance(PURGE_DAYS * 86400)
+    assert _revoked_turn(world, src, monkeypatch).status == "credential_revoked"
+    assert docs.removals == [] and receipts == []
+    assert world.fleet["asked"][-1] == source_revocation.domain.REVOKED_PURGE_MIGRATION

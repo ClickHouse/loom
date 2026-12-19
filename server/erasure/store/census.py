@@ -81,6 +81,8 @@ from server.erasure.store.predicates import (
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
 from server.erasure.store.steps_pg import (
+    GOVERNANCE_OUTBOX_REASON,
+    PG_CENSUS,
     erased_message_terms,
     erased_messages,
     pg_census,
@@ -533,13 +535,25 @@ _CENSUS: tuple[Substrate, ...] = (
         "memory_exposures.delete",
     ),
     # Which revision of an item a read's answer carried: the namespace's items, and in
-    # the user scope the reads the user made (as the end user or the token's subject)
-    # up to the second the erasure was recorded in. The user's later calls keep adding rows.
+    # the user scope the reads that name the user (as the end user, the token's subject,
+    # the person read for or an audience member) up to the second the erasure was recorded
+    # in. The user's later calls keep adding rows. The private store holds the receipts of
+    # mirrored and reserved items and of reads made while diagnostics were private. A
+    # person erasure takes the receipts that name the person by an identifier that is no
+    # Loom user id.
     Substrate(
         "loom.read_receipts",
         RECEIPT_READER_UP_TO,
         "read_receipts.delete",
         "read_receipts.delete",
+        speaker_step="speaker.receipts",
+    ),
+    Substrate(
+        "loom.read_receipts_private",
+        RECEIPT_READER_UP_TO,
+        "read_receipts.delete",
+        "read_receipts.delete",
+        speaker_step="speaker.receipts",
     ),
     # The usage ledger names, on an agent's label, the run and the principal that posted
     # it: a namespace erasure deletes the namespace's events, a user's scrubs the labels
@@ -998,12 +1012,15 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # user erasure, since a rule naming a person keeps that person's meetings out; a
     # speaker erasure rewrites a document rule's note that names the person
     # (source_rules.retitle_document_notes), so no title naming an erased speaker stays.
+    # And the source cards: an admin's description and tags of a source and its items,
+    # and who wrote them; no memory content.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
         "loom.knowledge_source_changes",
         "loom.knowledge_source_kept_items",
         "loom.knowledge_source_rules",
+        "loom.knowledge_source_cards",
     ),
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.
@@ -1019,6 +1036,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A namespace's document rules: a repository id, switches and the setters' names; no
     # document text. Deleted with the namespace; a user erasure blanks the user's names.
     "living_documents.delete": ("loom.document_rules",),
+    # A chat source's archive import jobs (ids, counts, channel ids and names, part
+    # hashes) and the deciding principals; no message text. Deleted with the namespace; a
+    # user erasure blanks the user's name on the decisions they made, as
+    # living_documents.delete blanks a rules setter.
+    "archive_imports.delete": ("loom.knowledge_source_archive_imports",),
     # A matter name and admin subjects; a hold released before its namespace's erasure is
     # scrubbed to its number and its older versions deleted; an active hold outlives the
     # erasure by design, is marked erased_at and is written scrubbed when it is released.
@@ -1059,6 +1081,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
 # a CREATE TABLE that is in none of the three lists, so a new table is
 # classified the day it lands.
 NO_MEMORY_CONTENT: dict[str, str] = {
+    "loom.governance_outbox": GOVERNANCE_OUTBOX_REASON,
     "loom.knowledge_mirror_latch": (
         "One deployment-wide enablement timestamp; no identity or content. Tenant erasure "
         "cannot lift protection; only the deployment mirror eraser clears this row last."
@@ -1359,6 +1382,21 @@ TRANSIENT_TABLES: dict[str, str] = {
 }
 
 
+def content_tables() -> frozenset[str]:
+    """Every table that can hold memory content: the census substrates, the tables only a
+    saga step reaches, the canonical owners and, as `pg:<table>`, the Postgres census. A
+    path of `governance_journal.REMOVAL_PATHS` covers each delete from them
+    (`tests/unit/test_governance_removal_paths.py`)."""
+    return frozenset(
+        {
+            *(s.table for s in _CENSUS),
+            *(t for tables in STEP_ONLY_TABLES.values() for t in tables),
+            *CANONICAL_OWNER_TABLES,
+            *PG_CENSUS,
+        }
+    )
+
+
 def classified_tables() -> dict[str, str]:
     """Every table the registry knows → which list holds it
     (`census` | `step_only` | `no_memory_content` | `canonical_owner`)."""
@@ -1608,12 +1646,14 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 
 # A speaker census's keys that are not tables, by the step that owns them: rows below a
 # rewritten head (`versions:<table>`), a purged decision's Postgres rows
-# (`decisions:pg:<table>`), and an exclusion rule's note still naming the person
-# (`notes:loom.knowledge_source_rules`).
+# (`decisions:pg:<table>`), an exclusion rule's note still naming the person
+# (`notes:loom.knowledge_source_rules`), and ledger and spend rollup rows still naming
+# them (`events:<table>`, tables the census does not count in any scope of its own).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
     "notes:": "speaker.rewrite",
+    "events:": "speaker.receipts",
 }
 
 

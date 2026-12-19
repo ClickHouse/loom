@@ -5,7 +5,8 @@ written, and a replaced document's earlier read names the revision it served. Th
 is the stored one from every op and from either table a row is read through, a governed
 definition names the shared copy it served, two writers' rows under one key each keep
 their own revision, a revision the read could not name safely reads as not recorded, no
-row holds content or query text, namespace and user erasure remove the rows, and with
+row holds content or query text, an unmapped person only a trusted caller may name is
+ignored from another token, namespace and user erasure remove the rows, and with
 receipts off a read still answers.
 """
 
@@ -590,6 +591,40 @@ async def test_a_document_read_over_mcp_names_the_agent_user_and_session_that_re
 
     rows = await eventually(ledger_rows, description="the op ledger row of the read lands")
     assert set(rows) == {("mcp", "planner", user, session)}
+
+
+async def test_an_unmapped_person_from_a_caller_that_may_not_name_one_is_ignored(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """Only a trusted caller acting as itself may name an upstream user with no Loom
+    account. From any other token the read is served as without the header, which the
+    answer names in `ignored_args` and `X-Loom-Ignored-Args`, and its receipt names no
+    person."""
+    ns, rid = _ns("unmapped"), _request_id("unmapped")
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="reader-svc")
+    scope = {"org": ORG, "namespace": ns, "agent": "w"}
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=30.0
+    ) as c:
+        body = {**scope, "memory_key": "backup_window", "value": FIRST}
+        assert (await c.post("/v1/memory.set", json=body)).status_code == 200
+        r = await c.post(
+            "/v1/memory.get",
+            json={**scope, "memory_key": "backup_window"},
+            headers={"X-Loom-Unmapped-Person": "U0UPSTREAM1", "X-Request-Id": rid},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["found"] is True
+    assert r.json()["ignored_args"][0] == "X-Loom-Unmapped-Person"
+    assert r.headers["X-Loom-Ignored-Args"].split(",")[0] == "X-Loom-Unmapped-Person"
+    [receipt] = await _landed(ch_client, ns, request_id=rid)
+    assert receipt["actor"] == "reader-svc"
+    [(person,)] = ch_client.query(
+        "SELECT person FROM loom.read_receipts WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND request_id = {rid:String}",
+        parameters={"org": ORG, "ns": ns, "rid": rid},
+    ).result_rows
+    assert person == ""
 
 
 async def test_a_hash_that_would_name_a_secret_reads_as_not_recorded(

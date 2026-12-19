@@ -494,7 +494,7 @@ What merged in an area since you last caught up there: the merged pull requests,
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `since_resolved` | `Literal['receipt', 'date', 'commit', 'default']` | Where the list started: `receipt` (your position here), `date` (a date, a time or a `next_since` token), `commit`, or `default` (the last 30 days: no position of yours here within the 190 days receipts are kept, or receipts off). |
+| `since_resolved` | `Literal['receipt', 'date', 'commit', 'default']` | Where the list started: `receipt` (your position here), `date` (a date, a time or a `next_since` token), `commit`, or `default` (the last 30 days: no position of yours here within the days receipts are kept, `retention_read_receipts_days`… |
 | `since_at` | `str` | The start of the window, ISO 8601 UTC; a pull request merged in that second after the position's pull request is listed. |
 | `until_at` | `str` | The end of the window, ISO 8601 UTC; now when it is the indexed head. |
 | `coverage` | `CatchUpCoverage` |  |
@@ -1769,6 +1769,9 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `auto_anchors` | `bool \| None` | `None` | Whether names written as code in the documents this repository scopes become anchors, in its own documents and in every namespace's; None keeps the stored value. |
 | `auto_anchor_exclude` | `list[str] \| None` | `None` | Globs, at most 20, of documents whose names written as code never become anchors, matched against a repository file's path, else the document's address (such as `CHANGELOG*` or `docs/adr/*`); their explicit anchors still hold. |
 | `body_marks` | `Literal['demote', 'label'] \| None` | `None` | How a body-only change of the code marks a section: `demote` ranks it below fresh ones, `label` lists and labels it and sorts it last. |
+| `description` | `str \| None` | `None` | The card of the repository's document set: what its documents hold, what their dates mean and where they stop, at most 500 characters; '' clears it and None keeps it. |
+| `tags` | `list[str] \| None` | `None` | The admin's tags of the document set, at most 8, each <prefix>:<value>; [] clears them and None keeps them. |
+| `item_descriptions` | `dict[str, str] \| None` | `None` | Item descriptions by item key, `path:<directory>`, each at most 300 characters; '' removes one and None keeps all. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1786,6 +1789,7 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `previous_auto_anchor_exclude` | `list[str]` |  |
 | `body_marks` | `Literal['demote', 'label']` | How a body-only change marks a section, as stored and before this call. |
 | `previous_body_marks` | `Literal['demote', 'label']` |  |
+| `card` | `SourceCardSummary \| None` | The document set's card as stored, with this call's lint advice; an older server answers none. |
 
 ## `code.repo.set_pr_decisions`
 

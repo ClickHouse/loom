@@ -38,7 +38,16 @@ class _Gate:
 
 def _source() -> base.SourceBase:
     src = base.SourceBase("o", "tracker-x")
-    src.cfg = SimpleNamespace(credential="c", restricted=True, database="d")  # type: ignore[assignment]
+    src.cfg = SimpleNamespace(  # type: ignore[assignment]
+        credential="c",
+        restricted=True,
+        database="d",
+        repos=(),
+        audience_declared=True,
+        aud_containers=("acme/widgets",),
+        aud_values=(),
+        scope_key="",
+    )
     return src
 
 

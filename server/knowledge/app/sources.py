@@ -45,7 +45,7 @@ from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
-from server.core import ch, leases, pg, request_work, rmt_carry
+from server.core import ch, governance_journal, leases, pg, request_work, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
@@ -64,6 +64,7 @@ from server.core.errors import (
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal, unseal
 from server.identity.app.request_scope import request_narrowed
+from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAccessRule,
@@ -98,6 +99,7 @@ from server.knowledge.api.models_sources import (
     SourceDecisions,
 )
 from server.knowledge.app import (
+    catalog_admin,
     copy_bounds,
     copy_freshness,
     document_rules,
@@ -131,6 +133,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     encode_worker_source,
 )
+from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
 from server.knowledge.domain.source_links import (
     document_addresses,
     is_slack_message_link,
@@ -139,6 +142,7 @@ from server.knowledge.domain.source_links import (
 from server.knowledge.domain.source_rules import Rule, parse_rule
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.transcripts import parse_time
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import discussion_turns, pg_source_lock
 from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_exclusions as exclusion_store
@@ -170,6 +174,10 @@ _ITEMS_MIGRATION = 96
 _LINKS_NAMED = 10  # not a setting: a bound on one message
 SOURCES_LEASE_WAIT_S = 5.0  # not a setting: how long a caller waits for a namespace's sources lease
 _MIRRORED_REPO = "repo: a mirrored source's documents take no repository tag"
+_CARD_AFTER_ADD = (
+    "description, tags, item_descriptions, item_tags and authority are set with "
+    "knowledge.source.update once the source is added"
+)
 
 
 def _iso(value: Any) -> str:
@@ -971,6 +979,9 @@ async def handle_knowledge_source_list(
     titles: dict[str, str | None] = {}
     # Before the entries: a Slack source's notice names its retention and reaction.
     views = await _governance(input.org, input.namespace, found, states)
+    cards = await catalog_admin.cards_of(
+        found, op="knowledge.source.list", admin=lambda: viewer.admin(found[0])
+    )
     for s in found:
         owned, details = await _source_access(s, caller)
         assigned, assignment = _assignment(s)
@@ -1006,6 +1017,7 @@ async def handle_knowledge_source_list(
                 repo=s.repo,
                 worker=registration.worker,
                 excluded=len(excluded or ()),
+                card=cards.get(s.name),
                 **_participants(states.get(s.name)),
                 **slack,
             )
@@ -1160,6 +1172,9 @@ async def handle_knowledge_source_inspect(
             if details
             else {}
         )
+        cards = await catalog_admin.cards_of(
+            [src], op="knowledge.source.inspect", admin=lambda: viewer.admin(src), items=True
+        )
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=_wire_kind(src),
@@ -1187,6 +1202,7 @@ async def handle_knowledge_source_inspect(
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[KnowledgeSourceExclusion(**e._asdict()) for e in excluded or ()],
+            card=cards.get(src.name),
             **_participants(states.get(src.name)),
             **slack,
         )
@@ -1249,7 +1265,21 @@ async def handle_knowledge_source_inspect(
             output.permission_evidence = _permission_evidence(plan, src)
         await _fill_decisions(src, output)
         _fill_governance([src], [output], views)
+        output.archive_imports = await _archive_imports(src, viewer)
         return output
+
+
+async def _archive_imports(
+    src: KnowledgeSource, viewer: _WorkerViewer
+) -> list[KnowledgeSourceArchiveImport]:
+    """A chat source's newest archive import jobs, for its namespace's admins alone; []
+    for anyone else and for another kind. A failed read raises, as inspect's other reads
+    of the source do."""
+    if src.kind not in ARCHIVE_KINDS or not await viewer.admin(src):
+        return []
+    from server.knowledge.app import archive_import  # it imports this module
+
+    return await archive_import.jobs_for_inspect(src)
 
 
 async def _fill_turn_times(
@@ -1322,6 +1352,8 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     config, items = _registration(input, kind, sent)
     if input.repo.strip() and input.credential_mode != "shared":
         raise BadConfigError(_MIRRORED_REPO)
+    if input.credential_mode != "shared" and catalog_admin.card_fields_sent(input):
+        raise BadConfigError(_CARD_AFTER_ADD, reason="card_after_add")
     if input.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import add as add_crawl
 
@@ -1390,6 +1422,12 @@ async def _add_shared(
         # id-list form holds; a dry run stores nothing.
         await _require_fleet_for(kind, items)
         await _require_governance_fleet(controls, rules)
+    card_sent = catalog_admin.card_fields_sent(input)
+    card = (
+        await catalog_admin.check_add_card(kind, card_sent, dry_run=input.dry_run)
+        if card_sent
+        else None
+    )
     probe, items, config, initial = await _probe_new(input, kind, items, config, backfill)
     src = KnowledgeSource(
         org=input.org,
@@ -1420,6 +1458,7 @@ async def _add_shared(
         access_rule=_access_rule(src, items_shown=True),
         repo=src.repo,
         recording_links=input.recording_links,
+        card=card,
         **shown,
     )
     if input.dry_run:
@@ -1446,6 +1485,8 @@ async def _add_shared(
         )
         await _insert_add_controls(src, controls)
         await _insert_add_rules(src, rules)  # both before the row goes active
+        if card_sent:
+            await catalog_admin.insert_add_card(src, card_sent)
         await store.insert_source(src)
     return out
 
@@ -1864,7 +1905,16 @@ async def _rotate(
         if fresh.kind == "slack":
             fresh = dataclasses.replace(fresh, config={**fresh.config, **config})
         await store.insert_source(_with_credential(fresh, input.credential))
+        await _stop_revoked_clock(fresh)
     return KnowledgeSourceRotateOutput(name=src.name, probe=probe, rotated_at=_now_iso())
+
+
+async def _stop_revoked_clock(src: KnowledgeSource) -> None:
+    """Clear a running revoked-token clock, under the sources lease the caller holds: a
+    rotation's new credential deletes nothing for the old one's refusals."""
+    state = await _read_state(src)
+    if keys := domain.revoked_clock_cleared(domain.json_object(state.get("detail", ""))):
+        await _update_state(src, state, keys)
 
 
 async def handle_knowledge_source_update(
@@ -1878,6 +1928,10 @@ async def handle_knowledge_source_update(
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
+    # First: a source of any kind takes its card, and `paused` beside a card field is
+    # refused as any other change is.
+    if catalog_admin.card_fields_sent(input):
+        return await catalog_admin.update_card(src, input)
     if input.paused is not None:
         # Before the mining check: `paused` beside any other change of a worker source,
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED).
@@ -1932,26 +1986,36 @@ async def _update(
         and input.mine_decisions in (None, src.mine_decisions)
         and repo in (None, src.repo)
     ):
-        return KnowledgeSourceUpdateOutput(
-            name=src.name,
-            items=src.items,
-            include=_answered_include(src),
-            config=domain.id_list_config(src) or {},
-            repo=src.repo,
-            recording_links=links.value,
-        )
+        return KnowledgeSourceUpdateOutput(name=src.name, **_registration_answer(src, links.value))
     updated, change = await _commit_update(src, input, plan, repo, links)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
-        items=updated.items,
-        include=_answered_include(updated),
-        config=domain.id_list_config(updated) or {},
         added=change.added,
         removed=change.removed,
         probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
-        repo=updated.repo,
-        recording_links=links.value,
+        **_registration_answer(updated, links.value),
     )
+
+
+def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[str, Any]:
+    """What an update answers of the registration it leaves `src` with."""
+    return {
+        "items": src.items,
+        "include": _answered_include(src),
+        "config": domain.id_list_config(src) or {},
+        "repo": src.repo,
+        "recording_links": recording_links,
+    }
+
+
+async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
+    """What a card update answers of the registration it leaves as it was: all of it for a
+    shared source, whose details are the namespace's (`_source_access`), and only the
+    repository of a connected, crawl or worker source, whose details are its owner's,
+    operator's or worker's."""
+    if src.credential_mode == "shared" and not domain.is_worker_source(src):
+        return _registration_answer(src, await recording_links_in_force(src))
+    return {"repo": src.repo}
 
 
 async def recording_links_in_force(src: KnowledgeSource) -> bool:
@@ -2411,26 +2475,36 @@ async def handle_knowledge_source_remove(
                 if input.delete_documents
                 else 0
             )
-        # The delete request rides on the inactive registry row, which no sync-state
-        # write touches. It is recorded even with no documents counted now: a sync
-        # turn running meanwhile may still write one, and the worker clears the
-        # request once none is left.
-        pending_delete = input.delete_documents
-        queued = None
-        if assigned or src.access == domain.MIRRORED_ACCESS:
-            # A mirrored source's copies, an owner's worker copies among them, always
-            # go, and so do an assigned source's: every reader of the namespace reads
-            # those until they are tombstoned.
-            queued = await _queue_removal(src)
-            pending_delete = queued is not None
-        copies = await _removed_copies(src, queued=pending_delete) if worker else ""
-        retired = domain.retired(src, pending_delete)
-        from server.knowledge.app.source_push import retire
+        async with governance_journal.removal(
+            "knowledge.source.remove",
+            org=src.org,
+            namespace=src.namespace,
+            body={"source_id": src.source_id, "documents": bool(input.delete_documents)},
+            actor=writer_actor(),
+        ):
+            # The delete request rides on the inactive registry row, which no sync-state
+            # write touches. It is recorded even with no documents counted now: a sync
+            # turn running meanwhile may still write one, and the worker clears the
+            # request once none is left.
+            pending_delete = input.delete_documents
+            queued = None
+            if assigned or src.access == domain.MIRRORED_ACCESS:
+                # A mirrored source's copies, an owner's worker copies among them, always
+                # go, and so do an assigned source's: every reader of the namespace reads
+                # those until they are tombstoned.
+                queued = await _queue_removal(src)
+                pending_delete = queued is not None
+            copies = await _removed_copies(src, queued=pending_delete) if worker else ""
+            retired = domain.retired(src, pending_delete)
+            from server.knowledge.app.source_push import retire
 
-        await retire(src)
-        await _write_removed(retired, queued)
-        await _drop_exclusions(src)
-        unsettled = await _drop_governance(src.org, src.namespace, [src])
+            await retire(src)
+            await _write_removed(retired, queued)
+            await _drop_exclusions(src)
+            await catalog_admin.blank_card(src)
+            unsettled = await _drop_governance(src.org, src.namespace, [src])
+            if src.kind in ARCHIVE_KINDS:
+                await _end_import_jobs(src)
     # After the lease: candidates are paged, and a failure leaves them to governance.
     from server.knowledge.app import document_removals  # it builds on the write path
 
@@ -2451,6 +2525,18 @@ async def handle_knowledge_source_remove(
     return KnowledgeSourceRemoveOutput(
         name=src.name, documents_pending=pending, documents_on_hold=on_hold, copies=copies
     )
+
+
+async def _end_import_jobs(src: KnowledgeSource) -> None:
+    """End the open archive import jobs of a removed chat source. The caller holds the
+    sources lease."""
+    from server.knowledge.app import archive_import  # it imports this module
+
+    try:
+        await archive_import.end_jobs(src)
+    # A job left open stalls after a week, and then frees its parts.
+    except Exception as e:  # noqa: BLE001 — a removal must not wait on its import jobs
+        log.warning("source %s: archive import jobs not ended: %s", src.source_id, type(e).__name__)
 
 
 async def _removed_copies(src: KnowledgeSource, *, queued: bool) -> str:
@@ -2672,19 +2758,26 @@ async def handle_knowledge_source_sync_now(
                 "knowledge.source.sync_now again for the current source"
             )
         await _require_syncable(fresh)
-        state = await _read_state(fresh)
-        # A full request waiting (an update's) already asks for more: a plain sync now
-        # leaves it as it is, neither narrowed nor started over. Only an assigned
-        # source holds a retirement, so here `accept_absent` asks for a full pass.
+        # Only an assigned source holds a retirement, so here `accept_absent` asks for a
+        # full pass.
         full = bool(input.full or input.accept_absent)
-        if full or not _full_request_waiting(state):
-            await _update_state(fresh, state, _asked(full=full))
-        starts_after = await start_soon(fresh, state)
+        starts_after = await ask_turn(fresh, await _read_state(fresh), full=full)
     return KnowledgeSourceSyncNowOutput(
         name=src.name,
         enabled=bool(settings.knowledge_source_sync_enabled),
         starts_after=starts_after,
     )
+
+
+async def ask_turn(src: KnowledgeSource, state: dict[str, str], *, full: bool = False) -> str:
+    """Record a person's sync request for `src` and mark it for the request worker; the
+    earliest time its turn starts, ISO UTC, or '' (`start_soon`). The caller holds
+    `sources_lease` and passes the sync state it read under it. A full request waiting
+    (an update's) already asks for more: a plain request leaves it as it is, neither
+    narrowed nor started over."""
+    if full or not _full_request_waiting(state):
+        await _update_state(src, state, _asked(full=full))
+    return await start_soon(src, state)
 
 
 async def start_soon(src: KnowledgeSource, state: dict[str, str]) -> str:
@@ -3072,11 +3165,12 @@ async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -
             deadline,
             f"a sync turn of {name!r} in {namespace!r} is running; retry",
         )
-    # The retention controls, changes, kept items and exclusion rules of every source of
-    # the namespaces, once no turn or governance visit (both under the turn lease) can
-    # write them again.
+    # The retention controls, changes, kept items, exclusion rules and cards of every
+    # source of the namespaces, once no turn or governance visit (both under the turn
+    # lease) can write them again.
     await controls_store.delete_namespaces(org, namespaces)
     await rules_store.delete_namespaces(org, namespaces)
+    await catalog_store.delete_namespaces(org, namespaces)
     return retired
 
 
@@ -3084,11 +3178,12 @@ async def retire_frozen_sources(org: str, namespaces: list[str]) -> int:
     """Under the Postgres authority, the namespace erasure's ClickHouse leg, once
     `retire_sources_of` has retired the Postgres rows: the registry rows the first boot
     copied and left in ClickHouse retired (`store.retire_frozen`), then the retention
-    controls, changes, kept items and exclusion rules of the namespaces' sources, which a
-    ClickHouse restore would bring back. How many rows were retired."""
+    controls, changes, kept items, exclusion rules and cards of the namespaces' sources,
+    which a ClickHouse restore would bring back. How many rows were retired."""
     retired = await store.retire_frozen(org, namespaces)
     await controls_store.delete_namespaces(org, namespaces)
     await rules_store.delete_namespaces(org, namespaces)
+    await catalog_store.delete_namespaces(org, namespaces)
     return retired
 
 
@@ -3098,6 +3193,17 @@ async def _wait_until_free(lease_name: str, deadline: float, busy: str) -> None:
         if time.monotonic() >= deadline:
             raise OverloadedError(busy)
         await asyncio.sleep(0.5)
+
+
+def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> dict[str, Any]:
+    """The card fields a call sent and the grade it set; the texts are on the card."""
+    card = catalog_admin.card_fields_sent(input)
+    if not card:
+        return {}
+    sent: dict[str, Any] = {"card": sorted(card)}
+    if "authority" in card:
+        sent["authority"] = card["authority"]
+    return sent
 
 
 def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> dict[str, Any]:
@@ -3132,6 +3238,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "config": response["config"],
         "mine_decisions": input.mine_decisions,
         "dry_run": input.dry_run,
+        **_card_audit(input),
     }
     if input.retention is not None:
         subject["retention"] = {
@@ -3165,6 +3272,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             "items_added": len(response.get("added") or []),
             "items_removed": len(response.get("removed") or []),
         }
+    if card := _card_audit(input):
+        return {"org": input.org, "namespace": input.namespace, "name": response["name"], **card}
     # `paused` is a flag, not content: a marked request's row names it too.
     paused = {} if input.paused is None else {"paused": input.paused}
     if request_work.mirror_marked():

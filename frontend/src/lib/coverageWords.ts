@@ -10,6 +10,7 @@ export const LEG_WORDS: Readonly<Record<string, string>> = {
   conversations: "conversations",
   tracker: "issues and releases",
   catalog: "the catalogue",
+  skills: "skills",
   live: "live sources",
 };
 

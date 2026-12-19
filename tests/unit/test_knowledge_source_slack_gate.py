@@ -29,6 +29,7 @@ from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_source_sync_slack import (
     ANA,
     BEN,
+    _archived,
     _day_uri,
     _Docs,
     _msg,
@@ -327,6 +328,24 @@ def test_a_thread_with_the_reaction_is_never_read_and_its_copy_is_removed(
     world.advance(900)
     _turn(world, src, monkeypatch)
     assert len(docs.removals) == 1  # the deferred one is not handed on again
+
+
+def test_an_archived_copy_with_the_reaction_is_removed_as_any_other(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the guard that keeps an archived copy on an absence answer also keeps it
+    from a person's opt-out."""
+    src = _added(world)
+    world.set_controls(src, optout_reaction=REACTION)
+    _with_reactions(world)
+    day = world.now[0] - timedelta(hours=3)
+    ts = _thread(world, DESIGN, day, [day + timedelta(minutes=5)])
+    _reacted(world.slack.threads[(DESIGN, ts)][0])
+    uri = _thread_uri(DESIGN, ts)
+    docs.put(uri, f"{DESIGN}/{ts}")
+    _archived(docs, uri)
+    _turn(world, src, monkeypatch)
+    assert docs.removals == [("optout", [uri])]
 
 
 def test_a_lost_reactions_scope_fails_the_turn_before_any_listing(

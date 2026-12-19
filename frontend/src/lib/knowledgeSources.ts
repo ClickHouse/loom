@@ -32,7 +32,7 @@ export interface KnowledgeSourceSync {
   requested_at: string;
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
-  /** ok · failed · rate_limited · credential_invalid · provider_removed ·
+  /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
    *  upstream_budget_unavailable; "" = never run. A source assigned to a worker subject also
    *  answers importing · needs_reconnect · blocked · revoked. */
   status: string;
@@ -90,6 +90,12 @@ export interface KnowledgeSourceSync {
   slack_reply_edits_reflected_at?: string;
   /** Slack only: the same for threads quiet for more than 7 days. */
   slack_old_reply_edits_reflected_at?: string;
+  /** Slack only: since when every turn found the token revoked; "" while it is not.
+   *  Absent from an older server. */
+  revoked_since?: string;
+  /** With `revoked_since`: when the source's copies are deleted for good unless the token
+   *  is rotated first; "" otherwise. Absent from an older server. */
+  revoked_purge_at?: string;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -1716,6 +1722,19 @@ export function syncBadge(
         tone: "warn",
         tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
       };
+    case "credential_revoked": {
+      // Both times come with the status: the deletion date is derived from the first.
+      const since = listTimeTitle(sync.revoked_since);
+      const purge = listTimeTitle(sync.revoked_purge_at);
+      const due = parseChTime(sync.revoked_purge_at);
+      // Once the time has passed a rotation no longer saves the copies: it lets Loom read again.
+      const tip = !(since && purge)
+        ? "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies."
+        : due && due.getTime() <= now
+          ? `Slack revoked this source's token on ${since}. Loom has been deleting the source's copies since ${purge}; rotate it to read the source again.`
+          : `Slack revoked this source's token on ${since}. Rotate it before ${purge}, or Loom deletes the source's copies then.`;
+      return { text: "Credential revoked", tone: "danger", tip };
+    }
     case "credential_invalid":
       return {
         text: "Credential refused",

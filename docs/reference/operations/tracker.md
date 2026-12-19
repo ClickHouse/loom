@@ -280,13 +280,14 @@ Register a tracker source: a ClickHouse endpoint and database holding the record
 | `name` | `str` | The registered source's name, normalised. |
 | `host` | `str` | The stored host (only the host part of a URL). |
 | `database` | `str` | The database the source reads. |
-| `namespaces` | `list[dict[str, Any]]` | [{namespace, repos, classification, join_policy}] |
+| `namespaces` | `list[dict[str, Any]]` | [{namespace, repos, classification, join_policy, audience (a restricted namespace's; null for none)}] |
 | `contract` | `dict[str, Any]` | The record-contract report (`ok`, missing tables and columns, type mismatches, …). |
 | `roles` | `list[str]` | Roles the credential holds; the read-only check reads their grants too. |
 | `my_role` | `str` | `admin` when the caller (a delegated token: the account that created it) becomes the namespaces' first admin; "" with auth off. |
 | `dry_run` | `bool` | A dry run says what it would write and writes nothing; view_templates = table → a CREATE OR REPLACE VIEW draft for each required table the schema fails on ({} when it meets the contract) |
 | `written` | `bool` | True when the source and its namespaces were stored; False on a dry run. |
 | `view_templates` | `dict[str, str]` | On a dry run: table -> a view draft for each required table the schema fails; `{}` when it meets the contract or a `mapping` was given. |
+| `audiences` | `list[AudienceCheck]` | One audience check per restricted namespace the add names; its declared containers are read once the source is stored, so a dry run leaves them unchecked. |
 
 ## `tracker.source.check`
 
@@ -306,6 +307,7 @@ Run the record-contract check on a configured tracker source now: the same read 
 | `reachable` | `bool` | False when the contract read failed or took over 8 s; `contract` then says why. |
 | `contract` | `dict[str, Any]` | The record-contract report; `{ok: None, summary}` when unreachable. |
 | `view_templates` | `dict[str, str]` | The view drafts for each required table the schema fails on |
+| `audiences` | `list[AudienceCheck]` | One audience check per restricted namespace that reads the source. |
 
 ## `tracker.source.inspect`
 
@@ -386,6 +388,29 @@ Replace a registered source's credential.
 | `name` | `str` | The source whose credential was replaced. |
 | `contract` | `dict[str, Any]` | The record-contract report read with the new credential. |
 | `rotated_at` | `str` | When the credential was replaced, ISO UTC. |
+
+## `tracker.source.set_audience`
+
+Declare which restricted rows one restricted namespace of a registered tracker source serves.
+
+`POST /v1/tracker.source.set_audience` · not served over MCP · role `writer` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `name` | `str` | required | The tracker source's name. |
+| `namespace` | `str` | required | The restricted tracker namespace. |
+| `audience` | `Audience \| None` | `None` | Containers and audience values; null removes the audience. |
+| `dry_run` | `bool` | `False` | Check and write nothing. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The tracker source changed. |
+| `namespace` | `str` | The restricted tracker namespace whose audience was set. |
+| `audience` | `Audience \| None` | The audience as stored (normalised); null when removed. |
+| `check` | `AudienceCheck` | The namespace's audience check under the new audience. |
+| `dry_run` | `bool` | True when the call only checked. |
+| `written` | `bool` | True when the audience was stored; False on a dry run. |
 
 ## `tracker.source.set_mapping`
 

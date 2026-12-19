@@ -5,7 +5,9 @@ maps and permalinks and follow Slack's edits, deletions and channel changes
 The turn runs only under the sync gate `_sync_turn` opened (`source_gate`: the source's
 retention, exclusion rules, legal holds and speaker suppression, each read or the turn
 blocked). The token's scopes are checked first (`slack.auth_test`), with reactions:read
-while an opt-out reaction is set, then its workspace against the source's, the exclusion
+while an opt-out reaction is set; a token Slack keeps refusing as revoked ends each turn
+`credential_revoked` after a day, and past the admin-set period its copies are removed
+(`source_revocation`). Then its workspace is checked against the source's, the exclusion
 list, and each channel's status: a stopped one (private, shared with another
 organisation, deleted, or the app removed from it) is never looked up again until it is
 read again, and a private, shared or deleted one has its documents removed
@@ -51,7 +53,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from server.clients import slack
 from server.code.app.index.pass_budget import PassBudget
@@ -66,6 +68,7 @@ from server.knowledge.app import (
     document_state,
     slack_sources,
     source_gate,
+    source_revocation,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
@@ -107,6 +110,7 @@ USER_CACHE_TTL_S = 6 * 3600  # not a setting: the name cache's lifetime
 REMOVAL_SLICE = 500  # not a setting: addresses one privacy_remove call of a flush names
 RETURNS_ROUND_S = 7 * 86400  # not a setting: every retention-removed day probed once a round
 RETURNS_PER_TURN = 20  # not a setting: retention-removed day reads a turn at most (24 s paced)
+SKIPPED_TYPES_KEPT = 50  # not a setting: block types one turn's figure names at most
 
 RECENT, OLDER = "slack_recheck_recent", "slack_recheck_older"
 # The retention-returns round: {after, started, prev_started}, `after` the last
@@ -120,6 +124,11 @@ CHECKED_KEY = {
     OLDER: "slack_old_reply_edits_reflected_at",
 }
 _SKEW = timedelta(seconds=60)  # as `sync.capped`: Slack's own indexing delay
+# A turn's own figures in the sync state, which no op serves: the messages whose
+# attachments or blocks added a line to a render, and each block type that rendered
+# nothing, with a count.
+RENDERED_RICH = "slack_rendered_rich"
+SKIPPED_BLOCK_TYPES = "slack_skipped_block_types"
 _ROUND_KEYS: dict[str, Any] = {
     "after": "",
     "started": "",
@@ -179,7 +188,8 @@ class _Users:
             return hit
         try:
             user = await slack.user_info(self._token, member)
-            person = Person(member, user.name or member, user.email if self.with_email else "")
+            email = user.email if self.with_email else ""
+            person = Person(member, user.name or member, email, non_human=user.is_bot)
         except (slack.Throttled, slack.CredentialRefused):
             raise
         except slack.NotFound:
@@ -239,6 +249,11 @@ class _Turn:
     removals: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     # Addresses this turn handed to removal or retired: never asked about again.
     gone: set[str] = field(default_factory=set)
+    # Addresses whose live copy an archive import wrote (`import_job`), read at turn start:
+    # an absence answer never removes them, and no per-item leg reads them again.
+    archived: set[str] = field(default_factory=set)
+    # The absence answers about archived addresses this turn dropped.
+    archive_kept: int = 0
     stopped: bool = False
 
     @property
@@ -252,7 +267,13 @@ class _Turn:
         read_from = str(self.items.get(cid, {}).get("read_from") or "")
         return slack_domain.read_floor(read_from, int(self.config["backfill_days"])) or self.now
 
-    def remove(self, uri: str, *, cause: str, rule_id: str = "") -> None:
+    def remove(self, uri: str, *, cause: str, rule_id: str = "", shown: bool = False) -> None:
+        """Hand `uri` to removal. `shown`: Slack showed the message deleted (a tombstone, or
+        a thread it returned with nothing left to write), not only stopped returning it."""
+        if cause == "store_deleted" and uri in self.archived and not shown:
+            # The API no longer returning old messages is no evidence about archived history.
+            self.archive_kept += 1
+            return
         if uri not in self.deferred and uri not in self.gone:
             self.removals.setdefault((cause, rule_id), []).append(uri)
             self.gone.add(uri)
@@ -288,6 +309,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     # The upstream budget holds a paused token back; a pause an earlier build recorded
     # here stops showing.
     result.kind_state["next_due_at"] = ""
+    result.kind_state[RENDERED_RICH] = 0
+    result.kind_state[SKIPPED_BLOCK_TYPES] = {}
     gate = source_gate.current()
     if gate is None:
         # `_sync_turn` binds one for every served source: never read ungoverned.
@@ -306,11 +329,12 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         _limited(result)
         return result
     except slack.CredentialRefused as e:
-        result.fail("credential_invalid", sync.client_error(e))
+        await _refused(src, detail, result, e, now=now, run=run, held=gate.held)
         return result
     except slack.VendorError as e:
         result.fail("failed", sync.client_error(e))
         return result
+    result.kind_state.update(source_revocation.note_turn(detail, refused_code=None, now=now))
     if team and team != auth.team_id:
         result.fail("credential_invalid", "the token belongs to another workspace; rotate it")
         return result
@@ -321,8 +345,40 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.kind_state["slack_config"] = _config_copy(config)
     t = _turn_of(src, run, result, token, auth, detail, config, now, gate)
     await _legs(t)
+    if t.archive_kept:
+        log.info(
+            "slack source %s/%s: kept %d archived copies the API no longer returns",
+            src.namespace,
+            src.name,
+            t.archive_kept,
+        )
     result.complete = not _stop_now(t) and _request_served(t)
     return result
+
+
+async def _refused(
+    src: KnowledgeSource,
+    detail: dict[str, Any],
+    result: sync.TurnResult,
+    e: slack.CredentialRefused,
+    *,
+    now: datetime,
+    run: sync.Pass,
+    held: HeldSet,
+) -> None:
+    """End the turn on a refused token: the revoked-token clock noted, the status it
+    gives, and once that is `credential_revoked`, the purge that is due."""
+    code = e.code if isinstance(e, slack.TokenRefused) else ""
+    keys = source_revocation.note_turn(detail, refused_code=code, now=now)
+    result.kind_state.update(keys)
+    status = source_revocation.status_of(keys, now)
+    result.fail(status, sync.client_error(e))
+    if status != source_revocation.STATUS:
+        return
+    days = settings.knowledge_source_revoked_purge_days
+    await source_revocation.purge_if_due(
+        src, {**detail, **keys}, result, code=code, days=days, now=now, run=run, held=held
+    )
 
 
 def _reaction_unreadable(gate: source_gate.Gate, auth: slack.SlackAuth) -> bool:
@@ -448,8 +504,12 @@ async def _read_channels(t: _Turn) -> None:
     t.owed = await _owed_stopped(t)
     with sequential_reads():  # a replica behind the last turn would hide a copy
         t.all = await store.every_copy(t.src.org, *home(t.src))
-    t.stored = sync.index_with_room(t.result, [c for c in t.all if c.get("searchable")])
-    t.by_day = _by_day(t.stored.values())
+    t.archived = {c["source_uri"] for c in t.all if c.get("import_job")}
+    t.stored = sync.index_with_room(t.result, t.all)
+    # Archived copies stay out of the day map: the walk floor never drops to their days, and
+    # no listing reads their days again to rewrite or retire them from a partial answer.
+    # They stay in `stored`, so a live listing that reaches one rewrites it.
+    t.by_day = _by_day(c for c in t.stored.values() if c["source_uri"] not in t.archived)
     if not t.held.empty():
         t.deferred = await document_removals.deferred_uris(t.src.org, t.ns, source_name=t.src.name)
 
@@ -974,7 +1034,7 @@ def _threads_below(
         uri = copy["source_uri"]
         if (_revision_time(copy) or t.now) < cutoff or copy["file_id"] in t.handled:
             continue
-        if uri in t.excluded or uri in t.deferred or uri in t.gone:
+        if uri in t.excluded or uri in t.deferred or uri in t.gone or uri in t.archived:
             continue
         found.append((a.thread_ts, copy))
     return sorted(found, key=lambda p: slack_domain.ts_key(p[0]), reverse=True)
@@ -1353,18 +1413,21 @@ async def _all_replies(t: _Turn, cid: str, ts: str) -> list[dict[str, Any]]:
             return found
 
 
-async def _confirm_gone(t: _Turn, cid: str, ts: str) -> bool | None:
-    """The second answer a deletion needs: the parent is not in its channel's history,
-    or is a tombstone. None when Slack does not say so."""
+async def _confirm_gone(t: _Turn, cid: str, ts: str) -> Literal["absent", "tombstone"] | None:
+    """The second answer a deletion needs: `absent` when the parent is not in its channel's
+    history (or the channel is gone), `tombstone` when Slack shows it deleted; None when
+    Slack does not say so."""
     try:
         page = await slack.history(t.token, cid, oldest=ts, latest=ts, inclusive=True, limit=1)
     except slack.ChannelNotFound:
-        return True
+        return "absent"
     except slack.VendorError as e:
         _raise_unless_channel(e)
         return None
     same = [m for m in page.messages if m.get("ts") == ts]
-    return True if not same or same[0].get("subtype") == "tombstone" else None
+    if not same:
+        return "absent"
+    return "tombstone" if same[0].get("subtype") == "tombstone" else None
 
 
 async def _fetch_thread(
@@ -1387,8 +1450,8 @@ async def _fetch_thread(
     try:
         messages = await _all_replies(t, cid, ts)
     except slack.ThreadNotFound:
-        if prior is not None and await _confirm_gone(t, cid, ts):
-            t.remove(uri, cause="store_deleted")
+        if prior is not None and (gone := await _confirm_gone(t, cid, ts)):
+            t.remove(uri, cause="store_deleted", shown=gone == "tombstone")
             return "unchanged"
         return "skipped"
     except slack.TooLarge:
@@ -1419,7 +1482,7 @@ async def _write_thread(
     rendered = await _render(t, cid, _within(messages, cutoff), "slack_thread", ts)
     if rendered is None:
         if prior is not None:
-            t.remove(uri, cause=_empty_cause(t, messages, cutoff))
+            t.remove(uri, cause=_empty_cause(t, messages, cutoff), shown=True)
         return "unchanged"
     replies = _reply_count(messages)
     return await _write(
@@ -1480,7 +1543,7 @@ async def _render(
     t: _Turn, cid: str, messages: list[dict[str, Any]], item_type: str, thread_ts: str
 ) -> Rendered | None:
     people = await t.users.resolve(slack_domain.mentioned(messages))
-    return slack_domain.render(
+    rendered = slack_domain.render(
         messages,
         item_type=item_type,
         channel_id=cid,
@@ -1489,6 +1552,19 @@ async def _render(
         thread_ts=thread_ts,
         people=people,
     )
+    if rendered is not None:
+        _count_rendered(t.result.kind_state, rendered)
+    return rendered
+
+
+def _count_rendered(state: dict[str, Any], rendered: Rendered) -> None:
+    """Add a render's rich messages and skipped block types to the turn's figures, at
+    most `SKIPPED_TYPES_KEPT` types."""
+    state[RENDERED_RICH] += rendered.rich_messages
+    skipped: dict[str, int] = state[SKIPPED_BLOCK_TYPES]
+    for kind, n in rendered.skipped_block_types.items():
+        if kind in skipped or len(skipped) < SKIPPED_TYPES_KEPT:
+            skipped[kind] = skipped.get(kind, 0) + n
 
 
 # ---- channel-days -----------------------------------------------------------------------
@@ -1562,7 +1638,9 @@ async def _day_item(
     write = functools.partial(
         _write, t, f, uri, rendered, prior, read_at=t.now, listing_sha256=listing
     )
-    refetch = prior is not None and prior["text_sha256"] != _hash(f, rendered)
+    # The key differs from the stored one here: an unchanged text is written again to
+    # store it, or every listing would look up the day's names and render it again.
+    refetch = prior is not None and (bool(listing) or prior["text_sha256"] != _hash(f, rendered))
     if not _skipped_unchanged(prior, f, uri, refetch=refetch):
         drops.count_unchecked()
     return await sync.sync_item(
@@ -1915,9 +1993,15 @@ async def _write(
     rewrite that lost what the stored version held queues its older versions' purge, and
     one that leaves out the stored version's messages before the retention `cutoff` owes
     it in the governance row before it writes (`_owe_purge`). `reactions` (the first
-    message's, never stored) feed the write's own rule check."""
+    message's, never stored) feed the write's own rule check. An unchanged text and reply
+    count write nothing unless they carry a new `listing_sha256` to store."""
     h = _hash(f, rendered)
-    if prior and prior["text_sha256"] == h and prior["reply_count"] == str(reply_count):
+    if (
+        prior
+        and prior["text_sha256"] == h
+        and prior["reply_count"] == str(reply_count)
+        and listing_sha256 in ("", prior["listing_sha256"])
+    ):
         return "unchanged"
     await sync.require_current(t.src)
     a = slack_domain.parse_address(uri)
@@ -1960,7 +2044,12 @@ async def _write(
         return sync.wait(f, t.result, f"write_failed:{type(e).__name__}", type(e).__name__)
     if written:
         # The turn's later legs (a walk over the days leg 1 listed) see this copy.
-        t.stored[str(f["id"])] = _row_of(f, uri, metadata)
+        row = _row_of(f, uri, metadata)
+        t.stored[str(f["id"])] = row
+        if row["import_job"]:
+            t.archived.add(uri)
+        else:
+            t.archived.discard(uri)  # a live write owns the address from now on
     if written and prior and not cut and _lost_by(prior, rendered):
         await _queue_purge(t, uri)
     return sync.counted(t.result, written)
@@ -1979,6 +2068,7 @@ def _row_of(f: dict[str, Any], uri: str, metadata: dict[str, Any]) -> dict[str, 
         "last_message_ts": metadata["source_last_message_ts"],
         "first_message_at": metadata["source_first_message_at"],
         "listing_sha256": metadata["source_listing_sha256"],
+        "import_job": str(metadata.get("source_import_job") or ""),
         "searchable": "1",
     }
 
@@ -2058,7 +2148,7 @@ def _rechecked(t: _Turn) -> list[dict[str, str]]:
         uri = copy["source_uri"]
         if a.channel_id in t.unreadable or uri in t.excluded or uri in t.deferred:
             continue
-        if uri in t.gone:
+        if uri in t.gone or uri in t.archived:
             continue
         if copy["file_id"] not in t.fetched and copy["file_id"] not in t.waiting:
             out.append(copy)
@@ -2277,8 +2367,8 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     try:
         messages = await _all_replies(t, cid, ts)
     except slack.ThreadNotFound:
-        if await _confirm_gone(t, cid, ts):
-            t.remove(uri, cause="store_deleted")
+        if gone := await _confirm_gone(t, cid, ts):
+            t.remove(uri, cause="store_deleted", shown=gone == "tombstone")
             return "removed"
         return "unchanged"
     except slack.TooLarge:
@@ -2294,7 +2384,7 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     cutoff = await _rewrite_cutoff(t, uri)
     rendered = await _render(t, cid, _within(messages, cutoff), "slack_thread", ts)
     if rendered is None:
-        t.remove(uri, cause=_empty_cause(t, messages, cutoff))
+        t.remove(uri, cause=_empty_cause(t, messages, cutoff), shown=True)
         return "removed"
     f = _thread_item(
         t, cid, ts, max(ts, str(messages[0].get("latest_reply") or ts), key=slack_domain.ts_key)
