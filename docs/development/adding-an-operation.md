@@ -185,7 +185,6 @@ If the leakage suite cannot synthesize a body for your op, it reports it; add a 
 ```bash
 python scripts/codegen/sdk_py_gen.py                       # sdk/python/loom/ops.py
 python scripts/codegen/sdk_py_client_gen.py                # sdk/python/loom/client.py
-LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py -k snapshot  # tests/unit/snapshots/sdk_public_api.json
 python scripts/codegen/sdk_ts_gen.py                       # sdk/typescript/src/generated/ops.ts
 python scripts/codegen/sdk_rb_gen.py                       # sdk/ruby/lib/clickhouse/loom/generated/*.rb
 python scripts/codegen/sdk_rust_gen.py                     # Rust wire models, methods and registry contracts
@@ -194,6 +193,7 @@ python scripts/codegen/sdk_go_gen.py                       # Go wire models and 
 python scripts/codegen/op_reach_census.py --write-manifest # server/operations/reach_manifest.py
 python scripts/codegen/docs_reference.py                   # generated regions of docs/reference/*.md
 python scripts/codegen/plugin_eval_tools.py                # integrations/claude-code-plugin/evals/mocks/loom/_tools.json
+LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py -k snapshot  # tests/unit/snapshots/sdk_public_api.json, after any hand-written SDK method
 make format
 make lint          # ruff, gates, every generator with --check, the reach census --check, Biome's dashboard accessibility rules
 make typecheck

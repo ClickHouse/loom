@@ -514,6 +514,7 @@ To regenerate a snapshot for an intended change:
 ```bash
 LOOM_UPDATE_CLI_SNAPSHOT=1 python -m pytest tests/unit/test_cli_surface_snapshot.py
 LOOM_UPDATE_WORKER_SNAPSHOT=1 python -m pytest tests/unit/test_worker_registry_snapshot.py
+LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py -k snapshot
 python scripts/gates/function_length_gate.py --update   # only ever lowers the baselines
 python scripts/gates/mypy_gate.py --update
 ```

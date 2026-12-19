@@ -257,10 +257,26 @@ def test_public_api_matches_the_snapshot() -> None:
                     diff.append(f"{key}: {recorded.get(key)} -> {current.get(key)}")
         pytest.fail(
             "the public SDK surface changed; if intended, run\n"
-            "  LOOM_UPDATE_SNAPSHOT=1 pytest tests/unit/test_sdk_surface_contract.py\n"
+            "  LOOM_UPDATE_SNAPSHOT=1 .venv/bin/python -m pytest tests/unit/test_sdk_surface_contract.py"
+            " -k snapshot\n"
             "and commit tests/unit/snapshots/sdk_public_api.json. Changes:\n  "
             + "\n  ".join(diff[:40])
         )
+
+
+def test_the_snapshot_diff_names_a_method_of_a_nested_client() -> None:
+    """Fails when the failure message drops a change under `agent.client.<group>`, the
+    nested client where every generated op method lands."""
+    was: dict[str, Any] = {
+        "class": "OpsClient",
+        "methods": {},
+        "nested": {"tracker": {"class": "TrackerOps", "methods": {"source_add": ["body"]}}},
+    }
+    now = json.loads(json.dumps(was))
+    now["nested"]["tracker"]["methods"]["source_set_audience"] = ["body", "options"]
+    assert _client_diff("clients.client", now, was) == [
+        "clients.client.tracker.source_set_audience: None -> ['body', 'options']"
+    ]
 
 
 # ---- typing fixtures -----------------------------------------------------
