@@ -18,7 +18,9 @@ beside it corrects that text. The numbers are in [results](results.md#issue-fix-
   already holds the fixes of the tasks before it. 149 tasks are graded. 90 are marked
   multi-file (the merged fix changes two or more source files) and 23 long (the tasks of the
   [long-task benchmark](issue-fix-long.md)). `bench/issue_fix_timeline/tasks.json` lists every
-  task with its repository, position, marks and commits.
+  task with its repository, position, marks and commits. A task's id ends in the number of
+  its bug report: an issue of the repository, a pull request where `pr` precedes the number
+  (twelve tasks), or for django/django a ticket of that project's own tracker.
 - **Arms.** No Loom: the agent with no plugin. Loom: the same agent with the Loom plugin of the
   pinned commit at the product's defaults, with no option beside the server's address, so
   the plugin sends the session's turns and writes its working-memory note. Both arms use
