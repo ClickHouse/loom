@@ -112,11 +112,13 @@ that answered, and their matches stay.
 | `sections`         | The corpora to search ([above](#sections-the-deadline-and-coverage)); unset searches every one.                                                                             |
 | `coverage`         | `summary` (default) keeps the coverage block within 1,000 characters, counting cut names in `namespaces_more`; `full` lists every leg, source and namespace.                |
 | `tags`             | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`. |
+| `tags_every`       | Default false. Keep the rows carrying every one of `tags` instead of any one.                                                                                               |
+| `exclude_tags`     | Up to 64 tags: leave out the memory rows and documents carrying any of them ([tag filters](#tag-filters)).                                                                  |
 | `recipe`           | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                     |
 | `bodies`           | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
-| `page`             | A `memory.next_page` handle from an earlier response. Send the first page's `tags` or none: other `tags` leave the memory section `unavailable`.                            |
+| `page`             | A `memory.next_page` handle from an earlier response. Send the first page's tag fields or none: another tag filter leaves the memory section `unavailable`.                 |
 | `explain`          | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
-| `live`             | Default false. Add ephemeral hits from the asker's connected sources on an untagged, undated first-page search.                                                             |
+| `live`             | Default false. Add ephemeral hits from the asker's connected sources on a first-page search without tags, excluded tags or a date window.                                   |
 | `live_deadline_ms` | Milliseconds the live section may take, 1–600,000; unset uses `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` ([below](#live-connected-sources)).                                    |
 | `reviewed_only`    | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                     |
 
@@ -136,7 +138,7 @@ deadline (`LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S`); `live_deadline_ms` asks for a
 different one, clamped to `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S` and reported in
 `applied` when clamped, with `setting` `knowledge_live_search_timeout_max_s`. As a section
 of the search it also ends at the search's deadline, whichever comes first. Queries over
-1,000 characters, tags, `since` or `until`, and later pages do not run it.
+1,000 characters, tags, `exclude_tags`, `since` or `until`, and later pages do not run it.
 `coverage` lists each source as a `live:<name>` leg after the `live` leg, with its
 state, reason, hits and time ([live broker](../architecture/live-broker.md)); the
 `summary` view lists only the sources that were not searched, and the `live` leg's state
@@ -415,6 +417,35 @@ Python and TypeScript SDKs raise `NotAppliedError` on such an answer.
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "export schedule", "since": "2026-11-02T00:00:00Z"}'
+```
+
+### Tag filters
+
+`tags` keeps the memory rows and documents carrying any one of its tags, or every one
+with `tags_every: true`; `exclude_tags` leaves out those carrying any one of its tags, at
+most 64. Tags match as written, case included, as `memory.search`
+([filters](./memory/search-and-ask.md#filters-and-scope)) and `knowledge.search`
+([leaving documents out](./knowledge.md#leaving-tagged-documents-out-of-a-search)) match
+them. The memory leg, the scoped repository's decisions, the knowledge leg and a search
+at another time apply the filter before they cut their page, so each fills from the rows
+the filter keeps. The scoped repository's documents join a search whatever tags it
+requires, and leave out those carrying an excluded tag. Profile sections, conversations
+and tracker records are not filtered, and live sources, whose hits carry no tag, are not
+searched under `tags` or `exclude_tags`. A search under either records no
+[knowledge gap](../architecture/knowledge-gaps.md). A `page` call sends the first page's
+tag fields or none: the parked memory page holds the rows the first page's filter kept,
+and another filter leaves the memory section `unavailable`.
+
+The coding tier's `loom_search` schema does not list `tags_every` or `exclude_tags`; a
+call that sends them is served. A server that does not know them names them in
+`ignored_args` and answers as if they were not sent, with any one of `tags` and nothing
+left out; the Python, TypeScript, Go, Ruby and Rust SDKs raise `NotAppliedError` on such
+an answer.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "retry policy", "tags": ["kind:decision", "service:billing"], "tags_every": true, "exclude_tags": ["wip"]}'
 ```
 
 ### Reviewed rows only

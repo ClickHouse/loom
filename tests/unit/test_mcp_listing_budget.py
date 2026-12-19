@@ -750,13 +750,19 @@ def test_listing_budget_chars_over_four():
     # `loom_search`'s sentences that an empty answer is no evidence of absence and that its
     # coverage summary says what was searched (26 tokens, 25 on coding), on every listing
     # here: an agent reads what the search left out before it says nothing exists.
-    assert _tok({"tools": _listing("core", True)}) <= 8_560
+    # `loom_search`'s `tags_every` and `exclude_tags` (55 tokens, 54 on the next listing
+    # and the atomic one), on every listing here and the atomic one: over MCP it is the one
+    # search of memory, so an agent asked for one service's decisions needs every one of
+    # two tags, and one told to leave out `wip` or `deprecated` rows needs them gone
+    # before they fill its window. The coding listing, at its end-state ceiling, leaves
+    # them out.
+    assert _tok({"tools": _listing("core", True)}) <= 8_615
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 5_093
+    assert _tok({"tools": _listing("core", False)}) <= 5_147
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -778,7 +784,7 @@ def test_listing_budget_chars_over_four():
     # hidden.
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_489
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_543
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

@@ -11138,6 +11138,7 @@ in ClickHouse as before.
      `tests/unit/test_analysis_boundary.py`, `tests/unit/test_sql_surface.py`,
      `tests/unit/test_live_checklist_unit.py` and `tests/integration/test_analyst_profile.py`
      check N's side; the mixed-version gate does not check this rule.
+
 537. **Decision people tags carry through every write** (migration
      `298_decision_lineage.sql`, `DECISION_LINEAGE_MIGRATION` in
      `server/memory/domain/decision_schema.py`): the migration adds the
@@ -11208,6 +11209,28 @@ in ClickHouse as before.
      `tests/unit/test_speaker_scope.py` and `test_speaker_erasure_request.py` check N's
      side; the mixed-version gate does not check this rule
      ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
+
+540. **`search.query` takes `tags_every` and `exclude_tags`, and `knowledge.search` takes
+     `exclude_tags`** (no migration; nothing stored). N sends both fields of a
+     `search.query` to its memory leg, the scoped repository's decisions, its knowledge
+     leg and its search at another time, `exclude_tags` alone to the scoped repository's
+     documents, and applies `exclude_tags` in every leg of `knowledge.search` and in its
+     search with `known_as_of`. N-1 answers as though the new fields were not sent and
+     names them in `ignored_args`, on which the Python, TypeScript, Go, Ruby and Rust SDKs
+     raise their not-applied error (`APPLIED_FIELDS`); the Java and .NET SDKs return the
+     rows as served. A `search.query` page call reaches the memory page `memory.search`
+     parked (rule 523). An N call sends the page its tag filter: a page N-1 parked carries
+     no `tag_filter` key, so under `exclude_tags`, or `tags_every` over two tags or more,
+     `memory.search` refuses it and the memory section reads `unavailable` while the
+     other sections answer. An N-1 call drops the fields and reads any page as parked, so
+     a page N parked under them serves the rows its first page's filter kept, while the
+     knowledge leg leaves no tag out. A `knowledge.search` cursor's digest holds
+     `exclude_tags` only when the request sets it, so N-1 refuses with
+     `CURSOR_FILTERS_CHANGED` the cursor N issued under the field and N refuses N-1's for
+     the same request, while a request without it pages across both. After a rollback
+     N-1 ignores the fields again. `tests/unit/test_loom_search_tag_filters.py`,
+     `tests/unit/test_knowledge_search_filters.py` and `tests/unit/test_applied_fields.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

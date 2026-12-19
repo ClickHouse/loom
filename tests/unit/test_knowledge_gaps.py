@@ -553,6 +553,9 @@ def _held(name: str, count: int, reason: HeldBackReason) -> LegCoverage:
         ({}, {**_EMPTY, "profile": {"results": [{}]}}, "", False),
         # Tags and a date window narrow the search; a later page was judged with the first.
         ({"tags": ["x"]}, _EMPTY, "", False),
+        ({"exclude_tags": ["x"]}, _EMPTY, "", False),
+        # The every-tag switch with no tag narrows nothing.
+        ({"tags_every": True}, _EMPTY, "", True),
         ({"since": datetime(2026, 11, 2, tzinfo=UTC)}, _EMPTY, "", False),
         ({"until": datetime(2026, 11, 9, tzinfo=UTC)}, _EMPTY, "", False),
         ({"page": "p2"}, _EMPTY, "", False),

@@ -44,6 +44,8 @@ async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
                 query=input.query,
                 top_k=input.top_k,
                 tags=[t for t in input.tags if t],
+                tags_every=input.tags_every,
+                exclude_tags=[t for t in input.exclude_tags if t],
                 bodies=input.bodies,
             ),
             instants,
@@ -129,7 +131,7 @@ def _record_gap_miss(
         return  # a filtered search that finds nothing is no gap in the namespace
     if payload.get("live"):
         return  # a live answer must not become a persisted unanswered-query contribution
-    if input.page.strip() or input.tags:
+    if input.page.strip() or input.tags or input.exclude_tags:
         return  # a later page was judged with the first; tags narrow the search
     if any(leg.held_back and leg.held_back.reason in _ANSWER_LED for leg in cov.legs):
         return  # an answer led and withheld the rest

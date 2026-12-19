@@ -494,6 +494,8 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         query=plan.query,
         top_k=plan.top_k,
         tags=[t for t in plan.input.tags if t],
+        tags_every=plan.input.tags_every,
+        exclude_tags=[t for t in plan.input.exclude_tags if t],
         namespace_scope=plan.namespace_scope,
         recipe=plan.input.recipe,
         bodies=plan.input.bodies,
