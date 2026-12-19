@@ -1300,8 +1300,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     # -- ledgers of the erasure itself, kept by design ----------
     "loom.erasure_requests": "the erasure ledger; scope_value names the scope, 90-day TTL.",
     "loom.speaker_erasure_items": (
-        "a speaker erasure's write-ahead lists: addresses, revisions read and decision keys; "
-        "no text; 90-day TTL."
+        "a speaker erasure's write-ahead lists and a person preview's record: addresses, "
+        "revisions read, name, turn and quote-run hashes and decision keys; no text; 90-day TTL."
     ),
     "loom.erasure_reversals": "reversal ledger: memory ids/keys restored after an erasure.",
     "loom.audit_log": (

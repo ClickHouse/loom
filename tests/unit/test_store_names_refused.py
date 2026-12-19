@@ -700,6 +700,7 @@ _MIRROR_ONLY = {
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers
+    "server/knowledge/app/vector_reuse.py",  # a mirror's write reuses the vectors of its other copies
     "server/knowledge/domain/legal_holds.py",
     "server/knowledge/store/legal_holds.py",  # a mirror's holds are its namespace's
     "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents

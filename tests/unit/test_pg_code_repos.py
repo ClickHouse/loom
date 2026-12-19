@@ -221,7 +221,7 @@ def test_a_write_replaces_the_row_whole_and_postgres_sets_its_version() -> None:
     assert "updated_at = EXCLUDED.updated_at" not in sql
 
 
-async def test_an_add_owes_its_delivery_in_its_transaction_and_waits_when_restricted(
+async def test_a_restricted_add_owes_its_delivery_in_its_transaction_and_waits_for_none(
     head: dict[str, Any],
 ) -> None:
     await repo_registry.insert_entry(
@@ -244,7 +244,8 @@ async def test_an_add_owes_its_delivery_in_its_transaction_and_waits_when_restri
     assert columns[-2:] == ["version", "updated_at"]
     assert len(upsert_args) == len(columns) - 2
     assert "mirror_deliveries" in owe and owe_args == (ORG, pg_code_repos.TABLE, ["code-a"])
-    assert head["landed"] == [(ORG, [41])]
+    # The SQL surface views read the head, so nothing waits for the mirror.
+    assert head["landed"] == []
     # The token is sealed in the head; no read of the previous row.
     assert any(isinstance(a, str) and a.startswith("gAAAA") for a in upsert_args)
     assert head["reads"] == []
@@ -287,7 +288,7 @@ async def test_an_access_change_on_a_current_row_changes_its_access_fields_in_pl
     assert update.startswith("UPDATE loom.code_repos AS c SET classification = $3")
     assert "github_token_enc" not in update  # a token resealed since the read stays
     assert args == (ORG, "code-a", "restricted", "closed", "ann")
-    assert "mirror_deliveries" in owe and head["landed"] == [(ORG, [41])]
+    assert "mirror_deliveries" in owe and head["landed"] == []
 
 
 async def test_an_access_change_with_no_row_to_change_writes_the_configured_one(
@@ -601,13 +602,12 @@ async def test_the_copy_leaves_out_an_org_whose_deletion_is_past_its_postgres_ba
 
 
 class _Recorder:
-    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+    def __init__(self) -> None:
         self.sent: list[str] = []
-        self.rows = rows or []
 
     async def query_all(self, sql: str, params: Any = None, **k: Any) -> list[dict[str, Any]]:
         self.sent.append(sql)
-        return self.rows
+        return []
 
 
 async def test_sql_access_takes_restricted_repositories_from_the_head(
@@ -617,16 +617,16 @@ async def test_sql_access_takes_restricted_repositories_from_the_head(
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
         if "loom.code_repos" not in sql:
-            return []  # no org owes the namespace registry a delivery
+            return [{"org": ORG, "namespace": "hr"}]  # the namespace registry's head
         head["reads"].append((sql, args))
         return [{"org": ORG, "namespace": "code-owed"}]
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    ch = _Recorder([{"org": ORG, "namespace": "hr"}])
+    ch = _Recorder()
     # A restriction committed and not yet delivered to the mirror counts.
     assert await sql_access.restricted(ORG, ch=ch) == {(ORG, "code-owed"), (ORG, "hr")}
     assert await sql_access.restricted("*", ch=ch) == {(ORG, "code-owed"), (ORG, "hr")}
-    assert all("code_repos" not in s for s in ch.sent)
+    assert ch.sent == []
     # One org's rows by the head's key; every org's with no filter on it.
     (one, one_args), (every, every_args) = head["reads"]
     assert "WHERE org = $1 AND" in one and one_args == (ORG,)

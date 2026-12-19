@@ -5631,6 +5631,7 @@ export interface SpeakerNamingDecision {
 
 export interface ErasureSpeakerPreviewOutput {
   namespaces: SpeakerPreviewNamespace[];
+  preview_id: string;
   preview_sha256: string;
   leads_with_unchecked: boolean;
   as_of: string; // date-time

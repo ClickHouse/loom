@@ -2754,14 +2754,34 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     namespaces whose maps do (S1m), the unmapped heads (S2), what cannot be checked per
     source (S3m), the most common labels of the unchecked sources (S4t), the counts and
     samples of the labels kept (S4), the titles that name the person in one namespace and
-    in several (S5, S5m), the map keys of the heads ClickHouse is still owed (S7), and the
-    labels of the documents an earlier answer listed, deleted ones included."""
+    in several (S5, S5m), the heads a speaker erasure matches by hash past the preview,
+    page by page (S6), the map keys of the heads ClickHouse is still owed (S7), and the
+    labels of the documents an earlier answer listed, deleted ones included. S0 runs bare
+    and over an org admin's view, as an org-wide preview reads it."""
     from server.knowledge.store import documents
     from server.knowledge.store import speaker_matches as store
 
     keys = ["email:ana@acme.com", "name:ana ruiz", "slack_id:u0123abc"]
     needles = {("ana", "ruiz"), ("ana",)}
     await store.discussion_namespaces(ORG, limit=10_001, ch=ch)
+    await store.discussion_namespaces(
+        ORG, limit=100_001, where=ADMIN_SCOPE, params=ADMIN_SCOPE_PARAMS, ch=ch
+    )
+    hashed = ["0" * 64]
+    for after in ("", "doc://a"):
+        await store.matching_by_hash(
+            ORG,
+            NS,
+            prefix="k1:",
+            emails=hashed,
+            slack_ids=hashed,
+            names=hashed,
+            name_only=True,
+            deleted=False,
+            limit=1000,
+            after=after,
+            ch=ch,
+        )
     await store.candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
     await store.deleted_candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
     await store.candidate_count(ORG, NS, keys, deleted=False, ch=ch)
