@@ -2833,7 +2833,15 @@ not hold. When the commit its tier's watermark holds is not that base, as when a
 a later window applies before the batch of the window between, the batch marks stale at
 its commit each file of its tier with compiler rows that it does not list and whose bytes
 differ between the watermark's commit and its base, outside its own window, before it
-moves; the batch of the window between, late then, applies them and ends the marks. A
+moves; the batch of the window between, late then, applies them and ends the marks. Where
+that window changes a file the tier's build reads beside its sources (a `.json` config,
+manifest or lockfile for TypeScript, a `go.mod`, `go.sum` or `go.work` for Go, the
+`pyrightconfig.json` scip-python reads, a `CMakeLists.txt` or `.cmake` file for C++), the
+batch marks every file of its tier with compiler rows that it does not list, as that change
+can move the rows of a file whose bytes it keeps; each mark ends when a delta applies the
+file, or at the tier's next full run. A late batch leaves each of its files with no
+compiler rows, marked stale at its commit, where the window from its commit to the later
+one changes such a file: the later build may have left the file out. A
 JVM batch, one with no base or a full one marks none, and so does one whose base or
 watermark is no full commit id or where no mirror here holds the three commits (both
 logged at info); one whose read of that window fails waits as above. Where a late
@@ -2847,7 +2855,10 @@ again under a pending batch's ID make another batch to the apply: before it appl
 it marks stale the files an earlier attempt of the batch wrote. Parts that are a delta of
 another commit than the batch's record names apply nothing: the batch stays pending when
 the record has moved on to that commit, as the upload that sent them writes it after
-them, and is recorded failed otherwise, as is a batch whose record names no commit.
+them, and is recorded failed otherwise, as is a batch whose record names no commit. A
+batch whose record, read again after its parts, names another commit or a producer of
+another tier stays pending too, and `code.scip_ingest` refuses a part whose producer
+names another tier than the batch's: its parts name no producer.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the
