@@ -4863,9 +4863,9 @@
           "description": "LOOM_LLM_PROVIDER=local's chat-completions root, called with no key (Ollama's <host>:11434/v1, llama.cpp's server <host>:8080/v1)."
         },
         "local_rerankers": {
-          "default": "minilm-l6",
+          "default": "jina-v1-tiny",
           "type": "string",
-          "description": "The `builtin:local` aliases this deployment serves, comma-separated (minilm-l6, minilm-l12); a name outside it is refused, and \"\" turns builtin:local off."
+          "description": "The `builtin:local` aliases this deployment serves, comma-separated (jina-v1-tiny, jina-v1-turbo); a name outside it is refused, and \"\" turns builtin:local off."
         },
         "log_format": {
           "default": "text",

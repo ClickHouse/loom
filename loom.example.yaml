@@ -358,9 +358,10 @@ settings:
   # missing file is fetched there. The image sets it by env. [restart]
   # local_embedding_model_dir: "var/models"
 
-  # The `builtin:local` aliases this deployment serves, comma-separated (minilm-l6,
-  # minilm-l12); a name outside it is refused, and "" turns builtin:local off. [restart]
-  # local_rerankers: "minilm-l6"
+  # The `builtin:local` aliases this deployment serves, comma-separated (jina-v1-tiny,
+  # jina-v1-turbo); a name outside it is refused, and "" turns builtin:local off.
+  # [restart]
+  # local_rerankers: "jina-v1-tiny"
 
   # Texts per local ONNX inference batch; smaller values reduce peak memory. Every input
   # is still embedded, in order; this does not limit input count or length. `loom code

@@ -24,7 +24,7 @@ machine](#a-model-server-on-your-machine-no-api-key)). It boots without provider
 network: storage, the dashboard, structural code indexing and semantic search work,
 though a hosted embedder retrieves better on paraphrase-heavy questions. Searches can
 rerank with `builtin:local`, a cross-encoder on the server's CPU from files the image
-carries; its other alias, `minilm-l12`, is served once `LOOM_LOCAL_RERANKERS` lists it
+carries; its other alias, `jina-v1-turbo`, is served once `LOOM_LOCAL_RERANKERS` lists it
 and needs network when first named
 ([reranker](../concepts/retrieval-and-ranking.md#the-rank-expression)). The fake LLM
 does not produce meaningful extracted facts, summaries or generated answers. A

@@ -838,7 +838,7 @@
  "local_embedding_batch_size": 16,
  "local_embedding_model_dir": "var/models",
  "local_llm_base_url": "http://localhost:11434/v1",
- "local_rerankers": "minilm-l6",
+ "local_rerankers": "jina-v1-tiny",
  "log_format": "text",
  "log_level": "info",
  "mail_from": "",
