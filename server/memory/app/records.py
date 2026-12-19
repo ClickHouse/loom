@@ -40,6 +40,7 @@ from server.memory.api.models_records import (
     SchemaFieldInput,
     SchemaFieldOutput,
 )
+from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
 from server.memory.domain.record_kinds import (
@@ -788,8 +789,9 @@ def _restamped_fields(
 ) -> dict[str, RecordFieldInput]:
     """A rewritten record's field inputs: one for each schema field the new JSON or the
     stored rows hold. An empty value is `absent`, or `unknown` or `rejected` as stored; a
-    value whose stored row holds it keeps its evidence id. Without `scrub`, emptying a
-    required field the record holds a value of is refused."""
+    value whose stored row holds it keeps its evidence id; a value that is not a scalar, as
+    no record stores one, is refused. Without `scrub`, emptying a required field the record
+    holds a value of is refused."""
     out: dict[str, RecordFieldInput] = {}
     for name in sorted((set(record_json) | set(stored)) & set(field_map)):
         value, held, spec = record_json.get(name), stored.get(name), field_map[name]
@@ -808,9 +810,10 @@ def _restamped_fields(
                 )
             out[name] = RecordFieldInput(state=state)
             continue
-        text = value if isinstance(value, (str, int, float, bool)) else str(value)
+        if not isinstance(value, (str, int, float)):
+            raise TypeError(f"field {name!r} of a rewritten record is a {type(value).__name__}")
         stored_as, _n, _b = coerce_record_value(
-            text,
+            value,
             str(spec.get("field_type") or "string"),
             field_name=name,
             enum_values=list(spec.get("enum_values") or []),
@@ -820,7 +823,7 @@ def _restamped_fields(
             if held and held.value_state == "value" and held.value_string == stored_as
             else None
         )
-        out[name] = RecordFieldInput(value=text, evidence_id=kept.evidence_id if kept else None)
+        out[name] = RecordFieldInput(value=value, evidence_id=kept.evidence_id if kept else None)
     return out
 
 
@@ -864,8 +867,12 @@ async def restamp_records(
     the call leaves, is left (`pg_records.restamp_heads`). Answers the records rewritten:
     one stored at a version other than its change's `read_version`, or moved during the
     call, is left and logged, so its caller reads again. A call any of whose changes sets
-    a status leaves every record when it leaves one, so a swap of the active record never
-    lands half."""
+    a status leaves every record when it leaves one: its insert lands only while every
+    record still stands at the version read, judged in the one statement, so a swap of the
+    active record never lands half over a write that landed before that statement.
+    ClickHouse holds no lock of the key, so a writer that takes none, such as
+    `decision.record`, can still land inside the statement, as it can between two writes
+    of its own; a caller that sets a status serialises its writes of the key."""
     if not changes:
         return 0
     _schema_id, field_defs, field_map = await _active_schema(org, namespace, schema)
@@ -928,7 +935,15 @@ async def restamp_records(
             await pg.wait_out(held.leases)
     landed = (
         await record_rewrites.restamp(
-            org, namespace, schema, memory_key, values, read_versions, version=version, now=now
+            org,
+            namespace,
+            schema,
+            memory_key,
+            values,
+            read_versions,
+            version=version,
+            now=now,
+            whole=swaps,
         )
         if values
         else set()
@@ -948,7 +963,13 @@ async def restamp_records(
             version=version,
         )
     if left := len(changes) - len(landed):
-        log.warning("record rewrite left %d of %d records of a key", left, len(changes))
+        log.warning(
+            "record rewrite left %d of %d records of key %s in namespace %s",
+            left,
+            len(changes),
+            memory_key,
+            namespace,
+        )
     return len(landed)
 
 
@@ -958,12 +979,7 @@ def _named_fields(field_map: Mapping[str, Any], held: Iterable[str]) -> list[str
     longer holds."""
     names = set(field_map)
     for text in held:
-        try:
-            parsed = json.loads(text or "{}")
-        except ValueError:
-            continue
-        if isinstance(parsed, dict):
-            names.update(str(k) for k in parsed)
+        names.update(str(k) for k in parse_record_json(text))
     return sorted(names)
 
 

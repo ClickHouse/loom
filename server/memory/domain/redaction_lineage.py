@@ -137,9 +137,9 @@ def versions_of_records(
     (the first record stamped at or after it and before the key's next version; one call
     stamps the row, then the record, so a record stamped later in the span, a version
     written apart from its row, has none by this rule). A version holding a record's text
-    is that record's alone: a copy belongs to the record whose statement it holds, not to
-    a record stamped after it. Each record's versions ascend; a record that holds none maps
-    to ()."""
+    goes to every record that states that text, and never by its stamp to another record:
+    a copy belongs to the records whose statement it holds, not to a record stamped after
+    it. Each record's versions ascend; a record that holds none maps to ()."""
     seen: dict[int, str] = {}
     for held in history:
         seen.setdefault(held.version, held.content_sha256)

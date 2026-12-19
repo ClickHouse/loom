@@ -7,7 +7,8 @@ A single-version decision reads as one current version with its edges. The peopl
 finds a key by a people tag through the tags bloom index and pages by key. A closed record
 joins the key and leaves its active one. A rewrite keeps the record id and queues no
 mutation unless it is the erasure form, and the record-time history still serves what it
-served before it. The erasure form deletes every lower row of its records with one
+served before it. A status swap whose record moved after the call's read leaves every
+record. The erasure form deletes every lower row of its records with one
 statement a table. The decision history's newest record and ordinal hold across a closed
 record and a rewrite, and on keys holding only unstamped records they answer as before.
 
@@ -29,7 +30,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.core.ch import get_client
-from server.core.datetimes import utc_now
+from server.core.datetimes import naive_utc_now, utc_now
 from server.memory.api.models_records import (
     MemoryRecordQueryInput,
     MemoryRecordWriteInput,
@@ -40,7 +41,13 @@ from server.memory.app.decision_people_read import naming
 from server.memory.app.decision_versions_read import versions
 from server.memory.domain.decision_schema import OWNER_TAG, SCHEMA_NAME
 from server.memory.domain.lineage import LineageEdge, Quote
-from server.memory.store import decision_people, decision_sources, records
+from server.memory.store import (
+    decision_people,
+    decision_sources,
+    next_version,
+    record_rewrites,
+    records,
+)
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -331,13 +338,42 @@ async def test_a_rewrite_keeps_the_id_and_sets_only_what_it_names(org: str) -> N
     assert stored[rid]["valid_to"] == ends
 
 
+async def test_a_swap_over_a_write_that_landed_after_its_read_leaves_every_record(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a status swap lands half because the record it retires was superseded
+    between the call's read and its insert: the record it promotes would stand active
+    beside the newer write's."""
+    key = await _decide(org, f"Where build caches live {uuid.uuid4().hex[:6]}")
+    rid, record = await _active(org, key)
+    closed = await _closed(org, key, record, said=utc_now() - timedelta(days=2))
+    read = record_rewrites.stored
+
+    async def read_then_superseded(*args: Any, **kwargs: Any) -> Any:
+        out = await read(*args, **kwargs)
+        now = naive_utc_now()
+        await records.supersede_active_record(
+            org, NS, SCHEMA_NAME, key, close_at=now, version=next_version(), now=now
+        )
+        return out
+
+    monkeypatch.setattr(record_rewrites, "stored", read_then_superseded)
+    swap = {
+        closed: record_app.RecordChange(record, status="active"),
+        rid: record_app.RecordChange(record, status="superseded"),
+    }
+    assert await record_app.restamp_records(org, NS, SCHEMA_NAME, key, swap) == 0
+    stored = await _records(org, key)
+    assert {r: stored[r]["state"] for r in stored} == {closed: "superseded", rid: "superseded"}
+
+
 async def test_a_rewrite_queues_no_mutation_and_the_record_time_history_keeps_the_old_record(
     org: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a rewrite sends a mutation, leaves FINAL serving two rows of a record or
     a field, changes what a read at an earlier record time serves or which records its
     filter matches, overwrites a record stored at another version than the one its change
-    was built from, or empties a required field."""
+    was built from, empties a required field, or stores a list as a field's text."""
     key = await _decide(org, f"How long traces are kept {uuid.uuid4().hex[:6]}")
     rid, record = await _active(org, key)
     await asyncio.sleep(0.05)
@@ -397,6 +433,10 @@ async def test_a_rewrite_queues_no_mutation_and_the_record_time_history_keeps_th
         await record_app.restamp_records(org, NS, SCHEMA_NAME, key, {rid: emptied})
     assert refused.value.status_code == 400
     assert refused.value.detail["code"] == "MISSING_REQUIRED_FIELD"
+    listed = record_app.RecordChange(record | {"outcome": ["Thirty days", "Ninety days"]})
+    with pytest.raises(TypeError):
+        await record_app.restamp_records(org, NS, SCHEMA_NAME, key, {rid: listed})
+    assert json.loads((await _records(org, key))[rid]["record_json"])["outcome"] == "Thirty days"
 
 
 async def test_the_erasure_form_deletes_every_lower_row_with_one_statement_a_table(

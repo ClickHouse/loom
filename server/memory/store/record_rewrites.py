@@ -1,8 +1,8 @@
 """The statements of a record rewritten in place (`records.restamp_records`): the read of
 a key's records by id, any status; the insert of each record again under its id at a higher
-version, which lands only while the record is still at the version read; and the erasure
-form's deletes of every lower row of the rewritten records, one lightweight `DELETE FROM`
-per record table for the whole call.
+version, which lands only while the record is still at the version read (with `whole`, only
+while every record is); and the erasure form's deletes of every lower row of the rewritten
+records, one lightweight `DELETE FROM` per record table for the whole call.
 
 `loom.memory_records` and `loom.memory_record_fields` are `ReplacingMergeTree(version)` read
 with FINAL, so the new row serves in place of the old ones; `loom.memory_record_versions`
@@ -49,9 +49,10 @@ SELECT toString(record_id) AS rid, field_name, value_string, toString(value_stat
 FROM loom.memory_record_fields FINAL
 WHERE {_FIELD_ROWS}
 LIMIT {{lim:UInt32}}"""
-# Each record again from its stored row, while that row is still at the version read: the
-# values the call changes come from {vals}, one tuple per id. Computed columns take new
-# names, so no expression or filter reads a shadowed column.
+# Each record again from its stored row, while that row is still at the version read, and
+# with {whole} only while every row of {ids} is, judged over the statement's one read of
+# them: the values the call changes come from {vals}, one tuple per id. Computed columns
+# take new names, so no expression or filter reads a shadowed column.
 _RESTAMP: Final = f"""
 INSERT INTO loom.memory_records
     (record_id, org, namespace, schema_id, schema_name, memory_key,
@@ -67,10 +68,12 @@ SELECT
 FROM (
     SELECT *, indexOf({{ids:Array(UUID)}}, record_id) AS i,
       arrayElement({{vals:Array(Tuple(String, String, Nullable(DateTime), Nullable(DateTime)))}},
-        i) AS v
+        i) AS v,
+      version = arrayElement({{vers:Array(UInt64)}}, i) AS as_read,
+      countIf(as_read) OVER () AS held
     FROM loom.memory_records FINAL
     WHERE {_KEY} AND {_IDS})
-WHERE version = arrayElement({{vers:Array(UInt64)}}, i)"""
+WHERE as_read AND (NOT {{whole:Bool}} OR held = length({{ids:Array(UUID)}}))"""
 _LANDED: Final = f"""
 SELECT toString(record_id) AS rid
 FROM loom.memory_records FINAL
@@ -168,10 +171,12 @@ async def restamp(
     *,
     version: int,
     now: datetime,
+    whole: bool,
     ch: _CHClient | None = None,
 ) -> set[str]:
     """Write each record of `values` again at `version` with its new values, only while it
-    is still at its version in `read_versions`. Answers the ids whose row landed."""
+    is still at its version in `read_versions`; with `whole`, none unless every one is.
+    Answers the ids whose row landed."""
     client = ch or _default_client()
     ids = sorted(values)
     params = _params(org, namespace, schema, memory_key) | {
@@ -180,6 +185,7 @@ async def restamp(
         "vers": [read_versions[i] for i in ids],
         "ver": version,
         "now": now,
+        "whole": whole,
     }
     with own_write_reads():
         await client.execute(_RESTAMP, params)

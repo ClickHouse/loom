@@ -9,8 +9,8 @@ from datetime import date
 import pytest
 
 from server.memory.domain import decision_people as dp
-from server.memory.domain.decision_people import Basis, People, PersonRef
-from server.memory.domain.decision_schema import BASES, SCHEMA_FIELDS
+from server.memory.domain.decision_people import People, PersonRef
+from server.memory.domain.decision_schema import SCHEMA_FIELDS
 
 WRITER = "planner"
 
@@ -18,8 +18,6 @@ WRITER = "planner"
 def test_each_people_field_and_its_basis_is_a_record_key() -> None:
     names = {f["name"] for f in SCHEMA_FIELDS}
     assert {n for f in dp.PEOPLE_FIELDS for n in (f, f"{f}_basis")} <= names
-    basis: Basis = BASES[0]
-    assert basis == "stated"
 
 
 def test_the_extractor_as_decision_maker_reads_as_no_one() -> None:

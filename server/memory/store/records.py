@@ -690,6 +690,9 @@ async def kind_record_history(
     )
 
 
+# The rows one slice of keys reads of its records or versions, every one of them needed.
+# not a setting: a slice that answers more is a defect, not a page.
+_KEY_VERSIONS_MAX = 200_000
 # The version each record of the keys was first written at, read from the record-time
 # history on its sort-key prefix (org, namespace, schema_name, memory_key).
 _FIRST_VERSIONS = """
@@ -699,21 +702,25 @@ WHERE org = {org:String}
   AND namespace = {ns:String}
   AND schema_name = {schema:String}
   AND memory_key IN {keys:Array(String)}
-GROUP BY record_id"""
+GROUP BY record_id
+LIMIT {lim:UInt32}"""
 
 
 async def first_versions(
     org: str, namespace: str, schema: str, keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """Record id -> the version it was first written at, for every record of `schema` the
-    history holds under `keys`, the keys bound a slice at a time."""
+    history holds under `keys`, the keys bound a slice at a time; a slice holding more than
+    `_KEY_VERSIONS_MAX` records raises."""
     params = {"org": org, "ns": namespace, "schema": schema, "keys": sorted(set(keys))}
-    rows = await query_all_sliced(ch or _default_client(), _FIRST_VERSIONS, params, "keys")
+    rows = await query_all_sliced(
+        ch or _default_client(), _FIRST_VERSIONS, params, "keys", ceiling=_KEY_VERSIONS_MAX
+    )
     return {str(r["rid"]): int(r["first_version"]) for r in rows}
 
 
 # Every version each writer holds of its key, with its content hash, over the sort key's
-# prefix and with no cap: the stamps the key's records are matched to
+# prefix: the stamps the key's records are matched to
 # (`redaction_lineage.versions_of_records`), so no older copy of a record's text is missed.
 _WRITER_VERSIONS = """
 SELECT memory_key, version, toStringCutToZero(content_sha256) AS sha
@@ -721,7 +728,8 @@ FROM loom.memory_versions
 WHERE org = {org:String}
   AND namespace = {ns:String}
   AND (agent, user_id, session_id, memory_key)
-      IN {ids:Array(Tuple(String, String, String, String))}"""
+      IN {ids:Array(Tuple(String, String, String, String))}
+LIMIT {lim:UInt32}"""
 
 
 async def writer_versions(
@@ -732,10 +740,13 @@ async def writer_versions(
     ch: _CHClient | None = None,
 ) -> dict[str, list[Version]]:
     """Key -> every version of it its writer holds, with its content hash, in no order, for
-    each `(agent, user_id, session_id, memory_key)` of `writers`, bound a slice at a time.
-    A version read twice is listed twice."""
+    each `(agent, user_id, session_id, memory_key)` of `writers`, bound a slice at a time;
+    a slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read twice is
+    listed twice."""
     params = {"org": org, "ns": namespace, "ids": sorted(set(writers))}
-    rows = await query_all_sliced(ch or _default_client(), _WRITER_VERSIONS, params, "ids")
+    rows = await query_all_sliced(
+        ch or _default_client(), _WRITER_VERSIONS, params, "ids", ceiling=_KEY_VERSIONS_MAX
+    )
     out: dict[str, list[Version]] = {}
     for r in rows:
         out.setdefault(str(r["memory_key"]), []).append(Version(int(r["version"]), str(r["sha"])))

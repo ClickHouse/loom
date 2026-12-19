@@ -11,7 +11,7 @@ from typing import Any, Final, NamedTuple
 from fastapi import HTTPException
 
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain.record_values import FIELD_RE
+from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
 
 
 def _live_record(alias: str = "") -> str:
@@ -95,6 +95,10 @@ def _row_terms(terms: Sequence[_Term]) -> list[str]:
     ]
 
 
+# The write path's true tokens as a SQL tuple: each is a fixed lowercase word or digit.
+_TRUE_SQL: Final = "({})".format(", ".join(f"'{t}'" for t in sorted(TRUE_TOKENS)))
+
+
 def _json_terms(terms: Sequence[_Term], record_json: str) -> list[str]:
     """Each term over the record JSON `record_json`, which holds a field's value as it was
     written and not its typed row: its text is a string's value, else the JSON text of a
@@ -112,7 +116,7 @@ def _json_terms(terms: Sequence[_Term], record_json: str) -> list[str]:
             "state": f"if(trimBoth({text}) = '', 'absent', 'value')",
             "text": text,
             "number": f"toFloat64OrZero({text})",
-            "flag": f"lower(trimBoth({text})) IN ('true', 'yes', '1', 't', 'y')",
+            "flag": f"lower(trimBoth({text})) IN {_TRUE_SQL}",
         }
         out.append(f"({t.test.format(**columns)})")
     return out

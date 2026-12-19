@@ -856,13 +856,17 @@ read at an earlier time serves what it served then. With `scrub`, the erasure fo
 records' rows below the new version in the three record tables and the conflict rows
 naming them are then deleted, one lightweight `DELETE` per table for the call, and an
 emptied required field is written `absent`. A change that would leave the key two active
-records is refused, and a call that sets a status lands whole or leaves every record, so
-a swap of the active record never lands half. Under the Postgres memory authority the
-key's held head and the pending `record.publish` rows of the records are rewritten
-first, under the key's record lock, and a record the authority holds at another version
-than the one read, or one made active while the head is a record the call leaves, is
-left for its caller to read again. `decision_sources.stamp_versions` empties the quotes
-that support only some versions (a quote naming no version supports its edge's
+records is refused, and a call that sets a status lands whole or leaves every record: its
+insert lands only while every record still stands at the version read, judged in that one
+statement, so a swap of the active record never lands half over a write that landed
+before it. ClickHouse holds no lock of the key, so a writer that takes none, such as
+`decision.record`, can still land inside the statement, as it can between two writes of
+its own; a caller that sets a status serialises its writes of the key. Under the Postgres
+memory authority the key's held head and the pending `record.publish` rows of the records
+are rewritten first, under the key's record lock, and a record the authority holds at
+another version than the one read, or one made active while the head is a record the call
+leaves, is left for its caller to read again. `decision_sources.stamp_versions` empties
+the quotes that support only some versions (a quote naming no version supports its edge's
 versions, or the key's active record on an edge that names none) and, on an edge left
 with no quote or supporting no other version, the speaker and its person keys; an edge
 the stamp would not change is not rewritten.
