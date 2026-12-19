@@ -10976,9 +10976,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,
   which called an unpriced model, once in `total_ops` and once in `total_unpriced_ops`;
-  the base build reads that row as one op of the same cost. This build answers the
-  namespace's `cost.budget_status` as `partial`, and the base build answers it without
-  the field (`cost_by_model_across`, rules 469 and 493);
+  the base build reads that row as one op of the same cost. This build reports
+  `partial=true` and at least one unpriced op in the namespace's `cost.budget_status`.
+  A base build that declares `partial` must report both too. Earlier builds omit the
+  field (`cost_by_model_across`, rules 469 and 493).
 - a client turn posted to the base build with a prompt id is recorded, and this build
   reads it under the undeclared prompt `''`; the base build refuses `cost.agent_summary`
   grouped by `prompt_id` with a 422, and where it groups by it the turn keeps its id

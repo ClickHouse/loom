@@ -2847,13 +2847,12 @@ class Scenario:
     def cost_by_model_across(self) -> None:
         """A ledger row each build wrote reads in N's model breakdown, and a row that
         carries `cost_by_model` reads in both builds' breakdowns. The fake providers
-        report no usage, so the row with two models is inserted as N's writer stores it,
-        one of them unpriced: N counts the op in `total_unpriced_ops` and answers its
-        namespace's budget as `partial`, and N-1's budget answer has no `partial`, which
-        the dashboard reads as absent."""
+        report no usage, so the test inserts a row with four models, one unpriced.
+        N counts the op in `total_unpriced_ops`. Each build that declares `partial`
+        reports the namespace's budget as partial. Older builds omit the field."""
         today = datetime.now(UTC).date()
 
-        def by_model(reader: str, agent: str) -> dict[str, Any]:
+        def by_model(reader: str, agent: str, operation: str) -> dict[str, Any]:
             body = {
                 "org": self.org,
                 "namespace": "mixed",
@@ -2861,6 +2860,8 @@ class Scenario:
                 "to_date": today.isoformat(),
                 "group_by": ["model"],
                 "agent": agent,
+                # Each poll records its own cost.summary under the same agent.
+                "operation": operation,
             }
             deadline = time.monotonic() + SETTLE_S
             while True:
@@ -2876,7 +2877,7 @@ class Scenario:
                 "memory.set",
                 {**self.ident, "agent": agent, "memory_key": "cost/" + writer, "value": "v"},
             )
-            out = by_model("N", agent)
+            out = by_model("N", agent, "memory.set")
             booked = [(r["model"], r["ops"]) for r in out["rows"]]
             self.check(
                 booked == [("", 1)] and out["total_ops"] == 1,
@@ -2896,7 +2897,7 @@ class Scenario:
             "('model-unlisted', 'llm', 1, 400, 0, 0, 40, 0, 1)])",
             {"org": self.org, "agent": agent, "request": uuid.uuid4().hex},
         )
-        out = by_model("N", agent)
+        out = by_model("N", agent, "memory.ask")
         costs = {r["model"]: round(r["cost_usd"], 6) for r in out["rows"]}
         unpriced = {r["model"] for r in out["rows"] if r.get("unpriced_ops")}
         self.check(
@@ -2914,7 +2915,7 @@ class Scenario:
             unpriced == {"model-unlisted"} and out.get("total_unpriced_ops") == 1,
             f"N counts the op once as unpriced, under the model with no price ({out['rows']})",
         )
-        out = by_model("N-1", agent)
+        out = by_model("N-1", agent, "memory.ask")
         self.check(
             out["total_ops"] == 1 and round(out["total_cost_usd"], 6) == 0.03,
             f"N-1 reads the row of four models as one op of its whole cost ({out['rows']})",
@@ -2926,10 +2927,20 @@ class Scenario:
             f"N answers the namespace's budget as partial ({new_status})",
         )
         old_status = self.call("N-1", "cost.budget_status", status)
-        self.check(
-            "partial" not in old_status and "over_cap" in old_status,
-            f"N-1 answers the budget without partial, read as absent ({old_status})",
-        )
+        models = self.builds["N-1"].tree / "server" / "insights" / "api" / "models_cost.py"
+        budget = models.read_text().split("class BudgetStatusOutput(", 1)[1].split("\nclass ", 1)[0]
+        if "    partial:" in budget:
+            self.check(
+                "over_cap" in old_status
+                and old_status.get("partial") is True
+                and (old_status.get("unpriced_ops") or 0) >= 1,
+                f"N-1 answers the namespace's budget as partial ({old_status})",
+            )
+        else:
+            self.check(
+                "partial" not in old_status and "over_cap" in old_status,
+                f"N-1 answers the budget without partial, read as absent ({old_status})",
+            )
 
     def cost_turns_across(self) -> None:
         """A turn grouping is N's: N reads the op N-1 served as the undeclared group and
