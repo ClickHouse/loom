@@ -32,25 +32,26 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 
 def _as_dt(value: datetime | str | None) -> datetime | None:
     """Coerce an ISO-8601 string (or datetime, or None) to a naive UTC
     datetime, matching how the server normalizes its DateTime params.
-    Loom stores naive-UTC; a trailing 'Z' or offset is stripped to
-    naive so comparisons never mix aware/naive (which would raise)."""
+    Loom stores naive-UTC; an offset is converted to UTC before it is
+    dropped, so two spellings of one instant compare equal and
+    comparisons never mix aware/naive (which would raise)."""
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value.replace(tzinfo=None) if value.tzinfo else value
+        return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo else value
     text = str(value).strip()
     if not text:
         return None
     if "T" in text or " " in text:
         text = text.replace("Z", "+00:00").replace(" ", "T", 1)
         dt = datetime.fromisoformat(text)
-        return dt.replace(tzinfo=None) if dt.tzinfo else dt
+        return dt.astimezone(UTC).replace(tzinfo=None) if dt.tzinfo else dt
     # Date-only: anchor to start-of-day, matching the server's
     # date-only normalization for valid_from.
     return datetime.fromisoformat(text)

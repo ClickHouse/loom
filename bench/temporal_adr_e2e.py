@@ -21,10 +21,11 @@ reads them back across the memory plane (`memory.get`, `memory.search`,
 Record time is the server's clock, so the ingestion dates are modelled by the
 order of A and B. A `known_as_of` newer than the settle window answers
 `pending`; the harness polls until it settles, which takes about the window
-(`--settle-timeout-s`). It spends no provider money: it needs a server with any
-embedder, no LLM. It writes only to two namespaces it creates, named from one run id,
-and erases only those on exit: a name that already exists, or a registration that
-fails, stops the run before its first write.
+(`--settle-timeout-s`). It needs no LLM; each write calls the server's configured
+embedder, so run it with the fake embedder to avoid provider charges. It writes only
+to two namespaces it creates, named from one run id, and erases only those on exit: a
+name that already exists, or a registration that fails, stops the run before its first
+write.
 
 The memory plane is read from the two-ingestion namespace. The facts plane is
 read from a second namespace written once with the final state: re-sending ADR-01
@@ -174,7 +175,7 @@ def read_memory_get(r: Reader, times: Mapping[str, str]) -> set[str]:
 
 
 def read_memory_search(r: Reader, times: Mapping[str, str]) -> set[str]:
-    body = {**r.identity, "query": sc.SEARCH_QUERY, "limit": 10, **times}
+    body = {**r.identity, "query": sc.SEARCH_QUERY, "top_k": 10, **times}
     return adrs_of_keys(memory_keys(r.post("memory.search", body).get("results", [])))
 
 
@@ -250,7 +251,7 @@ def source_memory_get(r: Reader, times: Mapping[str, str]) -> set[str]:
 
 
 def source_memory_search(r: Reader, times: Mapping[str, str]) -> set[str]:
-    body = {**r.identity, "query": sc.SEARCH_QUERY, "limit": 10, **times}
+    body = {**r.identity, "query": sc.SEARCH_QUERY, "top_k": 10, **times}
     keys = memory_keys(r.post("memory.search", body).get("results", []))
     return {t for k in keys for t in _trace(r, k, times)}
 
@@ -311,13 +312,14 @@ def run_check(memory: Reader, facts: Reader, check: sc.Check) -> dict[str, str]:
     }
 
 
-def ingest(post: Post, identity: dict[str, str], entries: list[dict[str, object]]) -> int:
-    """Write one ingestion and return its record stamp (the newest `version`)."""
+def ingest(post: Post, identity: dict[str, str], entries: list[dict[str, object]]) -> list[int]:
+    """Write one ingestion and return the record stamp (`version`) of every entry: the
+    server stamps each entry on its own, so one ingestion spans several stamps."""
     out = post("memory.bulk_set", {**identity, "entries": entries})
     versions = [w.get("version") for w in out.get("written") or []]
     if len(versions) != len(entries) or not all(versions):
         raise RuntimeError(f"ingestion was not fully written: {out.get('written')}")
-    return int(max(versions))
+    return [int(v) for v in versions]
 
 
 def wait_settled(r: Reader, timeout_s: float, poll_s: float = 5.0) -> bool:
@@ -339,13 +341,14 @@ def wait_settled(r: Reader, timeout_s: float, poll_s: float = 5.0) -> bool:
 
 def write_scenario(post: Post, identity: dict[str, str]) -> Reader:
     """Ingestion A, a gap, ingestion B; the reader's `known_as_of` falls between them."""
-    stamp_a = ingest(post, identity, sc.ingestion_entries("A"))
+    stamps_a = ingest(post, identity, sc.ingestion_entries("A"))
     time.sleep(sc.INGESTION_GAP_S)
-    stamp_b = ingest(post, identity, sc.ingestion_entries("B"))
-    between = between_instant(stamp_a)
-    if not (holds(between, stamp_a) and not holds(between, stamp_b)):
+    stamps_b = ingest(post, identity, sc.ingestion_entries("B"))
+    between = between_instant(max(stamps_a))
+    # Every entry of A and none of B, or the read would see part of B.
+    if not (holds(between, max(stamps_a)) and not holds(between, min(stamps_b))):
         raise RuntimeError(
-            f"known_as_of {iso(between)} does not fall between A={stamp_a} and B={stamp_b}"
+            f"known_as_of {iso(between)} does not fall between A={stamps_a} and B={stamps_b}"
         )
     return Reader(post, identity, iso(between))
 

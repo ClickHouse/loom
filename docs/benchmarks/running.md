@@ -764,14 +764,15 @@ other and reads them back on the memory plane (`memory.get`, `memory.search`,
 and untyped). ADR-01 is valid from 2026-09-01 and ends at 2026-11-01T00:00:00Z, where
 ADR-02 begins. Every answer is compared with the set the half-open oracle in
 `bench/temporal_assertions.py` derives, so a failure names the axis, the surface and the
-instant. It calls no LLM and spends no provider money.
+instant. It needs no LLM. Use the fake embedder to avoid provider charges: each write
+calls the configured embedder.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/temporal_adr_e2e.py \
   --base-url "$LOOM_BASE_URL" --token "$LOOM_API_KEY" --out /tmp/temporal_adr_e2e.csv
 ```
 
-It needs a server with any embedder and a token that can write, read and erase in its
+It needs a server and a token that can write, read and erase in its
 org (`--org`, default `dev`). It creates two namespaces named from one run id, writes
 only to them and erases only them when it ends; a name `namespace.get` finds, or a
 registration that fails, stops the run before its first write. It exits 0 when every

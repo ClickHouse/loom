@@ -4,6 +4,7 @@ no network, no clock."""
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -344,3 +345,37 @@ def test_a_csv_that_cannot_be_written_loses_no_verdict(
     row_line = out.splitlines()[1]
     assert row_line.startswith("x") and e2e.PASS in row_line
     assert "1/1 checks passed" in out and "wrote" not in out
+
+
+def _scenario(stamps_b: list[int], monkeypatch: pytest.MonkeyPatch) -> e2e.Reader:
+    """`write_scenario` against a fake server: ingestion A at one stamp, B at `stamps_b`."""
+    monkeypatch.setattr("bench.temporal_adr_e2e.time.sleep", lambda s: None)
+    answers = [[A_STAMP], stamps_b]
+
+    def post(op: str, body: dict[str, object]) -> dict[str, object]:
+        return {"written": [{"version": v} for v in answers.pop(0)]}
+
+    return e2e.write_scenario(post, {"org": "o", "namespace": "n", "agent": "a"})
+
+
+A_STAMP = 1_798_000_000_000_000_000
+
+
+def test_a_cutoff_inside_ingestion_b_is_refused_before_scoring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # B's first entry lands just before A + 1 s, its second just after: the cutoff would
+    # see ADR-01 closed but not ADR-02.
+    split = [A_STAMP + 999_999_000, A_STAMP + 1_000_002_000]
+    with pytest.raises(RuntimeError, match="does not fall between"):
+        _scenario(split, monkeypatch)
+    r = _scenario([A_STAMP + 3_000_000_000, A_STAMP + 3_000_004_000], monkeypatch)
+    assert e2e.holds(datetime.fromisoformat(r.known_as_of), A_STAMP)
+
+
+def test_both_searches_ask_for_ten_hits() -> None:
+    for read in (e2e.read_memory_search, e2e.source_memory_search):
+        seen: list[dict[str, object]] = []
+        read(_reader([{"results": []}], seen), {"as_of": sc.AFTER_HANDOFF})
+        assert seen[0]["op"] == "memory.search" and seen[0]["top_k"] == 10
+        assert "limit" not in seen[0]

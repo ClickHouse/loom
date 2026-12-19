@@ -201,3 +201,17 @@ def _main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(_main())
+
+
+def test_one_instant_in_two_offsets_reads_the_same_version() -> None:
+    adr_01 = MemoryVersion(
+        recorded_at=100, valid_at="2026-09-01T00:00:00Z", valid_to="2026-11-01T00:00:00Z"
+    )
+    before = ("2026-10-31T23:30:00Z", "2026-11-01T00:30:00+01:00")
+    after = ("2026-11-01T00:30:00Z", "2026-11-01T01:30:00+01:00")
+    for spelling in before:
+        assert memory_version_as_of([adr_01], spelling) == adr_01
+        assert memory_version_as_of([adr_01], datetime.fromisoformat(spelling)) == adr_01
+    for spelling in after:
+        assert memory_version_as_of([adr_01], spelling) is None
+        assert memory_version_as_of([adr_01], datetime.fromisoformat(spelling)) is None
