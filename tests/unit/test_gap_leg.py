@@ -246,6 +246,10 @@ def _temporal(q: SearchQuery) -> SearchQuery:
     )
 
 
+# The OR keyword, as a word: not the start of ORDER, not the end of color.
+_OR = re.compile(r"\bOR\b", re.IGNORECASE)
+
+
 def _top_level_or(term: str) -> bool:
     """Whether `term` holds an OR outside every parenthesis and quoted literal."""
     depth, quoted = 0, False
@@ -258,23 +262,40 @@ def _top_level_or(term: str) -> bool:
             depth += 1
         elif c in ")]}":
             depth -= 1
-        elif depth == 0 and re.match(r"\sOR\s", term[i:], re.IGNORECASE):
+        elif depth == 0 and _OR.match(term, i):
             return True
     return False
 
 
 @pytest.mark.parametrize(
-    "memory", [{}, {"memory_type": "semantic"}, {"memory_types": ("semantic",)}]
+    ("term", "top_level"),
+    [
+        ("(a) OR (b)", True),
+        ("(a)OR(b)", True),
+        ("x OR(y)", True),
+        ("a\nor b", True),
+        ("(a OR b)", False),
+        ("x = 'a OR b'", False),
+        ("ORDER BY color", False),
+        ("e.or_flag = 1", False),
+    ],
+)
+def test_a_top_level_or_is_found_in_any_spelling(term: str, top_level: bool) -> None:
+    assert _top_level_or(term) is top_level
+
+
+@pytest.mark.parametrize(
+    "type_filter", [{}, {"memory_type": "semantic"}, {"memory_types": ("semantic",)}]
 )
 @pytest.mark.parametrize("mode", get_args(MemorySearchInput.model_fields["search_mode"].annotation))
 async def test_each_entry_of_the_legs_where_is_one_term(
-    monkeypatch: pytest.MonkeyPatch, mode: str, memory: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, mode: str, type_filter: dict[str, Any]
 ) -> None:
     """An entry with an OR outside parentheses, joined with AND, would let a row its last
     arm matches skip every entry before it. The list is the one `vector_search`'s own
-    phases hand both legs, for a search of today's rows that sets every filter
-    `_build_where` reads, each form of the memory type filter, and every plane, so no mode
-    falls back to semantic."""
+    phases hand both legs, for a search of today's rows that sets a date anchor, every
+    filter `_build_where` reads, each form of the memory type filter, and every plane, so
+    no mode falls back to semantic."""
     handed: list[tuple[str, list[str]]] = []
 
     def gap_leg_sql(q: SearchQuery, where: list[str], *args: Any) -> Any:
@@ -290,7 +311,10 @@ async def test_each_entry_of_the_legs_where_is_one_term(
 
     monkeypatch.setattr(search, "gap_leg_sql", gap_leg_sql)
     q = replace(
-        _temporal(_query(None, mode, False)),
+        _query(None, mode, False),
+        tags=["ops"],
+        query_anchor_iso=_ANCHOR,
+        anchor_window_days=7,
         category="ops",
         since=datetime(2023, 5, 1),
         until=datetime(2023, 5, 31),
@@ -299,7 +323,7 @@ async def test_each_entry_of_the_legs_where_is_one_term(
         run_id="r",
         reviewed_only=True,
         execution_planes=["fact", "lexical", "graph", "temporal"],
-        **memory,
+        **type_filter,
     )
     await vector_search(q, ch=_NoRows())
     [(searched_mode, where)] = handed
