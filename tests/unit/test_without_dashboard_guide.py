@@ -104,7 +104,6 @@ NOT_BUILT = {
     },
     "docs/architecture/authority-migration.md": {
         "loom authority migrate --apply: no flag --apply",
-        "loom authority migrate --abort: no flag --abort",
     },
     "docs/architecture/failure-and-recovery.md": {
         "loom authority migrate --apply: no flag --apply",

@@ -154,7 +154,9 @@ inside: a scope's copy (`authority_mover.copy_scope`) runs on `authority.move` a
 namespace's removal from the pre-copy (`authority_copy._forget`) on `authority.copy_forget`,
 the two paths naming exactly the tables they delete, `authority_copy.SCOPE_TABLES`, and an
 org's removal from it (`authority_copy.forget_org`) on `org.delete`, whose tables are every
-content table.
+content table. `loom authority migrate --abort` empties the whole copy
+(`authority_mover.abort`) on `authority.abort`; its tables are written out in
+`authority_mover.ABORT_TABLES`, a tuple the scan follows.
 
 ## Governance field changes
 
