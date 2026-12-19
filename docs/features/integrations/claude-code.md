@@ -192,7 +192,8 @@ end of this section are the exceptions. The plugin sends:
   line and the output lines that name what failed), and pull request and commit
   identifier. The server stores none of it, summary or log, when the namespace has
   conversation logging off (`LOOM_SESSION_BRIEF=off` stops sending it);
-- token usage and the model name (Claude Code only);
+- token usage, the model name and the id of the prompt each turn answered (Claude Code
+  only);
 - after each edit in an indexed checkout, the outline of that file's uncommitted diff
   against `HEAD`, to `code.impact` (`LOOM_BLAST_RADIUS=off` stops it);
 - the first time a session changes a file in an indexed checkout, with an edit tool or a
@@ -1874,10 +1875,10 @@ the line reads `unavailable: capture review — the server does not support it y
 ### Suggestions
 
 After a session's memories are saved, Loom can suggest how they relate: a link to another
-memory (rests on, comes from, supports, refutes, tests) or a kind for one (a requirement,
-a hypothesis, an experiment, a decision). A suggestion changes nothing until you accept
-it, whether capture review is on or off. How suggestions are made, and what they cost, is in
-[link and kind suggestions](../memory/link-suggestions.md).
+memory (rests on, comes from, supports, refutes, tests, replaces) or a kind for one (a
+requirement, a hypothesis, an experiment, a decision). A suggestion changes nothing until
+you accept it, whether capture review is on or off. How suggestions are made, and what
+they cost, is in [link and kind suggestions](../memory/link-suggestions.md).
 
 **The offer.** The plugin counts the suggestions from your sessions, ended ones included,
 with one `memory.suggestions` call: at the first prompt, then at most every 10 minutes and

@@ -15,9 +15,10 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from server.core import ch, jobs, pg, pg_lease
+from server.core import ch, governance_journal, jobs, pg, pg_lease
 from server.core.ch import statement_timeout
 from server.core.hashing import sha256_value
+from server.core.store import governance_outbox
 from server.memory.api.models_lifecycle import MemoryDemoteInput
 from server.memory.app import promote, shared_publish
 from server.memory.store import pg_shared, refusals
@@ -101,7 +102,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         yield object()
         w.log.append("COMMIT")
 
-    async def commit(_conn: Any, head: Any, row: Any, **kw: Any) -> jobs.Job:
+    async def commit(conn: Any, head: Any, row: Any, **kw: Any) -> jobs.Job:
+        await governance_journal.commit_pending(conn)  # as `pg_shared.commit` does
         w.log.append("commit")
         w.commits.append({"head": head, "row": dict(row), **kw})
         return _job()
@@ -113,10 +115,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def lock_postgres(*_a: Any, **_k: Any) -> None:
         w.log.append("lock")
 
+    async def record(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        w.log.extend(f"record {r['kind']}{' in tx' if conn else ''}" for r in rows)
+
     monkeypatch.setattr(pg, "transaction", transaction)
     monkeypatch.setattr(pg_shared, "commit", commit)
     monkeypatch.setattr(shared_publish, "send_held", send_held)
     monkeypatch.setattr(refusals, "lock_postgres", lock_postgres)
+    monkeypatch.setattr(governance_outbox, "insert_pg", record)
     monkeypatch.setattr(promote, "writer_actor", lambda: "agent:a")
     return w
 
@@ -273,7 +279,16 @@ async def test_a_demote_whose_sources_are_provable_tombstones_the_value_with_the
 ) -> None:
     out = await promote.handle_memory_demote(_demote_input())
     assert out.demoted and out.was_reversible
-    assert world.log == ["BEGIN", "lock", "head", "commit", "COMMIT", "send"]
+    # The demote's governance record commits with the head.
+    assert world.log == [
+        "BEGIN",
+        "lock",
+        "head",
+        "record memory.demote in tx",
+        "commit",
+        "COMMIT",
+        "send",
+    ]
     (done,) = world.commits
     tomb = done["row"]
     assert tomb["value"] == "the shared value" and tomb["promoted_from"] == [ENTRY]
@@ -295,6 +310,7 @@ async def test_a_demote_an_erasure_refuses_leaves_a_version_only_head(
         "lock",
         "head",
         f"scrub {HEAD}",
+        "record memory.demote in tx",
         "commit",
         "COMMIT",
         "sleep",
@@ -332,6 +348,7 @@ async def test_a_demote_of_no_live_head_commits_nothing(
     head["row"] = row
     out = await promote.handle_memory_demote(_demote_input())
     assert not out.demoted
+    # No head commit carried the record, and none is written after it: nothing was removed.
     assert world.log == ["BEGIN", "lock", "head", "COMMIT"]
 
 
@@ -373,6 +390,50 @@ async def test_a_definitions_demote_waits_and_sends_after_its_claim(
     assert world.log[-4:] == ["COMMIT", "unclaim", "sleep", "send"]
     assert world.commits[0]["lease_s"] == settings.pg_publish_lease_seconds + 3.0 + bound
     assert head["slept"] == [3.0 + bound]
+
+
+async def test_the_shared_head_commit_writes_a_demotes_record_before_its_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`pg_shared.commit` writes the removal's pending record on its own transaction, so
+    the head and its record commit together."""
+    log: list[str] = []
+
+    class _Tx:
+        async def execute(self, sql: str, *_a: Any) -> None:
+            log.append(sql.split()[0])
+
+    tx = _Tx()
+
+    async def record(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        assert conn is tx
+        log.extend(f"record {r['kind']}" for r in rows)
+
+    async def enqueue_held(*_a: Any, **_k: Any) -> jobs.Job:
+        log.append("enqueue")
+        return _job()
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(governance_outbox, "insert_pg", record)
+    monkeypatch.setattr(jobs, "enqueue_held", enqueue_held)
+    async with governance_journal.removal(
+        "memory.demote",
+        org="o",
+        namespace="ns",
+        body={"memory_keys": ["shared/k"]},
+        in_pg_commit=True,
+    ):
+        await pg_shared.commit(
+            tx,
+            pg_shared.WriterHead(HEAD, 9, _shared()),
+            _shared(tombstoned_at=NOW, version=11),
+            content_sha256="",
+            actor="agent:a",
+            source_class="user",
+            sources={},
+            lease_s=1.0,
+        )
+    assert log[-2:] == ["record memory.demote", "enqueue"]
 
 
 async def test_a_shared_tombstone_is_never_sent_through_the_clickhouse_retirement(

@@ -1316,6 +1316,10 @@
               "body",
               "options"
             ],
+            "source_import_archive": [
+              "body",
+              "options"
+            ],
             "source_inspect": [
               "body",
               "options"
@@ -2637,6 +2641,10 @@
               "body",
               "options"
             ],
+            "source_set_audience": [
+              "body",
+              "options"
+            ],
             "source_set_mapping": [
               "body",
               "options"
@@ -3168,7 +3176,8 @@
           "group_by",
           "namespace",
           "agent",
-          "operation"
+          "operation",
+          "measures"
         ]
       }
     },
@@ -3413,6 +3422,9 @@
               "body"
             ],
             "tenant_inflight_set": [
+              "body"
+            ],
+            "tenant_quota_list": [
               "body"
             ],
             "tenant_quota_set": [
@@ -4139,6 +4151,8 @@
           "query",
           "memory_type",
           "tags",
+          "tags_every",
+          "exclude_tags",
           "scope",
           "user_id",
           "session_id",

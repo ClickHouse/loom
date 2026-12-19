@@ -44,7 +44,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import source_probes
+from server.knowledge.app import source_gates, source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_profile import is_profile_kind
@@ -87,6 +87,11 @@ class _Store:
         self.turn_counts = {"turn": 0, "marker": 0, "section": 0, "pending": 0}
         self.precisions: dict[str, str] = {}
         self.turn_reads: list[tuple[Any, ...]] = []
+        # A removal for good: the change rows it wrote, the copies the request found
+        # removed (none: the worker removes them) and each notice to the administrators.
+        self.changes: list[dict[str, Any]] = []
+        self.removed_now = 0
+        self.mailed: list[dict[str, Any]] = []
 
     async def inactive_namespaces(self, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
         self.sequential.append(sequential_reads_active())
@@ -174,7 +179,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def _no_mirror(src: KnowledgeSource) -> bool:
         return False
 
-    async def _no_entry(src: KnowledgeSource) -> None:
+    async def _no_entry(src: KnowledgeSource, **_: Any) -> None:
         return None
 
     monkeypatch.setattr(app, "_queue_retirement", _no_mirror)
@@ -207,7 +212,37 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     from server.erasure.app import ledger_reads
 
     monkeypatch.setattr(ledger_reads, "open_namespace_erasures", _open)
+    _removal_for_good(fake, monkeypatch)
     return fake
+
+
+def _removal_for_good(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A removal for good on a fleet that runs its version, over `fake`."""
+    from server.identity.app import admin_mail
+    from server.knowledge.app import mirrors, source_retirements, source_rules
+
+    async def _fleet() -> None:
+        return None
+
+    async def _insert_changes(rows: list[dict[str, Any]]) -> None:
+        fake.changes.extend(rows)
+
+    async def _left(src: KnowledgeSource, change: Any, *, assigned: bool) -> int:
+        return change.documents - fake.removed_now
+
+    async def _mailed(*args: Any, **kwargs: Any) -> None:
+        fake.mailed.append({"args": args, **kwargs})
+
+    async def _mirror(org: str, namespace: str) -> str:
+        return ""
+
+    monkeypatch.setattr(source_rules, "require_privacy_fleet", _fleet)
+    monkeypatch.setattr(app.controls_store, "next_change_no", AsyncMock(return_value=7))
+    monkeypatch.setattr(app.controls_store, "change_next_version", AsyncMock(return_value=1))
+    monkeypatch.setattr(app.controls_store, "insert_changes", _insert_changes)
+    monkeypatch.setattr(source_retirements, "remove_removed", _left)
+    monkeypatch.setattr(admin_mail, "tell_source_admins", _mailed)
+    monkeypatch.setattr(mirrors, "live_mirror", _mirror)
 
 
 def _add(**kw: Any) -> KnowledgeSourceAddInput:
@@ -378,8 +413,11 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
     assigned_only |= {"last_full_at", "absent_held", "copies"}
-    assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
-    assert not any(sync[field] for field in assigned_only)
+    # Derived from the setting when shown, never stored; empty with no revoked token.
+    derived = {"revoked_purge_at"}
+    shown = set(domain.SYNC_FIELDS) | assigned_only | derived
+    assert set(sync) == shown and sync["pending_extract"] == 1
+    assert not any(sync[field] for field in assigned_only | derived)
     # A source that is not assigned is in none of the list's counts.
     assert listed.copy_counts.model_dump() == {
         "expired_sources_week": 0,
@@ -1553,7 +1591,8 @@ def test_remove_counts_documents_with_sequential_consistency(
     body = KnowledgeSourceRemoveInput(
         org=ORG, namespace=NS, name="design-decks", confirm="design-decks", delete_documents=True
     )
-    assert asyncio.run(app.handle_knowledge_source_remove(body)).documents_pending == 2
+    out = asyncio.run(app.handle_knowledge_source_remove(body))
+    assert out.documents_pending == 2 and fake.changes[0]["documents"] == 2
     assert seen == [True]
 
 
@@ -1911,7 +1950,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
     state = {"ready": True, "reads": 0}
 
     async def _fleet_at(ch: Any, migration: int) -> bool:
-        assert migration == app._ITEMS_MIGRATION
+        assert migration == source_gates.ITEMS_MIGRATION
         state["reads"] += 1
         return bool(state["ready"])
 
@@ -2892,8 +2931,10 @@ def test_a_drive_removed_and_added_back_as_its_root_folder_is_refused(
 
 def test_the_fleet_gate_names_the_items_migration() -> None:
     migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
-    found = migrations.glob(f"{app._ITEMS_MIGRATION:03d}_*.sql")
-    assert [p.name for p in found] == [f"{app._ITEMS_MIGRATION:03d}_knowledge_source_items.sql"]
+    found = migrations.glob(f"{source_gates.ITEMS_MIGRATION:03d}_*.sql")
+    assert [p.name for p in found] == [
+        f"{source_gates.ITEMS_MIGRATION:03d}_knowledge_source_items.sql"
+    ]
 
 
 def test_an_include_update_over_an_unshared_kept_file_says_it_can_be_removed(
@@ -3218,7 +3259,7 @@ def test_a_folder_entry_and_a_drive_entry_of_one_id_remove_the_drive_once(
 def test_an_update_naming_nothing_says_what_to_name(fake: _Store, fleet: Any) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
     with pytest.raises(
-        BadConfigError, match="^name an item, a link, include or mine_decisions to change"
+        BadConfigError, match="^name an item, a link, include, mine_decisions or a kind option"
     ):
         asyncio.run(app.handle_knowledge_source_update(_update()))
 
@@ -3927,10 +3968,12 @@ def test_dropping_governance_of_sources_with_none_sends_only_the_reads(
     governed: _Governed,
 ) -> None:
     asyncio.run(
-        app._drop_governance(ORG, NS, _sources(40, "mirror", access=domain.MIRRORED_ACCESS))
+        app._drop_governance(ORG, NS, _sources(40, "connected", credential_mode="connected"))
     )
     assert governed.sent == []
-    asyncio.run(app._drop_governance(ORG, NS, _sources(3, "served")))
+    # A mirrored source takes exclusions and document rules: its rows are read too.
+    mirrored = _sources(2, "mirror", access=domain.MIRRORED_ACCESS)
+    asyncio.run(app._drop_governance(ORG, NS, _sources(3, "served") + mirrored))
     assert [s for s, _ in governed.sent] == [
         "read controls",
         "read changes",

@@ -924,12 +924,13 @@ _EVERY_ORG_READS: dict[str, tuple[str, Any]] = {
 }
 # The reads above that read the orgs of their window before their own statements.
 _ORGS_READ_FIRST = sorted(set(_EVERY_ORG_READS) - {"admin_audit_summary"})
-# The listings that read every org and take no input model: the case of
-# `test_admin_listings_keep_to_admitted_orgs.py` that lists each with an org refusing the
-# admin.
+# The listings outside `_EVERY_ORG_READS` that read every org, or each org their body
+# names: the case of `test_admin_listings_keep_to_admitted_orgs.py` that lists each with
+# an org refusing the admin.
 _EVERY_ORG_LISTINGS = {
     "bots_list": "test_the_bot_listing_keeps_to_the_orgs_that_admit_the_caller",
     "revocations": "test_the_revocations_leave_out_the_rows_that_name_a_refusing_org",
+    "admin_tenant_quota_list": "test_the_quota_listing_leaves_out_an_org_that_refuses_the_caller",
 }
 
 
@@ -1414,6 +1415,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/settings.history POST": "the cell's settings",
     "/v1/admin/settings.list POST": "the cell's settings",
     "/v1/admin/settings.set POST": "the cell's settings",
+    "/v1/admin/tenant_quota.list POST": "every org",
     "/v1/admin/tenant_quota.set POST": "named",
     "/v1/admin/tenant_inflight.set POST": "named",
     "/v1/admin/sso.adopt POST": "named",

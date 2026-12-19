@@ -8,17 +8,26 @@ from types import SimpleNamespace
 
 import pytest
 
+from server.identity.domain.relations import index
 from server.settings import settings
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.relation_names import RelationNames
 from server.tracker.store.source import base
 
 _DRIVER_TEXT = "Code: 210. Connection refused (ch-internal-7:9440) SELECT * FROM loom.namespaces"
 
 
 class _Gate:
-    def __init__(self, *, contract: Exception | None = None, restricted: Exception | None = None):
+    def __init__(
+        self,
+        *,
+        contract: Exception | None = None,
+        restricted: Exception | None = None,
+        registry: Exception | None = None,
+    ):
         self.contract = contract
         self.restricted = restricted
+        self.registry = registry
 
     async def refresh_sources(self) -> None:
         return None
@@ -35,10 +44,24 @@ class _Gate:
             raise self.restricted
         return True
 
+    async def relations(self, org: str, namespace: str) -> RelationNames:
+        if self.registry is not None:
+            raise self.registry
+        return RelationNames.of(index(()))
+
 
 def _source() -> base.SourceBase:
     src = base.SourceBase("o", "tracker-x")
-    src.cfg = SimpleNamespace(credential="c", restricted=True, database="d")  # type: ignore[assignment]
+    src.cfg = SimpleNamespace(  # type: ignore[assignment]
+        credential="c",
+        restricted=True,
+        database="d",
+        repos=(),
+        audience_declared=True,
+        aud_containers=("acme/widgets",),
+        aud_values=(),
+        scope_key="",
+    )
     return src
 
 
@@ -55,6 +78,13 @@ async def test_an_unreadable_check_names_its_kind_only(monkeypatch, gate, reason
     with pytest.raises(TrackerUnavailable) as ei:
         await _source()._admit()
     assert str(ei.value) == reason
+
+
+async def test_an_unread_relation_registry_names_its_kind_only(monkeypatch) -> None:
+    monkeypatch.setattr(base, "_gate", _Gate(registry=RuntimeError(_DRIVER_TEXT)))
+    with pytest.raises(TrackerUnavailable) as ei:
+        await _source()._relation_names()
+    assert str(ei.value) == "relation registry unavailable: RuntimeError"
 
 
 class _QueryGate(_Gate):

@@ -700,7 +700,8 @@ OPERATIONS: list[Operation] = [
         input_model=CodeRepoSetDocumentsInput,
         output_model=CodeRepoSetDocumentsOutput,
         handler=handle_code_repo_set_documents,
-        # One state read and one state write
+        # One state read, one card read and one state write; with card fields, the card
+        # read and one card write run under the namespace's sources lease
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,

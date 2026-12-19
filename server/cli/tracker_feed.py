@@ -207,8 +207,12 @@ async def _work(
         return await feed.ignore(
             record,
             **scope,
-            add={"label": args.label, "login": args.login},
-            remove={"label": args.remove_label, "login": args.remove_login},
+            add={"label": args.label, "login": args.login, "comment_login": args.comment_login},
+            remove={
+                "label": args.remove_label,
+                "login": args.remove_login,
+                "comment_login": args.remove_comment_login,
+            },
         )
     return await feed.sync(
         record,
@@ -372,8 +376,10 @@ def register_tracker_feed(sub: Any) -> None:
             "stored rows."
         ),
         "ignore": (
-            "Leave issues with these labels, and issues and comments by these logins, out "
-            "of the feed's documents. The tracker's own rows keep everything."
+            "Leave out of the feed's documents the issues with these labels, the issues and "
+            "comments by the logins of --login, and the comments by the logins of "
+            "--comment-login, keeping the issues those logins opened. The tracker's own rows "
+            "keep everything."
         ),
     }
     for name in ("init", "configure", "sync", "documents", "ignore"):
@@ -430,9 +436,13 @@ def register_tracker_feed(sub: Any) -> None:
             command.add_argument("--source", required=True, help="Name of the tracker source")
             lists = {
                 "--label": "Ignore issues that carry this label; repeat for more",
-                "--login": "Ignore issues and comments by this login; repeat for more",
+                "--login": "Ignore issues opened by this login and its comments; repeat for more",
+                "--comment-login": (
+                    "Ignore comments by this login and keep the issues it opened; repeat for more"
+                ),
                 "--remove-label": "Take this label off the list; repeat for more",
                 "--remove-login": "Take this login off the list; repeat for more",
+                "--remove-comment-login": "Take this login off the comment list; repeat for more",
             }
             for flag, text in lists.items():
                 command.add_argument(flag, action="append", default=[], help=text)

@@ -22,7 +22,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.code.domain.index import shard_group
@@ -359,6 +359,13 @@ async def active_count(org: str, ch: Any | None = None) -> int:
     from server.code.store.index import CodeRepo
 
     return await CodeRepo(ch).active_code_repo_count(org)
+
+
+async def active_counts(orgs: Sequence[str], ch: Any | None = None) -> dict[str, int]:
+    """`active_count` of each of `orgs`, in one statement; no read for no org."""
+    from server.code.store.index import CodeRepo
+
+    return await CodeRepo(ch).active_code_repo_counts(orgs)
 
 
 async def insert_entry(

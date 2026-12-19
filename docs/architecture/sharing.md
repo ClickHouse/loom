@@ -391,6 +391,14 @@ Under the Postgres authority the counts are generations in `loom.cache_generatio
 per org and kind, which each web process hears on a session of its own instead of polling,
 with the same stale bound ([storage layout](storage-layout.md#cache-generations)).
 
+Under the Postgres authority, a search over the caller's namespaces takes the namespaces
+its grants add from the cached grant maps the gate decides on; a ClickHouse-only
+deployment reads them on each request. A grant revoked or made in another process
+therefore changes that list when this process drops the map, not at the next request. A
+revoke does so for every flat or delegated token. A new grant does so only where the gate
+admits the namespace without that grant, since elsewhere the gate decides the new grant on
+the same map. With auth off, which runs no gate, both do.
+
 A collection's name, not a lookup, decides that it is one, so a namespace that already
 used the `col-` prefix admits only a platform admin after the upgrade; the server logs the
 active ones at boot.
@@ -437,8 +445,12 @@ and on its next use. On the 48,000-collection tenant (5,000 users, 200 groups of
 | a group  | the org's groups                               | 200       | 2 ms  |
 | the tree | the org's tree                                 | 48,000    | 8 ms  |
 
-A grant map read scans the org's grants: `loom.namespace_grants` is ordered by namespace,
-not by subject, and a skip index on the subject prunes nothing at this granule size.
+Under ClickHouse-only a grant map read scans the org's grants: `loom.namespace_grants` is
+ordered by namespace, not by subject, and a skip index on the subject prunes nothing at
+this granule size. Under the Postgres authority it reads the subject's rows alone, on the
+head's `(lower(subject), org)` index. There a group change re-reads, per principal that
+asks, the groups listing that principal, on the member rows' `(org, member)` index, in
+place of the org's groups, and the tree comes from its head.
 
 ## Erasure
 

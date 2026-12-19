@@ -138,11 +138,11 @@ def _check_private(data: Path) -> None:
     raise SystemExit(f"Use a private Loom Lite directory. Check who can access {data}.")
 
 
-def _lock(data: Path) -> int | None:
+def _lock(data: Path, name: str = LOCK_FILE) -> int | None:
     """An open descriptor holding this directory's lock, or None while another
     `loom lite` holds it. Not inherited by the children (PEP 446)."""
     _check_private(data)
-    fd = os.open(data / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(data / name, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         lock_exclusive(fd)
     except BlockingIOError:
@@ -170,7 +170,7 @@ def _local_alias(settings: Any) -> str | None:
     return DEFAULT_LOCAL_EMBEDDING_MODEL if settings.embedding_provider == "local" else None
 
 
-def _fetch_model(settings: Any, env: dict[str, str]) -> bool:
+def _fetch_model(settings: Any, env: dict[str, str], service_stop: Path | None = None) -> bool:
     """Fetch the local model before the server starts, so the first write does not wait
     on it; False when the fetch failed. A model already on disk is not fetched again."""
     from server.embedding.local_models import PINNED
@@ -182,6 +182,26 @@ def _fetch_model(settings: Any, env: dict[str, str]) -> bool:
     if all((where / name).exists() for name in PINNED[alias].files):
         return True
     print(f"Fetching the local embedding model {alias} into {where} (once)…", flush=True)
+    if service_stop is not None:
+        # Reap the downloader before removing its own unfinished files. Keep
+        # them on the model's volume so a verified file can land atomically.
+        where.mkdir(parents=True, exist_ok=True)
+        with (
+            tempfile.TemporaryDirectory(dir=where) as staging,
+            _child(
+                "server.embedding.local_models",
+                [staging, "fetch", alias],
+                env,
+                stdout=subprocess.DEVNULL,
+                stderr=sys.stderr,
+            ) as proc,
+        ):
+            while proc.poll() is None:
+                if service_stop.is_file():
+                    _stop([proc])
+                    raise KeyboardInterrupt
+                time.sleep(_HEALTH_POLL_S)
+            return proc.returncode == 0
     fetch = [sys.executable, "-m", "server.embedding.local_models", "fetch", alias]
     return subprocess.run(fetch, env=env, stdout=subprocess.DEVNULL, check=False).returncode == 0
 
@@ -193,6 +213,10 @@ def _child(
     command = [sys.executable, "-m"]
     if _WINDOWS:
         command.append("server.cli._lite_child")
+        if Path(sys.executable).stem.lower() == "pythonw":
+            # The login service has a log file but no inherited console handles.
+            kwargs.setdefault("stdout", sys.stdout)
+            kwargs.setdefault("stderr", sys.stderr)
         kwargs["stdin"] = subprocess.PIPE
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         env["PYTHONIOENCODING"] = "utf-8"
@@ -236,10 +260,11 @@ class _Extractor:
             "LOOM_EXTRACTOR_PRIVATE_DIR": str(self.log.parent),
         }
         if _WINDOWS:
+            # Python locates packages installed with pip --user under APPDATA.
             env.update(
                 {
                     k: os.environ[k]
-                    for k in ("SYSTEMROOT", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP")
+                    for k in ("SYSTEMROOT", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP")
                     if k in os.environ
                 }
             )
@@ -363,7 +388,9 @@ def _already_running(data: Path) -> str | None:
     return url if body is not None and _is_process(body, known["server_pid"]) else None
 
 
-def _held_by_another_start(data: Path) -> tuple[int | None, str | None]:
+def _held_by_another_start(
+    data: Path, service_stop: Path | None = None
+) -> tuple[int | None, str | None]:
     """This directory's lock, or, while another `loom lite` holds it, the URL it
     serves once it does (None when it has not within `_OTHER_START_S`)."""
     if (fd := _lock(data)) is not None:
@@ -373,6 +400,8 @@ def _held_by_another_start(data: Path) -> tuple[int | None, str | None]:
     print(f"Loom Lite is starting on {data} in another process; waiting for it…", flush=True)
     deadline = time.monotonic() + _OTHER_START_S
     while time.monotonic() < deadline:
+        if service_stop and service_stop.is_file():
+            raise KeyboardInterrupt
         if known := _already_running(data):
             return None, known
         if (fd := _lock(data)) is not None:  # that start ended without serving
@@ -458,20 +487,25 @@ def _prepare_data(data: Path) -> None:
         os.chmod(data, 0o700)  # an existing directory too: it holds the data and its key
 
 
-def run(args: argparse.Namespace) -> int:
+def _configure_output() -> None:
     if _WINDOWS:
         # Piped output from an SDK launch can have a legacy Windows encoding.
         for stream in (sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+def run(args: argparse.Namespace) -> int:
+    _configure_output()
     settings = _settings(args)
     if settings is None:
         return 2
     url = f"http://127.0.0.1:{args.port}"
     data = Path(settings.chdb_path).expanduser().resolve()
     _prepare_data(data)
+    service_stop = getattr(args, "service_stop", None)
     try:
-        lock, known = _held_by_another_start(data)
+        lock, known = _held_by_another_start(data, service_stop)
     except KeyboardInterrupt:  # Ctrl-C while another start held the directory
         return 130
     if lock is None:
@@ -495,12 +529,14 @@ def run(args: argparse.Namespace) -> int:
         if _WINDOWS:
             (data / "lite.stop").unlink(missing_ok=True)
         env = _server_env(settings, data, args.port)
-        if not _fetch_model(settings, env):
+        _check_stop(data, service_stop)
+        if not _fetch_model(settings, env, service_stop):
             print(
                 "✗ could not fetch the local embedding model; see the error above", file=sys.stderr
             )
             return 1
         extractor = _bundled_extractor(settings, data, env)
+        _check_stop(data, service_stop)
         for signum in _TERMINATION:
             signal.signal(signum, _interrupted)
         try:
@@ -525,20 +561,20 @@ def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
     return server.pid
 
 
-def _check_stop(data: Path) -> None:
-    if _WINDOWS and (data / "lite.stop").is_file():
+def _check_stop(data: Path, service_stop: Path | None = None) -> None:
+    if _WINDOWS and ((data / "lite.stop").is_file() or (service_stop and service_stop.is_file())):
         raise KeyboardInterrupt  # Same shutdown path as a foreground Ctrl-C.
 
 
 def _wait_until_serving(
-    server: subprocess.Popen[bytes], url: str, data: Path
+    server: subprocess.Popen[bytes], url: str, data: Path, service_stop: Path | None = None
 ) -> dict[str, Any] | None:
     """The health body of `server` once it serves at `url`, or None when it exits
     first. Every `_PROGRESS_S` it says which required checks still fail."""
     started = said = time.monotonic()
     failing: list[str] = []
     while server.poll() is None:
-        _check_stop(data)
+        _check_stop(data, service_stop)
         body = _running(url)
         if body is not None and _is_process(body, _server_pid(server, data)):
             ready, failing = _readiness(url)
@@ -570,10 +606,13 @@ def _supervise(
     try:
         if extractor is not None:
             extractor.start()
+        service_stop = getattr(args, "service_stop", None)
         if _WINDOWS:
             (data / "lite.pid").unlink(missing_ok=True)
+            if service_stop is not None:
+                serve[:0] = ["--service-dir", str(service_stop.parent)]
         server = _child("server.cli", serve, env)
-        body = _wait_until_serving(server, url, data)
+        body = _wait_until_serving(server, url, data, service_stop)
         if body is None:
             return server.returncode or 1
         known = {
@@ -590,7 +629,7 @@ def _supervise(
 
             webbrowser.open(f"{url}/")
         while server.poll() is None:
-            _check_stop(data)
+            _check_stop(data, service_stop)
             if extractor is not None:
                 extractor.keep_up()
             time.sleep(1.0)

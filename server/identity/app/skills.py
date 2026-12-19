@@ -77,6 +77,7 @@ from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import PastTimeUnsupportedError
 from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR, SHIPPED_ROOT
+from server.core.read_envelope import fanout_coverage
 from server.core.served_skills import shipped
 from server.identity.api.models_skills import (
     SkillBinding,
@@ -572,9 +573,10 @@ async def handle_skill_list(input: SkillListInput) -> SkillListOutput:
         and skill_catalog.matches(input.query, r.name, r.description)
     ]
     if input.count_only:
+        # A count serves no row: the leg's hits count the matches, as `total` does.
         return SkillListOutput(
             total=len(matched),
-            namespaces_skipped=team.skipped,
+            coverage=fanout_coverage("skills", unread=team.skipped, hits=len(matched)),
             namespaces_not_listed=team.not_listed,
         )
     place = {namespace: at for at, namespace in enumerate(team.order)}
@@ -596,7 +598,7 @@ async def handle_skill_list(input: SkillListInput) -> SkillListOutput:
         skills=answered,
         total=len(matched),
         next_cursor=next_cursor,
-        namespaces_skipped=team.skipped,
+        coverage=fanout_coverage("skills", unread=team.skipped, hits=len(answered)),
         namespaces_not_listed=team.not_listed,
     )
 

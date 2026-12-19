@@ -123,6 +123,10 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     # the transcriber's media: its unit tests decode them, and the docker smoke's
     # transcriber job posts them to the image
     ("tests/fixtures/media/", "unit"),
+    # the window corpus: the content class and window unit tests read it
+    ("tests/fixtures/windows/", "unit"),
+    # the scripted live engine and registrations the live broker's unit tests import
+    ("tests/fixtures/live/", "unit"),
     *((f"tests/fixtures/code_lanes/{lang}/", f"fixtures-{lang}") for lang in _LANG_WORKFLOWS),
     ("tests/fixtures/checkout_compare/", "fixtures"),
     ("tests/fixtures/rename/", "fixtures"),

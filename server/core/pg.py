@@ -31,6 +31,7 @@ import weakref
 from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -42,6 +43,7 @@ from server.core import (
     unconfirmed,
     write_deadline,
 )
+from server.core.background import retrieve_task
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
@@ -980,11 +982,6 @@ def _terminate(conn: Any) -> None:
         conn.terminate()
 
 
-def retrieve_task(task: asyncio.Task[Any]) -> None:
-    if not task.cancelled():
-        task.exception()
-
-
 def _guarded(
     work: Awaitable[Any], ended: Callable[[], None] | None = None
 ) -> asyncio.Task[SystemExit | KeyboardInterrupt | None]:
@@ -1723,6 +1720,24 @@ def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+    """The rows of `sql` as a ClickHouse read returns them: dicts, times naive UTC. No row
+    holds text Postgres cannot store (`unstorable`), so a statement that matches rows on its
+    arguments matches none when one holds such text, and is not sent; a caller whose list
+    argument is an exclusion (`<> ALL`, `NOT ... = ANY`) leaves those elements out first."""
+    if unstorable(args):
+        return []
+    return [_naive_times(row) for row in await fetch(sql, *args)]
+
+
+def _naive_times(record: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(record)
+    for column, value in out.items():
+        if isinstance(value, datetime) and value.tzinfo is not None:
+            out[column] = value.astimezone(UTC).replace(tzinfo=None)
+    return out
+
+
 async def table_stats(tables: Sequence[str]) -> list[Any]:
     """Vacuum statistics of these `loom` tables: dead rows counted since the statistics
     last started, the row estimate vacuum and analyse leave (-1 before either ran), the
@@ -2034,20 +2049,11 @@ async def lock_thread_user(conn: Any, org: str, user_id: str, *, exclusive: bool
 POLICY_LOCK_KEY = "hashtextextended('loom.policy/' || k.org || '/' || k.scope, 0)"
 
 
-async def bump_policy(org: str, scope: str = "*") -> None:
-    """Advance a policy generation (org '' for the deployment's): an admission that
-    reached its verdict under the old policy starts over (`pg_memory.commit_versions`).
-    Fails closed: the change answers 503 until the generation moves, and its retry
-    moves it."""
-    if not enabled():
-        return
-    async with transaction() as conn:
-        await bump_policy_in(conn, org, scope)
-
-
 async def bump_policy_in(conn: Any, org: str, scope: str = "*") -> None:
-    """`bump_policy` in the caller's transaction, taken last: the org's memory commits wait
-    on its lock until the commit."""
+    """Advance a policy generation (org '' for the deployment's) in the caller's
+    transaction, so an admission that reached its verdict under the old policy starts over
+    (`pg_memory.commit_versions`). Taken last: the org's memory commits wait on its lock
+    until the commit."""
     # After every commit that holds the policy shared (`pg_memory.commit_versions`).
     await conn.execute(
         f"SELECT pg_advisory_xact_lock({POLICY_LOCK_KEY}) "

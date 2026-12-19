@@ -519,11 +519,14 @@ module ClickHouse
         true
       end
 
-      # Raises when +sent+ asked +op+ for another time and +answer+ has no coverage block.
-      # An op whose answer never carries the block is not checked.
+      # Raises when +sent+ asked +op+ for another time and +answer+ has no past-time
+      # coverage block, one whose clock is set. Some ops answer a present-time block on
+      # every request, so the block alone proves nothing. An op whose answer never
+      # carries the block is not checked.
       def require_coverage(op, sent, answer, request_id)
         fields, block = Generated::PAST_TIME_OPS[op]
-        return if fields.nil? || !answer.is_a?(Hash) || !answer[block].nil?
+        return if fields.nil? || !answer.is_a?(Hash)
+        return if answer[block].is_a?(Hash) && !answer[block]["clock"].nil?
 
         asked = fields.reject { |field| sent[field].nil? }
         return if asked.empty?

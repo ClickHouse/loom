@@ -152,7 +152,19 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     namespace's `conflict_threshold`, else the embedder calibration, else
     `LOOM_CONFLICT_THRESHOLD`. An `append_only` policy and allowlisted pairs skip the
     check. Each fact of a bulk write takes this check and its peer read on its own,
-    `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` facts at a time. In order:
+    `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` facts at a time. The peer read is two
+    statements, each sent once (`conflicts.nearest_peer_rows`): at most
+    `LOOM_MEMORY_CONFLICT_CANDIDATES_MAX` (50) of the namespace's nearest private vectors
+    inside the writer's scope (a promoted copy's vector has no memory row), from the
+    namespace's serving vector method (codes first where the codes apply, full precision
+    on `exact`), then those candidates' memory rows by key under `FINAL`, which decide
+    type, status and scope key. When every candidate is dead, of another type or of
+    another scope key, the write weighs fewer peers: the read never widens and never scans
+    the scope. Pinned rows are the exception: when every candidate was inside the reach
+    and left places empty, a third statement reads the writer's scope's pinned rows of
+    the write's type (`pinned_peers_sql`), so a close pinned row refuses the write however
+    many nearer vectors are dead. A type identified by its key, which no pinned row
+    refuses, skips that statement. In order:
     - canonical-form match: `merge`, no insert (`_set_merge`);
     - pinned peer: `rejected` (409);
     - under `newest_wins`, a templated substitution of a peer (same subject and
@@ -799,7 +811,9 @@ the writer's own namespace (`apply_refines(by_decision=True)`, recorded as
 `kept_in_review`): the listing showed the caller every row the keep retires that its
 read scope covers, so its decision names them. A token narrowed below the namespace
 also retires the rows of the capture's writer outside that scope, which it was not
-shown. A pin, a lock or a definition still refuses it.
+shown. A pin, a lock or a definition still refuses it. An accepted `supersedes`
+suggestion does not ask either (`decision_supersede.supersede_keys(chosen=...)`,
+[link suggestions](#link-suggestions)): the card showed the acceptor both decisions.
 
 - **The order** is the trust rank term's (`memory/domain/standing.py`, from
   `probation.TRUST_CLASS_SQL`): `asserted` and `observed`, then `extracted` and `derived`,
@@ -1681,12 +1695,12 @@ and shared duplicate selection by phrase completion.
    concurrently. Across several unordered namespaces, private ones are searched first
    and public ones only when no private hit clears the relevance floor.
 
-   | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                          |
-   | ---------------- | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | fact             | `fact_sql.py`                | One statement per namespace over `memory_embeddings FINAL`: identity columns in `PREWHERE`, row state in `WHERE`, a `cosineDistance` order with no vector index (exact, or [codes first, then a full-precision rescore](clickhouse.md#vector-storage) where codes-first reads apply), rank computed beside it. |
-   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark.                                                                                                                                                      |
-   | verbatim chunks  | `chunks.py`                  | `memory_chunks`: a stage-1 candidate read, then one keyed stage 2 with neighbour windows.                                                                                                                                                                                                                      |
-   | records          | `side_legs.py`               | `memory_records`.                                                                                                                                                                                                                                                                                              |
+   | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                                                             |
+   | ---------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | fact             | `fact_sql.py`                | One statement per namespace over `memory_embeddings FINAL`: identity columns in `PREWHERE`, row state in `WHERE`, a `cosineDistance` order with no vector index (exact, or [codes first, then a full-precision rescore](clickhouse.md#vector-storage) where codes-first reads apply), rank computed beside it.                                    |
+   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns, through their text indexes in the lexical pool, which reads its page's rows above the cut by key and ranks every row at the cut's score by distance, codes first where the codes apply; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark. |
+   | verbatim chunks  | `chunks.py`                  | `memory_chunks`: a stage-1 candidate read, then one keyed stage 2 with neighbour windows.                                                                                                                                                                                                                                                         |
+   | records          | `side_legs.py`               | `memory_records`.                                                                                                                                                                                                                                                                                                                                 |
 
    Every chunk statement excludes a known parent that the read would not serve, using
    the canonical memory row's status and time predicates. The parent match includes
@@ -1694,7 +1708,11 @@ and shared duplicate selection by phrase completion.
    cannot hide a passage. Anonymous user and session spellings compare as the same
    sentinel. Blank-session ingests retain independent generated session ids. A chunk
    with no matching canonical parent, including such a generated session, stays
-   eligible. Hard tags also require a matching searchable parent. Stage 2 and the
+   eligible. Hard tags also require a matching searchable parent, and excluded tags a
+   parent key none of whose searchable rows carries one. Both test the key among the rows
+   the read reaches (its user, session and run bounds), so one writer's row with an
+   excluded tag leaves out every writer's chunks of that key within the read.
+   Under the Postgres authority both read the ClickHouse mirror's tags. Stage 2 and the
    window reads name their chunks, so they read only those chunks' parents from `memory`,
    by key; the candidate read names none and reads the namespace's rows.
 
@@ -3238,9 +3256,9 @@ person. Tags match as stored, case-sensitively.
 - **One scope.** Every step that lets one row absorb, fold, deduplicate or replace
   another compares only rows of one scope key (`fact_scope.scope_key`: the session
   lineage, the repository and branch, the person, or everywhere): the conflict check's
-  peers (`peers_for` on the stage-B rows before the peer limit counts them, so stage A
-  widens past rows of other scopes; `peer_sql` in the pinned and joined statements, its
-  twin `scope_id_sql` checked on the same rows by `tests/unit/test_fact_scope.py`),
+  peers (`peers_for` on the stage-B rows before the peer limit counts them, so a row of
+  another scope takes no peer's place; `peer_sql` in the pinned statement, its twin
+  `scope_id_sql` checked on the same rows by `tests/unit/test_fact_scope.py`),
   the Postgres gap rows (`could_be_peer`, `trim_peers`), the resolver's cluster peers,
   same-key supersession, value-update links (a scoped row neither retires nor is
   retired behind one), intra-batch pairs, identity and hash dedup, the restatement
@@ -3305,7 +3323,25 @@ A coding capture's rows get kind and link suggestions that a person accepts or r
 ([link suggestions](../features/memory/link-suggestions.md)). A suggestion is held in
 `loom.memory_suggestions`, apart from the graph: no read path serves it as an edge or a
 kind, and it changes a row only through `memory.suggestion_decide`, which writes the edge
-as `memory.link` does and the kind as a version of the row, as the acceptor.
+as `memory.link` does and the kind as a version of the row, as the acceptor. An accepted
+`supersedes` link first retires the older decision through
+`decision_supersede.supersede_keys`, the step `decision.record(supersedes=...)` runs after
+its write, once per new decision, with the new decision's writer as the caller and its row
+as the successor; the edge is written only for the decisions it retired. A call retires
+behind at most two new decisions (`SUPERSEDE_CALLS`, which the op's latency budget prices),
+and the links of any other answer `write_failed`. Only the older decisions the accepted
+suggestions show retire (`chosen`): a key that holds any other live decision retires
+nothing. Their standing is not read: the new decision is most often a capture's
+`extracted` row, which stands below the `asserted` row `decision.record` wrote, and the
+retirement is the acceptor's choice after reading both, as a keep in review retires the
+rows it was shown ([standing](#standing-of-a-retiring-row)). A pin, a lock, and a decision
+of another person or session still stay live, and the suggestion stays pending; the pass
+suggests no older decision the new decision's writer may not retire, nor one whose key
+holds another live decision inside the writer's read scope
+(`decision_supersede.shared_keys`, the same read as the accept's). An older decision
+already behind the new one still binds the suggestion: an accept that failed after the
+retirement is sent again, `supersede_keys` answers the key as superseded and closes its
+record, and the edge is written.
 
 The flow has three tables ([storage layout](storage-layout.md)):
 
@@ -3484,8 +3520,9 @@ both tables (`server/memory/app/webhook_boot.py`).
   is kept, so an unattested `external` row stays out of `memory.ask` synthesis. Its
   audit row names `process:code_rename`.
 - No automatic path retires a row behind one of lower standing: the pair is flagged for
-  review ([standing](#standing-of-a-retiring-row)). A write that names its row, and a
-  writer's keep in review of the rows it was shown it replaces, are not held to it.
+  review ([standing](#standing-of-a-retiring-row)). A write that names its row, a
+  writer's keep in review of the rows it was shown it replaces, and a person's accept of
+  a suggestion that one decision replaces another are not held to it.
 - A `high`-sensitivity row and a non-searchable type have no embedding row.
 - Every vector leg filters `embedding_dim > 0`.
 - Merge, duplicate and pinned rejection are decided before the insert; only the LLM

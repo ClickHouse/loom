@@ -4,16 +4,18 @@
 namespace admin.
 
 A defect these fail on: a removal row without its address hash, item time, cause or pass
-id, or with the title or the address; a writer's row the match misses (a person's delete,
-an exclusion, a release leg's delete); a Slack permalink that matches no thread because
-the team id is read from the source's row alone while an older build left it empty; the
-day lookup reading the wrong day; and a non-admin reading the rows.
+id, or with the title or the address; a writer's row the match misses (a person's
+delete, an exclusion, a release leg's delete); a Slack permalink that matches no thread
+because the team id is read from the source's row alone while an older build left it
+empty, or from active sources alone; the day lookup reading the wrong day; and a
+non-admin reading the rows.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import uuid
 from datetime import datetime
@@ -253,6 +255,19 @@ async def test_the_team_id_is_read_from_the_sync_state_when_the_row_holds_none()
         )
         after = await sources.slack_team_ids(org, ns)
     assert (before, after) == ((), (TEAM,)), pg.enabled()
+
+
+async def test_a_removed_slack_source_still_names_its_team() -> None:
+    """A thread removal outlives its source: the inactive row a removed source leaves
+    still names the team its permalinks resolve by."""
+    org, ns = _scope()
+    removed = dataclasses.replace(
+        _slack_source(org, ns, "old-chat", {"team_id": TEAM}), active=False
+    )
+    async with stores():
+        await sources_store.insert_source(removed)
+        found = await sources.slack_team_ids(org, ns)
+    assert found == (TEAM,), pg.enabled()
 
 
 async def test_only_a_namespace_admin_checks_a_document(

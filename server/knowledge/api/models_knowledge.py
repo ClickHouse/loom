@@ -1,8 +1,8 @@
 """Knowledge plane operations.
 
-Chunking is configurable via `knowledge_chunk_size` /
-`knowledge_chunk_stride` settings; short payloads are one chunk per doc,
-sliding-window kicks in past the configured size threshold.
+A document is cut into windows sized in the serving embedder's tokens per content class
+(`knowledge_window_tokens_<class>`, `knowledge_window_stride_share`); a short one is one
+window.
 """
 
 from __future__ import annotations
@@ -588,7 +588,7 @@ class KnowledgeSearchInput(BaseModel):
     lexical_weight: float = Field(default=1.0, ge=0.0, le=1.0)
     # Needle reads: also return, per hit, the two-sentence
     # window of the chunk nearest the query as `span`, so a caller after one
-    # fact reads a sentence instead of a 1,500-character section. One extra
+    # fact reads a sentence instead of the whole chunk. One extra
     # batched embed call over the returned hits' windows; the chunk is kept.
     narrow_spans: bool = False
     # List every cited turn of a meeting or chat hit, up to 20, instead of the first and
@@ -947,10 +947,13 @@ class DocumentChecksHeld(BaseModel):
     # The state of the text under that revision; '' for a token narrowed below the
     # namespace, which also reads no counts (null).
     state: str = ""
-    # The deciding result set's cases by outcome.
+    # The deciding result set's cases by outcome, and the revision's cases whose pinned
+    # evidence changed or is gone, left out of those counts: only a publish that pins
+    # the current evidence clears them.
     passed: int | None = None
     failed: int | None = None
     unavailable: int | None = None
+    drifted: int | None = None
     # The hash of the document's title and text, to record results under with
     # knowledge.suites.submit_results (`source_uri`); the same write is then stored.
     content_sha256: str = ""
@@ -1850,9 +1853,17 @@ class KnowledgeRestoreOutput(BaseModel):
     # the caller may read it; "" otherwise.
     moved_to: str = ""
     # With reason `purged`: what removed it: retention, store_deleted, rule,
-    # channel_change, optout or erasure; "" otherwise.
+    # channel_change, optout, erasure, credential_revoked or source_removed; "" otherwise.
     purge_cause: Literal[
-        "", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"
+        "",
+        "retention",
+        "store_deleted",
+        "rule",
+        "channel_change",
+        "optout",
+        "erasure",
+        "credential_revoked",
+        "source_removed",
     ] = ""
     # With reason `purged`: when it was purged, or when it was removed while its purge is
     # still to run (UTC); null otherwise.

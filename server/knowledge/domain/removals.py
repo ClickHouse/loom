@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final, Protocol
+from typing import Any, Final, Literal, Protocol, get_args
 
 KINDS: Final = ("privacy", "restorable")
 STATES: Final = ("candidate", "deferred", "removed", "purged", "cancelled")
@@ -24,6 +24,8 @@ PRIVACY_CAUSES: Final = (
     "channel_change",
     "optout",
     "erasure",
+    "credential_revoked",
+    "source_removed",
 )
 RESTORABLE_CAUSES: Final = ("source_retired", "store_retired", "copy_expired")
 # The change_id of a deferral the retirement queue owns: the queue deletes the copy once
@@ -41,6 +43,19 @@ TRANSITIONS: Final[Mapping[str, frozenset[str]]] = {
     "cancelled": frozenset(),
 }
 NIL_DOC_ID: Final = "00000000-0000-0000-0000-000000000000"
+# The audit row that says no live copy of a source is left after a purge its credential's
+# revocation decided: the receipt of the purge.
+COPIES_PURGED: Final = "knowledge.source.copies_purged"
+# A source removed with its documents: every copy removed for good.
+SOURCE_REMOVED: Final = "source_removed"
+# Why a person removed documents: the closed set a removal for good, a rule and a
+# restorable exclusion record. A bounded set, so the removals metric can count by it.
+Reason = Literal["privacy", "legal", "quality", "other"]
+REASONS: tuple[Reason, ...] = get_args(Reason)
+# The migration that adds a removal's reason and requester; tests/unit/test_removal_request.py
+# ties it to the file. A rule with a requester, a change of cause `source_removed` and a
+# removal record of that cause are written only once every live process runs it.
+PRIVACY_REMOVAL_MIGRATION: Final = 289
 
 
 class HoldCheck(Protocol):
@@ -123,3 +138,48 @@ def restorable_removal(records: Sequence[Removal], doc_id: str | None) -> Remova
     """The newest restorable record in state `removed` naming `doc_id` (any with None): a
     held document retired once its hold was released, with the finer cause."""
     return _newest(records, doc_id, "restorable", ("removed",))
+
+
+def receipt_subject(
+    *,
+    source: str,
+    source_id: str,
+    kind: str,
+    cause: str,
+    mechanism: str,
+    removed: int,
+    deferred: int,
+    done_at: str,
+    learned_at: str = "",
+    due_by: str = "",
+    late: bool | None = None,
+    purged: int | None = None,
+    hold_ids: Sequence[int] = (),
+    decisions_kept: int | None = None,
+    copies_reached: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """The subject of every `COPIES_PURGED` row: the source, its kind, the cause and how it
+    was decided, the records removed and deferred, and when no live copy was left, always;
+    each of the other keys only when given, so every purge's row has one shape and an
+    unset key never reads as null. Ids, names, counts and times only."""
+    subject: dict[str, Any] = {
+        "source": source,
+        "source_id": source_id,
+        "kind": kind,
+        "cause": cause,
+        "mechanism": mechanism,
+        "removed": removed,
+        "deferred": deferred,
+        "done_at": done_at,
+    }
+    optional: dict[str, Any] = {
+        "learned_at": learned_at,
+        "due_by": due_by,
+        "late": late,
+        "purged": purged,
+        "hold_ids": [int(h) for h in hold_ids],
+        "decisions_kept": decisions_kept,
+        "copies_reached": [dict(c) for c in copies_reached],
+    }
+    subject.update((k, v) for k, v in optional.items() if v not in ("", None, []))
+    return subject

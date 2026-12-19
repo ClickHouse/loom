@@ -11,7 +11,6 @@ import pytest
 
 from server.core import request_tail
 from server.core.diagnostics import private_work
-from server.knowledge.api.models_conversations import ConversationSearchOutput
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
@@ -25,6 +24,7 @@ from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.loom_search import fanout
 from server.memory.domain.assistant_rules import hits_to_ask
 from server.observability import degradations
+from tests.unit._search_plan import NO_DEADLINE, search_plan, turns_found
 
 
 def hit(uri, *, other=False):
@@ -126,12 +126,12 @@ async def test_independently_cancelled_knowledge_child_is_propagated(monkeypatch
         return []
 
     async def conversations(*_args, **_kwargs):
-        return ConversationSearchOutput(hits=[])
+        return turns_found()
 
     async def namespaces(org, namespace, *_args, **_kwargs):
         return [namespace], []
 
-    monkeypatch.setattr(fanout, "_prepare_knowledge", prepare)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", prepare)
     monkeypatch.setattr(fanout, "_run_knowledge", cancelled)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "search_profile", empty)
@@ -140,20 +140,23 @@ async def test_independently_cancelled_knowledge_child_is_propagated(monkeypatch
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
     with pytest.raises(asyncio.CancelledError):
         await fanout.search_sections(
-            org="acme",
-            namespace="home",
-            agent="reader",
-            query="cache",
-            top_k=2,
-            tags=[],
-            kinds_first=[],
-            namespace_scope="this",
-            recipe="",
-            bodies="excerpt",
-            page="",
-            explain=False,
-            repo_namespace="",
-            tracker_plan=None,
+            await search_plan(
+                org="acme",
+                namespace="home",
+                agent="reader",
+                query="cache",
+                top_k=2,
+                tags=[],
+                kinds_first=[],
+                namespace_scope="this",
+                recipe="",
+                bodies="excerpt",
+                page="",
+                explain=False,
+                repo_namespace="",
+                tracker_plan=None,
+            ),
+            NO_DEADLINE,
         )
 
 

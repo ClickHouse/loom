@@ -17,7 +17,7 @@ from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import cell_ch, jobs, pg, unconfirmed
+from server.core import cell_ch, governance_journal, jobs, pg, unconfirmed
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError
@@ -386,10 +386,11 @@ async def delete_landed(conn: Any, sent: Collection[Sent]) -> int:
     ordered = sorted(set(sent))
     page = settings.pg_publish_insert_rows
     deleted = 0
-    for start in range(0, len(ordered), page):
-        part = ordered[start : start + page]
-        columns = [[s[i] for s in part] for i in range(6)]
-        deleted += int(await conn.fetchval(_DELETE_LANDED, *columns) or 0)
+    with governance_journal.not_journalled("store.settled"):
+        for start in range(0, len(ordered), page):
+            part = ordered[start : start + page]
+            columns = [[s[i] for s in part] for i in range(6)]
+            deleted += int(await conn.fetchval(_DELETE_LANDED, *columns) or 0)
     return deleted
 
 

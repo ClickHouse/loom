@@ -32,7 +32,7 @@ from server.auth import (
 )
 from server.auth.delegation import Delegated
 from server.cli import cell_scim
-from server.core import grant_cache, mode_steps, pg
+from server.core import grant_cache, mode_steps, pg, pg_grants
 from server.core.ch import query_tag
 from server.identity.app import me_service_accounts, token_grants
 from server.observability import otel_probes
@@ -481,11 +481,11 @@ async def test_the_split_reads_answer_as_on_main(admin: Any, ch: Any) -> None:
     person = f"p-{uuid.uuid4().hex[:6]}@x.io"
     token = _account(org, "ci", created_by=person, namespaces=["docs"])
     other = _account(org, "theirs", created_by="bob@x.io", namespaces=["ops"])
-    for t in (token, other):
+    gone = _account(org, "gone", created_by="carol@x.io", revoked_at=_now())
+    for t in (token, other, gone):
         await pg_service_accounts.upsert(t)
-    now = _now()
-    await ch.insert(
-        "loom.namespace_grants",
+    # The grant goes to its head, as every grant write does under the Postgres authority.
+    await pg_grants.write(
         [
             {
                 "org": org,
@@ -493,19 +493,18 @@ async def test_the_split_reads_answer_as_on_main(admin: Any, ch: Any) -> None:
                 "subject": person,
                 "role": "admin",
                 "granted_by": "test",
-                "granted_at": now,
-                "revoked_at": None,
-                "version": time.time_ns(),
+                "granted_at": _now(),
             }
-        ],
-        settings={"async_insert": 0},
+        ]
     )
     # The list: the caller's own token and the one naming a namespace they administer.
     listed = await me_service_accounts._listed_postgres(org, [person])
     assert {r["name"] for r in listed} == {"ci", "theirs"}
-    # The name-in-use read holds a person with an unrevoked token.
-    with pytest.raises(Exception, match=person):
-        await self_signup.refuse_empowered(ch, org, person)
+    # The name-in-use read holds a person whose only standing is an unrevoked token they
+    # made, and passes one whose only token is revoked.
+    with pytest.raises(Exception, match="bob@x.io"):
+        await self_signup.refuse_empowered(ch, org, "bob@x.io")
+    await self_signup.refuse_empowered(ch, org, "carol@x.io")
     await self_signup.refuse_empowered(ch, org, f"nobody-{uuid.uuid4().hex[:6]}@x.io")
 
 

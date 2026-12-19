@@ -131,7 +131,7 @@ function reads(drawn: () => SkillDetail) {
 
 const bar = () => screen.findByRole("region", { name: "Decision" });
 /** namespace.get's answer for a namespace whose review rule is `policy`. */
-const rule = (policy: string) => ({ namespace: "ns", review_policy: policy }) as NamespaceInfo;
+const rule = (policy: string) => ({ namespace: "ns", review_policy: policy, tags: [] as string[] }) as NamespaceInfo;
 const publishButton = (within_: HTMLElement) => within(within_).queryByRole("button", { name: "Publish" });
 const live = (button: HTMLElement | null) => button !== null && button.getAttribute("aria-disabled") !== "true";
 const historyReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;

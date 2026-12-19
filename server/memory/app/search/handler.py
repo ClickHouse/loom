@@ -29,6 +29,7 @@ from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.computed import (
     _computed_answer_inputs,
     _floor_and_computed_evidence,
+    aggregate_refused,
 )
 from server.memory.app.search.consistency import _consistency_reread, _fresh_namespace_reread
 from server.memory.app.search.context import SearchContext
@@ -419,10 +420,10 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             final_hits,
             _namespaces_searched,
             _unit_bodies,
-            # No computed leg runs under either filter (`_floor_and_computed_evidence`). The
+            # No aggregate runs under these filters (`_floor_and_computed_evidence`). The
             # last guard, as `keep_stamped` is for the hits: an aggregate a stage returns
-            # anyway is over rows the review or date check did not read.
-            None if input.reviewed_only or date_window.asked(input) else derived_aggregate,
+            # anyway is over rows the review, date or tag check did not read.
+            None if aggregate_refused(input) else derived_aggregate,
             calibration,
             abstain_verdict,
         )

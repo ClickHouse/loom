@@ -1,6 +1,7 @@
 """Knowledge uploads under the Postgres authority (`loom.knowledge_uploads`,
 server/knowledge/store/pg_uploads.py), on a database of the test's own (LOOM_PG_DSN): an
-upload reads back with every field; the originals sweep and another user's erasure keep
+upload reads back with every field, and a batch read answers the namespace's uploads by
+id; the originals sweep and another user's erasure keep
 what an unexpired upload holds and nothing else; the knowledge erasure step deletes a
 namespace's or a user's uploads, which the residue census, the in-use check and a failover
 reconcile's count of later writes count; the retention sweep deletes an upload 7 days past
@@ -96,6 +97,24 @@ async def test_an_upload_reads_back_with_every_field(dsn: str) -> None:
     }
     assert await pg_uploads.get("o", "other", row["upload_id"]) is None
     assert await pg_uploads.get("o\x00", "docs", row["upload_id"]) is None
+
+
+async def test_a_batch_read_answers_the_namespace_s_uploads_by_id(dsn: str) -> None:
+    past = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+    first, expired = _upload(size=10), _upload(size=20, sha256="b" * 64, expires_at=past)
+    foreign = _upload(namespace="elsewhere")
+    for row in (first, expired, foreign):
+        await pg_uploads.insert(row)
+    asked = [expired["upload_id"], foreign["upload_id"], str(uuid.uuid4()), first["upload_id"]]
+
+    got = await pg_uploads.get_many("o", "docs", asked)
+
+    # By id, so the caller keeps the order it asked in. An expired upload is answered with
+    # its naive UTC expiry for the caller to refuse; another namespace's is not answered.
+    columns = ("upload_id", "sha256", "size", "actor", "expires_at")
+    assert got == {r["upload_id"]: {c: r[c] for c in columns} for r in (first, expired)}
+    assert await pg_uploads.get_many("o", "docs", []) == {}
+    assert await pg_uploads.get_many("o\x00", "docs", [first["upload_id"]]) == {}
 
 
 async def test_the_sweep_keeps_what_the_namespace_s_unexpired_uploads_hold(dsn: str) -> None:

@@ -85,8 +85,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/observability/problems.py:_keyring_read_fix": "ch_only",
     },
     "service_accounts": {
-        # The name-in-use read's token leg (`_HELD_TOKENS`).
-        "server/auth/self_signup.py:<module>": "pg:server.auth.pg_service_accounts.made_by_person",
+        # The name-in-use read's token leg (`_HELD_TOKENS`), and its leg of `_HEADS_HELD`,
+        # which refuse_empowered sends under Postgres.
+        "server/auth/self_signup.py:<module>": "pg:server.auth.self_signup.refuse_empowered",
         "server/auth/self_signup.py:_provision_agent": "pg:server.auth.pg_service_accounts.upsert",
         # The lineage hand-down's ClickHouse reads (`_BELOW`).
         "server/auth/service_accounts.py:<module>": "pg:server.auth.pg_service_accounts.made_below",
@@ -271,7 +272,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/scim.py:any_deactivated": "pg:server.auth.pg_scim.any_deactivated",
         "server/auth/scim.py:deleted_subjects": "pg:server.auth.pg_scim.deleted_subjects",
         "server/auth/scim.py:_row": "pg:server.auth.pg_scim.get",
-        "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_among",
+        "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim.py:_write": "pg:server.auth.pg_scim.upsert",
         "server/auth/scim.py:_copy_page": "copy",
         "server/auth/scim_people.py:_Decision.scim_rows": "pg:server.auth.pg_scim.states",
@@ -282,6 +283,70 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_scim.deactivated_among",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "runtime_overrides": {
+        # TABLE, which only the ClickHouse statements and the copy load.
+        "server/core/runtime_overrides.py:<module>": "ch_only",
+        "server/core/runtime_overrides.py:_write": "pg:server.core.pg_overrides.write",
+        "server/core/runtime_overrides.py:load": "pg:server.core.pg_overrides.rows",
+        "server/core/runtime_overrides.py:copy_step": "copy",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "provider_configuration": {
+        "server/insights/store/provider_configuration.py:<module>": "ch_only",
+        "server/insights/store/provider_configuration.py:configurations": (
+            "pg:server.insights.store.pg_provider_configuration.rows"
+        ),
+        "server/insights/store/provider_configuration.py:write_configuration": (
+            "pg:server.insights.store.pg_provider_configuration.write"
+        ),
+        # The copy's source, which the migration fence admits the files on before it copies.
+        "server/insights/store/provider_configuration.py:clickhouse_configurations": "copy",
+        "server/insights/store/provider_configuration.py:copy_step": "copy",
+        # SEALED's entries, which `reseal_all` skips under Postgres, where PG_SEALED's are
+        # resealed by `reseal_postgres`.
+        "server/cli/secrets.py:<module>": "ch_only",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "org_model_calls": {
+        "server/identity/store/model_calls.py:insert_row": "pg:server.core.pg_model_calls.write",
+        "server/identity/store/model_calls.py:get": "pg:server.core.pg_model_calls.row",
+        "server/identity/store/model_calls.py:copy_step": "copy",
+        "server/llm/customer.py:_read": "pg:server.core.pg_model_calls.switched_off",
+        "server/memory/app/extraction_queue.py:drop_waiting": (
+            "pg:server.core.pg_model_calls.long_off"
+        ),
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "sso_links": {
+        # TABLE and _UNLINKED, which only the ClickHouse statements and the copy load.
+        "server/auth/sso_links.py:<module>": "ch_only",
+        "server/auth/sso_links.py:reached_by_sso": "pg:server.auth.pg_sso_links.reached",
+        "server/auth/sso_links.py:reaching": "pg:server.auth.pg_sso_links.reaching",
+        "server/auth/sso_links.py:linked": "pg:server.auth.pg_sso_links.linked",
+        "server/auth/sso_links.py:forget_account": "pg:server.auth.pg_sso_links.forget",
+        "server/auth/sso_links.py:_write": "pg:server.auth.pg_sso_links.write",
+        "server/auth/sso_links.py:copy_step": "copy",
+        "server/auth/login.py:resolve_identity_for_email": "pg:server.auth.pg_sso_links.reaching",
+        "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
+        "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
+        "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
+        "server/cli/instance_export.py:_identity_sections": (
+            "pg:server.auth.pg_sso_links.export_rows"
+        ),
+        "server/cli/instance_import.py:_links": "pg:server.auth.pg_sso_links.insert_new",
+        # VERIFIED_EMAIL_SQL, which only the ClickHouse statements read; the Postgres ones
+        # read pg_grants.VERIFIED_EMAIL.
+        "server/core/grant_sql.py:<module>": "ch_only",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+        # STATE_TABLES' leg, left out under Postgres (`ledger_reads.pg_answered_tables`).
+        "server/identity/store/namespace_census.py:<module>": (
+            "pg:server.erasure.store.steps_pg.pg_holds_namespace"
+        ),
     },
 }
 

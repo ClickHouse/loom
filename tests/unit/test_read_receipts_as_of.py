@@ -84,7 +84,7 @@ def sender(monkeypatch: pytest.MonkeyPatch) -> Any:
         state.batches.append(rows)
 
     monkeypatch.setattr(rr.RECEIPTS, "insert", _insert)
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION}])
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
     monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0)  # the sender sends at its next turn
     rr._reset_for_tests()

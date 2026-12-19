@@ -155,7 +155,8 @@ async def post_handler_rows(
     except Exception as e:  # noqa: BLE001 — the budget lookup never fails a call
         log.warning("%s budget lookup failed for %s (non-fatal): %s", transport, op.name, e)
         budget = None
-    # The budget judges Loom time: the call's time less its waits on model providers.
+    # The budget judges Loom time: the call's time less its waits on model providers and
+    # live sources.
     loom = loom_ms(elapsed_ms)
     if budget is not None and loom > budget:
         rows.append(
@@ -191,10 +192,13 @@ async def post_handler_rows(
     idem_scope, idem_body_hash = idem
     recorded = _recorded_namespace(op, org)
     checks = _recorded_checks(op, org, recorded) if recorded is not None else None
+    # The gate gave no scope to a call with no key, a read-only op or one that keeps no
+    # replay. An answer rebuilt from what an earlier send committed is not stored: each
+    # resend rebuilds it, and so is answered and counted as a committed replay.
     if (
-        op.idempotent
-        and idem_scope is not None
+        idem_scope is not None
         and idem_body_hash is not None
+        and not request_work.replayed()
         and recorded is not None
         and checks is not None
     ):

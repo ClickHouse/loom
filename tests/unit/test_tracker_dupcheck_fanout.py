@@ -480,7 +480,9 @@ async def test_an_answer_computed_before_the_code_registry_is_read_is_not_rememb
     monkeypatch.setattr(tcommon, "_bound_input", _bind)
     monkeypatch.setattr(tcommon, "_with_default_org", lambda i: i)
     monkeypatch.setattr(hd, "_check_one", _one)
-    monkeypatch.setattr(hd, "remember_answer", lambda org, ns, text, out: remembered.append(ns))
+    monkeypatch.setattr(
+        hd, "remember_answer", lambda org, ns, text, out, **_: remembered.append(ns)
+    )
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     ask = TrackerDuplicateCheckInput(
         org=ORG, namespace="code-example-private", title="x", related_prs=False
@@ -508,7 +510,9 @@ def _remembering(monkeypatch) -> list[str]:
     monkeypatch.setattr(tcommon, "_bound_input", _bind)
     monkeypatch.setattr(tcommon, "_with_default_org", lambda i: i)
     monkeypatch.setattr(hd, "_check_one", _one)
-    monkeypatch.setattr(hd, "remember_answer", lambda org, ns, text, out: remembered.append(ns))
+    monkeypatch.setattr(
+        hd, "remember_answer", lambda org, ns, text, out, **_: remembered.append(ns)
+    )
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     monkeypatch.setattr(repos, "_registry_loaded", True)
     return remembered

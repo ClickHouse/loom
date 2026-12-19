@@ -38,9 +38,9 @@ Only the run's closer sets a mode that revises rows: a run the server closes for
 idle keeps them
 ([what happens to the rows a run wrote](../runs.md#what-happens-to-the-rows-a-run-wrote)).
 
-Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.read_receipts` 190
-days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace`,
-`loom.code_search_outcome` and `loom.code_hook_events` 180 days;
+Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.search_trace_log`,
+`loom.memory_exposures`, `loom.code_search_trace`, `loom.code_search_outcome` and
+`loom.code_hook_events` 180 days;
 `loom.erasure_requests` and
 `loom.policy_decisions` 90 days; `loom.memory_drops`, `loom.memory_extraction_queue`,
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
@@ -265,8 +265,11 @@ stored the copy. It is no table TTL: the governance pass removes each document p
 as a privacy removal, the purge worker deletes it for good within 24 hours, and Recently
 deleted offers no restore. A change that deletes stored documents is previewed, confirmed
 with the source's name and waits one hour, during which a namespace admin cancels it. A
-document under a legal hold is deferred until the hold is released. Under the Postgres
-authority, where document TTLs are refused, it is how a source's documents are bounded
+preview reads at most 200,000 of the source's documents in scope past the cut-off; past
+that it answers `SCOPE_TOO_LARGE`, and a longer retention, shortened in steps, brings
+each change under it. A document under a legal hold is deferred until the hold is
+released. Under the Postgres authority, where document TTLs are refused, it is how a
+source's documents are bounded
 ([source governance](../../architecture/source-governance.md),
 [document sources](../knowledge.md#retention-of-a-source)). A recording source that
 follows the store also loses, the same way, the transcripts Zoom deleted
@@ -479,10 +482,10 @@ stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, who
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires
 those as the writer's too. Chunks stamped with another user stay.
 
-A `user_id` erasure deletes the read receipts of reads the user made, and a `namespace`
-erasure those of the namespace's items
+A `user_id` erasure deletes the read receipts that name the user, and a `namespace`
+erasure those of the namespace's items, in both receipt stores
 ([read receipts](../../architecture/read-receipts.md#erasure)). Four things stay until
-the table's 190-day TTL:
+the receipt retention (`retention_read_receipts_days`, 190 days by default) drops them:
 
 - another reader's receipt of a row the user wrote, with the row's key, version and
   content hash (no hash is stored for a row that was labelled high-sensitivity when it
@@ -1440,6 +1443,7 @@ admin preserves the document, and nothing more.
 
 ```bash
 loom holds list --namespace legal
+loom holds list --all-namespaces
 loom holds show H-7 --namespace legal --documents
 loom holds show H-7 --namespace legal --waiting
 loom holds release H-7 --namespace legal --dry-run

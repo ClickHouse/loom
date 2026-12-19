@@ -9,6 +9,10 @@ a body over the caller's size bound `TooLarge`, a request that got no answer
 that is no success is never read as data. Nothing here retries: the sync worker's
 next pass is the retry.
 
+Every request but a token exchange draws from the upstream budget of the scope its
+entry point opened before it is sent, and reports its answer's rate-limit headers
+(`server.clients.upstream_draw`); a refused draw is `RateLimited`.
+
 Each helper takes the `httpx.AsyncClient` to send with, so a client module keeps
 its own `get_client` name and a test replaces it there.
 """
@@ -21,8 +25,10 @@ from typing import Any
 
 import httpx
 
+from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.core.capped_body import read_capped
+from server.core.upstream_budget import Declared
 from server.settings import settings
 
 
@@ -104,6 +110,22 @@ def _rate_limited(resp: httpx.Response) -> bool:
     )
 
 
+async def draw(what: str, documented: Declared | None = None) -> None:
+    """One call from the scope's upstream budget; RateLimited when it refuses."""
+    try:
+        await upstream_draw.draw(documented=documented)
+    except upstream_draw.BudgetDenied as e:
+        raise RateLimited(f"{what}: rate_limited", status=429) from e
+
+
+async def observe(
+    resp: httpx.Response, headers: httpx.Headers, documented: Declared | None = None
+) -> None:
+    """Report an answer to the budget; a 403 that is a rate limit counts as a 429."""
+    status = 429 if _rate_limited(resp) else resp.status_code
+    await upstream_draw.observed(status, headers, documented=documented)
+
+
 def raise_for_status(resp: httpx.Response, what: str) -> None:
     """The error an answer of 400 or more stands for; nothing for a success."""
     status = resp.status_code
@@ -149,18 +171,23 @@ async def request_json(
     *,
     checked: CheckedAccess | None = None,
     max_bytes: int | None = None,
+    documented: Declared | None = None,
     **kw: Any,
 ) -> dict[str, Any]:
-    """One request (`kw` goes to `client.request`) and its JSON object answer."""
+    """One request (`kw` goes to `client.request`) and its JSON object answer, drawn at
+    the upstream's `documented` rate unless the source declares one."""
+    await draw(what, documented)
+    oversized = False
     try:
         if checked is None:
             resp = await client.request(method, url, **kw)
+            headers = resp.headers
         else:
             async with asyncio.timeout_at(checked.deadline):
-                headers = dict(kw.pop("headers", {}) or {})
-                headers["Authorization"] = await checked.authorization(url)
+                request_headers = dict(kw.pop("headers", {}) or {})
+                request_headers["Authorization"] = await checked.authorization(url)
                 async with client.stream(
-                    method, url, headers=headers, follow_redirects=False, **kw
+                    method, url, headers=request_headers, follow_redirects=False, **kw
                 ) as resp:
                     body = await read_capped(
                         resp,
@@ -168,12 +195,15 @@ async def request_json(
                         if max_bytes is not None
                         else settings.knowledge_source_sync_max_file_bytes,
                     )
+                    headers = resp.headers
                 await checked.check()
-            if body is None:
-                raise TooLarge(f"{what}: body exceeds the source size bound")
-            resp = httpx.Response(resp.status_code, content=body)
+            oversized = body is None
+            resp = httpx.Response(resp.status_code, content=body or b"")
     except httpx.RequestError as e:
         raise Unreachable(f"{what}: {type(e).__name__}") from e
+    await observe(resp, headers, documented)
+    if oversized:
+        raise TooLarge(f"{what}: body exceeds the source size bound")
     raise_unless_success(resp, what)
     return json_object(resp.content, what)
 
@@ -198,7 +228,8 @@ async def exchange_token(
     client: httpx.AsyncClient, url: str, what: str, **kw: Any
 ) -> dict[str, Any]:
     """A token endpoint's answer to a POST (`kw` goes to `client.post`), which holds
-    an `access_token`."""
+    an `access_token`. An identity provider's token endpoint is no source's upstream:
+    it draws nothing."""
     try:
         resp = await client.post(url, **kw)
     except httpx.RequestError as e:
@@ -225,6 +256,7 @@ async def get_capped(
 ) -> bytes:
     """The body of a GET with `token` as the bearer credential (None sends no
     `Authorization`), read up to `max_bytes`; TooLarge past it."""
+    await draw(what)
     if isinstance(token, CheckedAccess):
         try:
             async with asyncio.timeout_at(token.deadline):
@@ -233,10 +265,13 @@ async def get_capped(
                     "GET", url, headers=headers, params=params, follow_redirects=False
                 ) as resp:
                     body = await read_capped(resp, max_bytes)
+                    answered = resp.headers
                 await token.check()
+            checked = httpx.Response(resp.status_code, content=body or b"")
+            await observe(checked, answered)
             if body is None:
                 raise TooLarge(f"{what}: over {max_bytes} bytes")
-            raise_unless_success(httpx.Response(resp.status_code, content=body), what)
+            raise_unless_success(checked, what)
             return body
         except httpx.RequestError as e:
             raise Unreachable(f"{what}: {type(e).__name__}") from e
@@ -245,6 +280,7 @@ async def get_capped(
         async with client.stream("GET", url, headers=headers, params=params) as resp:
             if resp.status_code >= 400:
                 await resp.aread()  # the error body tells a rate limit from a refusal
+            await observe(resp, resp.headers)
             raise_unless_success(resp, what)
             body = await read_capped(resp, max_bytes)
     except httpx.RequestError as e:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 MEMORY = "memory"
 DOCUMENT = "document"
@@ -21,16 +21,30 @@ SKILL = "skill"
 CODE_CATCH_UP = "code_catch_up"
 
 
+# Where an item was read from: the stored copy, or the upstream at read time.
+LegKind = Literal["indexed", "live"]
+# The credential a live read used; '' on an indexed leg, which uses none upstream.
+CredentialMode = Literal["", "service", "connected", "obo", "none"]
+
+
 class Item(NamedTuple):
     """One item of an answer. `version` is the version the answer carries for it: 0 when
     the read that produced it held none (a passage of the row, not the row), None when
-    the answer names the row without a version."""
+    the answer names the row without a version. `source_id` names the source the item
+    came from; a live operation's leg carries the digest of its operation and parameters
+    (`op_digest`) and the size of its result, never a value."""
 
     kind: str
     namespace: str
     key: str
     version: int | None = None
     chunk_idx: int = -1
+    source_id: str = ""
+    leg: LegKind = "indexed"
+    credential_mode: CredentialMode = ""
+    op_digest: str = ""
+    rows: int = 0
+    bytes: int = 0
 
 
 class Noted(NamedTuple):
@@ -118,19 +132,21 @@ def every_noted(notes: Notes) -> list[tuple[Item, Noted]]:
 
 
 def receipts(items: Iterable[Item], notes: Notes) -> list[tuple[Item, Noted]]:
-    """Each item of the answer with its revision, once per revision. An item whose
+    """Each item of the answer with its revision, once per revision and live operation:
+    two legs of one operation with different parameters are two reads. An item whose
     revision is not recorded is left out when the answer also carries a recorded revision
     of it: a passage of a row beside the row itself."""
-    paired: dict[tuple[str, str, str, int, Noted], Item] = {}
+    paired: dict[tuple[str, str, str, int, str, Noted], Item] = {}
     for item in items:
         noted = revision_of(item, notes)
         if noted is not None:
-            paired.setdefault((item.kind, item.namespace, item.key, item.chunk_idx, noted), item)
-    recorded = {place[:4] for place in paired if place[4] != NOT_RECORDED}
+            place = (item.kind, item.namespace, item.key, item.chunk_idx, item.op_digest, noted)
+            paired.setdefault(place, item)
+    recorded = {place[:5] for place in paired if place[5] != NOT_RECORDED}
     return [
-        (item, place[4])
+        (item, place[5])
         for place, item in paired.items()
-        if place[4] != NOT_RECORDED or place[:4] not in recorded
+        if place[5] != NOT_RECORDED or place[:5] not in recorded
     ]
 
 

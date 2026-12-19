@@ -253,9 +253,10 @@ ones start ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). It p
 nothing: leave `mustMatchChange.publish` and `LOOM_JWT_SECRET` as they are. Under the
 Postgres authority a pre-upgrade publish Job ([changing what cannot
 roll](#changing-what-cannot-roll)) that runs before the new build's `loom migrate` or first
-boot has copied the signing keys into Postgres fails: its `loom secrets reseal --dry-run`
-and `loom signing-key record-root` refuse until then. Publish a root change with a later
-upgrade, once the new build serves.
+boot has copied the signing keys, the sessions' refresh grants and the model provider
+configurations into Postgres fails: its `loom secrets reseal --dry-run` refuses until then,
+and `loom signing-key record-root` until the signing keys are copied. Publish a root change
+with a later upgrade, once the new build serves.
 
 A stopping pod answers not-ready and keeps serving for `shutdown.readyDelaySeconds`
 (15 s) while the Service and the balancer drop it. uvicorn then waits up to

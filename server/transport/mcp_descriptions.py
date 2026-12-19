@@ -2212,7 +2212,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "component / version / error-code boosts, fused with a "
         "position-decayed frame match, the items the text names and the "
         "nearest items by loom's own embeddings of the record; every hit "
-        "says `why` and `relation` (duplicate_of | related_to | fixed_by "
+        "says `why` and `relation` (duplicate_of | references | fixed_by "
         "| none — what the tracker graph records; the verdict is yours). "
         "`epistemic` is lower_bound — an empty list is 'nothing found', "
         "never 'no duplicate exists'; `tracker_unavailable` means nobody looked."
@@ -2392,9 +2392,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.tune": (
         "Drafts of changes to the settings that create a namespace's memories and cut "
         "its documents, read-only: extraction rules for the shapes the audit found, "
-        "categories for much-used tags, a guide naming the key layout, the chunk size and "
-        "stride (a sample of the documents cut again at the current and proposed values, "
-        "in `chunking` and each draft's `preview`), an extractor route per format that "
+        "categories for much-used tags, a guide naming the key layout, the window of the "
+        "documents' main content class (`knowledge_window_tokens_<class>`; a sample of the "
+        "documents cut again at the current and proposed values, in `chunking` and each "
+        "draft's `preview`), an extractor route per format that "
         "failed or lost structure, relation verbs for the ontology and, with "
         "`draft_entity_types` (one model call, admin only), entity types. Each proposal "
         "has its real target, current and proposed value, supporting rows (key, version, "
@@ -2729,7 +2730,7 @@ TOOL_DESCRIPTIONS["tracker.duplicate_check"] = (
     "items (file it); `undecided` flags a gray-band top candidate in the "
     "same component. Every item carries `relation`, "
     "`relation_recorded` (the tracker graph's edge to `issue_number` — a recorded "
-    "related_to is never promoted to duplicate), `evidence` lines, `why` "
+    "reference is never promoted to duplicate), `evidence` lines, `why` "
     "(e.g. `fix_path`: a fix PR touched the draft's paths), `features` and "
     "`confidence`: a probability from the namespace's stored fit over the fused legs "
     "of `tracker.similar`; "
@@ -2740,7 +2741,7 @@ TOOL_DESCRIPTIONS["tracker.duplicate_check"] = (
     "`tracker_unavailable`: nobody read the record. With the judge on, a small model "
     "rereads a `related` verdict; one it labels the same defect is "
     "served as a duplicate (`judge` block); it never demotes and never overrides a "
-    "recorded related_to. "
+    "recorded reference. "
     "Give `paths`: PRs touching them (open too) and the issues they fix "
     "become candidates (`fix #N (open) touches …`) — how a symptom-level "
     "draft reaches its root-cause report. `answer`: reported? fixed by "
@@ -2938,7 +2939,7 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "that did not run. The `detail` names the op that would repair a hit; report it as "
         "a step for the person to review, never as something done."
     ),
-    # The connection lists five rows of one kind a call (`ASSISTANT_FORCED_ARGS`,
+    # The connection lists at most five rows of one kind a call (`ASSISTANT_FORCED_ARGS`,
     # `ASSISTANT_LIST_CAPS`), so the text offers no limit and sends the reader to each
     # kind's count.
     "namespace.worklist": (

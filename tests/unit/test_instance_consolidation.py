@@ -1699,6 +1699,11 @@ async def test_the_export_refuses_before_it_writes(
             if r["org"] in orgs:
                 yield r
 
+    async def no_grants(sql: str, *args: Any) -> list[dict[str, Any]]:
+        """Under Postgres the grants are read from their head, which holds none, as the
+        ClickHouse table here holds none."""
+        return []
+
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     out = tmp_path / "bundle"
     with pytest.raises(TransferRefused, match="erasures that have not completed") as refused:
@@ -1711,6 +1716,7 @@ async def test_the_export_refuses_before_it_writes(
         await exp.export(Local(), orgs=["acme"], namespaces=["team", "nope"], out=out)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_registry, "walk", head)
+    monkeypatch.setattr(pg, "fetch_rows", no_grants)
     monkeypatch.setattr(pg_documents, "unpublished", unpublished)
     owed = r"document publications have not finished: acme/team \(2 owed, 1 parked\)"
     with pytest.raises(TransferRefused, match=owed):
@@ -2334,7 +2340,9 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
         return None
 
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", cached)
-    monkeypatch.setattr(blacklist_guard, "_cache", [_cached("t", "z+q", "regex")])
+    monkeypatch.setattr(
+        blacklist_guard, "_cache", blacklist_guard._by_org([_cached("t", "z+q", "regex")])
+    )
     monkeypatch.setattr(blacklist_guard, "REGEX_WORK_BUDGET", 10)
 
     async def changed(*_: Any, **__: Any) -> Any:
@@ -2686,7 +2694,9 @@ async def test_a_refused_row_is_counted_on_the_text_its_writer_checks(
     monkeypatch.setattr(imp, "_write_memories", write)
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", policy)
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", loaded)
-    monkeypatch.setattr(blacklist_guard, "_cache", [_cached("acme", "Müller")])
+    monkeypatch.setattr(
+        blacklist_guard, "_cache", blacklist_guard._by_org([_cached("acme", "Müller")])
+    )
     refusals = merge_patterns([pattern(r"tok-\d{4}", "regex"), pattern("Müller")], old)
     run: Any = SimpleNamespace(
         bundle=Bundle.open(tmp_path / "b"),

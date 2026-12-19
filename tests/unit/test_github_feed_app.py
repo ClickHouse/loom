@@ -651,6 +651,7 @@ def _upgrading(monkeypatch, version, *, lands=True):
         return dict(org="team", owner_uuid=OWNER, schema_version=stored["version"])
 
     monkeypatch.setattr(app.store, "owner", owner)
+    monkeypatch.setattr(app.store, "repositories", AsyncMock(return_value=[]))
     return ch, events
 
 
@@ -664,7 +665,7 @@ async def test_an_upgrade_that_does_not_take_is_refused(env, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "version,upgrades", [(1, True), (2, True), (3, True), (4, True), (5, False)]
+    "version,upgrades", [(1, True), (2, True), (3, True), (4, True), (5, True), (6, False)]
 )
 async def test_initializer_upgrades_a_version_one_record_after_creating_its_tables(
     env, monkeypatch, version, upgrades
@@ -673,9 +674,11 @@ async def test_initializer_upgrades_a_version_one_record_after_creating_its_tabl
     await app.initialize(ch, "team", OWNER)
     assert "CREATE TABLE IF NOT EXISTS feed_providers" in events
     assert events.count(app.SCHEMA_VERSION) == int(upgrades)
+    # Each upgrade starts every repository's rebuild again; a current record's init does not.
+    assert app.store.repositories.await_count == int(upgrades)
     if upgrades:
         # The current version's marker follows every table, feed_providers included.
-        assert events[-1] == app.SCHEMA_VERSION == 5
+        assert events[-1] == app.SCHEMA_VERSION == 6
     assert env.marks[-1] is False
 
 

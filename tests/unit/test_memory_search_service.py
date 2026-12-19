@@ -19,14 +19,17 @@ from server.settings import settings
 
 
 @pytest.fixture(autouse=True)
-def _key_axis_pinned(monkeypatch: pytest.MonkeyPatch):
+def _key_axis_and_codes_pinned(monkeypatch: pytest.MonkeyPatch):
     """The deployment default is "auto", which probes
     the namespace's key reuse through the client before the fact leg runs;
     these shape tests stub one statement, so they pin the axis off unless a
-    test sets it."""
+    test sets it. A codes-first fact read probes the table's patch parts through
+    the client first, so the reads are exact unless a test asks for
+    `codes_first_reads`."""
     from server.settings import settings as _pinned
 
     monkeypatch.setattr(_pinned, "memory_search_key_axis", "off")
+    monkeypatch.setattr(_pinned, "vector_search_quantized_codes", False)
     yield
 
 
@@ -35,7 +38,7 @@ class StubCH:
         self.query_all_calls: list[tuple[str, dict[str, Any]]] = []
         self.query_all_returns: list[list[dict[str, Any]]] = []
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, *, external_data=None):
         self.query_all_calls.append((sql, params or {}))
         return self.query_all_returns.pop(0) if self.query_all_returns else []
 

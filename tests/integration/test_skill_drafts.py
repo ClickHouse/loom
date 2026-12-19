@@ -235,11 +235,12 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
         {"state": "all", "open_draft_only": True, "query": space.name.upper()},
     ):
         listed = space.ok("skill.list", kind="team", **fields)
+        coverage = listed.pop("coverage")
+        assert [(leg["leg"], leg["state"]) for leg in coverage["legs"]] == [("skills", "searched")]
         assert listed == {
             "skills": [expected_row],
             "total": 1,
             "next_cursor": "",
-            "namespaces_skipped": [],
             "namespaces_not_listed": [],
         }, fields
     # The default lists published skills: a draft is not one.

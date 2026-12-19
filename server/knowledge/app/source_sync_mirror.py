@@ -152,7 +152,7 @@ async def _in_mirror(
         return  # the store refused the account: nothing more is read or written
     lists_good = all_written and whole
     vouched = cycle.advance(started, stopped_at, result) if lists_good else None
-    stored = sync.index_with_room(result, [c for c in copies if c["searchable"]])
+    stored = sync.index_with_room(result, copies)
     try:
         for f in files:
             read_access = functools.partial(_source_access, src, token, f, result)

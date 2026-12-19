@@ -77,7 +77,7 @@ BUCKET = "ci"
 WEB = "Deployment/loom"
 MIRRORS = ("LOOM_CODE_MIRROR_WARMUP", "LOOM_CODE_HISTORY_CLONE_ON_READ")
 CELL_SETTINGS = {
-    "knowledge_vector_index_max_namespaces_per_org": 1,
+    "vector_index_memory_org_share_max": 0.1,
     "document_object_store": "s3",
     "document_s3_bucket": BUCKET,
     "self_signup": "off",
