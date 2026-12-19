@@ -74,7 +74,9 @@ Both SDKs expose every op as a method at the same place: the group is the op nam
 segment, the method the rest with `.` joined, snake_case in Python
 (`agent.client.tracker.source_add`) and camelCase in TypeScript (`loom.tracker.sourceAdd`).
 `tests/unit/test_sdk_parity.py` fails when the two op tables, or the two method names of
-any op, differ.
+any op, differ. `tests/unit/snapshots/sdk_public_api.json` pins the Python methods, so an
+added, renamed or removed op also needs
+`LOOM_UPDATE_SNAPSHOT=1 .venv/bin/python -m pytest tests/unit/test_sdk_surface_contract.py -k snapshot`.
 
 ### sdk_go_gen
 

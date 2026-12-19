@@ -185,7 +185,7 @@ If the leakage suite cannot synthesize a body for your op, it reports it; add a 
 ```bash
 python scripts/codegen/sdk_py_gen.py                       # sdk/python/loom/ops.py
 python scripts/codegen/sdk_py_client_gen.py                # sdk/python/loom/client.py
-LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py -k snapshot  # its methods in tests/unit/snapshots/sdk_public_api.json
+LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py -k snapshot  # tests/unit/snapshots/sdk_public_api.json
 python scripts/codegen/sdk_ts_gen.py                       # sdk/typescript/src/generated/ops.ts
 python scripts/codegen/sdk_rb_gen.py                       # sdk/ruby/lib/clickhouse/loom/generated/*.rb
 python scripts/codegen/sdk_rust_gen.py                     # Rust wire models, methods and registry contracts
