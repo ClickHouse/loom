@@ -1,7 +1,7 @@
 """`memory.set_aside` over stubbed stores: the refusals in their order, each before any
 write (a note's before any read), the rows it may change (a team row and the caller's
-own, never another person's), the tags and trace of every version it writes, and a repeat
-that writes nothing. The write stub applies `skip` and `update` to the rows the write
+own, never another person's), the tags and trace of every version it writes, a repeat
+that writes nothing, and the notes a set-aside settles and a restore ends. The write stub applies `skip` and `update` to the rows the write
 re-reads, as `write_versions_by_ids` does."""
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.app import kind_records
 from server.memory.app.upstream import RowNotes, RowRef
-from server.memory.domain.record_kinds import KindHead
+from server.memory.domain.record_kinds import KindHead, with_set_aside
 from server.memory.domain.upstream import Change, Edge, Note, Version
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.pg_memory import AdmissionContendedError
@@ -307,6 +307,32 @@ def test_setting_aside_answers_the_notes_it_settles(world: _World) -> None:
     world.events.clear()
     assert _set_aside(reason="premise", note="fact:sla").notes_settled == []
     assert _set_aside(reason="scope").notes_settled == []
+    assert _set_aside(restore=True).notes_settled == []
+    assert "notes" not in world.events
+
+
+def test_a_restore_answers_only_the_reinstated_notes_it_ends(world: _World) -> None:
+    """Fails when a restore answers a note other than a `reinstated` one, or one on a row it
+    did not restore, or reads the notes when no row was set aside for its premise."""
+    premise = tuple(with_set_aside((), "premise", "fact:sla", TODAY.date()))
+    world.add("m-req", memory_type="requirement", tags=premise)
+    world.add("m-other", memory_type="requirement", tags=premise, user_id="u-2")
+    world.notes = {}
+    for memory_id, user_id in (("m-req", "-"), ("m-other", "u-2")):
+        ref, notes = _note(memory_id, "a", user_id)
+        [note] = notes.notes
+        # The premise returned before the newer revision, which the restore leaves open.
+        back = Change(note.edge, note.changes[0].row, "reinstated", TODAY, "human:eli", None)
+        newer = replace(note.changes[0], changed_at=datetime(2026, 12, 16, tzinfo=UTC))
+        world.notes[ref] = RowNotes("changed", (replace(note, changes=(back, newer)),))
+    out = _set_aside(restore=True)
+    assert [r.changed for r in out.rows] == [True]
+    [settled] = out.notes_settled
+    assert (settled.upstream_key, settled.change) == ("fact:sla", "reinstated")
+    assert [r.memory_id for r in settled.rows] == ["m-req"]
+    # A row set aside for another reason hears no premise return: its restore reads nothing.
+    _set_aside(reason="scope")
+    world.events.clear()
     assert _set_aside(restore=True).notes_settled == []
     assert "notes" not in world.events
 

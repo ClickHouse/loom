@@ -34,6 +34,7 @@ AGENT = "a"
 ANA, BO, CY = "ana@loom.test", "bo@loom.test", "cy@loom.test"
 HYP = "hyp:ledger-latency"
 RUN = "exp:latency-run"
+RERUN = "exp:latency-rerun"
 REQ = "req:ledger-p50"
 FACT = "facts/ledger-store"
 DECISION = {
@@ -109,6 +110,20 @@ class _Team:
             tests=[{"key": key, "outcome": "refutes"}],
         )
         assert [s["status"] for s in out["status_set"]] == ["refuted"], out
+
+    async def support(self, who: str = BO, key: str = HYP) -> None:
+        """A second experiment supports `key`, which returns it from refuted."""
+        out = await self.call(
+            "experiment.record",
+            who,
+            memory_key=RERUN,
+            name="latency rerun",
+            tried="Ran the ledger writes again with the lock taken per batch.",
+            result="The first-minute p50 latency was 12 ms.",
+            status="done",
+            tests=[{"key": key, "outcome": "supports"}],
+        )
+        assert [s["status"] for s in out["status_set"]] == ["supported"], out
 
     async def link(self, who: str, from_key: str, to_key: str) -> None:
         out = await self.call(
@@ -314,6 +329,49 @@ async def test_the_cascade_moves_one_hop_per_set_aside(new_team: Callable[[str],
     await _second()
     await team.set_aside(REQ, "premise", note=HYP)
     assert await team.notes("req:downstream") == [(REQ, "set_aside")]
+
+
+async def test_a_dependent_set_aside_for_its_premise_hears_the_premise_return(
+    new_team: Callable[[str], _Team],
+) -> None:
+    team = new_team("kind-notes-return")
+    await team.hypothesis()
+    decision = await team.decision(depends_on=[HYP])
+    await team.requirement(depends_on=[HYP])
+    await team.requirement(key="req:other", depends_on=[HYP])
+    await _second()
+    await team.refute()
+    for key in (decision, REQ):
+        await team.set_aside(key, "premise", note=HYP)
+    # Set aside for another premise: the hypothesis's return is not its news.
+    await team.set_aside("req:other", "premise", note="hyp:another")
+    await _second()
+    await team.support()
+    rerun_actor = (await team.get(RERUN))["actor"]
+    (change,) = (await team.get(decision))["upstream_changes"]
+    assert (change["key"], change["change"]) == (HYP, "reinstated"), change
+    assert change["changed_by"] == rerun_actor and "cause" not in change
+    assert await team.notes(REQ) == [(HYP, "reinstated")]
+    assert await team.notes("req:other") == []
+    entries = {e["target_key"]: e for e in await team.worklist()}
+    assert set(entries) == {decision, REQ}, entries
+    assert entries[decision]["upstream"]["change"] == "reinstated"
+    assert (entries[decision]["dependent_kind"], entries[decision]["dependent_state"]) == (
+        "decision",
+        "set_aside",
+    )
+    # Still holds (the dashboard's Keep set aside) clears the note; the row stays aside.
+    call = change["keep_call"]
+    await team.call(call["op"], **call["arguments"])
+    assert await team.notes(decision) == []
+    assert (await team.get(decision))["kind_state"]["set_aside"]["reason"] == "premise"
+    # A restore ends the requirement's reinstated note and answers it, and nothing else.
+    restored = await team.set_aside(REQ, "premise", restore=True)
+    assert [(n["upstream_key"], n["change"]) for n in restored["notes_settled"]] == [
+        (HYP, "reinstated")
+    ]
+    assert await team.notes(REQ) == []
+    assert await team.worklist() == []
 
 
 def _at(version: str | int) -> str:

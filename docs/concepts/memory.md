@@ -370,8 +370,10 @@ label until someone settles the note. Still holds (the note's `keep_call`) and S
 with reason `premise` and the upstream's key as its note (the dashboard's **Set this aside
 too**), settles it and raises a note one link further. A refutation therefore moves one
 link at a time, each at a person's pace, and no read follows more than one link. The
-upstream returning to `open` or `supported`, or being restored, clears its notes; a row
-set aside for that premise stays set aside until someone restores it.
+upstream returning to `open` or `supported`, or being restored, clears its notes. A row
+set aside for that premise stays set aside, and since its note names the upstream's key,
+it gets a `reinstated` note that asks whether to bring it back: `memory.set_aside` with
+`restore: true` does, and Still holds keeps it set aside. Either settles the note.
 
 ### How the state is stored
 
@@ -1309,6 +1311,7 @@ with what it holds now:
 | Restored to the claim it held then                                                                             | clears the note                                         |
 | A hypothesis refuted, or a requirement, hypothesis, experiment or decision set aside                           | `refuted` or `set_aside`, with its `cause`              |
 | Returned to open or supported, or restored after a set-aside                                                   | clears a `refuted` or `set_aside` note                  |
+| The same, for a resting row set aside for it (reason `premise`, the upstream's key as its note)                | `reinstated`                                            |
 | Whitespace, tags that keep a row's state, pins, locks, verification, redaction, a move without a new value     | none                                                    |
 
 A `refuted` or `set_aside` note follows the upstream row's state, not its text. Its `cause`
@@ -1318,6 +1321,13 @@ hypothesis, `writer` for a status its writer stated, or `set_aside` with the `re
 edge first declared to a row already refuted or set aside raises the note too, unless the
 resting row's own writer declared it, since that writer chose to rest on the row as it was.
 A decision counts as set aside only through `memory.set_aside`.
+
+A `reinstated` note goes the other way. A requirement, hypothesis, experiment or decision
+set aside with reason `premise` and the upstream's key as its note (what **Set this aside
+too** writes) reads one when that upstream stops being refuted or set aside after the row
+last stood behind it, which its set-aside counts as. It names who ended the state and
+carries no `cause`. A row set aside for another reason or another key reads none, and a
+note cut at 300 characters matches no longer key.
 
 One hop counts: a change two links away raises nothing. An edge belongs to a key pair, so
 every writer's row at the resting key rests on it. A read that cannot check in time serves
@@ -1359,7 +1369,9 @@ A note is settled per edge or per row:
   hop each time a row is set aside. A hypothesis's refutation settles its notes the same
   way, from the refutation on. A row already set aside, or a refuted hypothesis, which
   stays refuted, settles nothing more that way and raises no new note. Restoring the row
-  brings back the notes the set-aside settled.
+  brings back the notes the set-aside settled and ends its `reinstated` notes, which
+  `memory.set_aside` with `restore: true` lists in its `notes_settled`, and nothing else.
+  Re-affirming the edge settles a `reinstated` note too, and the row stays set aside.
 
 Every edge write that settles a note lists it in `notes_settled`, with each row it cleared.
 A read in the next few seconds may still show the note while replicas catch up:

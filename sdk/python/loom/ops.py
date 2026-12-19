@@ -15217,7 +15217,9 @@ class SettledNote(TypedDict, total=False):
 
     upstream_key: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     rows: Required[list["SettledRow"]]
 
@@ -24479,7 +24481,9 @@ class UpstreamFlag(TypedDict, total=False):
     "The newest upstream change of a search hit."
 
     key: Required[str]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     more: NotRequired[int]
 
@@ -24839,7 +24843,9 @@ class UpstreamChange(TypedDict, total=False):
     user_id: Required[str]
     session_id: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     changed_by: NotRequired[Optional[str]]
     cause: NotRequired[Optional["UpstreamCause"]]

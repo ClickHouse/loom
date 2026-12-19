@@ -1332,7 +1332,8 @@ declared it after that
 
 Each note is an entry: one resting row on one link. Its `target_key` and `ref` are the
 row's key and id, `agent`, `user_id` and `session_id` its writer identity, `state` the
-newest change (`revised`, `superseded`, `retired`, `expired`, `refuted` or `set_aside`),
+newest change (`revised`, `superseded`, `retired`, `expired`, `refuted`, `set_aside` or
+`reinstated`),
 `waiting_since` when it happened, and `upstream` that change as `memory.get` lists it in
 `upstream_changes`: the upstream row, the link's relation, who changed it, the row that
 replaced it, what refuted it or why it was set aside (`cause`), and
@@ -1718,8 +1719,10 @@ prints its key, its link's relation and its writer, and the user and session whe
 row names them. Under each memory a `settle:` line is its entry's `keep_call` as a
 ready `loom call memory.link ... reaffirm:=true`, and under a memory whose upstream was
 retired or expired a `remove:` line is a ready `loom call memory.link ...
-tombstone:=true` that removes the link; both name the namespace and each `--org`,
-`--server` and `--profile` given. Without `--json`, a last line counts the join requests
+tombstone:=true` that removes the link. Under a memory set aside for its premise whose
+upstream holds again (`reinstated`), the `settle:` line keeps it set aside and a
+`restore:` line is a ready `loom call memory.set_aside ... restore:=true` that brings it
+back. Each names the namespace and each `--org`, `--server` and `--profile` given. Without `--json`, a last line counts the join requests
 of the org that wait for you to decide them, with `loom namespace requests`, which lists
 them.
 

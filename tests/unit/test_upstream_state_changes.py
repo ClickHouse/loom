@@ -1,11 +1,13 @@
 """Upstream notes for a refuted or set-aside upstream (`server.memory.domain.upstream`): when
 an upstream's state raises a note on the rows resting on it, what the note names, and what
-settles it. Each case judges one edge as a read does (`app.upstream._row_notes`): the claim
+settles it; and the `reinstated` note a row set aside for that premise reads when the
+state ends. Each case judges one edge as a read does (`app.upstream._row_notes`): the claim
 changes against `reference_time`, the state changes against `state_reference`, both moved by
-the dependent's own state run."""
+the dependent's own state run, then the dependent's reinstated changes."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -26,6 +28,8 @@ from server.memory.domain.upstream import (
     keep_args,
     parse_cause,
     reference_time,
+    reinstated_changes,
+    run_end,
     state_changes,
     state_reference,
     state_run_start,
@@ -98,16 +102,19 @@ def states_of(*versions: Version) -> list[Version]:
 
 def judge(e: Edge, dependent: list[Version], upstream: list[Version]) -> list[Change]:
     """The changes a read of the dependent lists on `e`: claim changes, then state changes,
-    each against the reference time the dependent's own state run moves."""
+    each against the reference time the dependent's own state run moves, then the
+    reinstated changes of a dependent set aside for its premise."""
     own = states_of(*dependent)
     run = content_run(own, SameClaims(), dependent=True)
     assert run is not None
     start = state_run_start(own)
     own_start = start.stamped_at if start else EPOCH
     rows = {"up": states_of(*upstream)}
-    found = changes(e, reference_time(e, run, own_start), rows, SameClaims(), NOW)
+    since = reference_time(e, run, own_start)
+    found = changes(e, since, rows, SameClaims(), NOW)
     assert found is not None
-    return found + state_changes(e, rows, state_reference(e, run, own_start), NOW)
+    found += state_changes(e, rows, state_reference(e, run, own_start), NOW)
+    return found + reinstated_changes(e, rows, own[-1], since, NOW)
 
 
 def kinds(found: list[Change]) -> list[tuple[str, datetime]]:
@@ -289,7 +296,99 @@ def test_a_deleted_refuted_upstream_raises_retired_not_refuted() -> None:
 
 def test_keep_args_answers_for_the_new_kinds() -> None:
     e = edge()
-    states: tuple[ChangeKind, ...] = ("refuted", "set_aside")
+    states: tuple[ChangeKind, ...] = ("refuted", "set_aside", "reinstated")
     for kind in states:
         note = Note(dep(-10), e, at(0), (Change(e, hyp(30), kind, at(30), None, None),))
         assert keep_args("team", note) == KeepArgs("team", DEP, HYP, "depends_on", None)
+
+
+# --- a premise that returns ------------------------------------------------------------
+
+# The dependent set aside at 45 for its premise, the hypothesis, as Set this aside too
+# writes it.
+FOR_PREMISE = dep(45, state="set_aside", cause=f"premise\n{HYP}")
+
+
+def test_a_premise_set_aside_hears_its_premise_return() -> None:
+    supported = hyp(60, actor="human:fay")
+    found = judge(edge(), [dep(-10), FOR_PREMISE], [hyp(-20), refuted(30), supported])
+    assert kinds(found) == [("reinstated", at(60))]
+    [change] = found
+    # Named by the writer of the version that ended the run, with no cause; its reference
+    # time is the note's, which the set-aside moved.
+    assert (change.changed_by, change.cause, change.since) == ("human:fay", None, None)
+    assert change.row.version == supported.version and change.then is None
+    # A set-aside upstream that is restored reads the same.
+    aside = hyp(30, "set_aside", "scope\n")
+    assert kinds(judge(edge(), [dep(-10), FOR_PREMISE], [hyp(-20), aside, hyp(60)])) == [
+        ("reinstated", at(60))
+    ]
+
+
+def test_a_set_aside_for_another_reason_or_upstream_hears_nothing() -> None:
+    upstream = [hyp(-20), refuted(30), hyp(60)]
+    for cause in ("priority\n", "premise\nhyp:another", f"other\n{HYP}"):
+        assert judge(edge(), [dep(-10), dep(45, state="set_aside", cause=cause)], upstream) == []
+    # Nor does a refuted dependent, or one whose premise is still refuted.
+    refuted_own = version(
+        DEP, "dep", 45, "d1", memory_type="hypothesis", state="refuted", state_cause="writer"
+    )
+    assert judge(edge(), [refuted_own], upstream) == []
+    assert judge(edge(), [dep(-10), FOR_PREMISE], [hyp(-20), refuted(30)]) == []
+
+
+def test_a_return_before_the_set_aside_or_the_edge_raises_nothing() -> None:
+    # The premise held again at 40, before the dependent was set aside at 45.
+    assert judge(edge(), [dep(-10), FOR_PREMISE], [hyp(-20), refuted(30), hyp(40)]) == []
+    # Set aside for it at 45 with no edge yet; the edge is first written at 70, after the
+    # return at 60: the row did not rest on it when it returned.
+    upstream = [hyp(-20), refuted(30), hyp(60)]
+    assert judge(edge(70, declared=70), [dep(-10), FOR_PREMISE], upstream) == []
+
+
+def test_still_holds_settles_a_reinstated_note() -> None:
+    upstream = [hyp(-20), refuted(30), hyp(60)]
+    # Keep set aside re-affirms the edge at 75, keeping its declaration at 0.
+    assert judge(edge(75, declared=0), [dep(-10), FOR_PREMISE], upstream) == []
+    # A later run that ends again is noted again.
+    again = [*upstream, refuted(80), hyp(90)]
+    assert kinds(judge(edge(75, declared=0), [dep(-10), FOR_PREMISE], again)) == [
+        ("reinstated", at(90))
+    ]
+
+
+def test_restoring_the_dependent_clears_its_reinstated_note() -> None:
+    upstream = [hyp(-20), refuted(30), hyp(60)]
+    assert judge(edge(), [dep(-10), FOR_PREMISE, dep(70)], upstream) == []
+
+
+def test_revising_or_verifying_the_dependent_settles_its_reinstated_note() -> None:
+    upstream = [hyp(-20), refuted(30), hyp(60)]
+    cause = f"premise\n{HYP}"
+    edited = dep(70, "d2", state="set_aside", cause=cause)
+    verified = dep(
+        70,
+        state="set_aside",
+        cause=cause,
+        verified_by=f"human:{DANA}",
+        verified_at=at(70),
+        verified_sha256="d1",
+    )
+    for later in (edited, verified):
+        assert judge(edge(), [dep(-10), FOR_PREMISE, later], upstream) == []
+
+
+def test_a_deleted_upstream_raises_no_reinstated_change() -> None:
+    upstream = [hyp(-20), refuted(30), hyp(60), hyp(70, tombstoned_at=at(70))]
+    assert kinds(judge(edge(), [dep(-10), FOR_PREMISE], upstream)) == [("retired", at(70))]
+
+
+def test_run_end_reads_the_first_version_after_the_last_run() -> None:
+    ended = hyp(60)
+    assert run_end(states_of(hyp(-20), refuted(30), ended, hyp(70, sha="h2"))) == replace(
+        ended, at=at(60)
+    )
+    # No run read, or a run that has not ended.
+    assert run_end(states_of(hyp(-20), hyp(10))) is None
+    assert run_end(states_of(hyp(-20), refuted(30), hyp(40), refuted(50))) is None
+    assert run_end([]) is None

@@ -125,8 +125,11 @@ KINDS: tuple[Kind, ...] = (
             "the memory (memory.update_by_id), verifying it (memory.verify) or, for a "
             "requirement, hypothesis, experiment or decision not already set aside or "
             "refuted, setting it aside (memory.set_aside) also settles its note and leaves "
-            "its edges where they are. The settle applies to the memory that rests on the "
-            "change, never to the upstream."
+            "its edges where they are. A memory set aside with reason premise and the "
+            "upstream's key as its note also waits when that upstream is no longer refuted or "
+            "set aside (reinstated): writing the edge again keeps the memory set aside, and "
+            "memory.set_aside with restore brings it back. The settle applies to the memory "
+            "that rests on the change, never to the upstream."
         ),
         settle_op="memory.link",
         settle_role="writer",

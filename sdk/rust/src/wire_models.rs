@@ -7552,6 +7552,8 @@ pub enum UpstreamChangeChange {
     Refuted,
     #[serde(rename = "set_aside")]
     SetAside,
+    #[serde(rename = "reinstated")]
+    Reinstated,
     #[serde(other)]
     Unknown,
 }
@@ -8648,6 +8650,8 @@ pub enum UpstreamFlagChange {
     Refuted,
     #[serde(rename = "set_aside")]
     SetAside,
+    #[serde(rename = "reinstated")]
+    Reinstated,
     #[serde(other)]
     Unknown,
 }
@@ -32059,6 +32063,8 @@ pub enum SettledNoteChange {
     Refuted,
     #[serde(rename = "set_aside")]
     SetAside,
+    #[serde(rename = "reinstated")]
+    Reinstated,
     #[serde(other)]
     Unknown,
 }

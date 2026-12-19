@@ -5065,7 +5065,7 @@ export interface NotLive {
 export interface SettledNote {
   upstream_key: string;
   relation: "depends_on" | "derived_from";
-  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside";
+  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside" | "reinstated";
   changed_at: string; // date-time
   rows: SettledRow[];
 }
@@ -12356,7 +12356,7 @@ export interface MemorySearchHit {
 
 export interface UpstreamFlag {
   key: string;
-  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside";
+  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside" | "reinstated";
   changed_at: string; // date-time
   more?: number;
 }
@@ -12693,7 +12693,7 @@ export interface UpstreamChange {
   user_id: string;
   session_id: string;
   relation: "depends_on" | "derived_from";
-  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside";
+  change: "revised" | "superseded" | "retired" | "expired" | "refuted" | "set_aside" | "reinstated";
   changed_at: string; // date-time
   changed_by?: string | null;
   cause?: UpstreamCause | null;
