@@ -1,12 +1,14 @@
 # ruff: noqa: F811 — the `store` fixture is imported and named in signatures
 """Checking a stored live source again (`sources.recheck`, `live.source.check`): the golden
 item stays as approval left it, a failed run keeps the passing check's time and the stored
-objects and tells the owners on every run, a run cut at its bound writes only when it ran,
-and a registration changed under the check, or removed before it, is left as it is."""
+objects, tells the owners' inbox on every run and audits only the turn to refused, a run
+cut at its bound writes only when it ran, and a registration changed under the check, or
+removed before it, is left as it is."""
 
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -14,22 +16,43 @@ import pytest
 
 from server.core.errors import NotFoundError, ValidationError
 from server.live.api.models_sources import LiveSourceCheckInput
+from server.live.app import notices
 from server.live.app import sources as handlers
-from server.live.domain.model import SourceRow
+from server.memory.app import reminders
+from server.tasks.app.inbox_notices import InboxNotice
 from tests.unit.test_live_sources import _GOLDEN, _T, Store, store  # noqa: F401 — fixture reuse
 
 _STORED_OBJECTS = '[{"object": "db.events", "columns": []}]'
 
 
+@dataclass
+class Told:
+    """What the owners were told: the `live.source.notice` audit subjects and the metric's
+    kinds, of each turn to refused, and every inbox notice scheduled."""
+
+    audited: list[dict[str, Any]] = field(default_factory=list)
+    counted: list[str] = field(default_factory=list)
+    scheduled: list[InboxNotice] = field(default_factory=list)
+
+
 @pytest.fixture
-def notices(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    sent: list[dict[str, Any]] = []
+def told(monkeypatch: pytest.MonkeyPatch) -> Told:
+    t = Told()
 
-    async def notify_owner(row: SourceRow, *, kind: str, subject: Any) -> None:
-        sent.append({"source_id": row.source_id, "kind": kind, **subject})
+    async def emit(event: str, **kw: Any) -> None:
+        assert event == "live.source.notice"
+        t.audited.append(kw["subject"])
 
-    monkeypatch.setattr(handlers.notices, "notify_owner", notify_owner)
-    return sent
+    async def reminder_inbox(org: str, ns: str) -> str:
+        return "live-notices"
+
+    monkeypatch.setattr(notices.audit, "emit", emit)
+    monkeypatch.setattr(
+        notices.metrics, "record_live_owner_notice", lambda *, kind: t.counted.append(kind)
+    )
+    monkeypatch.setattr(reminders, "reminder_inbox", reminder_inbox)
+    monkeypatch.setattr(notices.inbox_notices, "schedule", t.scheduled.append)
+    return t
 
 
 @pytest.fixture
@@ -56,7 +79,7 @@ def _codes(row: dict[str, Any]) -> list[str]:
 
 
 async def test_a_passing_recheck_keeps_the_golden_item_and_stays_ready(
-    store: Store, notices: list[dict[str, Any]]
+    store: Store, told: Told
 ) -> None:
     _ready(store)
     row = await handlers.recheck("acme", "team", "events", notify=True)
@@ -64,11 +87,11 @@ async def test_a_passing_recheck_keeps_the_golden_item_and_stays_ready(
     assert _codes(row)[-1] == "golden" and len(_codes(row)) == 11
     assert row["check_ok_at"] == row["checked_at"] > _T
     assert json.loads(row["objects_json"])[0]["object"] == "db.events"
-    assert row["actor"] == "system:live" and not notices
+    assert row["actor"] == "system:live" and told == Told()
 
 
 async def test_a_failing_recheck_refuses_notifies_and_keeps_the_last_pass(
-    store: Store, notices: list[dict[str, Any]], failures: list[str]
+    store: Store, told: Told, failures: list[str]
 ) -> None:
     _ready(store)
     store.target.grants.append("GRANT INSERT ON db.events TO reader")
@@ -77,16 +100,21 @@ async def test_a_failing_recheck_refuses_notifies_and_keeps_the_last_pass(
     assert row["check_ok_at"] == _T and row["checked_at"] > _T
     assert row["objects_json"] == _STORED_OBJECTS
     assert "golden" in _codes(row)
-    assert notices == [{"source_id": "src-1", "kind": "refused", "items": ["grants"]}]
-    assert failures == ["grants"]
-    # Still refused: told again, so a notice an earlier run lost still goes out; the
-    # inbox keeps one a day.
+    assert told.audited == [
+        {"source_id": "src-1", "source_name": "events", "state": "refused", "items": ["grants"]}
+    ]
+    assert told.counted == ["refused"] and failures == ["grants"]
+    [notice] = told.scheduled
+    assert (notice.event, notice.inbox) == ("live.source.refused", "live-notices")
+    assert notice.payload == {"namespace": "team", "source": "events", "items": ["grants"]}
+    # Still refused: the inbox is told again, so a notice an earlier run lost still goes
+    # out (it keeps one a day); the turn was audited and counted once.
     await handlers.recheck("acme", "team", "events", notify=True)
-    assert len(notices) == 2
+    assert len(told.scheduled) == 2 and len(told.audited) == 1 and told.counted == ["refused"]
 
 
 async def test_an_unopened_credential_refuses_without_a_connection(
-    store: Store, notices: list[dict[str, Any]]
+    store: Store, told: Told
 ) -> None:
     _ready(store, credential_enc="not-a-sealed-value", server_version="24.3")
     row = await handlers.recheck("acme", "team", "events", notify=True)
@@ -94,7 +122,7 @@ async def test_an_unopened_credential_refuses_without_a_connection(
     login = next(c for c in json.loads(row["check_items"]) if c["code"] == "login")
     assert login["ok"] is False and login["sentence"] == "The stored credential cannot be opened."
     assert row["objects_json"] == _STORED_OBJECTS and row["server_version"] == "24.3"
-    assert store.connects == [] and [n["kind"] for n in notices] == ["refused"]
+    assert store.connects == [] and [a["state"] for a in told.audited] == ["refused"]
 
 
 async def test_a_registration_changed_under_the_check_is_left_as_it_is(store: Store) -> None:
@@ -105,9 +133,19 @@ async def test_a_registration_changed_under_the_check_is_left_as_it_is(store: St
     assert len(store.rows) == written + 1  # the rotate alone
 
 
-async def test_check_answers_the_verdict_without_a_notice(
-    store: Store, notices: list[dict[str, Any]]
-) -> None:
+async def test_check_of_a_source_changed_under_it_asks_to_check_again(store: Store) -> None:
+    _ready(store)
+    store.race = lambda: store.seed(credential_enc="rotated", generation=4)
+    with pytest.raises(ValidationError) as e:
+        await handlers.handle_check(
+            LiveSourceCheckInput(org="acme", namespace="team", name="events")
+        )
+    assert e.value.message == (
+        "the source changed while it was checked; nothing was stored; check it again"
+    )
+
+
+async def test_check_answers_the_verdict_without_a_notice(store: Store, told: Told) -> None:
     _ready(store)
     store.target.readonly = "0"
     out = await handlers.handle_check(
@@ -115,7 +153,7 @@ async def test_check_answers_the_verdict_without_a_notice(
     )
     assert out.check_state == "refused" and out.serving == "refused"
     failing = [c.code for c in out.checks or [] if not c.ok]
-    assert failing == ["readonly"] and not notices
+    assert failing == ["readonly"] and told == Told()
 
 
 async def test_check_of_a_missing_source_is_not_found(store: Store) -> None:

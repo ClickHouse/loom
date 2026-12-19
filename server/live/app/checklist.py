@@ -9,15 +9,16 @@ unless every address is loopback (2), and a login that reads the server's versio
 failed login is told apart by the driver's exception type and ClickHouse's code only, in
 fixed words: the driver's text can name the login and the address.
 
-Items 4 to 10 then judge the user's read-only posture on one connection, each from what
-the server answers: read-only mode it cannot leave (4), no DDL (5), limits pinned with
-overflow mode `throw` (6), read access only and no view of other users' statements (7), a
-quota (8), the settings Loom sends being ones it may change (9), and every allowed object
-readable (10), whose columns become the stored description. Every item runs, so a refusal
-names each failing one; a statement that fails for any reason but the refusal its item
-expects fails the item with its fixed sentence, and only the statement and its code are
-logged. The connection sends no `readonly`, and no check depends on the client library's
-own setting checks, which another module of the process may change.
+Items 4 to 10 then judge the user's read-only posture on the login's connection, each
+from what the server answers: read-only mode it cannot leave (4), no DDL (5), limits
+pinned with overflow mode `throw` (6), read access only and no view of other users'
+statements (7), a quota (8), the settings Loom sends being ones it may change (9), and
+every allowed object readable (10), whose columns become the stored description. Every
+item runs, so a refusal names each failing one; a statement that fails for any reason but
+the refusal its item expects fails the item with its fixed sentence, and only the
+statement and its code are logged. The connection sends no `readonly`, and no check
+depends on the client library's own setting checks, which another module of the process
+may change.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ import logging
 import uuid
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
 
@@ -126,47 +128,49 @@ def _login_refusal(e: BaseException) -> str:
     return checks.LOGIN_FAILED
 
 
-async def run_connect_checks(c: Candidate, password: str) -> tuple[list[CheckResult], str, str]:
-    """Items 1 to 3: (results, the server's version, the address the login reached),
-    stopping at the first failure. The hosts are vetted at once, so a slow resolver costs
-    the slowest lookup, and the first refusal in host order fails item 1."""
+async def _reach(c: Candidate) -> tuple[list[CheckResult], str]:
+    """Items 1 and 2: (results, the vetted address the login goes to, "" when one failed).
+    The hosts are vetted at once, so a slow resolver costs the slowest lookup, and the
+    first refusal in host order fails item 1."""
     hosts = (c.host, *c.replica_hosts)
     vetted = await asyncio.gather(*(registrations.vet(c.org, h) for h in hosts))
     if refusal := next((r for r, _ in vetted if r), ""):
-        return [checks.result("host", False, detail=refusal)], "", ""
+        return [checks.result("host", False, detail=refusal)], ""
     addresses = [address for _, address in vetted]
     results = [checks.result("host", True)]
     if not (c.secure or all(ipaddress.ip_address(a).is_loopback for a in addresses)):
-        return [*results, checks.result("tls", False)], "", ""
-    results.append(checks.result("tls", True))
-    try:
-        async with remote_clickhouse.connection(
-            c.connection(), password=password, address=addresses[0]
-        ) as client:
-            answer = await remote_clickhouse.query(client, "SELECT version() AS v")
-    except (DatabaseError, TimeoutError) as e:
-        log.info("live source login failed: %s", type(e).__name__)
-        return [*results, checks.result("login", False, detail=_login_refusal(e))], "", ""
-    except Exception as e:  # noqa: BLE001 — the driver's text can hold the login; its type is logged
-        log.warning("live source login failed: %s", type(e).__name__)
-        raise ValidationError(checks.LOGIN_FAILED) from None
-    version = str(answer[0].get("v", "")) if answer else ""
-    return [*results, checks.result("login", True)], version, addresses[0]
+        return [*results, checks.result("tls", False)], ""
+    return [*results, checks.result("tls", True)], addresses[0]
 
 
 async def run_full(
     c: Candidate, password: str, *, principal: str
 ) -> tuple[list[CheckResult], str, str]:
     """The ClickHouse checklist before the golden check, items 1 to 10: (results, the
-    server's version, the objects' description as JSON). `principal`: the principal set
-    the run is for, whose tag the target counts its statements under."""
-    results, version, address = await run_connect_checks(c, password)
+    server's version, the objects' description as JSON). Items 3 to 10 share one
+    connection: a target lost after the login fails the items it no longer answers, each
+    in its fixed words. `principal`: the principal set the run is for, whose tag the
+    target counts its statements under."""
+    results, address = await _reach(c)
     if not address:
-        return results, version, "[]"
-    read_only, objects_json = await run_read_only_checks(
-        c, password, address, version, principal=principal
-    )
-    return [*results, *read_only], version, objects_json
+        return results, "", "[]"
+    async with AsyncExitStack() as stack:
+        try:
+            client = await stack.enter_async_context(
+                remote_clickhouse.connection(c.connection(), password=password, address=address)
+            )
+            answer = await remote_clickhouse.query(client, "SELECT version() AS v")
+        except (DatabaseError, TimeoutError) as e:
+            log.info("live source login failed: %s", type(e).__name__)
+            return [*results, checks.result("login", False, detail=_login_refusal(e))], "", "[]"
+        except Exception as e:  # noqa: BLE001 — the driver's text can hold the login; its type is logged
+            log.warning("live source login failed: %s", type(e).__name__)
+            raise ValidationError(checks.LOGIN_FAILED) from None
+        version = str(answer[0].get("v", "")) if answer else ""
+        read_only, objects_json = await run_read_only_checks(
+            client, c, version, principal=principal
+        )
+    return [*results, checks.result("login", True), *read_only], version, objects_json
 
 
 # What item 10 says of an object that cannot be read, by the code its read failed with.
@@ -363,24 +367,21 @@ async def _objects(client: Any, c: Candidate) -> tuple[CheckResult, str]:
 
 
 async def run_read_only_checks(
-    c: Candidate, password: str, address: str, version: str, *, principal: str
+    client: Any, c: Candidate, version: str, *, principal: str
 ) -> tuple[list[CheckResult], str]:
-    """Items 4 to 10 on one connection to the vetted `address`: (results, the objects'
-    description as JSON)."""
-    async with remote_clickhouse.connection(
-        c.connection(), password=password, address=address
-    ) as client:
-        modes, _ = await _ask(client, MODE_SQL)
-        mode = modes[0] if modes else None
-        found, _ = await _ask(client, SETTINGS_SQL, {"names": checks.settings_read(version)})
-        values = None if found is None else {str(r["name"]): r for r in found}
-        results = [
-            await _readonly(client, mode),
-            checks.result("ddl", mode is not None and not checks.flag(mode.get("allow_ddl"))),
-            await _limits(client, values),
-            await _grants(client, c),
-            await _quota(client),
-            await _sent(client, values, c, version, principal),
-        ]
-        objects, objects_json = await _objects(client, c)
+    """Items 4 to 10 on the login's `client`: (results, the objects' description as
+    JSON)."""
+    modes, _ = await _ask(client, MODE_SQL)
+    mode = modes[0] if modes else None
+    found, _ = await _ask(client, SETTINGS_SQL, {"names": checks.settings_read(version)})
+    values = None if found is None else {str(r["name"]): r for r in found}
+    results = [
+        await _readonly(client, mode),
+        checks.result("ddl", mode is not None and not checks.flag(mode.get("allow_ddl"))),
+        await _limits(client, values),
+        await _grants(client, c),
+        await _quota(client),
+        await _sent(client, values, c, version, principal),
+    ]
+    objects, objects_json = await _objects(client, c)
     return [*results, objects], objects_json

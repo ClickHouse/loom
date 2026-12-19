@@ -1,7 +1,7 @@
 """Inbox notices of a live source that stopped serving (`server.live.app.notices`): an
-audit row and a metric always, and one inbox event per registration, kind and UTC day when
-the namespace names a reminder inbox, whose note is a fixed sentence with the admin's own
-names."""
+audit row and a metric when it turns so, and one inbox event per registration, kind and UTC
+day when the namespace names a reminder inbox, whose note is a fixed sentence with the
+admin's own names."""
 
 from __future__ import annotations
 
@@ -62,7 +62,9 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
 
 async def test_a_refused_source_tells_its_owners(sent: dict[str, list[Any]]) -> None:
-    await notices.notify_owner(_row(), kind="refused", subject={"items": ["grants", "quota"]})
+    await notices.notify_owner(
+        _row(), kind="refused", subject={"items": ["grants", "quota"]}, turned=True
+    )
     [audit] = sent["audit"]
     assert audit["event"] == "live.source.notice" and audit["actor"] == "system:live"
     assert audit["subject"] == {
@@ -91,9 +93,18 @@ async def test_without_a_reminder_inbox_only_the_audit_row_and_metric(
         return ""
 
     monkeypatch.setattr(reminders, "reminder_inbox", none)
-    await notices.notify_owner(_row(), kind="refused", subject={"items": ["readonly"]})
+    await notices.notify_owner(_row(), kind="refused", subject={"items": ["readonly"]}, turned=True)
     assert len(sent["audit"]) == 1 and sent["metric"] == ["refused"]
     assert sent["scheduled"] == []
+
+
+async def test_a_source_still_refused_tells_only_the_inbox(sent: dict[str, list[Any]]) -> None:
+    """The turn was audited and counted; a later run schedules the inbox notice again, which
+    the inbox stores once a day, so one a failed delivery lost still goes out."""
+    await notices.notify_owner(_row(), kind="refused", subject={"items": ["quota"]}, turned=False)
+    assert sent["audit"] == [] and sent["metric"] == []
+    [notice] = sent["scheduled"]
+    assert notice.payload == {"namespace": "team", "source": "events", "items": ["quota"]}
 
 
 def test_one_notice_per_registration_kind_and_utc_day() -> None:

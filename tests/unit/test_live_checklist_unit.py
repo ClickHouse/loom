@@ -21,15 +21,6 @@ from tests.fixtures.live.remote import FakeTarget
 @pytest.fixture
 def target(monkeypatch: pytest.MonkeyPatch) -> FakeTarget:
     t = FakeTarget()
-
-    class _Connection:
-        async def __aenter__(self) -> object:
-            return object()
-
-        async def __aexit__(self, *_: Any) -> None:
-            return None
-
-    monkeypatch.setattr(remote_clickhouse, "connection", lambda *a, **k: _Connection())
     monkeypatch.setattr(remote_clickhouse, "query", t.query)
     return t
 
@@ -55,7 +46,7 @@ def _candidate(**changes: Any) -> checklist.Candidate:
 
 async def _run(target: FakeTarget, **changes: Any) -> dict[str, checks.CheckResult]:
     results, _ = await checklist.run_read_only_checks(
-        _candidate(**changes), "pw", "203.0.113.10", target.version, principal="p-alice"
+        object(), _candidate(**changes), target.version, principal="p-alice"
     )
     return {r.code: r for r in results}
 

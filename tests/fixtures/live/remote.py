@@ -75,6 +75,8 @@ class FakeTarget:
     codes: dict[str, int] = field(default_factory=dict)
     # Seconds each object read takes.
     object_delay_s: float = 0.0
+    # What every statement after the login raises: a target lost mid-run.
+    lost: BaseException | None = None
     statements: list[tuple[str, dict[str, Any] | None]] = field(default_factory=list)
     in_flight: int = 0
     most_in_flight: int = 0
@@ -93,6 +95,8 @@ class FakeTarget:
             raise failure(self.codes[sql])
         if sql == "SELECT version() AS v":
             return [{"v": self.version}]
+        if self.lost is not None:
+            raise self.lost
         if sql == remote.MODE_SQL:
             return [{"readonly": self.readonly, "allow_ddl": self.allow_ddl}]
         if sql == remote.SETTINGS_SQL:

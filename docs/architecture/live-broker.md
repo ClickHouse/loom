@@ -294,8 +294,8 @@ and stores nothing when a check fails:
    it. The driver's exception type and ClickHouse's code pick one of three fixed
    sentences; the driver's text, which can name the login and the address, is never
    logged or answered.
-4. **Read only** (items 4 to 10, `server/live/app/checklist.py`), on a second connection
-   to the same address: `readonly` and `allow_ddl`, the pinned limits, the grants, the
+4. **Read only** (items 4 to 10, `server/live/app/checklist.py`), on the login's
+   connection: `readonly` and `allow_ddl`, the pinned limits, the grants, the
    quota, the settings every statement sends, and a read of each object. A setting is
    judged by the server, never by the client library: each trial carries a value Loom
    computes in its text (`SELECT 1 SETTINGS readonly = 0`, a limit raised tenfold,
@@ -334,10 +334,11 @@ own run, never the pass. The write reads the head again under the namespace's cl
 drops the verdict when the credential, the target or the objects changed meanwhile. A
 failing run writes `refused` and keeps `check_ok_at` and `objects_json` from the last
 passing one; a run cut at its bound writes only `checked_at`, which moves the registration
-behind the others due. Each worker run that reads a registration refused writes a
-`live.source.notice` audit row and, when its namespace names a reminder inbox, sends a
-`live.source.refused` inbox event, stored once per registration and UTC day, so a notice a
-failed read or delivery lost goes out on a later run.
+behind the others due. A worker run that turns a registration refused writes a
+`live.source.notice` audit row, and each worker run that reads it refused, when its
+namespace names a reminder inbox, sends a `live.source.refused` inbox event, stored once
+per registration and UTC day, so a notice a failed read or delivery lost goes out on a
+later run.
 
 `registrations.serving_state` is the one rule for whether a registration serves, read by
 the broker's classify step and by `live.source.list` (`serving`, `check_expires_at`): a
@@ -359,7 +360,8 @@ and its `live.leg` rows hold no outcome. The check pass counts `loom.live.check_
 {`reason`} and `loom.live.owner_notices` {`kind`}, and sets the gauge
 `loom.live.registrations_unsafe` on the workers-lease holder, which
 `LoomRemoteRegistrationUnsafe` reads
-([alerts](../operations/alerts.md#loomremoteregistrationunsafe)).
+([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
+lease sets it to 0, since a gauge keeps exporting its last value.
 
 ## Rolling upgrades
 

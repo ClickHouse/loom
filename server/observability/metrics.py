@@ -931,7 +931,8 @@ def _init_live_instruments(meter: Any) -> None:
         "their bound (timeout)",
         unit="1",
     )
-    # Set by the check worker's pass, on the process that holds the workers lease.
+    # Set by the check worker's pass, on the process that holds the workers lease; 0 on
+    # one that lost it.
     _live_registrations_unsafe = meter.create_gauge(
         name="loom.live.registrations_unsafe",
         description="Live sources that do not serve: refused by their last checklist run, or "
@@ -1673,6 +1674,12 @@ def set_live_registrations_unsafe(count: int) -> None:
         _live_registrations_unsafe.set(int(count))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def clear_live_registrations_unsafe() -> None:
+    """`loom.live.registrations_unsafe` at 0: this process runs no more check passes, and
+    a gauge keeps exporting its last value. Never raises."""
+    set_live_registrations_unsafe(0)
 
 
 def record_live_owner_notice(*, kind: str) -> None:

@@ -419,22 +419,18 @@ async def test_first_add_stores_every_field(store: Store) -> None:
     assert row["created_at"] == row["updated_at"] == row["checked_at"] == row["check_ok_at"]
     assert out.check_state == "pending" and out.host == "db.example.com"
     assert [c.item for c in out.checks or []] == list(range(1, 11))
-    # The login, then the read-only items' connection: both to the vetted address.
-    assert (
-        store.connects
-        == [
-            {
-                "host": "db.example.com",
-                "port": 8443,
-                "secure": True,
-                "database": "default",
-                "login": "reader",
-                "password": "s3cret",
-                "address": PUBLIC,
-            }
-        ]
-        * 2
-    )
+    # The login and the read-only items share one connection, to the vetted address.
+    assert store.connects == [
+        {
+            "host": "db.example.com",
+            "port": 8443,
+            "secure": True,
+            "database": "default",
+            "login": "reader",
+            "password": "s3cret",
+            "address": PUBLIC,
+        }
+    ]
 
 
 async def test_failed_login_stores_nothing(store: Store) -> None:
@@ -476,6 +472,21 @@ async def test_another_login_error_reads_the_fixed_sentence(store: Store) -> Non
     assert isinstance(e, ValidationError) and e.message == checks.LOGIN_FAILED
     assert e.__cause__ is None and e.__suppress_context__
     assert store.rows == []
+
+
+async def test_a_target_lost_after_the_login_fails_its_items_in_fixed_words(
+    store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    lost = OperationalError("connection to reader@10.0.0.1 reset")
+    lost.__cause__ = aiohttp.ClientConnectionError("reset")
+    store.target.lost = lost
+    with caplog.at_level(logging.INFO):
+        e = await _refusal(handlers.handle_add(_first()))
+    assert e.extra["reason"] == "checklist" and store.rows == []
+    failing = [c["code"] for c in e.extra["checks"] if not c["ok"]]
+    assert failing == list(_READ_ONLY_ITEMS[3:])
+    assert len(store.connects) == 1
+    assert "10.0.0.1" not in e.message and "10.0.0.1" not in caplog.text
 
 
 async def test_plain_http_only_to_loopback(store: Store) -> None:

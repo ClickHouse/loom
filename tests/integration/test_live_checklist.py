@@ -1,9 +1,9 @@
 # ruff: noqa: F811 — the fixtures are imported and named in signatures
 """The read-only checklist against real ClickHouse users on the test's own server, through
 the real HTTP router in this process: each misconfigured user is refused with the item it
-fails and nothing is stored, both kinds of read-only user register, and a grant added after
-registration refuses the source on the next check pass, which then stops serving it and
-posts a notice into the namespace's reminder inbox."""
+fails and nothing is stored, both kinds of read-only user register, many objects read at
+once pass, and a grant added after registration refuses the source on the next check pass,
+which then stops serving it and posts a notice into the namespace's reminder inbox."""
 
 from __future__ import annotations
 
@@ -154,6 +154,27 @@ async def test_pinned_limit_pair(
     user = live_targets.user("live_pair", profile=profile)
     _, added = await _add(served, mint_test_token, user, "live-pair")
     assert added.status_code == 200, added.text[:800]
+
+
+async def test_objects_read_at_once_on_one_client_pass(
+    served: Any, live_targets: LiveTargets, mint_test_token: Any
+) -> None:
+    """Item 10 reads the objects `max_in_flight` at once on the login's client, which
+    holds no session that would run one statement at a time."""
+    db = live_targets.database
+    tables = [f"t{n}" for n in range(8)]
+    for t in tables:
+        live_targets.ch.command(f"CREATE TABLE {db}.{t} (n UInt64) ENGINE = MergeTree ORDER BY n")
+    user = live_targets.user(
+        "live_many", grants=[f"GRANT SELECT ON {{db}}.{t} TO {{user}}" for t in tables]
+    )
+    objects = [f"{db}.events", *(f"{db}.{t}" for t in tables)]
+    body = {**user, "objects": objects, "limits": {"max_in_flight": 4}}
+    org, added = await _add(served, mint_test_token, body, "live-many")
+    assert added.status_code == 200, added.text[:800]
+    row = await head(org, "analytics", "events")
+    assert row is not None
+    assert sorted(o["object"] for o in json.loads(row["objects_json"])) == sorted(objects)
 
 
 async def test_processes_without_row_policy_refused(

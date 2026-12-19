@@ -443,14 +443,14 @@ def describe_objects(
                 "columns_capped": capped,
             }
         )
-    return _bounded(out)
+    return _bounded_objects(out)
 
 
 def _size(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False).encode())
 
 
-def _bounded(objects: list[dict[str, JsonValue]]) -> str:
+def _bounded_objects(objects: list[dict[str, JsonValue]]) -> str:
     """`objects` as JSON within `_OBJECTS_BYTES`: the largest object's columns are halved
     until the whole fits, each object cut marked `columns_capped`."""
     sizes = [_size(o) for o in objects]

@@ -69,6 +69,7 @@ _UNOPENED: Final = "The stored credential cannot be opened."
 CREDENTIAL_REQUIRED: Final = "credential_required"
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
 _CHANGED = "the source changed while it was checked; nothing was stored; send it again"
+_CHANGED_UNDER_CHECK = "the source changed while it was checked; nothing was stored; check it again"
 
 
 def audit_subject(input: Any, response: Any) -> dict[str, Any]:
@@ -475,9 +476,9 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     A failed run keeps the stored `check_ok_at` and objects, so a refused registration's
     age is never restarted; a run cut at `CHECKLIST_S` writes only `checked_at`, which puts
     the registration behind the others due, and refuses with `check_timeout`. With
-    `notify`, every run that reads refused tells the owners: the inbox keeps one notice per
-    registration and UTC day, so a notice a failed read or delivery lost goes out on a
-    later run."""
+    `notify`, every run that reads refused tells the owners (`notices.notify_owner`): the
+    inbox keeps one notice per registration and UTC day, and the audit row and the metric
+    count the turn to refused once."""
     started = int(time.time())
     head = await registrations.row(org, ns, name, fresh=True)
     if head is None or head.deleted:
@@ -517,7 +518,12 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
         )
     failing = [r.code for r in results if not r.ok]
     if notify and row["check_state"] == "refused":
-        await notices.notify_owner(current, kind="refused", subject={"items": failing})
+        await notices.notify_owner(
+            current,
+            kind="refused",
+            subject={"items": failing},
+            turned=current.check_state != "refused",
+        )
     for code in failing:
         metrics.record_live_check_failure(reason=code)
     log.info("live source %s/%s check: %s", ns, name, row["check_state"])
@@ -533,7 +539,7 @@ async def handle_check(input: LiveSourceCheckInput) -> LiveSourceRow:
         head = await registrations.row(org, ns, name, fresh=True)
         if head is None or head.deleted:
             raise NotFoundError("no live source by that name")
-        raise ValidationError(_CHANGED)
+        raise ValidationError(_CHANGED_UNDER_CHECK)
     return view(SourceRow.of(row), admin=True)
 
 
