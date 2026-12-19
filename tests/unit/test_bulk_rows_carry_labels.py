@@ -438,6 +438,55 @@ async def test_a_refused_confirmation_is_a_degradation_and_writes_nothing_more(
     assert state.confirmed_rows == []
 
 
+async def test_a_policy_change_after_the_stored_value_is_checked_refuses_the_confirmation(
+    monkeypatch,
+) -> None:
+    # Under Postgres the copy commits at the policy generations the value was checked at:
+    # a blacklist change after the check refuses it, and the row stays due.
+    from server.core import pg
+    from server.memory.app import blacklist_guard, bulk_set
+    from server.memory.store import pg_memory, pg_publish
+    from server.observability import degradations
+
+    value = "Alice lives in Berlin"
+    due = (NOW - timedelta(days=1)).replace(tzinfo=None)
+    stored = _stored(value, recheck_at=due, recheck_after_seconds=7 * 86_400)
+    entry = {"memory_key": "k", "value": value}
+    state, _plan = await _settled(monkeypatch, stored, {}, entry)
+    state.generations = {("", "*"): 1, ("o", "*"): 1, ("o", "n"): 7}
+    current = {("", "*"): 1, ("o", "*"): 1}
+
+    async def checked(**_kw: Any) -> None:
+        current[("o", "*")] = 2  # a blacklist change lands right after the check
+
+    class _Conn:
+        async def execute(self, *_a: Any) -> None:
+            return None
+
+        async def fetch(self, _sql: str, orgs: list, scopes: list) -> list[dict]:
+            return [
+                {"org": o, "scope": s, "generation": current[(o, s)]}
+                for o, s in zip(orgs, scopes, strict=True)
+            ]
+
+    async def commit(rows: list, *, admission: Any, **_kw: Any) -> Any:
+        await pg_memory.check_policy(_Conn(), admission.generations)
+        return NS(deadline=None)
+
+    async def publish(_committed: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(blacklist_guard, "find_match", checked)
+    monkeypatch.setattr(pg_publish, "commit", commit)
+    monkeypatch.setattr(pg_publish, "publish", publish)
+    with degradations.scoped():
+        await bulk_set._bulk_confirm(None, _input(entry), state)
+        noted = degradations.current()
+    assert any("recheck_unconfirmed" in note for note in noted)
+    assert state.confirmed_rows == []
+
+
 async def test_the_audit_row_lists_a_confirmation_under_the_batchs_trace(monkeypatch) -> None:
     # A batch that only confirms writes versions; its one audit row names them, with the
     # batch's source trace, not the one the confirmed row carries.

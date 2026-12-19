@@ -1847,9 +1847,9 @@ async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteSta
     batch's verdicts, projections and webhooks pass it by, as they pass any unchanged
     restatement. A row whose value the blacklist now refuses is not confirmed, as
     memory.set refuses its restatement. A check of the stored value that fails (a busy
-    matcher) or a refusal of the copy (the head moved since the lookup, the recheck
-    rollout gate) leaves the time where it was: the row stays due, and the answer says
-    `recheck_unconfirmed` among its degradations."""
+    matcher) or a refusal of the copy (the head moved since the lookup, the policy moved
+    since the check, the recheck rollout gate) leaves the time where it was: the row stays
+    due, and the answer says `recheck_unconfirmed` among its degradations."""
     import server.memory.store as memory_repo
     from server.memory.store.rows import stored_value_text
 
@@ -1878,7 +1878,12 @@ async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteSta
             for head in heads
         ]
         await memory_repo.insert_versions_over_heads(
-            rows, heads, ch=ch, exact=True, on_commit=lambda: state.confirmed_rows.extend(rows)
+            rows,
+            heads,
+            ch=ch,
+            exact=True,
+            policy=policy,
+            on_commit=lambda: state.confirmed_rows.extend(rows),
         )
     except Exception as e:  # noqa: BLE001 — the batch is in; the rows stay due
         if not state.confirmed_rows:  # a failure after the copy landed is no refusal of it

@@ -607,8 +607,8 @@ confirmation is not retried: the batch answers with `recheck_unconfirmed` among 
 served; a redacted row that holds a time waits like any other
 ([rolling upgrades](../../architecture/rolling-upgrades.md)). `recheck_unconfirmed` has
 other causes on any deployment: the row's head moved after the batch read it, the
-blacklist's matcher was too busy to check the stored value, or the confirmation's write
-failed. The row is then still due, unless the write landed and only its answer was lost:
+blacklist's matcher was too busy to check the stored value, the write policy changed
+after that check (under the Postgres authority), or the confirmation's write failed. The row is then still due, unless the write landed and only its answer was lost:
 read the row back, and send the entry again to confirm it.
 `memory.update` answers that 503 as retryable only when its own revision was refused; one
 a later step of the call raised comes after the revision is in, so read the memory back
