@@ -3119,6 +3119,49 @@ async def test_a_late_batch_leaves_a_file_a_later_build_listed_with_unchanged_ro
 
 
 @pytest.mark.asyncio
+async def test_a_late_batch_records_its_build_of_a_file_no_later_build_wrote(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` changes only `web/tsconfig.json`, which resolves `web/app.ts`'s import to
+    `lib.g`, `b` puts the config back, and `c` changes only `pkg/c.ts`. The batches apply
+    as `base`, `c`, `b`, `a`. The batch of `b`, late, lists `web/app.ts` with `base`'s rows,
+    which no build after `b` wrote: it writes one of them again at `b`. The batch of `a`,
+    late too, then finds the file written by a build after it and leaves it, without the
+    call, marked stale at `a`."""
+    lib, other, config = "web/lib.ts", "pkg/c.ts", "web/tsconfig.json"
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            ("base", {TS: "f()\n", lib: "// lib\n", other: "// base\n", config: "{}\n"}),
+            ("a", {config: '{"compilerOptions": {"paths": {"lib": ["lib"]}}}\n'}),
+            ("b", {config: "{}\n"}),
+            ("c", {other: "// c\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-late-restamp"), "code-ts-late-restamp"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [TS, lib, other]
+    blobs = {p: _git(root, "rev-parse", f"{c['c']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["c"], blobs)
+    plain = [_symbol_file(TS, "app.f"), _symbol_file(lib, "lib.g")]
+    seeded = ScipDelta(commit=c["base"], files=[*plain, _symbol_file(other, "c.c")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
+    later = ScipDelta(commit=c["c"], base=c["b"], files=[_symbol_file(other, "c.c")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, later, 120)
+    restored = ScipDelta(commit=c["b"], base=c["a"], files=plain)
+    await _stage_and_apply(repo, org, ns, monkeypatch, restored, 90)
+    call = ScipEdge(from_qualified_name="app.f", to_qualified_name="lib.g", line=1)
+    caller = ScipFile(path=TS, symbols=_symbol_file(TS, "app.f").symbols, edges=[call])
+    late = ScipDelta(commit=c["a"], base=c["base"], files=[caller, _symbol_file(lib, "lib.g")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, late, 60)
+    assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
+    assert await repo.scip_stale_paths(org, ns, paths) == {TS}
+    assert TS in await repo.scip_stale_marks(org, ns, "typescript", value=c["a"])
+
+
+@pytest.mark.asyncio
 async def test_a_late_batch_leaves_a_file_whose_symbol_a_later_build_wrote_at_another_path(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

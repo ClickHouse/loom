@@ -584,11 +584,13 @@ async def _apply_rounds(
                 # the newest, and a late delta of a commit between would write the file
                 rowless -= await _dropped_past(repo, org, ns, tier, delta.commit, rowless, late)
             dropped |= rowless
+            agreed: set[str] = set()
             if late and (
                 newer := await _written_past(repo, org, ns, tier, delta.commit, batch, late)
             ):
                 written = [f for f in batch if f.path in newer]
-                newer -= await _agreeing(repo, org, ns, delta.commit, written)
+                agreed = await _agreeing(repo, org, ns, delta.commit, written)
+                newer -= agreed
                 stats.files_skipped_later += len(newer)
                 left |= newer
                 batch = [f for f in batch if f.path not in newer]
@@ -601,9 +603,14 @@ async def _apply_rounds(
             refreshed.update(f.path for f in batch)
             applied.update(f.path for f in batch if not f.deleted)
             async with leased():
-                # a late delta writes no unchanged row again: the later build's stays newest
-                await _apply_files(repo, org, ns, delta.commit, batch, stats, restamp=not late)
-            del batch  # freed before the next round is read
+                # A late delta writes an unchanged row again only where no later build wrote
+                # the file: a later build's row stays the newest, and an older late delta
+                # reads this one's as a build after it (`_written_past`).
+                if fresh := [f for f in batch if f.path not in agreed]:
+                    await _apply_files(repo, org, ns, delta.commit, fresh, stats)
+                if same := [f for f in batch if f.path in agreed]:
+                    await _apply_files(repo, org, ns, delta.commit, same, stats, restamp=False)
+            del batch, fresh, same  # freed before the next round is read
     finally:
         # a failed apply releases the read's file now; a read cancelled while it runs in
         # its thread keeps it until that read returns and the rounds are collected

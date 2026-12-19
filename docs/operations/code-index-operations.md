@@ -2817,8 +2817,9 @@ which the two builds agree, whose rows it would leave as they are. A file whose 
 two commits share so keeps the later build's answers, whose imports the older commit's
 configuration may resolve elsewhere, and the batch marks it stale at its commit; it leaves
 the stale marks of the files that build added too. It applies the other files of its
-window and takes the watermark back to its commit, which vouches for none of the later
-build's rows, and keeps the later commit in the watermark's detail, so another batch of
+window, writing a row again at its commit for each one whose rows it finds unchanged and
+that no later build wrote, so a late batch of an older commit leaves that file too, and
+takes the watermark back to its commit, which vouches for none of the later build's rows, and keeps the later commit in the watermark's detail, so another batch of
 its commit, or of one that later commit follows, is late as well. The files it left read
 stale until a delta of the tier applies them: the tier's next build, from there, applies
 those its window lists, and a file whose bytes did not change after the batch's commit,
