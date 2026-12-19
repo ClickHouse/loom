@@ -218,9 +218,7 @@ class Run:
         return _judge
 
     async def check_beats(self, stopped_unset: str) -> beats.Verdict:
-        verdict = await beats.settle(
-            lambda: beats.read_beats(self.ch), self.judge_beats(stopped_unset), self.wait
-        )
+        verdict = await beats.settle(beats.read_beats, self.judge_beats(stopped_unset), self.wait)
         (self.keys_fp,) = verdict.keys_fps
         await self.scim_precondition()
         return verdict
@@ -445,7 +443,7 @@ class Run:
     async def ready_for_commit(self) -> list[Refusal]:
         """The cheap heartbeat refusals right before a mode-commit try: a refusal raises,
         a booting process skips the try, returned with its refusal at the end of --wait."""
-        verdict = self.judge_beats("refuse")(await beats.read_beats(self.ch))
+        verdict = self.judge_beats("refuse")(await beats.read_beats())
         if verdict.refusals:
             raise Refused(verdict.refusals)
         if not verdict.booting:
@@ -552,8 +550,9 @@ class Run:
         async with pg.dedicated(statement_timeout_ms=_LOCK_STATEMENT_MS) as conn:
             await apg.wait_transactions(conn, xmax, self.wait)
         await self.cheap_checks("wait")
-        since = str((await self.ch.query_one("SELECT toString(now64(3)) AS t"))["t"])
-        watch = beats.Watch(self.ch, since, self.name)
+        # On Postgres's clock, which stamps the heartbeats the watch reads.
+        since = await self.lock_conn.fetchval("SELECT clock_timestamp()")
+        watch = beats.Watch(since, self.name)
         task = asyncio.create_task(watch.run())
         try:
             listed = await cell_scan.list_tables(self.ch, self.lock_conn, topology, names)

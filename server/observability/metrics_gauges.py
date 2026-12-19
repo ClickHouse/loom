@@ -629,12 +629,12 @@ def _register_pg_pool_gauges(meter: Any) -> None:
         (
             "size",
             "Pooled Postgres connections open in this process, including the latch proof "
-            "connection",
+            "and heartbeat connections",
         ),
         (
             "max",
             "Most pooled Postgres connections this process opens, excluding the latch proof "
-            "connection",
+            "and heartbeat connections",
         ),
         ("waiters", "Tasks waiting for a pooled Postgres connection in this process"),
         (
@@ -645,6 +645,12 @@ def _register_pg_pool_gauges(meter: Any) -> None:
             "latch_proof_max",
             "Pooled Postgres connections a serving process opens beside loom.pg.pool.max "
             "for its mirror latch proofs",
+        ),
+        ("heartbeat_in_use", "Pooled Postgres connections this process's heartbeat holds"),
+        (
+            "heartbeat_max",
+            "Pooled Postgres connections a serving process opens beside loom.pg.pool.max "
+            "for its instance heartbeat",
         ),
     ):
         meter.create_observable_gauge(
