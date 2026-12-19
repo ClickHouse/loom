@@ -4240,7 +4240,7 @@
           "maximum": 20000,
           "minimum": 0,
           "type": "integer",
-          "description": "Copies the revalidation pass at the end of a sync turn of a kind with a revalidator re-reads at most, oldest-checked first; 0 turns it off. At most the 20,000 a pass scans."
+          "description": "Copies the revalidation pass at the end of a sync turn of a kind with a revalidator re-reads at most, oldest-checked first; 0 turns it off. At most 20,000, the copies one pass scans."
         },
         "knowledge_search_fanout_kinds": {
           "default": "memory,collection,personal",

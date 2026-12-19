@@ -188,7 +188,9 @@ async def run_phase(
             source_draw.sync_scope(src, deadline=source_sync._pass_end(run)),
             query_tag(f"{current_query_tag()} {QUERY_TAG}".lstrip()),
         ):
-            picked, scanned_to, ended = await _pick(src, rv, r, run, now=now, age=age, limit=limit)
+            picked, scanned_to, ended, cut = await _pick(
+                src, rv, r, run, now=now, age=age, limit=limit
+            )
             if picked:
                 result = await rv.revalidate(src, picked, RevalidationRun(turn, run))
     except source_sync.SourceGone:
@@ -205,7 +207,8 @@ async def run_phase(
         r = advance(r, picked[n - 1].source_uri if n else r.after, ended=False, now=now)
     else:
         r = advance(r, scanned_to, ended=ended, now=now)
-    outcome = "partial" if result.stopped else "complete"
+    partial = bool(result.stopped or cut)
+    outcome = "partial" if partial else "complete"
     _record(turn, stored, r, outcome, result)
     record_revalidation(
         src.kind,
@@ -215,7 +218,7 @@ async def run_phase(
             "gone": len(result.gone),
             "moved": len(result.moved),
             "skipped": result.skipped,
-            "partial": int(bool(result.stopped)),
+            "partial": int(partial),
         },
     )
     log.info(
@@ -246,34 +249,35 @@ async def _pick(
     now: datetime,
     age: timedelta,
     limit: int,
-) -> tuple[list[RevalidationCopy], str, bool]:
+) -> tuple[list[RevalidationCopy], str, bool, str]:
     """The due copies `rv` selects past the rotation's cursor, in address order, at most
     `limit` from at most `SCAN_PAGES` pages, each read while the turn's bounds are not
-    reached; the last address the read is done with; and whether it reached the source's
-    last address."""
+    reached; the last address the read is done with; whether it reached the source's
+    last address; and the turn's bound that stopped it before a page read, '' when none
+    did."""
     namespace, tag = home(src)
     slack_s = settings.knowledge_source_sync_max_pass_seconds
     picked: list[RevalidationCopy] = []
     scanned_to = r.after
     for _ in range(SCAN_PAGES):
-        if run.cut_by():
-            return picked, scanned_to, False  # the next pass reads on from here
+        if cut := run.cut_by():
+            return picked, scanned_to, False, cut  # the next pass reads on from here
         rows, last = await store.revalidation_page(src.org, namespace, tag, scanned_to, PAGE)
         if not last:
-            return picked, scanned_to, True
+            return picked, scanned_to, True, ""
         for row in rows:
             uri, written_at = row["source_uri"], as_aware_utc(row["ingested_at"])
             verdict = due(r, uri, written_at, now=now, age=age, slack_s=slack_s)
             if verdict == "young_check":
-                return picked, scanned_to, False  # every later copy was checked later still
+                return picked, scanned_to, False, ""  # every later copy was checked later still
             # Metadata is parsed for a due copy alone: a long scan reads mostly young ones.
             if verdict == "due" and rv.selects(copy := _copy(row, written_at)):
                 picked.append(copy)
             scanned_to = uri
             if len(picked) == limit:
-                return picked, scanned_to, False
+                return picked, scanned_to, False, ""
         scanned_to = last  # past the page's retired addresses too
-    return picked, scanned_to, False
+    return picked, scanned_to, False, ""
 
 
 def _processed(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> int:

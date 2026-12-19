@@ -3994,8 +3994,8 @@ settings:
   # knowledge_source_absent_share_max: 0.1
 
   # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
-  # re-reads at most, oldest-checked first; 0 turns it off. At most the 20,000 a pass
-  # scans. [live]
+  # re-reads at most, oldest-checked first; 0 turns it off. At most 20,000, the copies
+  # one pass scans. [live]
   # knowledge_revalidate_items_per_pass: 1000
 
   # Days after its last check or write before the revalidation pass re-reads a copy.

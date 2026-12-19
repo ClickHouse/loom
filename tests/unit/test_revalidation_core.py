@@ -591,8 +591,8 @@ async def test_a_source_removed_during_the_pass_stops_the_turn(world: _World) ->
 
 
 def test_the_setting_allows_no_more_copies_than_a_pass_scans() -> None:
-    field = Settings.model_fields["knowledge_revalidate_items_per_pass"]
-    assert [m.le for m in field.metadata if hasattr(m, "le")] == [PAGE * SCAN_PAGES]
+    info = Settings.model_fields["knowledge_revalidate_items_per_pass"]
+    assert [m.le for m in info.metadata if hasattr(m, "le")] == [PAGE * SCAN_PAGES]
 
 
 async def test_a_second_revalidator_for_a_kind_is_refused(world: _World) -> None:
@@ -637,8 +637,8 @@ async def test_a_pass_reads_no_page_once_the_turns_bounds_are_reached(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The turn's document bound is reached after the first page read, of two copies
-    written within the age: the pass reads no other page and hands nothing, and the next
-    turn reads on past that page."""
+    written within the age: the pass reads no other page, hands nothing and is recorded
+    partial, and the next turn reads on past that page."""
     monkeypatch.setattr(revalidation, "PAGE", 2)
     for i in range(6):
         world.pages.add(i, written=NOW - timedelta(days=1 if i < 2 else 30))
@@ -656,6 +656,7 @@ async def test_a_pass_reads_no_page_once_the_turns_bounds_are_reached(
     entry = _entry(state)
     assert len(world.pages.reads) == 1 and rv.handed == []
     assert entry["after"] == _uri(1) and entry["previous_rotation_ended_at"] == ""
+    assert entry["last"]["pass"] == "partial" and world.counter.added == {"partial": 1}
     monkeypatch.setattr(revalidation.store, "revalidation_page", read)
     world.at(NOW + timedelta(minutes=15))
     await _phase(state)
