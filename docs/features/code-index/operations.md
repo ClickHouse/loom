@@ -31,7 +31,9 @@ On every surface, a code call's `namespace` may name a branch as
 `<repository or namespace>@<branch>` (`ClickHouse/ClickHouse@26.4`). It runs on the
 namespace that indexes that branch of the repository, and authorization runs on that
 namespace as on any other. A branch the repository does not index, or the caller cannot
-read, answers `UNKNOWN_BRANCH` and lists the branches the caller can read.
+read, answers `UNKNOWN_BRANCH` and lists the branches the caller can read. The spelling
+as sent is at most 128 characters, as every namespace a call names is; past that, send
+the namespace that indexes the branch.
 
 Several ops also take `namespaces=[…]` (up to 8) to ask across branch indexes at once.
 `code.search`, and `code.grep` and `code.symbol` in presence mode, also take `repo_group`
