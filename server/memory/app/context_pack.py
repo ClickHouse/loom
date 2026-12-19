@@ -12,6 +12,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import string
 import sys
 from collections.abc import Awaitable, Callable
@@ -411,6 +412,12 @@ class _PackState:
     # recheck's: no other section's read counts into the pack's coverage.
     tally: coverage_tally.Tally = field(default_factory=coverage_tally.Tally)
 
+    def sections_left(self) -> float:
+        """Seconds left before the sections stop; `math.inf` without a deadline."""
+        if self.sections_until is None:
+            return math.inf
+        return self.sections_until - asyncio.get_running_loop().time()
+
     async def slot_result(self) -> OutOfDateSlot | None:
         """The startup slot: None when no slot was asked for or its read failed, which
         is noted and leaves every memory in the pack. Every caller waits for the one
@@ -530,10 +537,7 @@ def _start_out_of_date(st: _PackState) -> None:
     tag = current_request_repo()
     if input.mode != "startup" or not input.attention_slot or not tag:
         return
-    seconds = _SLOT_TIMEOUT_S
-    if st.sections_until is not None:
-        left = st.sections_until - asyncio.get_running_loop().time()
-        seconds = max(0.0, min(seconds, left))
+    seconds = max(0.0, min(_SLOT_TIMEOUT_S, st.sections_left()))
     read = out_of_date_slot(input.org, input.namespace, repo_tag=f"repo:{tag}")
     st.out_of_date = asyncio.create_task(asyncio.wait_for(read, seconds))
 
@@ -2052,7 +2056,8 @@ async def _pack_knowledge(
             collect(request, plan, st.input.agent, keep=not_noise()),
             st.input.org,
             request.namespaces,
-            mirrors=plan.discovery_sources,
+            mirrors=plan.searched_sources,
+            left=st.sections_left,
         )
     return passages
 

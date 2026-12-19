@@ -72,6 +72,7 @@ from server.memory.app.loom_search.sections import (
     note_dropped,
     register_section,
     run_sections,
+    time_left,
 )
 from server.memory.app.loom_search.tracker_leg import tracker_leg
 from server.memory.app.profile_search import search_profile
@@ -571,7 +572,8 @@ class _KnowledgeSection:
             _run_knowledge(prepared, read),
             plan.org,
             prepared.namespaces if isinstance(prepared, repo_docs.RepoSearchRequest) else [],
-            mirrors=read.discovery_sources,
+            mirrors=read.searched_sources,
+            left=time_left,
         )
         if read.marked:
             return _searched(self.name, (first, sources))

@@ -3769,6 +3769,7 @@
           "contains_whole",
           "include_hidden",
           "include_turns",
+          "coverage",
           "extra"
         ],
         "search_page": [
@@ -3787,6 +3788,7 @@
           "contains_whole",
           "include_hidden",
           "include_turns",
+          "coverage",
           "extra"
         ],
         "synthesize": [
@@ -4214,6 +4216,7 @@
           "include_duplicates",
           "exclude_keys",
           "explain",
+          "coverage",
           "extra"
         ],
         "search_trace": [

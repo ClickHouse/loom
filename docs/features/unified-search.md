@@ -70,8 +70,8 @@ namespace: no tracker discovery runs then, and the leg is listed skipped either 
 The knowledge leg also says how its keyword ranking scored (`lexical`: `exhaustive`, `pruned` or `capped`, the last
 leaving it `partial` with `lexical_capped`). `coverage.sources` lists the active sources of the namespaces the
 knowledge section searched with their sync state (`current`, `behind`, `not_syncing`, `paused` or `unknown`), read
-beside the search; when those states cannot be read, or are still unread 100 ms after the search answered, the
-knowledge leg is `partial` with `sources_unread`.
+beside the search; when those states cannot be read, or are still unread 100 ms after the search answered or at the
+section's deadline when that comes first, the knowledge leg is `partial` with `sources_unread`.
 `coverage.withheld` counts the readable copies the knowledge section left out for their state: `unverified_copy`
 and `stale_copy` for an assigned source's copies no worker verified in time, `acl_stale` for a mirrored copy whose
 access list is past its age bound. `coverage.trimmed` counts the hits the answer-first rules held back and, under

@@ -2424,7 +2424,7 @@ def _coverage_sources_not_read() -> Iterator[None]:
     coverage_sources._read = no_sources  # type: ignore[assignment]
     yield
     coverage_sources._read = before  # type: ignore[assignment]
-    coverage_sources._filling.clear()
+    coverage_sources.reset()
 
 
 @pytest.fixture

@@ -209,8 +209,10 @@ beside the search, one read at a time for each namespace, which every search tha
 it waits for. A read that fails or finds more than 10,000 active sources keeps no state
 and leaves the documents leg `partial` with `sources_unread`; a read past that bound is
 not sent again for the same namespaces until `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`
-have passed. A search whose read is still running 100 ms after it answered reports the
-same, and the read runs on to keep the states for the next search.
+have passed. A search whose read is still running 100 ms after it answered, or at the
+deadline of its section when that comes first, reports the same, and the read runs on to
+keep the states for the next search. A worker turn that verifies its source drops the
+states kept for its namespace, so the next search on that replica reads them again.
 
 ### Withheld and trimmed
 
@@ -234,7 +236,10 @@ to count them; when that count fails, the page is still served and `degraded` na
 `knowledge: withheld_copies_uncounted`. `acl_stale` counts a mirrored copy the caller's
 access list admits but whose source's listing or group read is older than
 `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, and the source stays listed; a copy whose
-access list excludes the caller is counted nowhere.
+access list excludes the caller is counted nowhere. The copies of a source whose listing
+is past that bound are never searched for the answer: each ranked read of mirrored copies
+counts them from one more read of its own, closed at the read's page size, so a source
+that stopped syncing costs that read however many copies it holds.
 
 | `trimmed` reason | Items a request option left out                  |
 | ---------------- | ------------------------------------------------ |

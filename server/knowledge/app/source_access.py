@@ -76,11 +76,15 @@ class ReadPlan:
     sources: dict[tuple[str, str], str] = field(default_factory=dict)
     listing_starts: dict[tuple[str, str], datetime] = field(default_factory=dict)
     reader: ReaderIdentity | None = None
-    # A listing past the bound and a group read past it are kept, for a read that counts
-    # the copies they hold back (`acl_stale`): `current` refuses those copies, and the
-    # reader is told of those its access list admits. Off, they are left out when read,
-    # so a read that counts nothing neither searches nor checks a copy it cannot serve.
+    # For a read that counts the copies a stale list holds back (`acl_stale`): a group
+    # read past the bound is kept with its time, and a source whose listing is past it
+    # goes to `stale_sources`. `current` refuses their copies, and the reader is told of
+    # those its access list admits. Off, both are left out when read.
     keeps_stale: bool = False
+    # Under `keeps_stale`, the sources whose listing is past the bound, as `sources`. Out
+    # of the discovery scope: their copies are served to no one, and `count_stale`
+    # counts them from one bounded read beside each discovery statement.
+    stale_sources: dict[tuple[str, str], str] = field(default_factory=dict)
     marked: bool = False
     unread: bool = False
     failed: bool = False
@@ -105,12 +109,18 @@ class ReadPlan:
         """The request's fixed discovery scope, unaffected by conditional checks."""
         return {(mirror, source): original for mirror, source, original in self._bindings}
 
+    @property
+    def searched_sources(self) -> dict[tuple[str, str], str]:
+        """The sources whose mirror the request reads: the discovery scope, and the
+        sources whose copies it counts for a stale listing (`stale_sources`)."""
+        return self.discovery_sources | self.stale_sources
+
     def serves(self, namespace: str, source: str) -> bool:
         """Whether the plan holds a current listing for the source registered on
         `namespace`: the namespace a caller names, never its mirror."""
         return any(
-            held == source and original == namespace and self.listing_current(mirror, held)
-            for (mirror, held), original in self.sources.items()
+            held == source and original == namespace
+            for (_mirror, held), original in self.sources.items()
         )
 
     def listing_current(self, namespace: str, source: str, *, at: datetime | None = None) -> bool:
@@ -174,11 +184,32 @@ class ReadPlan:
                 self.failed = True
                 return []
 
+    async def count_stale(self, candidates: list[dict[str, Any]], *, chunks: bool = False) -> None:
+        """Count as `acl_stale` the copies among a bounded batch, read from the mirrors of
+        `stale_sources`, whose access list admits the reader (`readable`). None is
+        served. A failed read invalidates the whole plan, as one of `check` does."""
+        async with self._checking:
+            if self.failed or self.unread or not self.stale_sources or not candidates:
+                return
+            set_query_tag("knowledge.mirror.count_stale")
+            try:
+                # Decision statements: a wrong read discloses a copy in a count.
+                with sequential_reads(), private_work(), decision_reads():
+                    await self._refresh_scope()
+                    items = await self._items(candidates, self.stale_sources, chunks=chunks)
+            except Exception:  # noqa: BLE001 — a failed candidate read must disclose no partial leg
+                self.failed = True
+                return
+        coverage_tally.add_withheld("acl_stale", [_address(i) for i in items if self.readable(i)])
+
     async def _refresh_scope(self) -> None:
-        """Refresh conditional evidence without adding a discovery leg to this request."""
+        """Refresh conditional evidence without adding a discovery leg to this request:
+        a source leaves the scope it was first read in, and never joins it."""
         initial = self.discovery_sources
         sources = await store.active_sources(
-            self.org, sorted(set(initial.values())), workers=_worker_copies()
+            self.org,
+            sorted({*initial.values(), *self.stale_sources.values()}),
+            workers=_worker_copies(),
         )
         snapshot = ReadPlan(self.org, keeps_stale=self.keeps_stale)
         snapshot._auth = self._auth
@@ -195,11 +226,31 @@ class ReadPlan:
         self.listing_starts = {
             key: started for key, started in snapshot.listing_starts.items() if key in self.sources
         }
+        self.stale_sources = {
+            key: original
+            for key, original in snapshot.stale_sources.items()
+            if self.stale_sources.get(key) == original
+        }
         self.reader = snapshot.reader
 
     async def _check(self, candidates: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:
         await self._refresh_scope()
-        if not self.sources:
+        out = []
+        for item in await self._items(candidates, self.sources, chunks=chunks):
+            if self.current(item):
+                out.append(item)
+            elif self.keeps_stale and self.readable(item):
+                # Refused only for a group read's age, or for its listing's.
+                coverage_tally.add_withheld("acl_stale", [_address(item)])
+        return out
+
+    async def _items(
+        self, candidates: list[dict[str, Any]], sources: dict[tuple[str, str], str], *, chunks: bool
+    ) -> list[Admitted]:
+        """The candidates of `sources` whose document still serves them, each with the
+        evidence `current` and `readable` judge: its access list, its owner, and the
+        reader's groups that list names with when each was read."""
+        if not sources:
             return []
         reader = self.reader
         pairs = sorted({(r["namespace"], r["source_uri"]) for r in candidates})
@@ -215,7 +266,7 @@ class ReadPlan:
             if r.get("org") == self.org and (r["namespace"], r["source_uri"]) in pairs
         }
         permissions = {p: from_json(r.get("access_json") or "") for p, r in docs.items()}
-        groups = await self._groups(docs, permissions, reader)
+        groups = await self._groups(docs, permissions, reader, sources)
         out = []
         owners: dict[str, str] = {}
         for candidate in candidates:
@@ -225,7 +276,7 @@ class ReadPlan:
                 continue
             sid = source_id(doc["source_uri"], doc["tags"])
             key = (doc["namespace"], sid)
-            original = self.sources.get(key)
+            original = sources.get(key)
             if not original or (pg.enabled() and not _head_serves(heads[pair], candidate, chunks)):
                 continue
             if chunks and not pg.enabled() and int(candidate["revision"]) != doc["revision"]:
@@ -236,21 +287,18 @@ class ReadPlan:
                 if access.owner not in owners:
                     owners[access.owner] = await canonical_subject(self.org, access.owner)
                 owner = owners[access.owner]
-            item = Admitted(
-                original,
-                candidate,
-                doc,
-                access,
-                owner,
-                tuple(groups.get(key, {}).items()),
-                reader.emails if reader else frozenset(),
-                heads[pair].serving if pg.enabled() else None,
+            out.append(
+                Admitted(
+                    original,
+                    candidate,
+                    doc,
+                    access,
+                    owner,
+                    tuple(groups.get(key, {}).items()),
+                    reader.emails if reader else frozenset(),
+                    heads[pair].serving if pg.enabled() else None,
+                )
             )
-            if self.current(item):
-                out.append(item)
-            elif self.keeps_stale and self.readable(item):
-                # Refused only for its listing's or a group's age.
-                coverage_tally.add_withheld("acl_stale", [pair])
         return out
 
     async def _groups(
@@ -258,6 +306,7 @@ class ReadPlan:
         docs: dict[tuple[str, str], dict[str, Any]],
         permissions: dict[tuple[str, str], AccessList],
         reader: ReaderIdentity | None,
+        sources: dict[tuple[str, str], str],
     ) -> dict[tuple[str, str], dict[str, datetime]]:
         if reader is None or not reader.emails:
             return {}
@@ -265,7 +314,7 @@ class ReadPlan:
             (ns, source_id(uri, docs[(ns, uri)]["tags"]), group)
             for (ns, uri), access in permissions.items()
             for group in access.groups
-            if (ns, source_id(uri, docs[(ns, uri)]["tags"])) in self.sources
+            if (ns, source_id(uri, docs[(ns, uri)]["tags"])) in sources
         ]
         rows = await store.group_members(self.org, wanted) if wanted else []
         found: dict[tuple[str, str], dict[str, datetime]] = {}
@@ -287,6 +336,11 @@ class ReadPlan:
             if reader.emails.intersection(members):
                 found.setdefault(key[:2], {})[row["group"]] = row["read_at"]
         return found
+
+
+def _address(item: Admitted) -> tuple[str, str]:
+    """The copy's own address: its mirror and its source URI."""
+    return item.candidate["namespace"], item.candidate["source_uri"]
 
 
 def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) -> bool:
@@ -511,19 +565,20 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     plan.reader = await resolve_reader(plan.org, subject) if subject else None
 
     def admits_listing(r: dict[str, Any]) -> bool:
-        # A fresh listing of a paired source, or any under `keeps_stale`: `current`
-        # refuses a copy under a stale one, which is then counted `acl_stale` when its
-        # list admits the reader. A crawl's must be of its current generation.
+        # A listing of a paired source; a crawl's must be of its current generation.
         key = (r["namespace"], r["source_id"])
-        if key not in pairs or not (
-            plan.keeps_stale
-            or fresh(r["started_at"], now(), settings.knowledge_source_acl_stale_seconds)
-        ):
+        if key not in pairs:
             return False
         generation = crawl_generations.get((pairs[key], r["source_id"]))
         return generation is None or r.get("crawl_generation") == generation
 
+    listed = {(r["namespace"], r["source_id"]): r["started_at"] for r in rows if admits_listing(r)}
+    at = now()
     plan.listing_starts = {
-        (r["namespace"], r["source_id"]): r["started_at"] for r in rows if admits_listing(r)
+        key: started
+        for key, started in listed.items()
+        if fresh(started, at, settings.knowledge_source_acl_stale_seconds)
     }
     plan.sources = {key: pairs[key] for key in plan.listing_starts}
+    if plan.keeps_stale:
+        plan.stale_sources = {key: pairs[key] for key in listed.keys() - plan.listing_starts.keys()}

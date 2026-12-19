@@ -793,6 +793,8 @@ def _mirrored(
         org="o",
         marked=True,
         discovery_sources={(MIRROR, SID): "n"},
+        stale_sources={},
+        searched_sources={(MIRROR, SID): "n"},
         discovery_reader=None,
         failed=False,
         unread=False,

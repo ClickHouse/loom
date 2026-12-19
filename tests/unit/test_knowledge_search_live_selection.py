@@ -80,7 +80,7 @@ def search(monkeypatch):
 
     async def prepare(org, namespaces, *, keeps_stale=False):
         state.prepared.append(list(namespaces))
-        return SimpleNamespace(org=org, marked=False, discovery_sources={})
+        return SimpleNamespace(org=org, marked=False, searched_sources={})
 
     async def run_checked_search(request, plan):
         if state.indexed is not None:

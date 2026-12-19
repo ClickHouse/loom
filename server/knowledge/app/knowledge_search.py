@@ -468,7 +468,7 @@ async def _search_with_live_sources(input: KnowledgeSearchInput) -> KnowledgeSea
             run_checked_search(request, plan),
             plan.org,
             request.namespaces,
-            mirrors=plan.discovery_sources,
+            mirrors=plan.searched_sources,
         )
         source_publication.retain(checked.proofs)
         found = await task
@@ -622,7 +622,7 @@ async def checked_knowledge_search(
         run_checked_search(request, plan),
         plan.org,
         request.namespaces,
-        mirrors=plan.discovery_sources,
+        mirrors=plan.searched_sources,
     )
     checked.sources = sources
     return checked

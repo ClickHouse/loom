@@ -28,10 +28,7 @@ statement unchanged.
 
 from __future__ import annotations
 
-import asyncio
-import contextvars
 import logging
-import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -46,6 +43,7 @@ from server.core.naming import is_reserved_name
 from server.core.read_envelope import WithheldReason
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import coverage_tally
+from server.knowledge.app.namespace_reads import NamespaceReads
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import (
     copy_source_id,
@@ -119,24 +117,22 @@ _Stamps = dict[str, tuple[SourceStamp, ...]]
 _cache: TtlCache[tuple[str, str], tuple[SourceStamp, ...]] = TtlCache(
     STAMP_CACHE_SECONDS, name="knowledge.copy_stamps", maxsize=10_000
 )
-# The read under way for each namespace that missed: a second request waits for it.
-_reading: dict[tuple[str, str], asyncio.Task[_Stamps]] = {}
+_reads = NamespaceReads(_cache, name="knowledge.copy_stamps")
 
 
 def forget(org: str, namespace: str) -> None:
     """Drop the namespace's stamps, and keep nothing of a read of them under way: the
     next request reads the store."""
-    _cache.pop((org, namespace), None)
-    _reading.pop((org, namespace), None)
+    _reads.forget(org, namespace)
 
 
 def reset() -> None:
     """Tests only."""
-    _cache.clear()
-    _reading.clear()
+    _reads.clear()
 
 
 async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
+    set_query_tag("knowledge.copy_stamps")
     rows = await store.assigned_in(org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch)
     if len(rows) > STAMP_READ_ROWS:
         raise StampsUnread("assigned sources over the read's bound")
@@ -155,66 +151,20 @@ async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
     return {namespace: tuple(stamps) for namespace, stamps in found.items()}
 
 
-async def _read_and_keep(org: str, namespaces: list[str], ch: Any) -> _Stamps:
-    """Read the stamps of `namespaces` together and keep each namespace's, unless it
-    was forgotten meanwhile: a commit that landed during the read may be missing from it."""
-    set_query_tag("knowledge.copy_stamps")
-    mine = asyncio.current_task()
-    began = time.monotonic()
-    try:
-        found = await _read(org, namespaces, ch)
-        for namespace in namespaces:
-            if _reading.get((org, namespace)) is mine:
-                _cache.put((org, namespace), found[namespace], started=began)
-        return found
-    finally:
-        for namespace in namespaces:
-            if _reading.get((org, namespace)) is mine:
-                del _reading[(org, namespace)]
-
-
-def _seen(read: asyncio.Task[_Stamps]) -> None:
-    # A read every waiter left still ends: its error is read here, so none is unhandled.
-    if not read.cancelled():
-        read.exception()
-
-
 async def stamps(org: str, namespaces: Sequence[str], *, ch: Any = None) -> _Stamps:
     """For each namespace, its active assigned sources and their stamps. A reserved name
     is answered `()` with no read: the gate admits no token to it and no source is
     assigned there. The others are answered from this process's cache; the namespaces
     that miss are read together, and requests that miss one namespace at the same
-    moment share one read. A read that fails, or finds more than `STAMP_READ_ROWS`
-    sources, raises and keeps nothing."""
-    out: _Stamps = {}
-    waits: dict[str, asyncio.Task[_Stamps]] = {}
-    missed: list[str] = []
-    for namespace in dict.fromkeys(namespaces):
-        if is_reserved_name(namespace):
-            out[namespace] = ()
-            continue
-        kept = _cache.get((org, namespace))
-        if kept is not None:
-            out[namespace] = kept
-            continue
-        under_way = _reading.get((org, namespace))
-        if under_way is not None:
-            waits[namespace] = under_way
-        else:
-            missed.append(namespace)
-    if missed:
-        # A context of its own: the read answers every request that waits for it, so
-        # no one request's quota key, query tag or deadline is the read's.
-        read = asyncio.get_running_loop().create_task(
-            _read_and_keep(org, sorted(missed), ch), context=contextvars.Context()
-        )
-        read.add_done_callback(_seen)
-        for namespace in missed:
-            _reading[(org, namespace)] = waits[namespace] = read
-    for namespace, read in waits.items():
-        # Shielded: a request that is cancelled leaves the read to the others waiting.
-        out[namespace] = (await asyncio.shield(read))[namespace]
-    return out
+    moment share one read (`NamespaceReads`). A read that fails, or finds more than
+    `STAMP_READ_ROWS` sources, raises and keeps nothing."""
+    asked = list(dict.fromkeys(namespaces))
+    found = await _reads.get(
+        org,
+        [namespace for namespace in asked if not is_reserved_name(namespace)],
+        lambda org, missed: _read(org, sorted(missed), ch),
+    )
+    return {namespace: found.get(namespace, ()) for namespace in asked}
 
 
 @dataclass(frozen=True)

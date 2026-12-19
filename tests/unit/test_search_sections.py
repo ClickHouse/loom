@@ -162,6 +162,24 @@ async def test_a_section_past_the_deadline_is_cut_off_and_its_peers_are_served(
     assert all(r.leg.ms is not None for r in (results[0], results[2]))
 
 
+async def test_a_section_reads_what_is_left_of_its_deadline(
+    registry: Callable[..., None],
+) -> None:
+    """A section that bounds a wait of its own reads the deadline `run_sections` runs it
+    under (`time_left`), and nothing outside a section does: fails when a section reads
+    no deadline, another's, or the deadline leaks past the sections."""
+
+    async def left() -> float:
+        return sections.time_left()
+
+    registry(_Stub("memory", left))
+    results = await run_sections(_plan("memory"), _At(5.0))
+    assert 4.0 < results[0].value <= 5.0
+    assert sections.time_left() == math.inf
+    results = await run_sections(_plan("memory"), NO_DEADLINE)
+    assert results[0].value == NO_DEADLINE.left()
+
+
 async def test_a_failed_section_is_unavailable_with_its_code(
     registry: Callable[..., None],
 ) -> None:

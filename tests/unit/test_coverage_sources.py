@@ -239,7 +239,7 @@ async def test_a_search_that_misses_the_cache_joins_the_read_in_flight(
     assert [s.name for s in got[1]] == ["archive", "x", "wiki"]  # type: ignore[union-attr]
     # One read for "team", which the second search joined, and one for "ops" alone.
     assert sorted(fake.calls) == ["sources", "sources", "states", "states"]
-    assert coverage_sources._filling == {}
+    assert coverage_sources._reads.in_flight() == set()
 
 
 async def test_a_read_is_tagged_with_the_request_that_started_it_and_charged_to_the_org(
@@ -285,7 +285,7 @@ async def test_beside_answers_the_work_error_and_the_read_still_fills_the_cache(
     with pytest.raises(RuntimeError, match="search failed"):
         await coverage_sources.beside(failing(), ORG, ["team"])
     release.set()
-    await asyncio.gather(*set(coverage_sources._filling.values()))
+    await asyncio.gather(*coverage_sources._reads.in_flight())
     got = await coverage_sources.coverage_sources(ORG, ["team"])
     assert [s.name for s in got] == ["archive", "wiki"]  # type: ignore[union-attr]
     assert fake.calls == ["sources", "states"]
@@ -321,7 +321,48 @@ async def test_beside_answers_unread_once_the_grace_after_the_work_is_out(
     # A read still running is no failure.
     assert not [r for r in caplog.records if r.name == coverage_sources.__name__]
     release.set()
-    await asyncio.gather(*set(coverage_sources._filling.values()))
+    await asyncio.gather(*coverage_sources._reads.in_flight())
     _, again = await coverage_sources.beside(work(), ORG, ["team"])
     assert [s.name for s in again] == ["archive", "wiki"]  # type: ignore[union-attr]
     assert fake.calls == ["sources", "states"]
+
+
+@pytest.mark.parametrize("left", [0.0, -1.0])
+async def test_beside_waits_no_longer_than_the_callers_deadline(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, left: float
+) -> None:
+    """A search that answers nearer its deadline than the grace answers its sources
+    unread at once, so the state read never costs it its section; states the cache
+    held while the search ran are still served. Fails when the wait outlasts the
+    deadline the caller gives."""
+    release = asyncio.Event()
+    sources_in = fake.coverage_sources_in
+
+    async def slow(org: str, namespaces: list[str], *, limit: int) -> list[KnowledgeSource]:
+        await release.wait()
+        return await sources_in(org, namespaces, limit=limit)
+
+    async def work() -> str:
+        await asyncio.sleep(0)  # a search reads a store: the cached states answer meanwhile
+        return "found"
+
+    monkeypatch.setattr(store, "coverage_sources_in", slow)
+    monkeypatch.setattr(coverage_sources, "GRACE_S", 30.0)
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    found, sources = await coverage_sources.beside(work(), ORG, ["team"], left=lambda: left)
+    assert loop.time() - began < 1
+    assert found == "found" and isinstance(sources, coverage_sources.SourcesUnread)
+    release.set()
+    await asyncio.gather(*coverage_sources._reads.in_flight())
+    _, warm = await coverage_sources.beside(work(), ORG, ["team"], left=lambda: left)
+    assert [s.name for s in warm] == ["archive", "wiki"]  # type: ignore[union-attr]
+
+
+async def test_a_verified_source_is_read_again_once_forgotten(fake: _Store) -> None:
+    """A worker turn that verifies its source drops the namespace's judged sources
+    (`forget`): fails when the next search answers from the cache."""
+    await coverage_sources.coverage_sources(ORG, ["team"])
+    coverage_sources.forget(ORG, "team")
+    await coverage_sources.coverage_sources(ORG, ["team"])
+    assert fake.calls == ["sources", "states", "sources", "states"]

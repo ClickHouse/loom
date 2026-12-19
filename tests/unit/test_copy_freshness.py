@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from server.core import ch_params
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, namespace_reads
 from server.knowledge.domain import assigned_source
 from server.knowledge.store import documents as documents_repo
 from server.observability import degradations
@@ -81,7 +81,7 @@ def _reads(ch: RecordingCH) -> tuple[int, int]:
 @pytest.fixture(autouse=True)
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(copy_freshness.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(namespace_reads.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(copy_freshness, "utc_now", lambda: NOW)
     held = copy_freshness.settings
     monkeypatch.setattr(held, "knowledge_source_worker_copy_withhold_seconds", WITHHOLD)
@@ -503,7 +503,7 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
         unchecked[path.relative_to(APP.parent.parent).as_posix()] = inside
     assert unchecked == {
         "knowledge/app/search.py": {"_held_where"},
-        "knowledge/app/source_search.py": {"collect_leg"},
+        "knowledge/app/source_search.py": {"_statement"},
     }
 
 
