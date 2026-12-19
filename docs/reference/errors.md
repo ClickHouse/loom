@@ -1063,7 +1063,7 @@ HTTP 503, raised as `server.core.errors.OverloadedError`. 503 — too busy, retr
 
 #### `OVERRIDE_NOT_STORED`
 
-HTTP 409, raised as `server.core.runtime_overrides.OverrideNotStoredError`. 409 — ClickHouse refused to store the override (a read-only user, for example), so no process changed; the server log has the reason. Category `configuration`, retryable: no.
+HTTP 409, raised as `server.core.runtime_overrides.OverrideNotStoredError`. 409 — the store refused the override (a read-only user, for example), so no process changed; the server log has the reason. Category `configuration`, retryable: no.
 
 #### `OWNER_CLAIM_SPENT`
 
@@ -1259,7 +1259,7 @@ Raised in `server/memory/app/extract/handler.py`.
 
 #### `SCOPE_TOO_LARGE`
 
-HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a memory.search or memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows, or a `code.agent_use` or `code.agent_sessions` read past its budget. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a search, a coding-agent report or a source's retention preview would read past its bound. Category `input`, retryable: no.
 
 #### `SECTION_NOT_FOUND`
 
