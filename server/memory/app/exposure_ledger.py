@@ -81,7 +81,9 @@ def build_row(
             "namespace": namespace,
             "actor": str(getattr(auth, "subject", "") or "") if auth is not None else "",
             "token_id": str(getattr(auth, "token_id", "") or "") if auth is not None else "",
-            "agent": str(agent or ""),
+            # `-` for a read that names no agent and a named one as it stands: the label a
+            # `breadth_within` leaf keyed by agent counts under (`compile_breadth`).
+            "agent": str(agent or _SENTINEL),
             "user_id": _ident(user_id),
             "session_id": _ident(session_id),
             "run_id": _ident(run_id),
