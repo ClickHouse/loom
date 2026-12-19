@@ -586,6 +586,11 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.steps_ledgers.scrub_schema_checks_by_user", "knowledge_schema_checks"
             ),
+            *_seq(
+                "erasure.store.steps_ledgers.blank_source_requester_by_user",
+                "knowledge_source_changes",
+                "knowledge_source_rules",
+            ),
             *_seq("erasure.store.steps_ledgers.usage_label_namespaces", "memory_usage_events"),
             *_seq(
                 "erasure.store.steps_principals.rewrite_live_rows",
