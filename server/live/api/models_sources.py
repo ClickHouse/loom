@@ -1,0 +1,258 @@
+"""A namespace's live sources: another ClickHouse an agent reads at request time, each
+registered by a namespace admin with a sealed credential on a vetted host."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from typing import Annotated, Final, Literal
+
+from pydantic import AfterValidator, BaseModel, Field, field_validator
+
+from server.core.input_bounds import ClosedModel
+from server.live.domain.model import (
+    COLUMN_PATTERN,
+    NAME_PATTERN,
+    OBJECT_PATTERN,
+    VALUE_COLUMN_PATTERN,
+    CheckState,
+    CredentialMode,
+)
+from server.operations.base import CREDENTIAL
+from server.operations.read_projection import ProjectedRow
+from server.settings.catalog import ascii_host
+
+# A name another part of the live plane keeps for itself.
+RESERVED_NAMES: Final = frozenset({"composite"})
+# not a setting: the stored lists and the checks that read them are sized for it
+OBJECTS_MAX: Final = 256
+
+
+def _spelled_host(host: str) -> str:
+    """`host` as `ascii_host` spells it, the form `live_private_hosts` lists: a change of
+    case or a trailing dot is no other target."""
+    try:
+        spelled = ascii_host(host)
+    except ValueError:  # IDNA cannot encode it
+        spelled = ""
+    if not spelled:
+        raise ValueError(f"{host[:64]!r} is not a host name or IP literal")
+    return spelled
+
+
+_Object = Annotated[str, Field(pattern=OBJECT_PATTERN)]
+_Host = Annotated[str, Field(min_length=1, max_length=253), AfterValidator(_spelled_host)]
+
+
+class LiveLimits(ClosedModel):
+    """A live source's limits; an approved operation may only narrow them."""
+
+    estimate_max_rows: int = Field(
+        default=1_000_000_000, ge=1, description="Most rows an operation may read; default 1e9."
+    )
+    max_execution_s: float = Field(
+        default=60.0, gt=0, description="Longest one statement may run, in seconds; default 60."
+    )
+    max_range_s: float = Field(
+        default=604_800.0,
+        gt=0,
+        description="Widest time range one call may ask, in seconds; default 7 days.",
+    )
+    min_step_s: float = Field(
+        default=15.0, gt=0, description="Finest step a series may ask, in seconds; default 15."
+    )
+    max_points_per_series: int = Field(
+        default=11_000, ge=1, description="Most points one series may hold; default 11000."
+    )
+    max_series: int = Field(
+        default=500, ge=1, description="Most series one call may answer; default 500."
+    )
+    max_in_flight: int = Field(
+        default=4, ge=1, description="Calls to the source one server runs at once; default 4."
+    )
+    permission_lag_s: float = Field(
+        default=60.0,
+        ge=0,
+        description="How long a cached answer may outlive a change of who may read it, in "
+        "seconds; default 60.",
+    )
+
+
+class LiveSourceAddInput(BaseModel):
+    """Register a ClickHouse database for live reads, or re-add one to change it. Loom
+    checks the host, TLS and the login before it stores anything, and seals the credential.
+    On a re-add, every field left out keeps its stored value."""
+
+    org: str
+    namespace: str
+    name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
+    engine: Literal["clickhouse"] = Field(default="clickhouse", description="The database engine.")
+    credential_mode: CredentialMode = Field(
+        default="service", description="Whose credential the source reads with; default service."
+    )
+    host: _Host | None = Field(default=None, description="The database's host name or IP literal.")
+    # None after a re-add's merge takes the engine's default port (ClickHouse 8443).
+    port: int | None = Field(
+        default=None, ge=1, le=65535, description="The HTTP interface port; default 8443."
+    )
+    secure: bool = Field(default=True, description="Whether the connection uses TLS; default true.")
+    database: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description="The default database; default `default`.",
+    )
+    login: str | None = Field(
+        default=None, min_length=1, max_length=128, description="The database user Loom logs in as."
+    )
+    # Sealed at rest and never returned; required on a first add, kept when a re-add leaves
+    # it out. The marker keeps the operation off MCP.
+    credential: str | None = Field(
+        default=None, min_length=1, max_length=4096, repr=False, json_schema_extra=CREDENTIAL
+    )
+    objects: list[_Object] = Field(
+        default_factory=list,
+        max_length=OBJECTS_MAX,
+        description="The `<db>.<table>` tables and views the source may read.",
+    )
+    replica_hosts: list[_Host] = Field(
+        default_factory=list,
+        max_length=16,
+        description="Other hosts of the same database a cancel may reach, vetted like `host`.",
+    )
+    cluster_reads: bool = Field(
+        default=False,
+        description="Whether an operation may read across the cluster; default false.",
+    )
+    limits: LiveLimits = Field(default_factory=LiveLimits)
+    attested_objects: list[_Object] | None = Field(
+        default=None,
+        max_length=OBJECTS_MAX,
+        description="Tables an admin attests no row policy restricts, so their counts and "
+        "sampled values may be shown to every reader.",
+    )
+    value_columns: list[Annotated[str, Field(pattern=VALUE_COLUMN_PATTERN)]] | None = Field(
+        default=None,
+        max_length=64,
+        description="`<db>.<table>.<column>` columns whose values the table's card lists; "
+        "the table must be one of `objects`.",
+    )
+    required_filters: dict[str, Annotated[str, Field(pattern=COLUMN_PATTERN)]] | None = Field(
+        default=None,
+        max_length=OBJECTS_MAX,
+        fail_fast=True,
+        description="`{table: column}` every statement over the table must filter on; the "
+        "table must be one of `objects`.",
+    )
+
+    @field_validator("required_filters")
+    @classmethod
+    def _filter_tables(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        # A key pattern of its own: a typed key would give the wire schema
+        # `patternProperties`, which a generated SDK cannot type.
+        for table in value or {}:
+            if not re.fullmatch(OBJECT_PATTERN, table):
+                raise ValueError(f"required_filters: {table[:64]!r} is not a <db>.<table> name")
+        return value
+
+
+class LiveSourceRotateInput(BaseModel):
+    """Replace a live source's credential. Loom checks the login with the new credential
+    before it stores anything; a failed check keeps the old one."""
+
+    org: str
+    namespace: str
+    name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
+    credential: str = Field(min_length=1, max_length=4096, repr=False, json_schema_extra=CREDENTIAL)
+    login: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description="Another database user to log in as; default the stored one.",
+    )
+
+
+class LiveSourceRemoveInput(BaseModel):
+    """Remove a live source and its stored credential; without `apply`, say what would be
+    removed."""
+
+    org: str
+    namespace: str
+    name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
+    apply: bool = Field(
+        default=False,
+        description="Remove it; default false, which only says what would be removed.",
+    )
+
+
+class LiveCheckItem(BaseModel):
+    """One check a registration ran."""
+
+    # The item's number in its engine's checklist.
+    item: int
+    code: str
+    ok: bool
+    # The item's title when it passed, its refusal when it failed.
+    sentence: str
+    # The statement or setting the owner runs to fix it; "" when none.
+    statement: str = ""
+    # The approved operation a golden check failed on.
+    operation: str = ""
+    # What failed, when the item names it.
+    subject: str = ""
+
+
+class LiveSourceRow(ProjectedRow):
+    name: str
+    source_id: str
+    engine: str
+    credential_mode: str
+    # Raised by every re-add and rotate.
+    generation: int
+    check_state: CheckState
+    checked_at: datetime | None = None
+    # When every check last passed; null when none has.
+    check_ok_at: datetime | None = None
+    objects: list[str] = Field(default_factory=list)
+    cluster_reads: bool = False
+    # The approved spec's digest, and one waiting for approval; "" with none.
+    active_spec: str = ""
+    pending_spec: str = ""
+    # The rest is shown to namespace admins only, and null for every other reader.
+    checks: list[LiveCheckItem] | None = None
+    host: str | None = None
+    login: str | None = None
+    port: int | None = None
+    secure: bool | None = None
+    database: str | None = None
+    replica_hosts: list[str] | None = None
+    limits: LiveLimits | None = None
+    attested_objects: list[str] | None = None
+    value_columns: list[str] | None = None
+    required_filters: dict[str, str] | None = None
+
+
+class LiveSourceListInput(BaseModel):
+    """List the namespace's live sources. Connection details and checks are shown to
+    namespace admins only."""
+
+    fields: list[str] | None = Field(default=None, fail_fast=True)
+    org: str
+    namespace: str
+    limit: int = Field(
+        default=50, ge=1, le=1000, description="Sources to return, at most; default 50."
+    )
+
+
+class LiveSourceListOutput(BaseModel):
+    sources: list[LiveSourceRow] = Field(default_factory=list)
+
+
+class LiveSourceRemoveOutput(BaseModel):
+    removed: bool
+    dry_run: bool
+    name: str
+    # The approved spec's operations the source held.
+    operations: int = 0
+    # One sentence saying what was, or would be, removed.
+    summary: str

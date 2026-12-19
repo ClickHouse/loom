@@ -349,7 +349,8 @@ def test_the_journal_files() -> None:
         "287_native_kind_options_gate.sql",
         "288_suite_case_pins_gate.sql",
         "289_removal_requester.sql",
-        "290_authority_copy_gate.sql",
+        "290_live_sources.sql",
+        "291_authority_copy_gate.sql",
     ]
 
 

@@ -1266,6 +1266,8 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_BREAKER_FAILURES` | `int` | `3` | live | Consecutive failures that open a live registration's breaker in a process. |
 | `LOOM_LIVE_BREAKER_COOLDOWN_S` | `float` | `60.0` | live | Seconds an open live breaker refuses before it lets one probe through. |
 | `LOOM_LIVE_LEG_MIN_MS` | `int` | `200` | live | A live leg with less than this many milliseconds left is not started (cut_off: deadline). |
+| `LOOM_LIVE_SOURCES_MAX_PER_NAMESPACE` | `int` | `50` | live | Most live sources one namespace may hold; another add is refused. |
+| `LOOM_LIVE_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address). |
 
 ## Mcp
 

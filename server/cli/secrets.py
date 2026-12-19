@@ -36,6 +36,7 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ("loom.knowledge_sources", "approval_enc", (), "knowledge_crawl.approval", ""),
     ("loom.knowledge_source_push", "secret_enc", (), "knowledge_source_push.secret", ""),
     ("loom.query_history_sources", "password_enc", (), "query_history_sources.password", ""),
+    ("loom.live_sources", "credential_enc", (), "live_sources.credential", ""),
     ("loom.connected_accounts", "credential_enc", (), "connected_accounts.credential", ""),
     ("loom.connected_accounts", "account_email_enc", (), "connected_accounts.email", ""),
     ("loom.provider_configuration", "envelope", (), "model-provider-configuration", ""),
@@ -107,6 +108,7 @@ _KEYS = {
     "loom.knowledge_sources": ("org", "namespace", "name"),
     "loom.knowledge_source_push": ("org", "namespace", "source_id"),
     "loom.query_history_sources": ("org", "namespace", "name"),
+    "loom.live_sources": ("org", "namespace", "source_name"),
     "loom.connected_accounts": ("org", "subject", "kind"),
     "loom.provider_configuration": ("config_id",),
     "loom.oauth_state": ("record_type", "id"),
@@ -361,6 +363,10 @@ async def _reseal_registry(
         from server.knowledge.app.query_history_sources import reseal_registry as reseal_history
 
         return await reseal_history(dry_run=dry_run, ch=ch)
+    if table == "loom.live_sources":
+        from server.live.app.sources import reseal_registry as reseal_live
+
+        return await reseal_live(dry_run=dry_run, ch=ch)
     if table == "loom.knowledge_sources" and column == "approval_enc":
         # Every raw version, under each source's lease, bound to its exact scope.
         from server.knowledge.app import crawl_reseal

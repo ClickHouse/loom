@@ -811,9 +811,11 @@ class KnowledgeSourceSync(BaseModel):
         default="",
         description="Which bound cut the last sync pass short: documents (the worker "
         "pass's document limit), time (the worker pass's time limit), rate_limited (the "
-        "source limited the requests) or reader_bound (the reader stopped before the end of "
-        "its listing); empty when the sync pass ran to its end, for one written by a build "
-        "without the field, and for a source whose copies are in a mirror.",
+        "source limited the requests), reader_bound (the reader stopped before the end of "
+        "its listing) or absence_check (an assigned source's worker ran out of time while it "
+        "checked which copies a full listing no longer names); empty when the sync pass ran "
+        "to its end, for one written by a build without the field, and for a source whose "
+        "copies are in a mirror.",
     )
     # Documents whose stored revision is not yet mined for decisions, as of the last pass.
     pending_extract: int = 0

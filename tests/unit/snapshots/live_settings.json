@@ -195,6 +195,7 @@
  "live_breaker_failures",
  "live_leg_min_ms",
  "live_legs_in_flight_per_org",
+ "live_sources_max_per_namespace",
  "llm_max_tokens_overrides",
  "llm_retry_total_s",
  "local_llm_base_url",

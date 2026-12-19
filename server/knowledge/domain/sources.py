@@ -971,7 +971,10 @@ CUT_RATE_LIMITED = "rate_limited"  # the source limited the requests
 # The source's own reader stopped before the end of its listing: a listing the store
 # could not search whole, an item that listed nothing, a result the store cut.
 CUT_READER_BOUND = "reader_bound"
-CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND)
+# An assigned source's worker ran out of time while it checked which copies a full
+# listing that completed no longer names.
+CUT_ABSENCE_CHECK = "absence_check"
+CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND, CUT_ABSENCE_CHECK)
 
 # A turn's status when the upstream budget store did not answer: nothing more was sent,
 # no item is charged a pass for it, and the next pass tries again.
@@ -1167,6 +1170,7 @@ __all__ = [
     "BUDGET_UNAVAILABLE",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
+    "CUT_ABSENCE_CHECK",
     "CUT_DOCUMENTS",
     "CUT_RATE_LIMITED",
     "CUT_READER_BOUND",

@@ -1334,6 +1334,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("pg_working_memory.delete", pg_steps.delete_pg_working_memory_by_namespace),
     ("pg_curation.delete", pg_steps.delete_pg_curation_by_namespace),
     ("query_history_sources.delete", ledger_steps.delete_query_history_by_namespace),
+    ("live_sources.delete", ledger_steps.delete_live_sources_by_namespace),
     ("memory.tombstone", memory_steps.delete_memory_by_namespace),
     ("memory_embeddings.tombstone", memory_steps.delete_embeddings_by_namespace),
     ("shared.tombstone", memory_steps.delete_shared_by_namespace),

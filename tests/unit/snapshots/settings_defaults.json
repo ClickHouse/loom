@@ -807,6 +807,8 @@
  "live_breaker_failures": 3,
  "live_leg_min_ms": 200,
  "live_legs_in_flight_per_org": 32,
+ "live_private_hosts": "",
+ "live_sources_max_per_namespace": 50,
  "llm_anthropic_effort": "",
  "llm_fallback_model": "",
  "llm_hidden_reasoning_reserve_max": 16384,

@@ -33,21 +33,33 @@ def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Respons
 
 
 def _assigned(
-    base: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any, label: str
+    base: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    label: str,
+    **assignment: Any,
 ) -> tuple[str, str]:
     """A fresh org whose agent `scout` has its home and one source assigned to it: the
     org and the worker subject's token. The org is named to `worker_source_org`, which
     removes the assignment's registry row when the test ends."""
     org = worker_source_org(unique_org(label))
-    _assign_notes(base, mint_test_token, ch_client, org, WORKER, HOME)
+    _assign_notes(base, mint_test_token, ch_client, org, WORKER, HOME, **assignment)
     return org, mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
 
 
 def _assign_notes(
-    base: str, mint_test_token: Any, ch_client: Any, org: str, worker: str, namespace: str
+    base: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    org: str,
+    worker: str,
+    namespace: str,
+    **assignment: Any,
 ) -> None:
     """`namespace` of `org`, the home of the agent whose subject is `worker`, holding the
-    source `notes` assigned to that agent."""
+    source `notes` assigned to that agent: two selected pages, or what `assignment`
+    names in their place."""
     seed_namespaces(
         ch_client,
         [{"org": org, "namespace": namespace, "owner_email": worker, "tags": ["machine:fleet"]}],
@@ -73,6 +85,7 @@ def _assign_notes(
             "profile_digest": DIGEST,
             "selection": "selected",
             "items": [{"id": "page-1"}, {"id": "page-2"}],
+            **assignment,
         },
     )
     assert made.status_code == 200, made.text[:300]
@@ -260,6 +273,56 @@ def test_a_partial_listing_reads_reader_bound(
         "rate_limited",
         "rate_limited",
     )
+
+
+def test_absence_cut_is_refused_where_no_check_ran_and_shown_after_one(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a commit that sets `absence_cut` is not refused with a 422 over HTTP
+    without `done` and `listing: complete`, or on a `selected` source, whose listing runs
+    no absence check, or when such a commit writes the source's state, or when the last
+    commit of a `listed` source's full listing that carries it does not leave
+    `absence_check` as the cut reason a viewer is shown."""
+    commit = "knowledge.source.worker.commit"
+
+    def full_turn(selection: str, item: str) -> tuple[str, str, dict[str, Any]]:
+        """A fresh org whose source of `selection` names `item`, its worker's token, and
+        the last commit of the full turn the worker claimed on it."""
+        org, worker = _assigned(
+            control_plane_url,
+            mint_test_token,
+            ch_client,
+            worker_source_org,
+            f"worker-absence-{selection}",
+            selection=selection,
+            items=[{"id": item}],
+        )
+        turn = _claimed(control_plane_url, worker, org)
+        assert turn["source"]["full"] is True
+        at = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"], "seq": 1}
+        return org, worker, {**at, "done": True, "listing": "complete", "counts": {"listed": 2}}
+
+    def refused(worker: str, body: dict[str, Any]) -> None:
+        answer = _post(control_plane_url, worker, commit, {**body, "absence_cut": True})
+        assert answer.status_code == 422, answer.text[:300]
+        assert "absence_cut: only with `done`" in answer.json()["detail"]["message"]
+
+    def shown(org: str) -> dict[str, Any]:
+        viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+        return _shown(control_plane_url, viewer, org)
+
+    org, worker, last = full_turn("selected", "page-1")
+    refused(worker, last)
+    assert shown(org)["status"] == ""
+
+    org, worker, last = full_turn("listed", "space-1")
+    for bad in ({"done": False}, {"listing": "partial"}):
+        refused(worker, {**last, **bad})
+    assert shown(org)["status"] == ""
+    ended = _post(control_plane_url, worker, commit, {**last, "absence_cut": True})
+    assert ended.status_code == 200, ended.text[:300]
+    sync = shown(org)
+    assert (sync["status"], sync["cut_reason"]) == ("ok", "absence_check")
 
 
 def test_the_readers_report_of_a_done_commit_is_shown_to_every_viewer(
