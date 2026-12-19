@@ -115,7 +115,8 @@ def start(
     the local-LLM preset into that `loom.env` on the first start of a new data
     directory, while neither the file nor the environment chooses an LLM, so Loom's
     model jobs run on the Ollama of this machine and a later start keeps the file's
-    edits; on a directory Lite has served it writes nothing and says so in `lite.log`.
+    edits; on a directory Lite has served it writes nothing, and with no local LLM
+    chosen it says so in `lite.log`.
     "off" leaves the preset out; a Lite already serving keeps its settings.
     Raises ValueError for any other `local_llm`, before anything starts; RuntimeError
     when the started Lite exits instead, with its log named; and TimeoutError past

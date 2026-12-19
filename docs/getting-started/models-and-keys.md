@@ -519,21 +519,21 @@ setting names the same model.
 
 #### On Loom Lite
 
-Loom Lite writes the same preset into its data directory's `loom.env`. Lite started
-with the `--local-llm ollama` option (`clickhouse-loom-lite --local-llm ollama`) writes
-it, over any LLM `loom.env` chooses; `--local-llm off` never offers it.
+Loom Lite writes the same preset into its data directory's `loom.env`. Lite started with
+the `--local-llm ollama` option (`clickhouse-loom-lite --local-llm ollama`) writes it,
+over any LLM `loom.env` chooses; `--local-llm off` never offers it.
 `LOOM_LOCAL_MODELS=ollama` in Lite's environment, and `local_llm="ollama"` passed to
 `loom.lite.start()` in the Python SDK, write it only on the first start of a new data
 directory with no LLM chosen (no `LOOM_LLM_PROVIDER`, `LOOM_LLM_MODEL` or provider key
 in the environment or in `loom.env`). A directory Lite has served can hold an LLM saved
-in Models & keys, which a start does not read, so there they write nothing and Lite
-prints a line naming the `--local-llm ollama` option (in `lite.log` for a Lite the SDK
-starts). Once written, the preset is the choice, so a start that passes them again
-keeps your edits to its lines and the model you pulled. With neither, the first start
-of a new data directory run from a terminal asks when Ollama answers on
-`localhost:11434` and no LLM is chosen. A "no" writes nothing, and a start without a
-terminal, such as the user service or the SDK's, never asks; nor does a start run in the
-background of a shell (`&`).
+in Models & keys, which a start does not read, so there they write nothing, and with no
+local LLM chosen Lite prints a line naming the `--local-llm ollama` option (in
+`lite.log` for a Lite the SDK starts). Once written, the preset is the choice, so a
+start that passes them again keeps your edits to its lines and the model you pulled.
+With neither, the first start of a new data directory run from a terminal asks when
+Ollama answers on `localhost:11434` and no LLM is chosen. A "no" writes nothing, and a
+start without a terminal, such as the user service or the SDK's, never asks; nor does a
+start run in the background of a shell (`&`).
 
 Lite's server runs on the machine, so its preset sets
 `LOOM_LOCAL_LLM_BASE_URL=http://localhost:11434/v1` and adds no
@@ -549,8 +549,8 @@ The user service reads `loom.env` when it starts. With the service running, run 
 once more with the `--local-llm ollama` option: it writes the preset and says to restart
 the service with the `service restart` subcommand of the command that runs Lite
 (`loom lite`, `clickhouse-loom-lite` or `npx @clickhouse/loom-lite`). With the service
-stopped, the same command writes it and then starts Lite in the foreground: stop that with Ctrl-C
-before `service start`.
+stopped, the same command writes it and then starts Lite in the foreground: stop that
+with Ctrl-C before `service start`.
 
 Ask AI keeps its own model, `qwen3:8b`, while the model jobs run the default local
 model, so Ollama loads two models: about 17 GiB of memory together at a 32,768-token
